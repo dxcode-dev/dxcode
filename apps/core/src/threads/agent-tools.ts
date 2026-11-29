@@ -1,5 +1,11 @@
 import {
-  CLAUDE_CODE_DEFAULT_EFFORT,
+  type ChoicesData,
+  GetPersonalModelRoutingChoicesEndpoint,
+  threadModelEffort,
+  threadModelOptions,
+  threadModelRefusal,
+} from "@dx/api";
+import {
   CLAUDE_CODE_DEFAULT_MODEL,
   CLAUDE_CODE_PROVIDER_ID,
   type ClaudePlanUsage,
@@ -15,6 +21,7 @@ import {
   type RunnerProfileCatalog,
   shipPromptFor,
   THREAD_COLORS,
+  ThinkingLevel,
   type ThreadId,
   type ThreadModelSelection,
   type UserId,
@@ -161,34 +168,35 @@ const startedChild = (callingThreadId: string, childId: string) => {
   return undefined;
 };
 
-/**
- * Whether create_thread accepts a Claude Code model: any Claude id. The
- * plan's model list grows at runtime (live-catalog.ts), and the child's
- * submission is checked against it where the catalog is loaded.
- */
-const claudeCodeAgentMode = (model: string) =>
-  isClaudeCodeModel(model) &&
-  /^claude-[a-z0-9][a-z0-9.-]*$/.test(
-    model.slice(CLAUDE_CODE_PROVIDER_ID.length + 1),
-  );
+/** A model id as a Thread pins it: `<provider>/<model>`. */
+const modelAgentMode = (model: string) => /^[^\s/]+\/[^\s]+$/.test(model);
 
 /**
  * A child Thread's selection for an agent mode. A dx mode keeps the calling
- * Thread's profile. Claude Code (`claude-code`, or `claude-code/<model>`)
- * pins a Claude Code model on the owner's Claude Pro/Max plan: bare, the
- * calling Thread's Claude Code model or the default; at the calling Thread's
- * Claude Code effort or the default.
+ * Thread's profile. A model id from list_agent_modes (the composer's
+ * models, threadModelOptions) pins that model at `effort`, else its default
+ * (thread-models.ts). Bare `claude-code` pins the calling Thread's Claude
+ * Code model or the default, at the calling Thread's Claude Code effort.
+ * Whether a connection serves the model is checked against the owner's
+ * Choices by the caller (create_thread) or at submission.
  */
 export const agentModeSelection = (
   agentMode: string,
   caller: ThreadModelSelection | undefined,
+  effort?: ThinkingLevel,
+  choices?: Pick<ChoicesData, "models">,
 ): ThreadModelSelection => {
-  if (isMode(agentMode))
+  if (isMode(agentMode)) {
+    if (effort !== undefined)
+      throw new Error(
+        `effort is for a model agent_mode; mode ${agentMode} runs at its own effort.`,
+      );
     return {
       kind: "mode",
       profileId: caller?.kind === "mode" ? caller.profileId : "default",
       mode: agentMode,
     } as ThreadModelSelection;
+  }
   const claudeCaller =
     caller?.kind === "model" && isClaudeCodeModel(caller.model)
       ? caller
@@ -197,14 +205,19 @@ export const agentModeSelection = (
     agentMode === CLAUDE_CODE_PROVIDER_ID
       ? (claudeCaller?.model ?? CLAUDE_CODE_DEFAULT_MODEL)
       : agentMode;
-  if (!claudeCodeAgentMode(model) || isMode(model))
+  if (!modelAgentMode(model))
     throw new Error(
-      `agent_mode must be one of ${ModeId.literals.join(", ")}. For Claude Code, use ${CLAUDE_CODE_PROVIDER_ID} or ${CLAUDE_CODE_PROVIDER_ID}/<model> from list_agent_modes.`,
+      `agent_mode must be one of ${ModeId.literals.join(", ")}, a model from list_agent_modes such as github-copilot/claude-opus-5-5, or ${CLAUDE_CODE_PROVIDER_ID}.`,
     );
+  const thinking = threadModelEffort(
+    choices,
+    model,
+    effort ?? (isClaudeCodeModel(model) ? claudeCaller?.thinking : undefined),
+  );
   return {
     kind: "model",
     model,
-    thinking: claudeCaller?.thinking ?? CLAUDE_CODE_DEFAULT_EFFORT,
+    ...(thinking === undefined ? {} : { thinking }),
   } as ThreadModelSelection;
 };
 
@@ -461,6 +474,40 @@ export const createThreadTools = (
     return new Error(
       `${operation} failed: ${code}${detail?.message === undefined ? "" : ` (${detail.message})`}`,
     );
+  };
+
+  /** The owner's Choices: the models and modes their Threads can run on. */
+  const ownerChoices = async (
+    context: ThreadToolsContext,
+    owner: CallingThread,
+    operation: string,
+  ) => {
+    const { response, payload } = await ownerRequest(
+      context,
+      owner,
+      "GET",
+      GetPersonalModelRoutingChoicesEndpoint.path,
+    );
+    if (!response.ok) throw routeFailure(operation, response.status, payload);
+    return payload?.data as ChoicesData | undefined;
+  };
+
+  /**
+   * A child's selection for create_thread's agent_mode: a mode, or a model
+   * the owner's Choices offer, at an effort that model takes.
+   */
+  const childModelSelection = async (
+    context: ThreadToolsContext,
+    owner: CallingThread,
+    agentMode: string,
+    effort: ThinkingLevel | undefined,
+  ) => {
+    const selection = agentModeSelection(agentMode, owner.selection, effort);
+    if (selection.kind === "mode") return selection;
+    const choices = await ownerChoices(context, owner, "create_thread");
+    const refusal = threadModelRefusal(choices, selection.model, effort);
+    if (refusal !== undefined) throw new Error(refusal);
+    return agentModeSelection(agentMode, owner.selection, effort, choices);
   };
 
   /**
@@ -796,7 +843,15 @@ export const createThreadTools = (
           v.pipe(
             v.string(),
             v.description(
-              "How much model effort the child gets: low, medium, high, or ultra. Or claude-code, or claude-code/<model> from list_agent_modes, to run the child through Claude Code on the owner's Claude Pro/Max plan. Or plugin:<plugin>/<key> from list_agent_modes' pluginModes, to run the child as an installed plugin's agent, with its instructions, tools, and model. Defaults to this Thread's mode.",
+              "The child's model: a mode (low, medium, high, or ultra), or any model id from list_agent_modes' models, such as github-copilot/claude-opus-5-5, the same models the composer offers. A claude-code/<model> runs the child through Claude Code on the owner's Claude Pro/Max plan, and bare claude-code takes this Thread's Claude Code model. Or plugin:<plugin>/<key> from list_agent_modes' pluginModes, to run the child as an installed plugin's agent, with its instructions, tools, and model. Defaults to this Thread's mode.",
+            ),
+          ),
+        ),
+        effort: v.optional(
+          v.pipe(
+            v.picklist(ThinkingLevel.literals),
+            v.description(
+              "With a model agent_mode: the effort it runs at, one of that model's efforts in list_agent_modes. Omit it for the model's default.",
             ),
           ),
         ),
@@ -833,10 +888,17 @@ export const createThreadTools = (
                   data.claude_plan !== undefined,
               }),
             };
+          if (data.effort !== undefined && data.agent_mode === undefined)
+            throw new Error("effort needs a model agent_mode.");
           const selection: ThreadModelSelection | undefined =
             data.agent_mode === undefined
               ? owner.childSelection
-              : agentModeSelection(data.agent_mode, owner.selection);
+              : await childModelSelection(
+                  context,
+                  owner,
+                  data.agent_mode,
+                  data.effort,
+                );
           const runnerProfileId =
             data.orb_provider === undefined && data.orb_size === undefined
               ? undefined
@@ -1351,20 +1413,15 @@ export const createThreadTools = (
     defineTool({
       name: "list_agent_modes",
       description: description([
-        "List the agent modes a child Thread can run in (low, medium, high, ultra) with the model and thinking level each uses for this Thread's owner, and whether a connection serves that model now. pluginModes lists agents installed plugins offer, each with its own instructions, tools, and model; pass its mode, plugin:<plugin>/<key>, as agent_mode. When the owner has connected a Claude Pro/Max plan, it also lists claude-code/<model> modes, which run the child through Claude Code, and claudePlans: each plan's ID, its limits and reset times as Claude Code last reported them, and until when it is used up. Each plan also shows its running Threads, and claudeAutoPlan names the plan dx picks for a Claude Code child that names none, and why. Also returns this Thread's mode, which a child gets by default.",
+        "List what a child Thread can run on for this Thread's owner. modes: the agent modes (low, medium, high, ultra) with the model and thinking level each uses, and whether a connection serves that model now. models: every model the composer's model picker offers, each with the connection that serves it and the efforts it takes; pass its mode as agent_mode and, optionally, one of its efforts as effort. pluginModes lists agents installed plugins offer, each with its own instructions, tools, and model; pass its mode, plugin:<plugin>/<key>, as agent_mode. Models marked agent Claude Code run the child through Claude Code on the owner's Claude Pro/Max plan; with one connected it also lists claudePlans: each plan's ID, its limits and reset times as Claude Code last reported them, and until when it is used up. Each plan also shows its running Threads, and claudeAutoPlan names the plan dx picks for a Claude Code child that names none, and why. Also returns this Thread's mode, which a child gets by default.",
         "Call it before create_thread when the user asks for a mode or a model. Pass the mode to create_thread as agent_mode. For Claude Code, pass a plan's ID as claude_plan; when claudeAutoPlan is listed, omit claude_plan to take it unless the user names a plan. A child stays on its plan; it never moves to another.",
       ]),
       input: v.object({}),
       run: async () =>
         withContext(async (context, owner) => {
           // A Space runs no plugin code, so it has no plugin modes.
-          const [{ response, payload }, pluginModes] = await Promise.all([
-            ownerRequest(
-              context,
-              owner,
-              "GET",
-              "/v1/settings/personal/model-routing/choices",
-            ),
+          const [choices, pluginModes] = await Promise.all([
+            ownerChoices(context, owner, "list_agent_modes"),
             owner.space
               ? []
               : import("../plugins/agents/modes.js").then(
@@ -1376,33 +1433,6 @@ export const createThreadTools = (
                     ),
                 ),
           ]);
-          if (!response.ok)
-            throw routeFailure("list_agent_modes", response.status, payload);
-          const choices = payload?.data as
-            | {
-                readonly modes: ReadonlyArray<{
-                  readonly mode: string;
-                  readonly config: {
-                    readonly model: string;
-                    readonly thinking: string;
-                  };
-                  readonly served: boolean;
-                  readonly servingConnectionName: string | null;
-                }>;
-                readonly models?: ReadonlyArray<{
-                  readonly canonical: string;
-                  readonly connectionName?: string | null;
-                }>;
-                readonly claudePlans?: ReadonlyArray<{
-                  readonly connectionId: string;
-                  readonly name: string;
-                  readonly enabled: boolean;
-                  readonly allowExtraUsage: boolean;
-                  readonly usage?: ClaudePlanUsage;
-                  readonly load?: number;
-                }>;
-              }
-            | undefined;
           // A child gets this by default: a Space's thread model, or the
           // calling Thread's own.
           const childDefault = owner.childSelection;
@@ -1431,18 +1461,23 @@ export const createThreadTools = (
                     ? {}
                     : { connection: mode.servingConnectionName }),
                 })),
-                // Served only while the owner's plan is connected.
-                ...(choices?.models ?? [])
-                  .filter(({ canonical }) => isClaudeCodeModel(canonical))
-                  .map((model) => ({
-                    mode: model.canonical,
-                    model: model.canonical,
-                    thinking:
-                      claudeCaller?.thinking ?? CLAUDE_CODE_DEFAULT_EFFORT,
-                    served: true,
-                    agent: "Claude Code",
-                  })),
               ],
+              // The composer's models: any of them is an agent_mode.
+              models: threadModelOptions(choices).map((option) => ({
+                mode: option.model,
+                name: option.name,
+                connection: option.connection,
+                ...(option.efforts.length === 0
+                  ? {}
+                  : {
+                      efforts: option.efforts,
+                      defaultEffort:
+                        option.claudeCode && claudeCaller?.thinking
+                          ? claudeCaller.thinking
+                          : option.defaultEffort,
+                    }),
+                ...(option.claudeCode ? { agent: "Claude Code" } : {}),
+              })),
               ...(pluginModes.length === 0
                 ? {}
                 : {

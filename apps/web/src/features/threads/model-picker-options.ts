@@ -1,12 +1,11 @@
-import type { ChoicesData, GraphData } from "@dx/api";
 import {
-  CLAUDE_CODE_DEFAULT_EFFORT,
-  CLAUDE_CODE_EFFORTS,
-  type ClaudeCodeEffort,
-  isClaudeCodeModel,
-  type ModeId,
-  type ThinkingLevel,
-} from "@dx/domain";
+  type ChoicesData,
+  type GraphData,
+  RAW_MODEL_DEFAULT_EFFORT,
+  THREAD_MODEL_EFFORTS,
+  threadModelEffort,
+} from "@dx/api";
+import { isClaudeCodeModel, type ModeId, type ThinkingLevel } from "@dx/domain";
 import {
   choicesModelName,
   modelDisplayName,
@@ -26,10 +25,9 @@ export const RECOMMENDED = "recommended";
 export const RECOMMENDED_MODE: ModeId = "medium";
 
 /** The efforts the picker offers, lowest first. */
-export const EFFORTS: ReadonlyArray<ClaudeCodeEffort> = CLAUDE_CODE_EFFORTS;
+export const EFFORTS: ReadonlyArray<ThinkingLevel> = THREAD_MODEL_EFFORTS;
 
-/** A pin without an effort runs at this one on the server (RAW_MODEL_THINKING). */
-export const RAW_MODEL_DEFAULT_EFFORT: ThinkingLevel = "high";
+export { RAW_MODEL_DEFAULT_EFFORT };
 
 /** The mode slot a model stands in for, as Choices reports it. */
 export const modeSlot = (choices: ChoicesData | undefined, mode: ModeId) =>
@@ -98,17 +96,11 @@ export const resolvedPick = ({
       claudeCode: false,
     };
   }
-  const claudeCode = isClaudeCodeModel(model);
-  const served = choices?.models.find(({ canonical }) => canonical === model);
-  const reasoning = claudeCode || served?.reasoning !== false;
   return {
     recommended: false,
     model,
     name: modelDisplayName(choicesModelName(choices, model) ?? model),
-    effort: !reasoning
-      ? undefined
-      : (effort ??
-        (claudeCode ? CLAUDE_CODE_DEFAULT_EFFORT : RAW_MODEL_DEFAULT_EFFORT)),
-    claudeCode,
+    effort: threadModelEffort(choices, model, effort),
+    claudeCode: isClaudeCodeModel(model),
   };
 };

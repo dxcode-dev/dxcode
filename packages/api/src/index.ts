@@ -105,6 +105,7 @@ export * from "./settings/mcp-servers.js";
 export * from "./settings/mcp-servers-endpoints.js";
 export * from "./settings/model-routing.js";
 export * from "./settings/model-routing-endpoints.js";
+export * from "./settings/thread-models.js";
 export * from "./settings/model-subscriptions.js";
 export * from "./settings/model-subscriptions-endpoints.js";
 export * from "./settings/orb-providers.js";

@@ -1,17 +1,16 @@
-import type { ServedModelChoiceData } from "@dx/api";
+import {
+  type ServedModelChoiceData,
+  THREAD_MODEL_EFFORTS,
+  threadModelOptions,
+} from "@dx/api";
 import { isClaudeCodeModel, type ThinkingLevel } from "@dx/domain";
 import { modelDisplayName } from "./model-display-name.js";
 import { modelProvider } from "./model-provider.js";
 import type { ModelPickerModel } from "./ui/model-picker.js";
 
 /** The efforts dx's picker offers a model that reasons, lowest first. */
-export const PICKER_EFFORTS: ReadonlyArray<ThinkingLevel> = [
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-];
+export const PICKER_EFFORTS: ReadonlyArray<ThinkingLevel> =
+  THREAD_MODEL_EFFORTS;
 
 /** A model's value in dx's picker. */
 export const pickerModelValue = (canonical: string) => `model:${canonical}`;
@@ -51,11 +50,7 @@ export const servedRoute = (
 export const pickerOrder = (
   models: ReadonlyArray<ServedModelChoiceData>,
 ): ReadonlyArray<ServedModelChoiceData> =>
-  models.toSorted(
-    (a, b) =>
-      Number(isClaudeCodeModel(b.canonical)) -
-      Number(isClaudeCodeModel(a.canonical)),
-  );
+  threadModelOptions({ models }).map(({ served }) => served);
 
 /**
  * A served model as dx's picker lists it: its maker's logo, under the

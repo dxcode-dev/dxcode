@@ -178,7 +178,28 @@ vi.mock("../settings/routes.js", async () => {
             servingConnectionName: null,
           },
         ],
-        models: [],
+        models: [
+          {
+            canonical: "anthropic/claude-fable-5-2",
+            name: "Claude Fable 5.2",
+            connectionId: "mc_copilot",
+            connectionName: "GitHub Copilot",
+            connectionKind: "subscription",
+            contextWindow: 200000,
+            reasoning: true,
+            vision: true,
+          },
+          {
+            canonical: "openai/gpt-mini",
+            name: "GPT Mini",
+            connectionId: "mc_openai",
+            connectionName: "OpenAI",
+            connectionKind: "provider",
+            contextWindow: 128000,
+            reasoning: false,
+            vision: false,
+          },
+        ],
       },
     }),
   );
@@ -439,7 +460,70 @@ describe("Thread tools", () => {
           served: false,
         },
       ],
+      models: [
+        {
+          mode: "anthropic/claude-fable-5-2",
+          name: "Claude Fable 5.2",
+          connection: "GitHub Copilot",
+          efforts: ["low", "medium", "high", "xhigh", "max"],
+          defaultEffort: "high",
+        },
+        {
+          mode: "openai/gpt-mini",
+          name: "GPT Mini",
+          connection: "OpenAI",
+        },
+      ],
     });
+  });
+
+  it("starts a child on any model the composer offers, at a chosen effort", async () => {
+    const tools = toolsFor(fakeDb(new Map([[CALLER, row(CALLER)]])));
+    await tools.create_thread?.run({
+      data: {
+        prompt: "Review the parser.",
+        agent_mode: "anthropic/claude-fable-5-2",
+        effort: "xhigh",
+      },
+      toolCallId: "call_model_1",
+    });
+    await tools.create_thread?.run({
+      data: { prompt: "Summarize.", agent_mode: "openai/gpt-mini" },
+      toolCallId: "call_model_2",
+    });
+    const selections = routes.requests
+      .filter(({ path }) => path === "/v1/threads")
+      .map(({ body }) => (body as Record<string, unknown>).selection);
+    expect(selections).toEqual([
+      {
+        kind: "model",
+        model: "anthropic/claude-fable-5-2",
+        thinking: "xhigh",
+      },
+      { kind: "model", model: "openai/gpt-mini" },
+    ]);
+    await expect(
+      tools.create_thread?.run({
+        data: { prompt: "x", agent_mode: "anthropic/claude-unserved" },
+        toolCallId: "call_model_3",
+      }),
+    ).rejects.toThrow(
+      "No connection of the owner serves anthropic/claude-unserved now. Pick one of: anthropic/claude-fable-5-2, openai/gpt-mini.",
+    );
+    await expect(
+      tools.create_thread?.run({
+        data: { prompt: "x", agent_mode: "openai/gpt-mini", effort: "high" },
+        toolCallId: "call_model_4",
+      }),
+    ).rejects.toThrow(
+      "openai/gpt-mini does not reason, so it takes no effort.",
+    );
+    await expect(
+      tools.create_thread?.run({
+        data: { prompt: "x", agent_mode: "low", effort: "high" },
+        toolCallId: "call_model_5",
+      }),
+    ).rejects.toThrow("effort is for a model agent_mode");
   });
 
   it("creates a child as the owner in the calling Thread's project and mode, with a stable ID per tool call", async () => {
@@ -579,7 +663,9 @@ describe("Thread tools", () => {
         data: { prompt: "x", agent_mode: "turbo" },
         toolCallId: "call_3",
       }),
-    ).rejects.toThrow("agent_mode must be one of low, medium, high, ultra.");
+    ).rejects.toThrow(
+      "agent_mode must be one of low, medium, high, ultra, a model",
+    );
   });
 
   it("reaches only the owner's Threads", async () => {
