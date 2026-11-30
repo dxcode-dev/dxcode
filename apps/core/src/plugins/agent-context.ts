@@ -1,4 +1,4 @@
-import { env, waitUntil } from "cloudflare:workers";
+import { env } from "cloudflare:workers";
 import { mcpModuleIdFor } from "@dx/domain";
 import { FlueError } from "@flue/runtime";
 import { getLogger } from "@logtape/logtape";
@@ -13,6 +13,7 @@ import type { Bindings } from "../http/types.js";
 import { resolveAgentMailbox as resolveMailboxScope } from "../mail/agent-tools.js";
 import { threadRunner } from "../runners/repository.js";
 import { markRunFailure } from "../runtime/run-failure.js";
+import { waitUntil } from "../runtime/wait-until.js";
 import {
   type McpAgentConnectionData,
   resolveMcpAgentConnections,

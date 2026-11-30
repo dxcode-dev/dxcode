@@ -1,4 +1,4 @@
-import { env, waitUntil } from "cloudflare:workers";
+import { env } from "cloudflare:workers";
 import type { E2BRunnerProfileConfiguration } from "@dx/domain";
 import { FlueError } from "@flue/runtime";
 import type { Sandbox as E2BSandbox } from "e2b";
@@ -12,6 +12,7 @@ import type {
   ExecutionProvider,
   ExecutionWorkspaceHandle,
 } from "../../plugins/execution/provider.js";
+import { waitUntil } from "../../runtime/wait-until.js";
 import {
   recordRunnerUsage,
   runnerResourceAttribution,

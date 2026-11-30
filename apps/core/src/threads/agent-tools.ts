@@ -1,6 +1,5 @@
 import {
   type ChoicesData,
-  GetPersonalModelRoutingChoicesEndpoint,
   threadModelEffort,
   threadModelOptions,
   threadModelRefusal,
@@ -27,12 +26,13 @@ import {
   type UserId,
 } from "@dx/domain";
 import { defineTool, type ToolDefinition } from "@flue/runtime";
-import { Effect, Result, Schema } from "effect";
+import { Effect, type Layer, Result, Schema } from "effect";
 import * as v from "valibot";
 import { reportIdFrom } from "../bug-reports/agent-tools.js";
 import { investigateBugReport } from "../bug-reports/investigation.js";
 import { loadRunnerProfileCatalog } from "../execution/runner-profiles/catalog.js";
 import type { Bindings } from "../http/types.js";
+import { Models } from "../models/models.js";
 import { publishRealtimeInvalidation } from "../realtime/publication.js";
 import { listenForThreadHints } from "../realtime/thread-hints.js";
 import { threadProjectReachableSql } from "../settings/members/membership-sql.js";
@@ -52,6 +52,8 @@ export interface ThreadToolsContext {
   readonly bindings: Bindings;
   /** Keeps work a route starts, such as title generation, running. */
   readonly waitUntil?: (promise: Promise<unknown>) => void;
+  /** The models entry; unset, the live one over `bindings`. */
+  readonly models?: Layer.Layer<Models>;
 }
 
 /** The longest `wait_for_threads` blocks. */
@@ -477,20 +479,25 @@ export const createThreadTools = (
   };
 
   /** The owner's Choices: the models and modes their Threads can run on. */
-  const ownerChoices = async (
+  const ownerChoices = (
     context: ThreadToolsContext,
     owner: CallingThread,
     operation: string,
-  ) => {
-    const { response, payload } = await ownerRequest(
-      context,
-      owner,
-      "GET",
-      GetPersonalModelRoutingChoicesEndpoint.path,
+  ) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const models = yield* Models;
+        return yield* models.choices(owner.ownerUserId);
+      }).pipe(
+        Effect.provide(context.models ?? Models.layer(context.bindings)),
+        Effect.mapError(
+          () =>
+            new Error(
+              `${operation} failed: MODEL_ROUTING_UNAVAILABLE (Model routing is not configured.)`,
+            ),
+        ),
+      ),
     );
-    if (!response.ok) throw routeFailure(operation, response.status, payload);
-    return payload?.data as ChoicesData | undefined;
-  };
 
   /**
    * A child's selection for create_thread's agent_mode: a mode, or a model
@@ -1452,7 +1459,7 @@ export const createThreadTools = (
                       ? `model:${childDefault.model}`
                       : "medium",
               modes: [
-                ...(choices?.modes ?? []).map((mode) => ({
+                ...choices.modes.map((mode) => ({
                   mode: mode.mode,
                   model: mode.config.model,
                   thinking: mode.config.thinking,
@@ -1494,17 +1501,17 @@ export const createThreadTools = (
                         : { reasoningEffort: mode.definition.reasoningEffort }),
                     })),
                   }),
-              ...((choices?.claudePlans ?? []).length === 0
+              ...(choices.claudePlans.length === 0
                 ? {}
                 : {
-                    claudePlans: (choices?.claudePlans ?? []).map((plan) =>
+                    claudePlans: choices.claudePlans.map((plan) =>
                       claudePlanListing(
                         plan,
                         claudeCaller?.model ?? CLAUDE_CODE_DEFAULT_MODEL,
                       ),
                     ),
                     ...claudeAutoPlanListing(
-                      choices?.claudePlans ?? [],
+                      choices.claudePlans,
                       claudeCaller?.model ?? CLAUDE_CODE_DEFAULT_MODEL,
                     ),
                   }),

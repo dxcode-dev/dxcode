@@ -160,53 +160,58 @@ vi.mock("../settings/routes.js", async () => {
       },
     }),
   );
-  settingsRoutes.get("/personal/model-routing/choices", (context) =>
-    context.json({
-      status: "success",
-      data: {
-        modes: [
-          {
-            mode: "low",
-            config: { model: "openai/gpt-mini", thinking: "low" },
-            served: true,
-            servingConnectionName: "OpenAI",
-          },
-          {
-            mode: "high",
-            config: { model: "anthropic/claude-opus", thinking: "high" },
-            served: false,
-            servingConnectionName: null,
-          },
-        ],
-        models: [
-          {
-            canonical: "anthropic/claude-fable-5-2",
-            name: "Claude Fable 5.2",
-            connectionId: "mc_copilot",
-            connectionName: "GitHub Copilot",
-            connectionKind: "subscription",
-            contextWindow: 200000,
-            reasoning: true,
-            vision: true,
-          },
-          {
-            canonical: "openai/gpt-mini",
-            name: "GPT Mini",
-            connectionId: "mc_openai",
-            connectionName: "OpenAI",
-            connectionKind: "provider",
-            contextWindow: 128000,
-            reasoning: false,
-            vision: false,
-          },
-        ],
-      },
-    }),
-  );
   return { settingsRoutes };
 });
 
+import { Models } from "../models/models.js";
 import { createThreadTools } from "./agent-tools.js";
+
+/** The owner's Choices: one mode served, one not, and two models. */
+const models = Models.inMemory({
+  usr_owner: {
+    modes: [
+      {
+        mode: "low",
+        config: { model: "openai/gpt-mini", thinking: "low" },
+        modelName: "GPT Mini",
+        source: "default",
+        served: true,
+        servingConnectionName: "OpenAI",
+      },
+      {
+        mode: "high",
+        config: { model: "anthropic/claude-opus", thinking: "high" },
+        modelName: "Claude Opus",
+        source: "default",
+        served: false,
+        servingConnectionName: null,
+      },
+    ],
+    models: [
+      {
+        canonical: "anthropic/claude-fable-5-2",
+        name: "Claude Fable 5.2",
+        connectionId: "mc_copilot",
+        connectionName: "GitHub Copilot",
+        connectionKind: "subscription",
+        contextWindow: 200000,
+        reasoning: true,
+        vision: true,
+      },
+      {
+        canonical: "openai/gpt-mini",
+        name: "GPT Mini",
+        connectionId: "mc_openai",
+        connectionName: "OpenAI",
+        connectionKind: "provider",
+        contextWindow: 128000,
+        reasoning: false,
+        vision: false,
+      },
+    ],
+    claudePlans: [],
+  },
+});
 
 interface Row {
   id: string;
@@ -363,7 +368,7 @@ const toolsFor = (db: D1Database, submissionId = "sub_turn_1") =>
   Object.fromEntries(
     createThreadTools(
       CALLER,
-      () => ({ db, bindings: { DB: db } }),
+      () => ({ db, bindings: { DB: db }, models }),
       submissionId,
     ).map((tool) => [
       tool.name,

@@ -38,9 +38,15 @@ import {
   loadClaudePlan,
   setClaudePlanExtraUsage,
 } from "../../claude-code/plan.js";
-import type { ConfigEncryptionKeyring } from "../config-encryption.js";
+import type { Bindings } from "../../http/types.js";
+import { decodeD1Binding } from "../../persistence/d1-binding.js";
+import {
+  type ConfigEncryptionKeyring,
+  loadConfigEncryptionKeyring,
+} from "../config-encryption.js";
 import {
   catalogProviderModels,
+  DEFAULT_DEPLOYMENT_PROVIDERS,
   deploymentOffersConnection,
   type ProviderFieldSpec,
   pickerProviders,
@@ -65,6 +71,7 @@ import { effectiveContextWindow } from "./context-window.js";
 import { copilotServedModels } from "./copilot-mapping.js";
 import { DEFAULT_PROFILE } from "./defaults.js";
 import { DX_PROVIDER_ID, unservedDxModels } from "./deployment-models.js";
+import { deploymentRouting } from "./deployment-routing.js";
 import { validateAllowedModelEndpoint } from "./endpoint-policy.js";
 import { recordDiscoveredModels } from "./live-catalog.js";
 import { ModeProfileOverrideRepositoryD1 } from "./mode-profile-override-repository-d1.js";
@@ -1402,3 +1409,25 @@ export class ModelRoutingService {
     return this.profile(userId);
   }
 }
+
+/**
+ * The service over a Worker's bindings: D1, the config keyring, and the
+ * deployment's own connections and mode defaults.
+ */
+export const modelRoutingServiceFor = async (bindings: Bindings) => {
+  const db = await Effect.runPromise(decodeD1Binding(bindings.DB));
+  const keyring = await Effect.runPromise(
+    loadConfigEncryptionKeyring(bindings),
+  );
+  const deployment = await deploymentRouting(bindings);
+  return new ModelRoutingService(
+    db,
+    keyring,
+    deployment.profile,
+    deployment.connections,
+    bindings.DX_MODEL_ENDPOINT_ALLOWLIST,
+    // Unset offers every API-key provider; "" or "none" (no known ID)
+    // offers none.
+    bindings.DX_MODEL_DEPLOYMENT_PROVIDERS ?? DEFAULT_DEPLOYMENT_PROVIDERS,
+  );
+};

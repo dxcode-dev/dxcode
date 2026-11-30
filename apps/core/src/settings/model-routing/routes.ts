@@ -33,20 +33,19 @@ import { Effect, Layer, Result, Schema } from "effect";
 import { type Context, Hono } from "hono";
 import { readBoundedJson } from "../../http/bounded-body.js";
 import type { AppEnv, Bindings } from "../../http/types.js";
+import { Models } from "../../models/models.js";
 import { decodeD1Binding } from "../../persistence/d1-binding.js";
 import {
   type RequestBudget,
   takeRequestBudget,
 } from "../../security/request-budget.js";
-import { loadConfigEncryptionKeyring } from "../config-encryption.js";
 import { SettingsService } from "../service.js";
 import { WorkspaceRepositoryD1 } from "../workspace/repository-d1.js";
-import { DEFAULT_DEPLOYMENT_PROVIDERS } from "./catalog.js";
-import { deploymentRouting } from "./deployment-routing.js";
 import {
   ModelConnectionNotFoundError,
-  ModelRoutingService,
+  type ModelRoutingService,
   ModelRoutingValidationError,
+  modelRoutingServiceFor,
 } from "./service.js";
 
 const respond = (schema: Schema.ConstraintEncoder<unknown>, data: unknown) =>
@@ -214,24 +213,10 @@ const checkAccessProbe =
     return body.health;
   };
 
-const dependencies = async (c: Context<AppEnv>): Promise<Deps> => {
-  const db = await Effect.runPromise(decodeD1Binding(c.env.DB));
-  const keyring = await Effect.runPromise(loadConfigEncryptionKeyring(c.env));
-  const deployment = await deploymentRouting(c.env);
-  return {
-    service: new ModelRoutingService(
-      db,
-      keyring,
-      deployment.profile,
-      deployment.connections,
-      c.env.DX_MODEL_ENDPOINT_ALLOWLIST,
-      // Unset offers every API-key provider; "" or "none" (no known ID)
-      // offers none.
-      c.env.DX_MODEL_DEPLOYMENT_PROVIDERS ?? DEFAULT_DEPLOYMENT_PROVIDERS,
-    ),
-    checkAccess: checkAccessProbe(c.env),
-  };
-};
+const dependencies = async (c: Context<AppEnv>): Promise<Deps> => ({
+  service: await modelRoutingServiceFor(c.env),
+  checkAccess: checkAccessProbe(c.env),
+});
 
 interface ResolvedTarget {
   readonly target: ModelConnectionTarget;
@@ -298,6 +283,31 @@ const handle = async (
     return failure(c, error);
   }
 };
+
+/**
+ * `GET /choices`: what the person can run, read from the models entry; with
+ * `resolveTarget`, only that workspace's. `models` gives the entry over a
+ * request's bindings.
+ */
+export const choicesRoute =
+  (
+    models: (bindings: Bindings) => Layer.Layer<Models> = Models.layer,
+    resolveTarget?: (c: Context<AppEnv>) => Promise<ResolvedTarget>,
+  ) =>
+  (c: Context<AppEnv>) =>
+    handle(c, async () => {
+      const target =
+        resolveTarget === undefined
+          ? undefined
+          : (await resolveTarget(c)).target;
+      const choices = await Effect.runPromise(
+        Effect.gen(function* () {
+          const entry = yield* Models;
+          return yield* entry.choices(c.get("principal").userId, target);
+        }).pipe(Effect.provide(models(c.env))),
+      );
+      return c.json(respond(ChoicesResponseSchema, choices), 200);
+    });
 
 /** Connection CRUD shared by personal and workspace mounts. */
 const mountConnectionRoutes = (
@@ -479,18 +489,7 @@ personalModelRoutingRoutes.get("/graph", (c) =>
   }),
 );
 
-personalModelRoutingRoutes.get("/choices", (c) =>
-  handle(c, async () => {
-    const deps = await dependencies(c);
-    return c.json(
-      respond(
-        ChoicesResponseSchema,
-        await deps.service.choices(c.get("principal").userId),
-      ),
-      200,
-    );
-  }),
-);
+personalModelRoutingRoutes.get("/choices", choicesRoute());
 
 personalModelRoutingRoutes.get("/profile", (c) =>
   handle(c, async () => {
@@ -592,18 +591,9 @@ const modeParam = (c: Context<AppEnv>) => {
 };
 
 // Models the workspace's own connections serve, for the workspace Mode Dial.
-workspaceModelRoutingRoutes.get("/choices", (c) =>
-  handle(c, async () => {
-    const { target } = await workspaceTarget(c);
-    const deps = await dependencies(c);
-    return c.json(
-      respond(
-        ChoicesResponseSchema,
-        await deps.service.choices(c.get("principal").userId, target),
-      ),
-      200,
-    );
-  }),
+workspaceModelRoutingRoutes.get(
+  "/choices",
+  choicesRoute(Models.layer, workspaceTarget),
 );
 
 // Workspace Mode Dial: applies to members who have not set that mode in

@@ -1,4 +1,4 @@
-import { env, waitUntil } from "cloudflare:workers";
+import { env } from "cloudflare:workers";
 import { SourceControlAccessDenied, ThreadId } from "@dx/domain";
 import { FlueError, type SandboxFactory } from "@flue/runtime";
 import { Effect, Schema } from "effect";
@@ -40,6 +40,7 @@ import {
   publishRealtimeInvalidation,
   publishRealtimeWorkspaceStatus,
 } from "../realtime/publication.js";
+import { waitUntil } from "../runtime/wait-until.js";
 import { resolveExecutionEnvironment } from "../settings/environment-variables/execution.js";
 import { withExecutionEnvironment } from "../settings/environment-variables/sandbox.js";
 import { authorizeRunStart } from "../source-control/admission.js";
