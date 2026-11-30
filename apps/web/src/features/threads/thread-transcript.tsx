@@ -11,8 +11,10 @@ import {
 } from "@dx/client";
 import type { FlueConversationPrompt } from "@flue/react";
 import {
+  defaultRangeExtractor,
   elementScroll,
   measureElement as measureObservedElement,
+  type Range,
   type VirtualItem,
 } from "@tanstack/react-virtual";
 import { ArrowDown } from "lucide-react";
@@ -37,6 +39,11 @@ import {
   TranscriptOutline,
   type TranscriptOutlineEntry,
 } from "./transcript-outline.js";
+import { createTranscriptReadingLine } from "./transcript-reading-line.js";
+import {
+  createTranscriptScrollActivity,
+  type TranscriptScrollActivity,
+} from "./transcript-scroll-activity.js";
 import type { TranscriptReply } from "./transcript-selection-popup.js";
 import { TranscriptTurn } from "./transcript-work.js";
 import {
@@ -72,6 +79,10 @@ const CommentPromptMessage = lazyComponent(() =>
 
 const ROW_ESTIMATE_PX = 56;
 const LIVE_EDGE_THRESHOLD_PX = 24;
+/** Unmeasured turns above the rendered range measured in one still frame. */
+const MEASURE_AHEAD_TURNS = 10;
+/** Each rendered turn's measured element. */
+const TURN_SELECTOR = ".transcript-virtual-item > [data-index]";
 
 interface TranscriptPosition {
   offset: number;
@@ -719,6 +730,8 @@ function useTranscriptViewport({
   olderError,
   loadOlder,
   historyWindow,
+  scrollActivity,
+  measureAhead = false,
 }: {
   readonly active?: boolean;
   readonly defaultWorkExpanded?: boolean;
@@ -746,6 +759,14 @@ function useTranscriptViewport({
   /** Shown instead of the live conversation while open. */
   readonly historyWindow?: TranscriptHistoryWindow;
   readonly promptOutline?: TranscriptPromptOutline;
+  /** Where corrections wait for a still scroll (iOS), the reader's scrolling. */
+  readonly scrollActivity?: TranscriptScrollActivity;
+  /**
+   * Render, and so measure, the nearest unmeasured turns above the rendered
+   * range too. Set while the scroll is still where corrections wait for it:
+   * a turn measured mid-scroll there would move the page until it settles.
+   */
+  readonly measureAhead?: boolean;
 }) {
   const windowed = historyWindow !== undefined;
   const [position] = useThreadPresentation(
@@ -813,6 +834,19 @@ function useTranscriptViewport({
   const [readBeforeLeaving, setReadBeforeLeaving] =
     React.useState(initialLastRead);
   const turnSizesRef = React.useRef<Map<VirtualItem["key"], number>>(undefined);
+  // The turn being measured, when nothing measured it at this width before.
+  const firstMeasureRef = React.useRef<VirtualItem["key"]>(undefined);
+  // Turns whose new height waits for a still scroll (see measureElement).
+  const heldSizesRef = React.useRef(new Set<VirtualItem["key"]>());
+  const [readingLine] = React.useState(() =>
+    createTranscriptReadingLine(TURN_SELECTOR),
+  );
+  // How far the reader's content moved inside the turn crossing the top
+  // edge in the resize being measured.
+  const readingShiftRef = React.useRef<{
+    key: VirtualItem["key"];
+    shift: number;
+  }>(undefined);
   // Whether the viewport has attached before: it attaches again each time a
   // hidden transcript is shown.
   const attachedRef = React.useRef(false);
@@ -841,8 +875,25 @@ function useTranscriptViewport({
     );
   };
 
+  const rangeExtractor = measureAhead
+    ? (range: Range) => {
+        const indexes = defaultRangeExtractor(range);
+        const sizes = measuredTurnSizes(turnSizesRef, restored);
+        const ahead: number[] = [];
+        for (
+          let index = (indexes[0] ?? range.count) - 1;
+          index >= 0 && ahead.length < MEASURE_AHEAD_TURNS;
+          index -= 1
+        ) {
+          const key = model.turns[index]?.id;
+          if (key !== undefined && !sizes.has(key)) ahead.push(index);
+        }
+        return ahead.length === 0 ? indexes : [...ahead.reverse(), ...indexes];
+      }
+    : defaultRangeExtractor;
   const { virtualizer, virtualItems, totalSize } = useTranscriptVirtualizer({
     count: model.turns.length,
+    rangeExtractor,
     getScrollElement: () => scrollElement,
     getItemKey: (index) => model.turns[index]?.id ?? index,
     estimateSize: () => ROW_ESTIMATE_PX,
@@ -883,17 +934,58 @@ function useTranscriptViewport({
       const key = instance.options.getItemKey(index);
       // Never cache an estimate as a measurement: native prepend anchoring
       // distinguishes the first measurement from later row resizes.
-      const cached = measuredTurnSizes(turnSizesRef, restored).get(key);
+      const sizes = measuredTurnSizes(turnSizesRef, restored);
+      const cached = sizes.get(key);
+      firstMeasureRef.current = cached === undefined ? key : undefined;
       if (
         entry === undefined &&
         cached !== undefined &&
+        !heldSizesRef.current.has(key) &&
         (restored === undefined ||
           restored.width === instance.scrollElement?.clientWidth)
       )
         return cached;
       const size = measureObservedElement(element, entry, instance);
-      measuredTurnSizes(turnSizesRef, restored).set(key, size);
+      // Mid-scroll on iOS, a correction would wait until the scroll settles,
+      // so a turn above the viewport that changes height (an image loading)
+      // would move the page meanwhile. While all of it stays above the
+      // viewport, it keeps its old height until the scroll is still.
+      const item = instance.measurementsCache[index];
+      if (
+        cached !== undefined &&
+        size !== cached &&
+        scrollActivity?.getSnapshot() === true &&
+        item !== undefined &&
+        item.start + Math.max(cached, size) <= (instance.scrollOffset ?? 0)
+      ) {
+        heldSizesRef.current.add(key);
+        return cached;
+      }
+      heldSizesRef.current.delete(key);
+      const shift =
+        cached === undefined ? undefined : readingLine.shift(element);
+      readingShiftRef.current =
+        shift === undefined ? undefined : { key, shift };
+      sizes.set(key, size);
       return size;
+    },
+    // Keeps the reading position when a turn above it changes height, in
+    // either scroll direction. TanStack's default skips a turn that changes
+    // height while the reader scrolls up (an image or code block finishing
+    // above the viewport), which moved the page under them. For the turn
+    // that crosses the top edge, only growth above the reader's line moves
+    // what they read (a screenshot loading higher up in a long answer);
+    // growth below it, as a streaming reply grows, moves nothing.
+    shouldAdjustScrollPositionOnItemSizeChange: (item, delta, instance) => {
+      const offset = instance.scrollOffset ?? 0;
+      if (item.start >= offset) return false;
+      if (item.end <= offset || firstMeasureRef.current === item.key)
+        return true;
+      const reading = readingShiftRef.current;
+      return (
+        reading?.key === item.key &&
+        Math.abs(reading.shift) * 2 > Math.abs(delta)
+      );
     },
     onChange: (instance) => {
       // A history window's end is not the live end: the reader stays away
@@ -940,6 +1032,7 @@ function useTranscriptViewport({
         if (element.isConnected) {
           virtualizer.measureElement(element);
           scheduleDrains();
+          readingLine.refresh();
         }
       });
     else virtualizer.measureElement(null);
@@ -974,6 +1067,25 @@ function useTranscriptViewport({
       const followEnd = position.saved()?.atEnd ?? true;
       const releaseHistoryViewport = historyViewportRef(element);
       const releaseNewerViewport = newerViewportRef(element);
+      const releaseReadingLine = readingLine.attach(element, (turn, height) => {
+        const key = virtualizer.options.getItemKey(Number(turn.dataset.index));
+        const size = measuredTurnSizes(turnSizesRef, restored).get(key);
+        return size !== undefined && Math.abs(size - height) < 1;
+      });
+      // The scroll is still: give held turns their new height, which the
+      // virtualizer now corrects in the same frame.
+      const releaseScrollActivity = scrollActivity?.attach(element, () => {
+        const held = heldSizesRef.current;
+        if (held.size === 0) return;
+        for (const turn of element.querySelectorAll<HTMLElement>(
+          TURN_SELECTOR,
+        )) {
+          const index = Number(turn.dataset.index);
+          if (held.has(virtualizer.options.getItemKey(index)))
+            virtualizer.measureElement(turn);
+        }
+        held.clear();
+      });
       let frame = 0;
       let width = reappeared
         ? element.clientWidth
@@ -1036,6 +1148,8 @@ function useTranscriptViewport({
         disconnect();
         releaseHistoryViewport?.();
         releaseNewerViewport?.();
+        releaseScrollActivity?.();
+        releaseReadingLine();
       };
     }
   };
@@ -1179,9 +1293,53 @@ function TranscriptJumpControl({
   );
 }
 
-export function TranscriptViewport(
-  props: Parameters<typeof useTranscriptViewport>[0],
+/**
+ * Older turns that arrive while the reader scrolls on iOS wait until the
+ * scroll is still: added mid-scroll, they would push the page down by their
+ * height until it settles (see `transcript-scroll-activity.ts`).
+ */
+function useSettledOlderTurns(
+  model: TranscriptViewModel,
+  holds: boolean,
+  scrolling: boolean,
 ) {
+  const oldest = model.turns[0]?.id;
+  const [shownFrom, setShownFrom] = React.useState(oldest);
+  if (holds && !scrolling && shownFrom !== oldest) setShownFrom(oldest);
+  const from =
+    holds && scrolling && shownFrom !== undefined
+      ? model.turns.findIndex((turn) => turn.id === shownFrom)
+      : -1;
+  return from > 0
+    ? { model: { ...model, turns: model.turns.slice(from) }, holding: true }
+    : { model, holding: false };
+}
+
+export function TranscriptViewport(
+  props: Omit<
+    Parameters<typeof useTranscriptViewport>[0],
+    "scrollActivity" | "measureAhead"
+  >,
+) {
+  const [scrollActivity] = React.useState(createTranscriptScrollActivity);
+  const scrolling = React.useSyncExternalStore(
+    scrollActivity.subscribe,
+    scrollActivity.getSnapshot,
+    scrollActivity.getSnapshot,
+  );
+  const settled = useSettledOlderTurns(
+    props.model,
+    scrollActivity.enabled,
+    scrolling,
+  );
+  const viewportProps = {
+    ...props,
+    model: settled.model,
+    // Held turns show as loading, and no further page loads meanwhile.
+    loadingOlder: (props.loadingOlder ?? false) || settled.holding,
+    scrollActivity,
+    measureAhead: scrollActivity.enabled && !scrolling,
+  };
   const {
     model,
     header,
@@ -1199,7 +1357,7 @@ export function TranscriptViewport(
     onFocusHandled,
     historyWindow,
     promptOutline,
-  } = props;
+  } = viewportProps;
   const {
     viewportRef,
     listRef,
@@ -1221,7 +1379,7 @@ export function TranscriptViewport(
     endAfterWindow,
     endAfterWindowRef,
     newerSentinelRef,
-  } = useTranscriptViewport(props);
+  } = useTranscriptViewport(viewportProps);
   const theme = useTheme();
   const threadView = requestedThreadView ?? theme.threadView;
   // A prompt picked from the outline that the transcript had not loaded:

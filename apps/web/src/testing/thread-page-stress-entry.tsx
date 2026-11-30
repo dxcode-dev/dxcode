@@ -1060,7 +1060,8 @@ queryClient.setQueryData(personalAccountQueryOptions(userId).queryKey, {
   terminalTheme: "github",
   textSize: "default",
   threadWidth: "default",
-  threadView: "detailed",
+  // `view=simple` opens Threads in the Simple thread view.
+  threadView: params.get("view") === "simple" ? "simple" : "detailed",
   terminalAppearance: "match",
   codeFontFamily: null,
   codeFontSize: null,
@@ -1087,6 +1088,7 @@ if (container)
     <ThemeProvider
       preferences={{
         appearance: params.get("appearance") === "light" ? "light" : "dark",
+        threadView: params.get("view") === "simple" ? "simple" : "detailed",
       }}
     >
       <QueryClientProvider client={queryClient}>
