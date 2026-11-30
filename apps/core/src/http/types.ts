@@ -1,5 +1,9 @@
 import type { MessageAutomation, MessagePlugin } from "@dx/api";
-import type { Principal, ThreadLifecycleState } from "@dx/domain";
+import type {
+  BundledPluginId,
+  Principal,
+  ThreadLifecycleState,
+} from "@dx/domain";
 import type { DxAuth } from "../auth/better-auth.js";
 import type { BrowserSessionLookup } from "../auth/request-auth.js";
 import type { BrowserSessionBinding } from "../auth/session-sockets.js";
@@ -246,6 +250,11 @@ export interface Variables {
   readonly threadKind?: "thread" | "space";
   /** The Thread's plugin type, `<plugin>/<type>`, when it has one. */
   readonly threadPluginType?: string;
+  /**
+   * Set by Thread authorization: the bundled plugins the owner's workspace
+   * has off, whose routes refuse (`plugins/bundled-access.ts`).
+   */
+  readonly threadPluginsOff?: ReadonlyArray<BundledPluginId>;
   /** The Thread POST is a chat message: Flue records it without a model call. */
   readonly chatDelivery: boolean;
   /**

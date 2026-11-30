@@ -85,8 +85,14 @@ const { SPACE_TOOL_PARAMETER_DESCRIPTIONS } = await import(
 const plugins = {
   submissionId: "sub_1",
   tools: [
-    { pluginId: "search", capabilities: ["web.search", "web.read"] },
-    { pluginId: "code", capabilities: ["code.execute"] },
+    {
+      kind: "first-party",
+      pluginId: "search",
+      capabilities: ["web.search", "web.read"],
+    },
+    { kind: "first-party", pluginId: "code", capabilities: ["code.execute"] },
+    // Artifacts, a bundled plugin the workspace has on.
+    { kind: "bundled", pluginId: "artifacts" },
   ],
   mcpConnections: [
     {

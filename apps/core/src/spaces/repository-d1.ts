@@ -1,6 +1,7 @@
 import type { ThreadColor, ThreadId, UserId } from "@dx/domain";
 import { THREAD_COLORS } from "@dx/domain";
 import { userImageSql } from "../avatars/storage.js";
+import { bundledPluginOffSql } from "../plugins/bundled-access.js";
 import { threadProjectReachableSql } from "../settings/members/membership-sql.js";
 import {
   CONTRIBUTE_WITHOUT_END,
@@ -75,16 +76,25 @@ const spaceColumns = (user: string, now: string) => `
            WHERE joined.space_thread_id = thread.id
              AND joined.user_id = ${user}) AS joined`;
 
-/** One Space the user may open, or null. */
+/**
+ * One Space the user may open, or null. With `artifactsOff`, the row also
+ * says whether the owner's workspace has the bundled Artifacts plugin off,
+ * read in the same statement, for the Space's Artifacts route.
+ */
 export const readSpaceRow = (
   db: D1Database,
   threadId: ThreadId,
   userId: UserId,
   now = new Date(),
+  options: { readonly artifactsOff?: true } = {},
 ) =>
   db
     .prepare(
-      `SELECT ${spaceColumns("?2", "?3")}
+      `SELECT ${spaceColumns("?2", "?3")}${
+        options.artifactsOff === true
+          ? `, ${bundledPluginOffSql("artifacts", "thread.owner_user_id")} AS artifacts_off`
+          : ""
+      }
          FROM threads AS thread
          JOIN projects AS project ON project.id = thread.project_id
          LEFT JOIN space ON space.thread_id = thread.id
@@ -93,7 +103,7 @@ export const readSpaceRow = (
           AND ${spaceReadableSql("?2")}`,
     )
     .bind(threadId, userId, now.toISOString())
-    .first<SpaceRow>();
+    .first<SpaceRow & { readonly artifacts_off?: number }>();
 
 /** The active Spaces the user created or joined, most recent first. */
 export const listJoinedSpaceRows = async (

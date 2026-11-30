@@ -96,7 +96,7 @@ function FieldError({
   );
 }
 
-function Field({
+export function Field({
   id,
   label,
   error,

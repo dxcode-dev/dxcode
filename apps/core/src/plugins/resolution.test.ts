@@ -230,7 +230,10 @@ describe("Execution plugin resolution", () => {
         userId: "user",
         workspaceId: undefined,
         plugins: [state(code, "quickjs"), state(execution, "e2b")],
+        bundled: [],
       }),
-    ).toEqual([{ pluginId: "code", capabilities: ["code.execute"] }]);
+    ).toEqual([
+      { kind: "first-party", pluginId: "code", capabilities: ["code.execute"] },
+    ]);
   });
 });

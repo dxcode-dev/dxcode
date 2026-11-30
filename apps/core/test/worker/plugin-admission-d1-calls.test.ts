@@ -27,8 +27,13 @@ const workspaceId = "admission-workspace";
 const projectId = "prj_00000000-0000-4000-8000-000000001498";
 const threadId = "thr_00000000-0000-4000-8000-000000001498";
 const timestamp = "2026-11-02T00:00:00.000Z";
-const code = { pluginId: "code", capabilities: ["code.execute"] } as const;
+const code = {
+  kind: "first-party",
+  pluginId: "code",
+  capabilities: ["code.execute"],
+} as const;
 const search = {
+  kind: "first-party",
   pluginId: "search",
   capabilities: ["web.search", "web.read"],
 } as const;

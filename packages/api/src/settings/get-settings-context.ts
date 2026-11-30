@@ -1,4 +1,4 @@
-import { PluginProviderId, PluginScope } from "@dx/domain";
+import { BundledPluginId, PluginProviderId, PluginScope } from "@dx/domain";
 import { Schema } from "effect";
 import { errorResponse, successResponse } from "../http/response.js";
 
@@ -56,6 +56,12 @@ export const PersonalSettingsContextDataSchema = Schema.Struct({
    * loads none of that code and reads no experimental features for it.
    */
   serverTranscript: Schema.optional(Schema.Boolean),
+  /**
+   * Bundled plugins the person's workspace turned off, whose places (a
+   * dock link, a page, a Thread panel, link previews) the app leaves out.
+   * Absent when every one is on.
+   */
+  pluginsOff: Schema.optional(Schema.Array(BundledPluginId)),
 });
 
 export const WorkspaceSettingsContextDataSchema = Schema.Struct({
@@ -68,6 +74,7 @@ export const WorkspaceSettingsContextDataSchema = Schema.Struct({
   huddle: Schema.optional(Schema.Boolean),
   spaces: Schema.optional(Schema.Boolean),
   serverTranscript: Schema.optional(Schema.Boolean),
+  pluginsOff: Schema.optional(Schema.Array(BundledPluginId)),
 });
 
 export const SettingsContextDataSchema = Schema.Union([

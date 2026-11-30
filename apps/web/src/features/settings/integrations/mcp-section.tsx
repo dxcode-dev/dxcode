@@ -1,6 +1,6 @@
 import type { McpOAuthErrorCode } from "@dx/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, Search } from "lucide-react";
+import { Search } from "lucide-react";
 import * as React from "react";
 import { useAuthenticatedIdentity } from "../../../shared/auth/auth-context.js";
 import { settle } from "../../../shared/settle.js";
@@ -25,7 +25,22 @@ import {
 } from "./mcp-mutations.js";
 import { mcpOAuthReturn } from "./mcp-oauth-return.js";
 import {
+  emptyMcpPluginRunFields,
+  type McpPluginServerSubmit,
+  mcpPluginRunErrors,
+  mcpPluginRunFieldsForPreset,
+  mcpPluginServerInput,
+  mcpServerPlace,
+  unusedMcpPresets,
+} from "./mcp-plugin-run-fields.js";
+import {
+  AddServerButton,
+  McpPluginAddDialog,
+  type McpPluginAdding,
+} from "./mcp-plugin-servers.js";
+import {
   type McpServerData,
+  type McpServerRunnerData,
   type McpServersTarget,
   mcpServersQueryOptions,
 } from "./mcp-queries.js";
@@ -203,6 +218,8 @@ function SourceControlSection({
 /** MCP servers by state, and templates to add, once the servers read answers. */
 function McpServersSection({
   canAdd,
+  runners,
+  onRun,
   error,
   placed,
   pending,
@@ -213,6 +230,8 @@ function McpServersSection({
   onRetry,
 }: {
   readonly canAdd: boolean;
+  readonly runners: ReadonlyArray<McpServerRunnerData>;
+  readonly onRun: (runner: McpServerRunnerData) => void;
   readonly error: unknown;
   readonly placed: boolean;
   readonly pending: boolean;
@@ -231,9 +250,7 @@ function McpServersSection({
       <header className="integrations-section-header">
         <h2 id="integrations-section-mcp">MCP</h2>
         {canAdd ? (
-          <Button size="xs" onClick={onAdd}>
-            <Plus /> Add MCP Server
-          </Button>
+          <AddServerButton runners={runners} onAdd={onAdd} onRun={onRun} />
         ) : null}
       </header>
       {error === null ? null : (
@@ -266,6 +283,118 @@ function McpServersSection({
     </section>
   );
 }
+
+/** Each runner's presets not yet added, as Suggested cards. */
+const mcpPluginPresetEntries = ({
+  runners,
+  servers,
+  canMutate,
+  onAdd,
+}: {
+  readonly runners: ReadonlyArray<McpServerRunnerData>;
+  readonly servers: ReadonlyArray<McpServerData>;
+  readonly canMutate: boolean;
+  readonly onAdd: (adding: McpPluginAdding) => void;
+}): ReadonlyArray<IntegrationEntry> =>
+  runners.flatMap((runner) =>
+    unusedMcpPresets(runner, servers).map((preset) => ({
+      key: `preset-${runner.pluginId}-${preset.id}`,
+      search: `${preset.name} ${preset.description ?? ""} ${runner.name}`,
+      node: (
+        <IntegrationCard
+          key={`preset-${runner.pluginId}-${preset.id}`}
+          label={`${preset.name} MCP server`}
+          icon={<McpLogo />}
+          title={preset.name}
+          mcp
+          action={
+            canMutate && runner.enabled ? (
+              <Button
+                size="xs"
+                variant="ghost"
+                aria-label={`Add ${preset.name} on ${runner.name}`}
+                onClick={() =>
+                  onAdd({
+                    runner,
+                    key: preset.id,
+                    fields: mcpPluginRunFieldsForPreset(preset),
+                  })
+                }
+              >
+                Add
+              </Button>
+            ) : undefined
+          }
+          description={`${preset.description ?? preset.command} · Runs on ${runner.name}`}
+        />
+      ),
+    })),
+  );
+
+const serverEntry = (
+  server: McpServerData,
+  runners: ReadonlyArray<McpServerRunnerData>,
+  onOpen: (id: McpServerData["id"]) => void,
+): IntegrationEntry => {
+  const { template, where } = mcpServerPlace(server, runners);
+  return {
+    key: server.id,
+    search: `${server.name} ${where} ${server.run?.command ?? ""}`,
+    node: (
+      <IntegrationCard
+        key={server.id}
+        label={`${server.name} MCP server`}
+        icon={<McpLogo template={template} />}
+        title={server.name}
+        mcp
+        action={
+          <Button
+            size="xs"
+            variant="ghost"
+            aria-label={`Configure ${server.name}`}
+            onClick={() => onOpen(server.id)}
+          >
+            Configure
+          </Button>
+        }
+        description={where}
+        status={mcpServerStatus(server)}
+      />
+    ),
+  };
+};
+
+const templateEntry = (
+  template: McpTemplate,
+  canMutate: boolean,
+  workspace: boolean,
+  onConnect: (template: McpTemplate) => void,
+): IntegrationEntry => ({
+  key: `template-${template.id}`,
+  search: `${template.name} ${template.description}`,
+  node: (
+    <IntegrationCard
+      key={`template-${template.id}`}
+      label={`${template.name} MCP server`}
+      icon={<McpLogo template={template} />}
+      title={template.name}
+      mcp
+      action={
+        canMutate ? (
+          <Button
+            size="xs"
+            variant="ghost"
+            aria-label={`${workspace ? "Enable" : "Connect"} ${template.name} MCP server`}
+            onClick={() => onConnect(template)}
+          >
+            {workspace ? "Enable" : "Connect"}
+          </Button>
+        ) : undefined
+      }
+      description={template.description}
+    />
+  ),
+});
 
 /**
  * The Integrations & MCP page body: heading, search, then two sections.
@@ -328,7 +457,13 @@ export function McpIntegrations({
     readonly template?: McpTemplate;
   }>();
   const [openServerId, setOpenServerId] = React.useState(returned?.serverId);
-  const run: McpRun = async (action, message, onFieldErrors) => {
+  const [adding, setAdding] = React.useState<McpPluginAdding>();
+  const run: McpRun = async (
+    action,
+    message,
+    onFieldErrors,
+    fieldErrorsOf = mcpFieldErrors as never,
+  ) => {
     setBusy(true);
     setStatus(undefined);
     const outcome = await settle(async () => {
@@ -337,7 +472,7 @@ export function McpIntegrations({
     });
     if (!outcome.ok) {
       const fieldErrors =
-        onFieldErrors === undefined ? undefined : mcpFieldErrors(outcome.error);
+        onFieldErrors === undefined ? undefined : fieldErrorsOf(outcome.error);
       if (fieldErrors === undefined) setStatus(errorMessage(outcome.error));
       else onFieldErrors?.(fieldErrors);
     }
@@ -387,8 +522,45 @@ export function McpIntegrations({
     );
     setOpenServerId(created.id);
   };
+  /** Adds a server on a plugin; field errors go to the form, others here. */
+  const addPluginServer: McpPluginServerSubmit = async (
+    runner,
+    fields,
+    onErrors,
+  ) => {
+    setBusy(true);
+    setStatus(undefined);
+    const outcome = await settle(() =>
+      mutation.mutateAsync({
+        type: "create",
+        input: mcpPluginServerInput(fields, runner),
+      }),
+    );
+    setBusy(false);
+    if (!outcome.ok) {
+      const errors = mcpPluginRunErrors(outcome.error);
+      if (errors !== undefined) onErrors(errors);
+      else
+        setStatus(
+          outcome.error instanceof Error
+            ? outcome.error.message
+            : "Request failed.",
+        );
+      return;
+    }
+    const created = outcome.value as McpServerData;
+    setAdding(undefined);
+    onDirtyChange(false);
+    setOpenServerId(created.id);
+    setStatus(
+      created.healthStatus === "unhealthy"
+        ? `${created.name} was added, but it did not answer yet. Open it to see why.`
+        : `${created.name} runs on ${runner.name}.`,
+    );
+  };
   const canMutate = resource.data?.canMutate ?? false;
   const servers = resource.data?.items ?? [];
+  const runners = resource.data?.runners ?? [];
   const workspace = target.scope === "workspace";
   const usedTemplates = new Set(
     servers.flatMap((server) => {
@@ -396,60 +568,6 @@ export function McpIntegrations({
       return template === undefined ? [] : [template.id];
     }),
   );
-  const serverEntry = (server: McpServerData): IntegrationEntry => {
-    const template = mcpTemplateForEndpoint(server.endpoint);
-    return {
-      key: server.id,
-      search: `${server.name} ${server.endpoint} ${template?.description ?? ""}`,
-      node: (
-        <IntegrationCard
-          key={server.id}
-          label={`${server.name} MCP server`}
-          icon={<McpLogo template={template} />}
-          title={server.name}
-          mcp
-          action={
-            <Button
-              size="xs"
-              variant="ghost"
-              aria-label={`Configure ${server.name}`}
-              onClick={() => setOpenServerId(server.id)}
-            >
-              Configure
-            </Button>
-          }
-          description={template?.description ?? new URL(server.endpoint).host}
-          status={mcpServerStatus(server)}
-        />
-      ),
-    };
-  };
-  const templateEntry = (template: McpTemplate): IntegrationEntry => ({
-    key: `template-${template.id}`,
-    search: `${template.name} ${template.description}`,
-    node: (
-      <IntegrationCard
-        key={`template-${template.id}`}
-        label={`${template.name} MCP server`}
-        icon={<McpLogo template={template} />}
-        title={template.name}
-        mcp
-        action={
-          canMutate ? (
-            <Button
-              size="xs"
-              variant="ghost"
-              aria-label={`${workspace ? "Enable" : "Connect"} ${template.name} MCP server`}
-              onClick={() => setConnecting({ template })}
-            >
-              {workspace ? "Enable" : "Connect"}
-            </Button>
-          ) : undefined
-        }
-        description={template.description}
-      />
-    ),
-  });
   const policy =
     workspace && resource.data?.allowPersonalServers !== undefined
       ? {
@@ -472,19 +590,31 @@ export function McpIntegrations({
   const enabled = [
     ...(policy === undefined ? [] : [policy]),
     ...servers.flatMap((server) =>
-      server.enabled ? [serverEntry(server)] : [],
+      server.enabled ? [serverEntry(server, runners, setOpenServerId)] : [],
     ),
   ].filter(visible);
   const disabled = servers.flatMap((server) => {
     if (server.enabled) return [];
-    const entry = serverEntry(server);
+    const entry = serverEntry(server, runners, setOpenServerId);
     return visible(entry) ? [entry] : [];
   });
-  const suggested = MCP_TEMPLATES.flatMap((template) => {
-    if (usedTemplates.has(template.id)) return [];
-    const entry = templateEntry(template);
-    return visible(entry) ? [entry] : [];
-  });
+  const suggested = [
+    ...mcpPluginPresetEntries({
+      runners,
+      servers,
+      canMutate,
+      onAdd: setAdding,
+    }),
+    ...MCP_TEMPLATES.flatMap((template) =>
+      usedTemplates.has(template.id)
+        ? []
+        : [
+            templateEntry(template, canMutate, workspace, (chosen) =>
+              setConnecting({ template: chosen }),
+            ),
+          ],
+    ),
+  ].filter(visible);
   const openServer = servers.find(({ id }) => id === openServerId);
   return (
     <div className="integrations-settings">
@@ -517,6 +647,10 @@ export function McpIntegrations({
       )}
       <McpServersSection
         canAdd={canMutate}
+        runners={runners}
+        onRun={(runner) =>
+          setAdding({ runner, key: "custom", fields: emptyMcpPluginRunFields })
+        }
         error={resource.error}
         placed={mcpPlaced}
         pending={resource.isPending}
@@ -539,9 +673,24 @@ export function McpIntegrations({
           onDirtyChange(false);
         }}
       />
+      <McpPluginAddDialog
+        adding={adding}
+        busy={busy}
+        onSubmit={addPluginServer}
+        onDirtyChange={onDirtyChange}
+        onClose={() => {
+          setAdding(undefined);
+          onDirtyChange(false);
+        }}
+      />
       <McpServerSheet
         key={openServer?.id ?? "closed"}
         server={openServer}
+        runner={
+          openServer === undefined
+            ? undefined
+            : mcpServerPlace(openServer, runners).runner
+        }
         canMutate={canMutate}
         busy={busy}
         run={run}

@@ -16,6 +16,9 @@ import {
   McpToolDescription,
   McpToolName,
   McpToolSchemaHash,
+  PluginId,
+  PluginMcpPreset,
+  PluginMcpServerRun,
   Timestamp,
   WorkspacePolicyDenialReason,
 } from "@dx/domain";
@@ -59,6 +62,32 @@ export const McpHeaderDataSchema = Schema.Struct({
 
 export type McpHeaderData = typeof McpHeaderDataSchema.Type;
 
+/**
+ * How a plugin's program runs a server someone added for it: `pluginId` is
+ * the install, listed in `runners`. Secrets are names, never values.
+ */
+export const McpServerRunDataSchema = Schema.Struct({
+  pluginId: PluginId,
+  ...PluginMcpServerRun.fields,
+});
+
+export type McpServerRunData = typeof McpServerRunDataSchema.Type;
+
+/**
+ * An installed plugin at this scope whose program runs MCP servers people
+ * add here (`service.mcp`): its presets, and the secrets a server may read.
+ */
+export const McpServerRunnerDataSchema = Schema.Struct({
+  pluginId: PluginId,
+  name: Schema.String,
+  /** Off: its servers stay listed, and none runs until it is on again. */
+  enabled: Schema.Boolean,
+  presets: Schema.Array(PluginMcpPreset),
+  secrets: Schema.Array(Schema.String),
+});
+
+export type McpServerRunnerData = typeof McpServerRunnerDataSchema.Type;
+
 export const McpServerDataSchema = Schema.Struct({
   id: McpServerId,
   scope: McpServerScope,
@@ -85,6 +114,8 @@ export const McpServerDataSchema = Schema.Struct({
   healthCheckedAt: Schema.optional(Timestamp),
   healthErrorCode: Schema.optional(Schema.String),
   tools: Schema.Array(McpToolDataSchema),
+  /** Set when a plugin's program runs this server; its endpoint is the program's. */
+  run: Schema.optional(McpServerRunDataSchema),
   createdAt: Timestamp,
   updatedAt: Timestamp,
 });
@@ -96,6 +127,8 @@ export const ListMcpServersResponseSchema = successResponse(
     items: Schema.Array(McpServerDataSchema),
     allowPersonalServers: Schema.optional(Schema.Boolean),
     canMutate: Schema.Boolean,
+    /** Installed plugins at this scope that run MCP servers people add here. */
+    runners: Schema.optional(Schema.Array(McpServerRunnerDataSchema)),
   }),
 );
 
@@ -138,9 +171,45 @@ const McpHeadersInput = Schema.Array(McpHeaderInputSchema).check(
   Schema.isMaxLength(32),
 );
 
+/**
+ * How a plugin's program runs the server. Core checks every field and
+ * answers with field errors under `run.<field>`.
+ */
+export const McpServerRunInputSchema = Schema.Struct({
+  command: Schema.String.check(Schema.isMaxLength(1_024)),
+  args: Schema.optional(
+    Schema.Array(Schema.String.check(Schema.isMaxLength(1_024))).check(
+      Schema.isMaxLength(64),
+    ),
+  ),
+  env: Schema.optional(
+    Schema.Record(
+      Schema.String.check(Schema.isMaxLength(128)),
+      Schema.String.check(Schema.isMaxLength(4_096)),
+    ),
+  ),
+  /** Variable name to the name of a secret the plugin may read. */
+  secrets: Schema.optional(
+    Schema.Record(
+      Schema.String.check(Schema.isMaxLength(128)),
+      Schema.String.check(Schema.isMaxLength(128)),
+    ),
+  ),
+  /** A command that installs the server first; empty for none. */
+  install: Schema.optional(Schema.String.check(Schema.isMaxLength(4_096))),
+});
+
 export const CreateMcpServerRequestSchema = Schema.Struct({
   name: McpNameInput,
-  endpoint: McpEndpointInput,
+  /** Required unless `run` is set: a server a plugin runs has its address. */
+  endpoint: Schema.optional(McpEndpointInput),
+  /** Run the server on an installed plugin's program, one of `runners`. */
+  run: Schema.optional(
+    Schema.Struct({
+      pluginId: Schema.String.check(Schema.isMaxLength(128)),
+      ...McpServerRunInputSchema.fields,
+    }),
+  ),
   /** Defaults to `bearer` with an `authToken`, otherwise `none`. */
   authType: Schema.optional(McpAuthTypeInput),
   authReference: Schema.optional(EnvironmentVariableConfigReference),
@@ -184,6 +253,8 @@ export const UpdateMcpServerRequestSchema = Schema.Struct({
   enabled: Schema.optional(Schema.Boolean),
   projectIds: Schema.optional(McpProjectGrantInputs),
   roles: Schema.optional(McpRoleGrantInputs),
+  /** Only for a server a plugin runs: how it runs from now on. */
+  run: Schema.optional(McpServerRunInputSchema),
 });
 
 export const UpdateMcpServerResponseSchema =

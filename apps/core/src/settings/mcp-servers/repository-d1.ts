@@ -5,6 +5,8 @@ import {
   McpServerRepository,
   type McpServerTarget,
   PersistenceUnavailable,
+  PLUGIN_SERVICE_HTTP_TOKEN_PREFIX,
+  pluginMcpServerPath,
   StoredMcpServer,
   StoredMcpTool,
   Timestamp,
@@ -38,6 +40,7 @@ const McpServerRow = Schema.Struct({
   headers_json: Schema.String,
   module_id: Schema.NullOr(Schema.String),
   plugin_id: Schema.NullOr(Schema.String),
+  plugin_run_json: Schema.NullOr(Schema.String),
 });
 
 const McpToolRow = Schema.Struct({
@@ -73,7 +76,7 @@ const columns = `
      WHERE mcp_server_secret.server_id = mcp_server.id
        AND mcp_server_secret.name = 'oauth-client-secret'
   ) AS has_oauth_client_secret,
-  headers_json, module_id, plugin_id
+  headers_json, module_id, plugin_id, plugin_run_json
 `;
 
 const JsonString = Schema.String.pipe(
@@ -91,6 +94,10 @@ const decodeServers = (input: unknown) =>
             const projectIds = yield* decodeJson(row.project_ids_json);
             const roles = yield* decodeJson(row.roles_json);
             const headers = yield* decodeJson(row.headers_json);
+            const run =
+              row.plugin_run_json === null
+                ? undefined
+                : yield* decodeJson(row.plugin_run_json);
             return yield* Schema.decodeUnknownEffect(StoredMcpServer)({
               id: row.id,
               target: { scope: row.scope, id: row.target_id },
@@ -127,6 +134,7 @@ const decodeServers = (input: unknown) =>
               headers,
               ...(row.module_id === null ? {} : { moduleId: row.module_id }),
               ...(row.plugin_id === null ? {} : { pluginId: row.plugin_id }),
+              ...(run === undefined ? {} : { run }),
               timeoutMs: row.timeout_ms,
               enabled: row.enabled === 1,
               projectIds,
@@ -277,7 +285,10 @@ export const decodeThreadExecutionServer = (
 const encodedTimestamp = (value: Timestamp) =>
   Schema.encodeSync(Timestamp)(value);
 
-/** auth_type, client_name, oauth_client_id, headers_json, module_id. */
+/**
+ * auth_type, client_name, oauth_client_id, headers_json, module_id,
+ * plugin_run_json.
+ */
 const newColumns = (value: StoredMcpServer) => [
   value.authType,
   value.clientName ?? null,
@@ -288,7 +299,36 @@ const newColumns = (value: StoredMcpServer) => [
     ),
   ),
   value.moduleId ?? null,
+  value.run === undefined ? null : JSON.stringify(value.run),
 ];
+
+/**
+ * Deletes the `http-token:` state keys that open server `id`'s path on the
+ * program of the plugin that runs it; nothing for any other server.
+ */
+export const deletePluginMcpTokenStatement = (
+  db: D1Database,
+  target: McpServerTarget,
+  id: McpServerId,
+) =>
+  db
+    .prepare(
+      `DELETE FROM plugin_install_storage
+        WHERE plugin_id = (
+                SELECT plugin_id FROM mcp_server
+                 WHERE id = ?1 AND scope = ?2 AND target_id = ?3
+                   AND plugin_run_json IS NOT NULL
+              )
+          AND key LIKE ?4
+          AND json_extract(value_json, '$.path') = ?5`,
+    )
+    .bind(
+      id,
+      target.scope,
+      target.id,
+      `${PLUGIN_SERVICE_HTTP_TOKEN_PREFIX}%`,
+      pluginMcpServerPath(id),
+    );
 
 export const McpServerRepositoryD1 = (db: D1Database) =>
   Layer.effect(
@@ -423,8 +463,8 @@ export const McpServerRepositoryD1 = (db: D1Database) =>
                      project_ids_json, roles_json, health_status,
                      health_checked_at, health_error_code, created_at, updated_at,
                      auth_type, client_name, oauth_client_id, headers_json,
-                     module_id, plugin_id, request_timeout_ms
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                     module_id, plugin_run_json, plugin_id, request_timeout_ms
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 )
                 .bind(
                   value.id,
@@ -469,7 +509,8 @@ export const McpServerRepositoryD1 = (db: D1Database) =>
                           roles_json = ?, health_status = ?, health_checked_at = ?,
                           health_error_code = ?, updated_at = ?, auth_type = ?,
                           client_name = ?, oauth_client_id = ?, headers_json = ?,
-                          module_id = ?, request_timeout_ms = ?
+                          module_id = ?, plugin_run_json = ?,
+                          request_timeout_ms = ?
                     WHERE scope = ? AND target_id = ? AND id = ?`,
                 )
                 .bind(
@@ -499,10 +540,13 @@ export const McpServerRepositoryD1 = (db: D1Database) =>
         }),
         remove: Effect.fn("McpServerRepository.remove")(function* (target, id) {
           // Delete tokens, secrets, and sign-ins explicitly too, independent
-          // of foreign-key cascade.
+          // of foreign-key cascade. A server a plugin's program runs also
+          // loses the token key dx wrote into the plugin's state, so its
+          // address stops answering at the next request.
           const results = yield* Effect.tryPromise({
             try: () =>
               db.batch([
+                deletePluginMcpTokenStatement(db, target, id),
                 db
                   .prepare(
                     "DELETE FROM mcp_server_credential WHERE server_id = ? AND scope = ? AND target_id = ?",

@@ -343,9 +343,15 @@ const pluginPageRoute = createRoute({
   component: page.pluginPage,
 });
 
+// Artifacts' pages, from the bundled Artifacts plugin. The settings context
+// says whether the workspace has it on, so it is read before the page draws.
 const artifactLibraryRoute = createRoute({
   getParentRoute: () => productRoute,
   path: "/artifacts",
+  loader: ({ context }) =>
+    context.queryClient.prefetchQuery(
+      settingsContextQueryOptions(context.userId),
+    ),
   component: page.artifactLibrary,
 });
 
@@ -353,6 +359,10 @@ const artifactLibraryRoute = createRoute({
 const libraryArtifactRoute = createRoute({
   getParentRoute: () => productRoute,
   path: "/artifacts/$artifactId",
+  loader: ({ context }) =>
+    context.queryClient.prefetchQuery(
+      settingsContextQueryOptions(context.userId),
+    ),
   component: page.libraryArtifact,
 });
 

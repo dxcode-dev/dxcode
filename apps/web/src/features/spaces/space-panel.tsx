@@ -39,6 +39,7 @@ import {
 } from "../../shared/ui/menu.js";
 import { Tab, Tabs, TabsList, TabsPanel } from "../../shared/ui/tabs.js";
 import { cn } from "../../shared/utils.js";
+import { useBundledPluginOn } from "../settings/settings-context-queries.js";
 import { threadQueryOptions } from "../threads/thread-queries.js";
 import { SpaceCommentsTab } from "./comments/space-comments-tab.js";
 import { SpaceProgressChart } from "./progress/space-progress-chart.js";
@@ -512,6 +513,8 @@ export function SpacePanel({
   /** Hide Space Details; absent in the sheet, which closes itself. */
   readonly onHide?: () => void;
 }) {
+  // The bundled Artifacts plugin's tab, while the workspace has it on.
+  const artifactsOn = useBundledPluginOn("artifacts");
   const { identity } = useAuthenticatedIdentity();
   const threads = useQuery(
     spaceThreadsQueryOptions(identity.id, space.threadId),
@@ -575,7 +578,9 @@ export function SpacePanel({
         variant="segmented"
         className="space-panel-tabs"
         // The tabs switch at once; the column's choice is saved.
-        defaultValue={openOn}
+        defaultValue={
+          openOn === "artifacts" && !artifactsOn ? "threads" : openOn
+        }
         onValueChange={(value) => onTabChange?.(value as SpacePanelTab)}
       >
         <TabsList className="space-panel-tab-list" aria-label="Space panel">
@@ -592,12 +597,14 @@ export function SpacePanel({
             </span>
             Comments
           </Tab>
-          <Tab className="space-panel-tab" value="artifacts">
-            <span className="space-panel-tab-icon">
-              <FileText aria-hidden="true" />
-            </span>
-            Artifacts
-          </Tab>
+          {artifactsOn ? (
+            <Tab className="space-panel-tab" value="artifacts">
+              <span className="space-panel-tab-icon">
+                <FileText aria-hidden="true" />
+              </span>
+              Artifacts
+            </Tab>
+          ) : null}
         </TabsList>
         <TabsPanel className="space-panel-tab-panel" value="threads">
           <SpaceThreadSections
@@ -615,12 +622,14 @@ export function SpacePanel({
             }}
           />
         </TabsPanel>
-        <TabsPanel className="space-panel-tab-panel" value="artifacts">
-          <SpaceArtifactsTab
-            spaceThreadId={space.threadId}
-            onOpened={onOpened}
-          />
-        </TabsPanel>
+        {artifactsOn ? (
+          <TabsPanel className="space-panel-tab-panel" value="artifacts">
+            <SpaceArtifactsTab
+              spaceThreadId={space.threadId}
+              onOpened={onOpened}
+            />
+          </TabsPanel>
+        ) : null}
       </Tabs>
     </div>
   );

@@ -13,6 +13,7 @@ import {
 } from "../auth/session-sockets.js";
 import type { AppEnv, Bindings } from "../http/types.js";
 import { realtimeLogger } from "../logging.js";
+import { bundledPluginOffSql } from "../plugins/bundled-access.js";
 import { verifyViewWatch } from "../plugins/views/watch-token.js";
 import { activeMemberSql } from "../settings/members/membership-sql.js";
 import {
@@ -740,6 +741,8 @@ export class RealtimeHub extends DurableObject<Bindings> {
           WHERE artifact.id = ?1
             AND artifact.thread_id IS NULL
             AND artifact.deleted_at IS NULL
+            -- Not while the owner's workspace has Artifacts off.
+            AND NOT ${bundledPluginOffSql("artifacts", "artifact.owner_user_id")}
             AND (
               artifact.owner_user_id = ?2
               OR (

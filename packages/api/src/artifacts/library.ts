@@ -1,4 +1,4 @@
-import { ThreadId, UserId } from "@dx/domain";
+import { BundledPluginId, ThreadId, UserId } from "@dx/domain";
 import { Schema } from "effect";
 import { successResponse } from "../http/response.js";
 import {
@@ -171,6 +171,11 @@ export const ArtifactLibraryErrorCodeSchema = Schema.Literals([
   "ARTIFACT_FOLDER_EXISTS",
   "ARTIFACT_FOLDER_LIMIT",
   "ARTIFACTS_UNAVAILABLE",
+  /**
+   * The workspace turned off the built-in feature these routes belong to
+   * (403); `plugin` names it.
+   */
+  "PLUGIN_OFF",
 ]);
 export type ArtifactLibraryErrorCode =
   typeof ArtifactLibraryErrorCodeSchema.Type;
@@ -182,6 +187,8 @@ export const ArtifactLibraryErrorResponseSchema = Schema.Struct({
     code: ArtifactLibraryErrorCodeSchema,
     message: Schema.String,
     requestId: Schema.String,
+    /** With `PLUGIN_OFF`: the built-in feature that is off. */
+    plugin: Schema.optional(BundledPluginId),
   }),
 });
 export type ArtifactLibraryErrorResponse =

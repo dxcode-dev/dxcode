@@ -1,9 +1,9 @@
 import type {
   FirstPartyPluginId,
+  FirstPartyPluginTools,
   PluginCapabilityId,
   PluginProviderId,
   PluginScope,
-  PluginToolSet,
 } from "@dx/domain";
 import { Effect, Redacted } from "effect";
 import type { Bindings } from "../http/types.js";
@@ -19,7 +19,7 @@ import { decryptPluginCredential } from "./settings-store-d1.js";
 import type { DeploymentSpeechUpstream } from "./speech/deployment-speech.js";
 import { registeredDeploymentSpeech } from "./speech/deployment-speech-registration.js";
 
-export type ThreadPlugin = PluginToolSet[number];
+export type ThreadPlugin = FirstPartyPluginTools;
 
 /** The submission a plugin tool call belongs to. */
 export interface PluginSubmission {

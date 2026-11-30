@@ -1,5 +1,6 @@
 import type { ThreadDeletedResponse, ThreadNotFoundResponse } from "@dx/api";
 import {
+  type BundledPluginId,
   type Principal,
   projectReaderOf,
   ThreadId,
@@ -34,6 +35,11 @@ interface ThreadAuthorizationResult {
   readonly ownerUserId?: string;
   /** The Thread's plugin type, from the row authorization reads. */
   readonly pluginThreadType?: string | undefined;
+  /**
+   * The bundled plugins the owner's workspace has off, read in the same
+   * statement; their routes refuse while off (`plugins/bundled-access.ts`).
+   */
+  readonly workspacePluginsOff?: ReadonlyArray<BundledPluginId>;
 }
 
 export const authorizeThreadRequest = Effect.fn("authorizeThreadRequest")(
@@ -68,6 +74,7 @@ export const authorizeThreadRequest = Effect.fn("authorizeThreadRequest")(
         access: "owner",
         ownerUserId: principal.userId,
         pluginThreadType: owned.pluginThreadType,
+        workspacePluginsOff: owned.workspacePluginsOff ?? [],
       } satisfies ThreadAuthorizationResult;
     if (!canUseSharedThreads(principal)) return { authorized: false, threadId };
 
@@ -86,6 +93,7 @@ export const authorizeThreadRequest = Effect.fn("authorizeThreadRequest")(
             access: grant.access,
             ownerUserId: grant.ownerUserId,
             pluginThreadType: grant.pluginThreadType,
+            workspacePluginsOff: grant.workspacePluginsOff,
           }
     ) satisfies ThreadAuthorizationResult;
   },
@@ -223,5 +231,6 @@ export const authorizeThread: MiddlewareHandler<AppEnv> = async (
   context.set("threadKind", result.space === true ? "space" : "thread");
   if (result.pluginThreadType !== undefined)
     context.set("threadPluginType", result.pluginThreadType);
+  context.set("threadPluginsOff", result.workspacePluginsOff ?? []);
   await next();
 };

@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { ORB_PROVIDER_IDS } from "../orb-providers/index.js";
+import { BundledPluginId } from "./bundled-id.js";
 import { EXECUTION_CAPABILITY_IDS } from "./execution.js";
 
 /**
@@ -105,13 +106,32 @@ export type PluginResolution = typeof PluginResolution.Type;
  * resolves the current effective configuration, so a provider or key change
  * applies to the next call. Only the execution workspace is fixed per Thread.
  */
+export const FirstPartyPluginTools = Schema.Struct({
+  kind: Schema.Literal("first-party"),
+  pluginId: FirstPartyPluginId,
+  capabilities: Schema.Array(PluginCapabilityId).check(Schema.isMaxLength(16)),
+});
+
+export type FirstPartyPluginTools = typeof FirstPartyPluginTools.Type;
+
+/**
+ * A bundled plugin that is on for the submission (`plugins/bundled.ts`): its
+ * agent tools mount. One that is off is left out, so its tools are absent.
+ */
+export const BundledPluginTools = Schema.Struct({
+  kind: Schema.Literal("bundled"),
+  pluginId: BundledPluginId,
+});
+
+export type BundledPluginTools = typeof BundledPluginTools.Type;
+
+/**
+ * Each entry says which kind it is, since the set is stored with its
+ * submission. Sets stored before entries had a `kind` hold only
+ * first-party entries; `submission-tools.ts` decodes them as such.
+ */
 export const PluginToolSet = Schema.Array(
-  Schema.Struct({
-    pluginId: FirstPartyPluginId,
-    capabilities: Schema.Array(PluginCapabilityId).check(
-      Schema.isMaxLength(16),
-    ),
-  }),
+  Schema.Union([FirstPartyPluginTools, BundledPluginTools]),
 ).check(Schema.isMaxLength(16));
 
 export type PluginToolSet = typeof PluginToolSet.Type;

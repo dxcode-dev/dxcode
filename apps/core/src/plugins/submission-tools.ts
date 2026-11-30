@@ -3,9 +3,27 @@ import { Schema } from "effect";
 import type { PluginHostContext } from "./host.js";
 import { pluginToolSet, resolveThreadOwnerCapabilities } from "./resolution.js";
 
-const decodeToolSet = Schema.decodeUnknownSync(
-  Schema.fromJsonString(PluginToolSet),
-);
+const decodeToolSet = Schema.decodeUnknownSync(PluginToolSet);
+
+/**
+ * A recorded set as stored. Sets recorded before entries carried a `kind`
+ * hold only first-party entries (all `main` ever stored), so an entry
+ * without one is first-party. This is the one place old rows are read.
+ */
+export const decodeStoredToolSet = (json: string): PluginToolSet => {
+  const parsed: unknown = JSON.parse(json);
+  return decodeToolSet(
+    Array.isArray(parsed)
+      ? parsed.map((entry: unknown) =>
+          typeof entry === "object" &&
+          entry !== null &&
+          (entry as { readonly kind?: unknown }).kind === undefined
+            ? { kind: "first-party", ...entry }
+            : entry,
+        )
+      : parsed,
+  );
+};
 
 const recordedStatement = (
   db: D1Database,
@@ -22,7 +40,7 @@ const recordedStatement = (
 const decodeRecorded = (row: { tool_set_json: string } | null | undefined) =>
   row === null || row === undefined
     ? undefined
-    : decodeToolSet(row.tool_set_json);
+    : decodeStoredToolSet(row.tool_set_json);
 
 /**
  * The plugin tool set for one submission, resolved at the submission boundary

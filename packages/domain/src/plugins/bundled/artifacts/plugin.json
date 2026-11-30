@@ -1,0 +1,46 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "name": "dev.dxcode.artifacts",
+  "displayName": "Artifacts",
+  "version": "1.0.0",
+  "description": "Documents and drawing boards that people and the agent write together, with comments, mentions, and links that show a preview.",
+  "author": { "name": "dx" },
+  "license": "FSL-1.1-ALv2",
+  "extensions": {
+    "dev.dxcode": {
+      "apiVersion": 1,
+      "contributes": {
+        "tools": [
+          {
+            "name": "artifact",
+            "description": "Lets the agent create, read, and edit documents and boards, and answer comments."
+          }
+        ],
+        "dock": [
+          {
+            "id": "library",
+            "title": "Artifacts",
+            "icon": "lucide:files",
+            "path": "/artifacts"
+          }
+        ],
+        "routes": [
+          { "path": "/artifacts" },
+          { "path": "/artifacts/$artifactId" }
+        ],
+        "threadPanels": [
+          {
+            "id": "artifacts",
+            "title": "Artifacts",
+            "icon": "lucide:file-text"
+          }
+        ],
+        "linkPreviews": [{ "path": "/artifacts/$artifactId" }],
+        "artifactKinds": [
+          { "kind": "document", "title": "Document" },
+          { "kind": "board", "title": "Drawing board" }
+        ]
+      }
+    }
+  }
+}

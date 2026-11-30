@@ -13,6 +13,7 @@ import {
 } from "@dx/api";
 import type { ThreadId } from "@dx/domain";
 import type { Bindings } from "../http/types.js";
+import { bundledPluginOffSql } from "../plugins/bundled-access.js";
 import { moveQuote } from "./anchors.js";
 import { artifactKind } from "./kinds.js";
 
@@ -479,7 +480,8 @@ export const createArtifact = async (
             size_bytes, stored_bytes, created_by_kind, created_by_user_id,
             created_at, updated_at, deleted_at, kind, audience)
          SELECT ?1, ?2, ?10, ?3, ?4, 1, ?5, ?5, ?6, ?7, ?8, ?8, NULL, ?9, ?11
-          WHERE ?2 IS NULL OR EXISTS (
+          WHERE (?2 IS NULL AND NOT ${bundledPluginOffSql("artifacts", "?10")})
+             OR EXISTS (
             SELECT 1 FROM threads WHERE id = ?2 AND lifecycle_state != 'deleted'
           )`,
       )

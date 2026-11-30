@@ -21,8 +21,9 @@ export interface ArtifactEditorProps {
  * lists, and its editor, which loads only when an
  * artifact of that type opens. The server's half is
  * apps/core/src/thread-artifacts/kinds.ts. Adding a type (a flowchart, a mind
- * map) adds an entry here and there; the Artifacts view, its switcher, and
- * New … read this list.
+ * map) adds an entry here and there, and in the bundled Artifacts plugin's
+ * manifest (`contributes.artifactKinds`); the Artifacts view, its switcher,
+ * and New … read this list.
  */
 export interface ArtifactKindView {
   readonly kind: ThreadArtifactKind;

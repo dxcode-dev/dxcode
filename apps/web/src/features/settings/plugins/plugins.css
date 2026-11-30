@@ -105,3 +105,25 @@
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+
+/* A bundled plugin on a personal page: its state sits where the switch would. */
+.first-party-plugin-row > .first-party-plugin-state {
+  margin-left: auto;
+}
+.bundled-plugin-details h3 {
+  margin: var(--space-3) 0 var(--space-1);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+.bundled-plugin-details ul {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding-left: var(--space-4);
+  font-size: var(--text-sm);
+}
+.bundled-plugin-source {
+  margin: var(--space-3) 0 0;
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+}

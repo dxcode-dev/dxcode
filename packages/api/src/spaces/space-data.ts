@@ -1,4 +1,5 @@
 import {
+  BundledPluginId,
   ModelConnectionId,
   ProjectId,
   SpaceAgentModel,
@@ -225,6 +226,11 @@ export const SpaceErrorCodeSchema = Schema.Literals([
   "SPACE_ORB_UNAVAILABLE",
   /** The Claude plan picked for a new Space cannot serve it now. */
   "SPACE_PLAN_UNAVAILABLE",
+  /**
+   * The workspace turned off the built-in feature the route belongs to
+   * (403); `plugin` names it.
+   */
+  "PLUGIN_OFF",
 ]);
 
 export type SpaceErrorCode = typeof SpaceErrorCodeSchema.Type;
@@ -235,6 +241,8 @@ export const SpaceErrorResponseSchema = Schema.Struct({
     code: SpaceErrorCodeSchema,
     message: Schema.String,
     requestId: Schema.String,
+    /** With `PLUGIN_OFF`: the built-in feature that is off. */
+    plugin: Schema.optional(BundledPluginId),
   }),
 });
 

@@ -8,7 +8,7 @@ import {
 } from "../host.js";
 import { userMeteredCallStatement } from "../metering.js";
 import { findPlugin, isLocalRuntime } from "../registry.js";
-import { resolveCapabilities } from "../resolution.js";
+import type { ResolvedCapabilities } from "../resolution.js";
 import { registeredDeploymentSpeech } from "./deployment-speech-registration.js";
 import { createFixtureSpeechProvider } from "./providers/fixture.js";
 import { createSarvamSpeechProvider } from "./providers/sarvam.js";
@@ -159,13 +159,13 @@ export const recordTranscription = async (
 /**
  * Whether dictation works for this user right now, and through which
  * provider: Speech is installed, effectively enabled, and resolves a
- * provider. The composer shows its microphone only then.
+ * provider. The composer shows its microphone only then. Read from a
+ * resolution the caller already made.
  */
-export const resolveDictation = async (
+export const dictationFrom = (
   context: PluginHostContext,
-  userId: string,
-): Promise<DictationProviderData | undefined> => {
-  const resolved = await resolveCapabilities({ userId }, context);
+  resolved: ResolvedCapabilities,
+): DictationProviderData | undefined => {
   const state = resolved.plugins.find(({ plugin }) => plugin.id === "speech");
   const resolution = state?.resolution;
   if (

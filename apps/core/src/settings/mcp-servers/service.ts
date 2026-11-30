@@ -94,7 +94,11 @@ interface McpServerServiceShape {
      * The scope's servers as the caller already read them, so a step of a
      * larger write (a plugin install) reads nothing after its first write.
      */
-    known?: { readonly existing?: ReadonlyArray<McpServerWithTools> },
+    known?: {
+      readonly existing?: ReadonlyArray<McpServerWithTools>;
+      /** An ID chosen first, for a server whose endpoint names it. */
+      readonly id?: McpServerId;
+    },
   ) => Effect.Effect<StoredMcpServer, unknown>;
   readonly update: (
     target: McpServerTarget,
@@ -111,6 +115,7 @@ interface McpServerServiceShape {
         | "roles"
         | "authType"
         | "headers"
+        | "run"
       >
     > & {
       /** `null` restores the default. */
@@ -240,9 +245,11 @@ export class McpServerService extends Context.Service<
             }
             yield* validateAuth(target, input.authReference);
             const now = yield* DateTime.now;
-            const id = yield* Schema.decodeEffect(McpServerId)(
-              `mcp_${crypto.randomUUID()}`,
-            );
+            const id =
+              known?.id ??
+              (yield* Schema.decodeEffect(McpServerId)(
+                `mcp_${crypto.randomUUID()}`,
+              ));
             const server = yield* Schema.decodeEffect(
               Schema.toType(StoredMcpServer),
             )({

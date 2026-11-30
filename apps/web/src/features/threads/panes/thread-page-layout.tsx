@@ -118,7 +118,16 @@ export function ThreadPageLayout({
   const archivedLayout = useArchivedLayout(archived, saved, contents);
   const { layout, dispatch } = archived
     ? archivedLayout
-    : { layout: saved, dispatch: saveLayout };
+    : {
+        // With the bundled Artifacts plugin off its panel is not a view:
+        // its tab is left out here and stays in the saved layout, so
+        // turning it back on brings the tab back where it was.
+        layout:
+          contents.views.artifacts === undefined
+            ? keepPaneTabs(saved, (tab) => tab.kind !== "artifacts")
+            : saved,
+        dispatch: saveLayout,
+      };
   // The Terminals the saved layout brought back as this page opened: the
   // page waits for the layout and remounts per Thread (#1847).
   const [restoredTerminals] = React.useState(() => terminalSessions(saved));

@@ -1,4 +1,4 @@
-import { ThreadId } from "@dx/domain";
+import { BundledPluginId, ThreadId } from "@dx/domain";
 import { Schema } from "effect";
 import { successResponse } from "../http/response.js";
 
@@ -319,6 +319,11 @@ export const ThreadArtifactErrorCodeSchema = Schema.Literals([
   "ARTIFACT_TOO_LARGE",
   "ARTIFACT_STORAGE_FULL",
   "ARTIFACTS_UNAVAILABLE",
+  /**
+   * The workspace turned off the built-in feature these routes belong to
+   * (403); `plugin` names it.
+   */
+  "PLUGIN_OFF",
 ]);
 export type ThreadArtifactErrorCode = typeof ThreadArtifactErrorCodeSchema.Type;
 
@@ -332,6 +337,8 @@ export const ThreadArtifactErrorResponseSchema = Schema.Struct({
     code: ThreadArtifactErrorCodeSchema,
     message: Schema.String,
     requestId: Schema.String,
+    /** With `PLUGIN_OFF`: the built-in feature that is off. */
+    plugin: Schema.optional(BundledPluginId),
     current: Schema.optional(
       Schema.Struct({
         artifact: ThreadArtifactSchema,

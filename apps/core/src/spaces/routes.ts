@@ -16,7 +16,12 @@ import {
   SpaceThreadResponseSchema,
   UpdateSpaceRequestSchema,
 } from "@dx/api";
-import { type Principal, ThreadId, type UserId } from "@dx/domain";
+import {
+  type BundledPluginId,
+  type Principal,
+  ThreadId,
+  type UserId,
+} from "@dx/domain";
 import { Option, Schema } from "effect";
 import { type Context, Hono } from "hono";
 import { isTimeZone } from "../automations/recurrence.js";
@@ -24,6 +29,7 @@ import { readBoundedJson } from "../http/bounded-body.js";
 import type { AppEnv } from "../http/types.js";
 import { spaceLogger } from "../logging.js";
 import { countFamilyMailReadsBeyondSharedScope } from "../mail/store.js";
+import { pluginOffMessage } from "../plugins/bundled-access.js";
 import {
   scheduleRealtimeInvalidation,
   scheduleUserInvalidation,
@@ -74,11 +80,17 @@ const failure = (
   code: SpaceErrorCode,
   status: 400 | 403 | 404 | 409 | 503,
   message: string,
+  plugin?: BundledPluginId,
 ) =>
   context.json(
     Schema.encodeUnknownSync(SpaceErrorResponseSchema)({
       status: "error",
-      data: { code, message, requestId: context.get("requestId") },
+      data: {
+        code,
+        message,
+        requestId: context.get("requestId"),
+        ...(plugin === undefined ? {} : { plugin }),
+      },
     }),
     status,
   );
@@ -102,7 +114,13 @@ const handle = async (
     return await run(db, context.get("principal"));
   } catch (error) {
     if (error instanceof SpaceError)
-      return failure(context, error.code, error.status, error.message);
+      return failure(
+        context,
+        error.code,
+        error.status,
+        error.message,
+        error.plugin,
+      );
     spaceLogger.error("Space request failed.", {
       event: "space_request_failed",
       requestId: context.get("requestId"),
@@ -157,10 +175,25 @@ const readSpace = async (
   db: D1Database,
   principal: Principal,
   threadId: ThreadId,
+  options: { readonly artifactsOff?: true } = {},
 ) => {
-  const row = await readSpaceRow(db, threadId, principal.userId as UserId);
+  const row = await readSpaceRow(
+    db,
+    threadId,
+    principal.userId as UserId,
+    new Date(),
+    options,
+  );
   const [visible] = visibleRows(principal, row === null ? [] : [row]);
   if (visible === undefined) throw spaceNotFound();
+  // The Artifacts route refuses while the owner's workspace has it off.
+  if (row?.artifacts_off === 1)
+    throw new SpaceError(
+      "PLUGIN_OFF",
+      403,
+      pluginOffMessage("artifacts"),
+      "artifacts",
+    );
   return visible;
 };
 
@@ -653,7 +686,7 @@ export const createSpaceRoutes = (
       .get("/:threadId/artifacts", (context) =>
         handle(context, async (db, principal) => {
           const threadId = threadIdParam(context);
-          await readSpace(db, principal, threadId);
+          await readSpace(db, principal, threadId, { artifactsOff: true });
           const rows = await listSpaceArtifactRows(
             db,
             threadId,

@@ -152,7 +152,7 @@ const seeded = (data: Record<string, unknown>) => {
   const queryClient = new QueryClient();
   queryClient.setQueryData(
     firstPartyPluginsQueryOptions(userId, target).queryKey,
-    { scope: "personal", canUpdate: true, plugins: [] },
+    { scope: "personal", canUpdate: true, plugins: [], bundled: [] },
   );
   queryClient.setQueryData(pluginBundlesQueryOptions(userId, target).queryKey, {
     items: [],
@@ -266,7 +266,12 @@ describe("Plugins settings", () => {
     const queryClient = new QueryClient();
     queryClient.setQueryData(
       firstPartyPluginsQueryOptions(userId, target).queryKey,
-      { scope: "personal", canUpdate: true, plugins: [search, speech] },
+      {
+        scope: "personal",
+        canUpdate: true,
+        plugins: [search, speech],
+        bundled: [],
+      },
     );
     queryClient.setQueryData(
       pluginBundlesQueryOptions(userId, target).queryKey,

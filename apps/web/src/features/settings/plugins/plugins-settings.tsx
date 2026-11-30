@@ -24,6 +24,7 @@ import {
   SettingsToggle,
 } from "../settings-primitives.js";
 import type { SettingsSectionProps } from "../settings-registration.js";
+import { BundledPluginRow } from "./bundled-plugin-row.js";
 import {
   ImportPluginDialog,
   useSharedPluginLink,
@@ -474,10 +475,30 @@ export function PluginsSettings({
           }
         />
       )}
-      {data === undefined || plugins.length === 0 ? null : (
+      {data === undefined ||
+      (plugins.length === 0 && data.bundled.length === 0) ? null : (
         <section className="plugins-built-in" aria-label="Built into dx">
           <h2>Built into dx</h2>
           <SettingsCard>
+            {data.bundled.map((plugin) => (
+              <BundledPluginRow
+                key={plugin.id}
+                plugin={plugin}
+                scope={target.scope}
+                canUpdate={canUpdate}
+                busy={busy}
+                onEnablement={(on) =>
+                  run(
+                    {
+                      type: "enablement",
+                      pluginId: plugin.id,
+                      enablement: on ? "enabled" : "disabled",
+                    },
+                    `${plugin.displayName} turned ${on ? "on" : "off"} for this workspace.`,
+                  )
+                }
+              />
+            ))}
             {plugins.map((plugin) => (
               <PluginRow
                 key={plugin.id}

@@ -1,5 +1,6 @@
 import { DateTime, Effect, Schema } from "effect";
 import { Timestamp } from "../persistence/timestamp.js";
+import { BundledPluginId } from "../plugins/bundled-id.js";
 import { ProjectId } from "../projects/project-id.js";
 import { ThreadModelSelection } from "../settings/model-routing.js";
 import { PersonalAgentInstructionsSnapshot } from "../settings/personal-agent-instructions.js";
@@ -88,6 +89,12 @@ export const Thread = Schema.Struct({
   pluginThreadType: Schema.optional(
     Schema.String.check(Schema.isMaxLength(130)),
   ),
+  /**
+   * The bundled plugins the owner's workspace has off, as the read that
+   * authorizes a request (`findOwnedById`) sees them; other reads leave it
+   * out. Their routes refuse while off.
+   */
+  workspacePluginsOff: Schema.optional(Schema.Array(BundledPluginId)),
   /** Until this time clients show a loading title while one is generated. */
   titlePendingUntil: Schema.optional(Timestamp),
   /**

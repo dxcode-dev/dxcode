@@ -6,6 +6,7 @@ import type {
   ThreadArtifactKind,
 } from "@dx/api";
 import type { ThreadId, UserId } from "@dx/domain";
+import { bundledPluginOffSql } from "../plugins/bundled-access.js";
 import {
   activeMemberSql,
   threadProjectReachableSql,
@@ -94,8 +95,8 @@ const openableIdsSql = (viewer: string, shared: string, only = "") => {
  * The columns of one item, for artifacts already known to be openable, as
  * `viewer` (a placeholder) sees it: their pin and their folder.
  */
-const SELECT = (now: string, viewer: string) => `
-  SELECT artifact.id, artifact.kind, artifact.title, artifact.current_revision,
+const SELECT = (now: string, viewer: string, extra = "") => `
+  SELECT ${extra} artifact.id, artifact.kind, artifact.title, artifact.current_revision,
          artifact.created_at, artifact.updated_at, artifact.thread_id,
          thread.title AS thread_title, thread.kind AS thread_kind,
          thread.lifecycle_state,
@@ -255,15 +256,43 @@ export const findLibraryItem = async (
   reader: LibraryReader,
   artifactId: string,
   now = new Date(),
-): Promise<ArtifactLibraryItem | undefined> => {
+): Promise<ArtifactLibraryItem | undefined> =>
+  (await findLibraryAccess(db, reader, artifactId, now))?.item;
+
+/**
+ * The same, with whether the workspace the artifact belongs to (its
+ * owner's) has the bundled Artifacts plugin off, read in the same
+ * statement: what every route that authorizes by the artifact checks.
+ */
+export const findLibraryAccess = async (
+  db: D1Database,
+  reader: LibraryReader,
+  artifactId: string,
+  now = new Date(),
+): Promise<
+  | { readonly item: ArtifactLibraryItem; readonly artifactsOff: boolean }
+  | undefined
+> => {
   if (!/^art_[0-9a-f]{32}$/.test(artifactId)) return undefined;
   const row = await db
     .prepare(
-      `${SELECT("?3", "?1")}
+      `${SELECT(
+        "?3",
+        "?1",
+        `${bundledPluginOffSql(
+          "artifacts",
+          "COALESCE(artifact.owner_user_id, thread.owner_user_id)",
+        )} AS artifacts_off,`,
+      )}
         WHERE artifact.id = ?4
           AND artifact.id IN (${openableIdsSql("?1", "?2", "?4")})`,
     )
     .bind(reader.userId, reader.shared ? 1 : 0, now.toISOString(), artifactId)
-    .first<LibraryRow>();
-  return row === null ? undefined : itemOf(row, reader.userId);
+    .first<LibraryRow & { readonly artifacts_off: number }>();
+  return row === null
+    ? undefined
+    : {
+        item: itemOf(row, reader.userId),
+        artifactsOff: row.artifacts_off === 1,
+      };
 };

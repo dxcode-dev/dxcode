@@ -34,6 +34,7 @@ import {
   UpdatePluginBundleSourceResponseSchema,
 } from "@dx/api";
 import {
+  isManifestMcpServer,
   isStdioMcpServer,
   MAX_PLUGIN_ARCHIVE_BYTES,
   McpServerLimitExceeded,
@@ -229,8 +230,8 @@ const bundleData = (bundle: StoredPluginBundle, known: BundleContext) => {
   const installedSkills = known.skills.filter(
     ({ skill }) => skill.pluginId === bundle.id,
   );
-  const installedServers = known.servers.filter(
-    ({ server }) => server.pluginId === bundle.id,
+  const installedServers = known.servers.filter(({ server }) =>
+    isManifestMcpServer(server, bundle.id),
   );
   return {
     id: bundle.id,
@@ -1072,7 +1073,7 @@ const registerRoutes = (
       const servers = (yield* (yield* McpServerRepository).list(
         bundle.target as McpServerTarget,
       ))
-        .filter(({ server }) => server.pluginId === bundle.id)
+        .filter(({ server }) => isManifestMcpServer(server, bundle.id))
         .map(({ server }) => server);
       const codeModules =
         bundle.manifest.code === undefined

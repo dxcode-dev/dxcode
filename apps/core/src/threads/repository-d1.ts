@@ -18,6 +18,10 @@ import { Effect, Layer, Match, Schema, SchemaTransformation } from "effect";
 import { SqlClient } from "effect/sql/SqlClient";
 import { rememberThreadKind } from "../agents/orb-free.js";
 import { threadPersistenceLogger } from "../logging.js";
+import {
+  bundledPluginsOffSql,
+  decodeBundledPluginsOff,
+} from "../plugins/bundled-access.js";
 
 const ThreadRow = Schema.Struct({
   id: Schema.String,
@@ -50,6 +54,9 @@ const ThreadRow = Schema.Struct({
   snooze_woke_at: Schema.optional(Schema.NullOr(Schema.String)),
   // The plugin Thread type, `<plugin>/<type>`; set only at creation.
   plugin_thread_type: Schema.optional(Schema.NullOr(Schema.String)),
+  // The bundled plugins the owner's workspace has off, as a JSON array;
+  // only the read that authorizes a request selects it.
+  bundled_plugins_off: Schema.optional(Schema.NullOr(Schema.String)),
 });
 
 type ThreadRow = typeof ThreadRow.Type;
@@ -154,6 +161,14 @@ export const decodeThreadRows = (rows: ReadonlyArray<unknown>) =>
               row.plugin_thread_type === undefined
                 ? {}
                 : { pluginThreadType: row.plugin_thread_type }),
+              ...(row.bundled_plugins_off === null ||
+              row.bundled_plugins_off === undefined
+                ? {}
+                : {
+                    workspacePluginsOff: decodeBundledPluginsOff(
+                      row.bundled_plugins_off,
+                    ),
+                  }),
             });
           }),
         ),
@@ -653,7 +668,8 @@ export const ThreadRepositoryD1 = Layer.effect(
               snoozed_until,
               snoozed_at,
               snooze_woke_at,
-              plugin_thread_type
+              plugin_thread_type,
+              ${sql.literal(bundledPluginsOffSql("threads.owner_user_id"))} AS bundled_plugins_off
             FROM threads
             WHERE id = ${threadId}
               AND owner_user_id = ${reader.userId}

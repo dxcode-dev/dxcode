@@ -25,7 +25,21 @@ import {
 import { SettingsToggle } from "../settings-primitives.js";
 import { McpLogo } from "./integration-card.js";
 import type { McpServersMutationAction } from "./mcp-mutations.js";
-import type { McpServerData, McpToolData } from "./mcp-queries.js";
+import {
+  type McpPluginRunErrors,
+  type McpPluginRunFields,
+  mcpPluginRunErrors,
+  mcpPluginRunErrorsAfterEdit,
+  mcpPluginRunFieldsComplete,
+  mcpPluginRunFieldsFor,
+  mcpPluginServerUpdate,
+} from "./mcp-plugin-run-fields.js";
+import { McpPluginRunForm } from "./mcp-plugin-run-form.js";
+import type {
+  McpServerData,
+  McpServerRunnerData,
+  McpToolData,
+} from "./mcp-queries.js";
 import {
   type McpFieldErrors,
   type McpServerFields,
@@ -41,11 +55,13 @@ import {
 import { McpServerForm } from "./mcp-server-form.js";
 import { McpServerProjects } from "./mcp-server-projects.js";
 
-export type McpRun = (
+export type McpRun = <Errors = McpFieldErrors>(
   action: McpServersMutationAction,
   message: string,
   /** Receives server field errors instead of the page status. */
-  onFieldErrors?: (errors: McpFieldErrors) => void,
+  onFieldErrors?: (errors: Errors) => void,
+  /** Reads field errors from a failure; the URL server form's by default. */
+  fieldErrorsOf?: (error: unknown) => Errors | undefined,
 ) => Promise<boolean>;
 
 /** A panel that slides in from the right, or up from the bottom on a phone. */
@@ -440,12 +456,84 @@ function EditServer({
   );
 }
 
+/** Edits how a plugin's program runs the server; saving restarts it. */
+function EditPluginServer({
+  server,
+  runner,
+  busy,
+  run,
+  onDirtyChange,
+  onDone,
+}: {
+  readonly server: McpServerData;
+  readonly runner: Pick<McpServerRunnerData, "name" | "secrets">;
+  readonly busy: boolean;
+  readonly run: McpRun;
+  readonly onDirtyChange: (dirty: boolean) => void;
+  readonly onDone: () => void;
+}) {
+  const id = React.useId();
+  const [fields, setFields] = React.useState<McpPluginRunFields>(() =>
+    mcpPluginRunFieldsFor(server),
+  );
+  const [errors, setErrors] = React.useState<McpPluginRunErrors>({});
+  const input = mcpPluginServerUpdate(fields, server);
+  return (
+    <form
+      className="mcp-sheet-body"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        if (Object.keys(input).length === 0) {
+          onDone();
+          return;
+        }
+        const saved = await run(
+          { type: "update", serverId: server.id, input },
+          input.run === undefined
+            ? `${fields.name.trim()} saved.`
+            : `${fields.name.trim()} saved and restarted on ${runner.name}.`,
+          setErrors,
+          mcpPluginRunErrors,
+        );
+        if (saved) onDone();
+      }}
+    >
+      <McpPluginRunForm
+        id={id}
+        runner={runner}
+        fields={fields}
+        errors={errors}
+        disabled={busy}
+        onChange={(next) => {
+          setErrors(mcpPluginRunErrorsAfterEdit(errors, fields, next));
+          setFields(next);
+          onDirtyChange(true);
+        }}
+      />
+      <footer className="mcp-dialog-actions">
+        <Button size="xs" variant="ghost" type="button" onClick={onDone}>
+          Cancel
+        </Button>
+        <Button
+          size="xs"
+          type="submit"
+          disabled={busy || !mcpPluginRunFieldsComplete(fields)}
+        >
+          Save
+        </Button>
+      </footer>
+    </form>
+  );
+}
+
 /**
  * One server's settings: status, its tools and their policy, sign-in, and
- * deletion. Edit swaps in the same form used to connect it.
+ * deletion. Edit swaps in the same form used to connect it; a server a
+ * plugin runs edits its command, environment, and secrets instead.
  */
 export function McpServerSheet({
   server,
+  runner,
   canMutate,
   busy,
   run,
@@ -454,6 +542,8 @@ export function McpServerSheet({
   onClose,
 }: {
   readonly server?: McpServerData;
+  /** The plugin that runs `server`, when one does. */
+  readonly runner?: McpServerRunnerData;
   readonly canMutate: boolean;
   readonly busy: boolean;
   readonly run: McpRun;
@@ -470,7 +560,10 @@ export function McpServerSheet({
     onClose();
   };
   if (server === undefined) return null;
-  const template = mcpTemplateForEndpoint(server.endpoint);
+  const pluginRun = server.run !== undefined;
+  const template = pluginRun
+    ? undefined
+    : mcpTemplateForEndpoint(server.endpoint);
   const status = mcpServerStatus(server);
   const disabled = !canMutate || busy;
   return (
@@ -482,13 +575,21 @@ export function McpServerSheet({
         <div>
           <h2>{server.name}</h2>
           <p className="mcp-sheet-meta">
-            <span>{server.endpoint}</span>
+            <span>
+              {pluginRun
+                ? `Runs on ${runner?.name ?? "a plugin"}`
+                : server.endpoint}
+            </span>
             <span aria-hidden="true">·</span>
             <span>
               ID: <code>{server.moduleId}</code>
             </span>
-            <span aria-hidden="true">·</span>
-            <span>{mcpAuthLabel(server)}</span>
+            {pluginRun ? null : (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{mcpAuthLabel(server)}</span>
+              </>
+            )}
           </p>
           <p className="integration-tile-status" data-tone={status.tone}>
             <span aria-hidden="true" />
@@ -522,7 +623,20 @@ export function McpServerSheet({
           )}
         </div>
       </header>
-      {editing ? (
+      {editing && pluginRun ? (
+        <EditPluginServer
+          key={server.id}
+          server={server}
+          runner={runner ?? { name: "the plugin", secrets: [] }}
+          busy={busy}
+          run={run}
+          onDirtyChange={onDirtyChange}
+          onDone={() => {
+            setEditing(false);
+            onDirtyChange(false);
+          }}
+        />
+      ) : editing ? (
         <EditServer
           key={server.id}
           server={server}

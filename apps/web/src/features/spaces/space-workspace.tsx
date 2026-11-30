@@ -25,6 +25,7 @@ import { useOptionalThreadArchive } from "../../shared/thread-archive.js";
 import type { ThreadAutomationsSlot } from "../../shared/thread-automations-slot.js";
 import { Button } from "../../shared/ui/button.js";
 import { DrawerContent, DrawerRoot } from "../../shared/ui/drawer.js";
+import { useBundledPluginOn } from "../settings/settings-context-queries.js";
 import { DeleteSpaceDialog } from "./delete-space-dialog.js";
 import { EditSpaceDialog } from "./edit-space-dialog.js";
 import { SpacePostFilesContext } from "./posts/space-post-files-context.js";
@@ -143,13 +144,19 @@ export type SpaceArtifactSlot = React.ComponentType<{
   readonly dictation: DictationSlot | undefined;
 }>;
 
-/** Whether the URL asks for one of the Space's own artifacts, full screen. */
-const useSpaceArtifactRequested = () =>
-  useLocation({
+/**
+ * Whether the URL asks for one of the Space's own artifacts, full screen,
+ * and the bundled Artifacts plugin is on to show it.
+ */
+const useSpaceArtifactRequested = () => {
+  const requested = useLocation({
     select: (location) =>
       location.search?.sheet === SPACE_ARTIFACT_SHEET &&
       typeof location.search?.artifact === "string",
   });
+  const artifactsOn = useBundledPluginOn("artifacts");
+  return requested && artifactsOn;
+};
 
 /**
  * Opens a link to one of the Space's threads in a tab instead of leaving

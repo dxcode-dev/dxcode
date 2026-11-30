@@ -176,7 +176,13 @@ describe("DxAgent", () => {
         plugins: {
           submissionId: "sub_code",
           tools: active
-            ? [{ pluginId: "code", capabilities: ["code.execute"] }]
+            ? [
+                {
+                  kind: "first-party",
+                  pluginId: "code",
+                  capabilities: ["code.execute"],
+                },
+              ]
             : [],
           mcpConnections: connections,
         },
@@ -203,7 +209,11 @@ describe("DxAgent", () => {
 
     hooks.usePromptData.mockReturnValueOnce(
       submission([
-        { pluginId: "search", capabilities: ["web.search", "web.read"] },
+        {
+          kind: "first-party",
+          pluginId: "search",
+          capabilities: ["web.search", "web.read"],
+        },
       ]) as never,
     );
     const prompt = DxAgent({ id: "thr_search_enabled" });
@@ -213,7 +223,9 @@ describe("DxAgent", () => {
 
     hooks.useTool.mockReset();
     hooks.usePromptData.mockReturnValueOnce(
-      submission([{ pluginId: "search", capabilities: ["web.read"] }]) as never,
+      submission([
+        { kind: "first-party", pluginId: "search", capabilities: ["web.read"] },
+      ]) as never,
     );
     DxAgent({ id: "thr_search_read_only" });
     expect(toolNames()).toEqual(["read_web_page"]);
@@ -256,8 +268,12 @@ describe("DxAgent", () => {
     artifactTools.createArtifactTools.mockReturnValueOnce([
       { name: "artifact", run: vi.fn() },
     ]);
+    // Artifacts is a bundled plugin, on unless the workspace turned it off.
     hooks.usePromptData.mockReturnValueOnce({
-      plugins: { submissionId: "sub_1", tools: [] },
+      plugins: {
+        submissionId: "sub_1",
+        tools: [{ kind: "bundled", pluginId: "artifacts" }],
+      },
     } as never);
     const prompt = DxAgent({ id: "thr_existing" });
     expect(artifactTools.createArtifactTools).toHaveBeenCalledWith(
@@ -333,7 +349,11 @@ describe("DxAgent", () => {
       plugins: {
         submissionId: "sub_1",
         tools: [
-          { pluginId: "search", capabilities: ["web.search", "web.read"] },
+          {
+            kind: "first-party",
+            pluginId: "search",
+            capabilities: ["web.search", "web.read"],
+          },
         ],
       },
     } as never);
@@ -348,7 +368,13 @@ describe("DxAgent", () => {
     });
     pluginHost.resolveAgentPluginTools.mockResolvedValueOnce({
       submissionId: "sub_1",
-      tools: [{ pluginId: "search", capabilities: ["web.search"] }],
+      tools: [
+        {
+          kind: "first-party",
+          pluginId: "search",
+          capabilities: ["web.search"],
+        },
+      ],
     });
     const context = {
       instanceId: "thr_1",
@@ -366,7 +392,13 @@ describe("DxAgent", () => {
       },
       plugins: {
         submissionId: "sub_1",
-        tools: [{ pluginId: "search", capabilities: ["web.search"] }],
+        tools: [
+          {
+            kind: "first-party",
+            pluginId: "search",
+            capabilities: ["web.search"],
+          },
+        ],
       },
     });
     expect(pluginHost.resolveAgentPluginTools).toHaveBeenCalledWith(
@@ -550,7 +582,13 @@ describe("DxAgent", () => {
     hooks.usePromptData.mockReturnValueOnce({
       plugins: {
         submissionId: "sub_mcp",
-        tools: [{ pluginId: "code", capabilities: ["code.execute"] }],
+        tools: [
+          {
+            kind: "first-party",
+            pluginId: "code",
+            capabilities: ["code.execute"],
+          },
+        ],
         mcpConnections: [
           {
             id: "mcp_00000000-0000-4000-8000-000000000036",

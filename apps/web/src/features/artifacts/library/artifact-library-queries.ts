@@ -97,7 +97,10 @@ export const artifactLibraryItemOptions = (artifactId: string) =>
       ).data.item,
     staleTime: 30_000,
     retry: (count, error) =>
-      !(error instanceof ArtifactApiError && error.status === 404) && count < 2,
+      !(
+        error instanceof ArtifactApiError &&
+        (error.status === 404 || error.status === 403)
+      ) && count < 2,
   });
 
 const accept = (client: QueryClient, item: ArtifactLibraryItem) => {

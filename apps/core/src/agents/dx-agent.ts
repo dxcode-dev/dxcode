@@ -102,6 +102,7 @@ import {
   agentKeepsTool,
   agentPromptSection,
 } from "../plugins/agents/definition.js";
+import { bundledPluginTools } from "../plugins/bundled.js";
 import {
   refreshThreadDrafts,
   takeInstalledPluginChanges,
@@ -152,7 +153,6 @@ import { deliveryRequester } from "../spaces/agent-prompt.js";
 import {
   ARTIFACTS_EDITED_SIGNAL,
   artifactsEditedByPeopleNote,
-  createArtifactTools,
 } from "../thread-artifacts/agent-tools.js";
 import { createThreadStorageTools } from "../thread-storage/agent-tools.js";
 import { createThreadTools } from "../threads/agent-tools.js";
@@ -503,8 +503,10 @@ const dxTools = (
     agentThreadToolsContext,
   ))
     tools.push(withToolFailureMessage(tool));
-  // artifact: documents people and the agent edit together.
-  for (const tool of createArtifactTools(
+  // Bundled plugins on for this submission, such as Artifacts' artifact
+  // tool; one a workspace turned off mounts nothing.
+  for (const tool of bundledPluginTools(
+    promptData?.plugins?.tools,
     threadId,
     agentThreadToolsContext,
     promptData?.plugins?.submissionId,

@@ -48,6 +48,84 @@ export const PluginServiceTool = Schema.Struct({
 
 export type PluginServiceTool = typeof PluginServiceTool.Type;
 
+/**
+ * How a plugin program runs one MCP server people add in dx's MCP servers
+ * settings (`service.mcp`): the command and its arguments, environment
+ * values, environment variables filled from secrets the plugin may read
+ * (variable name to secret name, each in `permissions.secrets`), and an
+ * optional command that installs the server first. dx stores it on the
+ * server's `mcp_server` row and sends it to the program; the program runs it.
+ */
+export const MAX_PLUGIN_MCP_ARGS = 64;
+export const MAX_PLUGIN_MCP_ENV = 64;
+export const MAX_PLUGIN_MCP_SECRETS = 32;
+export const MAX_PLUGIN_MCP_PRESETS = 16;
+export const MAX_PLUGIN_MCP_INSTALL = 4_096;
+export const MAX_PLUGIN_MCP_VALUE = 4_096;
+
+/** An environment variable's name. */
+export const PLUGIN_MCP_ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+const EnvName = Schema.String.check(Schema.isPattern(PLUGIN_MCP_ENV_NAME));
+
+export const PluginMcpServerRun = Schema.Struct({
+  command: PluginServiceCommand,
+  args: Schema.Array(
+    Schema.String.check(Schema.isMaxLength(MAX_PLUGIN_SERVICE_COMMAND)),
+  ).check(Schema.isMaxLength(MAX_PLUGIN_MCP_ARGS)),
+  env: Schema.Record(
+    EnvName,
+    Schema.String.check(Schema.isMaxLength(MAX_PLUGIN_MCP_VALUE)),
+  ).check(
+    Schema.makeFilter(
+      (value) => Object.keys(value).length <= MAX_PLUGIN_MCP_ENV,
+    ),
+  ),
+  /** Variable name to the secret that fills it. */
+  secrets: Schema.Record(EnvName, EnvName).check(
+    Schema.makeFilter(
+      (value) => Object.keys(value).length <= MAX_PLUGIN_MCP_SECRETS,
+    ),
+  ),
+  install: Schema.optional(
+    Schema.String.check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(MAX_PLUGIN_MCP_INSTALL),
+    ),
+  ),
+});
+
+export type PluginMcpServerRun = typeof PluginMcpServerRun.Type;
+
+/** A server the settings page offers to add with these values filled in. */
+export const PluginMcpPreset = Schema.Struct({
+  id: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,31}$/)),
+  name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
+  description: Schema.optional(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  ),
+  ...PluginMcpServerRun.fields,
+});
+
+export type PluginMcpPreset = typeof PluginMcpPreset.Type;
+
+/**
+ * `service.mcp`: the program runs MCP servers people add in dx's MCP
+ * servers settings at the install's scope. Needs `http`: each server is
+ * reached at the program's address under `/mcp/<server id>`.
+ */
+export const PluginServiceMcp = Schema.Struct({
+  presets: Schema.optional(
+    Schema.Array(PluginMcpPreset).check(
+      Schema.isMaxLength(MAX_PLUGIN_MCP_PRESETS),
+    ),
+  ),
+});
+
+export type PluginServiceMcp = typeof PluginServiceMcp.Type;
+
+/** The path under a program's `http` address where dx reaches one server. */
+export const pluginMcpServerPath = (serverId: string) => `/mcp/${serverId}`;
+
 /** `"shared"`: the scope's plugin Orb. `"own"`: a plugin Orb for this plugin. */
 export const PLUGIN_SERVICE_ORBS = ["shared", "own"] as const;
 export type PluginServiceOrb = (typeof PLUGIN_SERVICE_ORBS)[number];
@@ -78,6 +156,11 @@ export const PluginService = Schema.Struct({
    * before any Orb wakes.
    */
   http: Schema.optional(Schema.Boolean),
+  /**
+   * The program runs MCP servers that people add in dx's MCP servers
+   * settings (`PluginServiceMcp`); dx keeps their configuration and tokens.
+   */
+  mcp: Schema.optional(PluginServiceMcp),
 });
 
 export type PluginService = typeof PluginService.Type;
@@ -173,5 +256,10 @@ export const pluginServiceGrants = (
           "has a URL reachable from the internet; requests need a token this plugin issues",
         ]
       : []),
+    ...(service?.mcp === undefined
+      ? []
+      : [
+          "runs MCP servers that people add in the MCP servers settings, with the commands, environment, and secrets they choose",
+        ]),
   ];
 };

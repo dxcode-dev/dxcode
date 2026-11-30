@@ -4,7 +4,7 @@ import type {
   SpaceThreadItem,
   SpaceThreadState,
 } from "@dx/api";
-import type { ProjectId, ThreadId, UserId } from "@dx/domain";
+import type { BundledPluginId, ProjectId, ThreadId, UserId } from "@dx/domain";
 import { DateTime, Effect } from "effect";
 import { threadProjectReachableSql } from "../settings/members/membership-sql.js";
 import {
@@ -31,6 +31,8 @@ export class SpaceError extends Error {
     readonly code: SpaceErrorCode,
     readonly status: 400 | 403 | 404 | 409 | 503,
     message: string,
+    /** With `PLUGIN_OFF`: the built-in feature that is off. */
+    readonly plugin?: BundledPluginId,
   ) {
     super(message);
   }

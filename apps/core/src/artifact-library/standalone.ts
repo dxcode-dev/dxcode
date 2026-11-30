@@ -20,9 +20,15 @@ export type CreateStandaloneResult =
       readonly artifactId: string;
       readonly value: ArtifactWithMarkdown;
     }
-  | { readonly kind: "invalid"; readonly message: string };
+  | { readonly kind: "invalid"; readonly message: string }
+  /** The owner's workspace has the bundled Artifacts plugin off. */
+  | { readonly kind: "off" };
 
-/** Creates a standalone artifact at revision 1, private to `ownerUserId`. */
+/**
+ * Creates a standalone artifact at revision 1, private to `ownerUserId`.
+ * Its insert finds nothing only while the owner's workspace has Artifacts
+ * off (`createArtifact` checks it in the same statement), so that is `off`.
+ */
 export const createStandaloneArtifact = async (
   bindings: ArtifactBindings,
   input: {
@@ -52,6 +58,7 @@ export const createStandaloneArtifact = async (
       artifactId: result.value.artifact.id,
       value: result.value,
     };
+  if (result.kind === "not-found") return { kind: "off" };
   return {
     kind: "invalid",
     message:

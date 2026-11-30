@@ -1,4 +1,4 @@
-import type { PluginToolSet } from "@dx/domain";
+import type { FirstPartyPluginTools, PluginToolSet } from "@dx/domain";
 import type { ToolDefinition } from "@flue/runtime";
 import type { McpAgentConnectionData } from "../settings/mcp-servers/execution.js";
 import { createCodeTools } from "./code/tools.js";
@@ -17,13 +17,17 @@ export const firstPartyPluginTools = (
   getContext: () => PluginHostContext,
   connections: ReadonlyArray<McpAgentConnectionData> = [],
 ): ToolDefinition[] =>
-  toolSet.flatMap<ToolDefinition>((threadPlugin) =>
-    threadPlugin.pluginId === "search"
-      ? createWebTools(
-          threadPlugin.capabilities,
-          webCapabilityInvoker(getContext, submission, threadPlugin),
-        )
-      : threadPlugin.pluginId === "code"
-        ? createCodeTools(connections, submission, threadPlugin, getContext)
-        : [],
-  );
+  toolSet
+    .filter(
+      (entry): entry is FirstPartyPluginTools => entry.kind === "first-party",
+    )
+    .flatMap<ToolDefinition>((threadPlugin) =>
+      threadPlugin.pluginId === "search"
+        ? createWebTools(
+            threadPlugin.capabilities,
+            webCapabilityInvoker(getContext, submission, threadPlugin),
+          )
+        : threadPlugin.pluginId === "code"
+          ? createCodeTools(connections, submission, threadPlugin, getContext)
+          : [],
+    );

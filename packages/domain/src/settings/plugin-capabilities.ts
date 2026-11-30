@@ -163,6 +163,11 @@ export const pluginCapabilities = (
         "service-http",
         "Has a URL reachable from the internet; requests need a token this plugin issues",
       );
+    if (code.service.mcp !== undefined)
+      add(
+        "service-mcp",
+        "Runs MCP servers that people add in Settings → Integrations & MCP, with the commands, environment, and secrets they choose",
+      );
     for (const tool of code.service.tools ?? [])
       add(`service-tool:${tool.name}`, `Gives the agent the ${tool.name} tool`);
   }

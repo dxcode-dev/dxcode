@@ -2,6 +2,7 @@ import { isCommandListener } from "@dx/domain";
 import { attachmentTransfer } from "../../attachments/transfer.js";
 import type { Bindings } from "../../http/types.js";
 import { pluginPackageKey } from "../../settings/plugins/bundles/plugin-package.js";
+import { pluginServiceHttpUrl } from "./http-url.js";
 import type { ServiceInstall } from "./installs.js";
 import { pluginServiceLogger } from "./log.js";
 import {
@@ -112,18 +113,6 @@ const setStatus = (
     )
     .run()
     .catch(() => undefined);
-
-/**
- * The internet address of an install's `service.http`, which its program
- * receives as `DX_HTTP_URL`; undefined on a deployment with no public URL.
- */
-export const pluginServiceHttpUrl = (
-  bindings: Pick<Bindings, "DX_AUTH_URL">,
-  pluginId: string,
-) =>
-  bindings.DX_AUTH_URL !== undefined && URL.canParse(bindings.DX_AUTH_URL)
-    ? `${new URL(bindings.DX_AUTH_URL).origin}/api/plugin-services/${encodeURIComponent(pluginId)}/http`
-    : undefined;
 
 /** The dxd spec of an install's service; its key changes with anything in it. */
 const serviceSpec = async (

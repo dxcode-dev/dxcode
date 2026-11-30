@@ -313,7 +313,11 @@ describe("first-party plugin settings in workerd with real D1", () => {
           { db: env.DB, bindings: uninstalled },
         ),
       ),
-    ).toEqual([{ pluginId: "code", capabilities: ["code.execute"] }]);
+    ).toEqual([
+      { kind: "first-party", pluginId: "code", capabilities: ["code.execute"] },
+      // Artifacts, a bundled plugin, on by default.
+      { kind: "bundled", pluginId: "artifacts" },
+    ]);
   });
 
   it("resolves deployment, then personal configuration, without returning the credential", async () => {
@@ -443,7 +447,11 @@ describe("first-party plugin settings in workerd with real D1", () => {
           { db: env.DB, bindings: deployed },
         ),
       ),
-    ).toEqual([{ pluginId: "code", capabilities: ["code.execute"] }]);
+    ).toEqual([
+      { kind: "first-party", pluginId: "code", capabilities: ["code.execute"] },
+      // Artifacts, a bundled plugin, on by default.
+      { kind: "bundled", pluginId: "artifacts" },
+    ]);
   });
 
   it("resolves provider, key, and scope live on every call in an existing Thread", async () => {
@@ -452,8 +460,13 @@ describe("first-party plugin settings in workerd with real D1", () => {
       await resolveCapabilities({ userId: member }, context),
     );
     expect(tools).toEqual([
-      { pluginId: "search", capabilities: ["web.search", "web.read"] },
-      { pluginId: "code", capabilities: ["code.execute"] },
+      {
+        kind: "first-party",
+        pluginId: "search",
+        capabilities: ["web.search", "web.read"],
+      },
+      { kind: "first-party", pluginId: "code", capabilities: ["code.execute"] },
+      { kind: "bundled", pluginId: "artifacts" },
     ]);
     const [searchPlugin] = tools;
     if (searchPlugin === undefined) throw new Error("Search must resolve.");
@@ -573,8 +586,13 @@ describe("first-party plugin settings in workerd with real D1", () => {
     expect(
       await resolveSubmissionPluginTools(context, threadId, "sub_a"),
     ).toEqual([
-      { pluginId: "search", capabilities: ["web.search", "web.read"] },
-      { pluginId: "code", capabilities: ["code.execute"] },
+      {
+        kind: "first-party",
+        pluginId: "search",
+        capabilities: ["web.search", "web.read"],
+      },
+      { kind: "first-party", pluginId: "code", capabilities: ["code.execute"] },
+      { kind: "bundled", pluginId: "artifacts" },
     ]);
     await call(member, `${personal}/search/enablement`, "PUT", {
       enablement: "disabled",
@@ -583,13 +601,22 @@ describe("first-party plugin settings in workerd with real D1", () => {
     expect(
       await resolveSubmissionPluginTools(context, threadId, "sub_a"),
     ).toEqual([
-      { pluginId: "search", capabilities: ["web.search", "web.read"] },
-      { pluginId: "code", capabilities: ["code.execute"] },
+      {
+        kind: "first-party",
+        pluginId: "search",
+        capabilities: ["web.search", "web.read"],
+      },
+      { kind: "first-party", pluginId: "code", capabilities: ["code.execute"] },
+      { kind: "bundled", pluginId: "artifacts" },
     ]);
     // The next submission sees the change.
     expect(
       await resolveSubmissionPluginTools(context, threadId, "sub_b"),
-    ).toEqual([{ pluginId: "code", capabilities: ["code.execute"] }]);
+    ).toEqual([
+      { kind: "first-party", pluginId: "code", capabilities: ["code.execute"] },
+      // Artifacts, a bundled plugin, on by default.
+      { kind: "bundled", pluginId: "artifacts" },
+    ]);
     const recorded = await env.DB.prepare(
       "SELECT submission_id, owner_user_id, tool_set_json FROM submission_plugin_tools WHERE thread_id = ? ORDER BY submission_id",
     )
@@ -600,15 +627,29 @@ describe("first-party plugin settings in workerd with real D1", () => {
         submission_id: "sub_a",
         owner_user_id: member,
         tool_set_json: JSON.stringify([
-          { pluginId: "search", capabilities: ["web.search", "web.read"] },
-          { pluginId: "code", capabilities: ["code.execute"] },
+          {
+            kind: "first-party",
+            pluginId: "search",
+            capabilities: ["web.search", "web.read"],
+          },
+          {
+            kind: "first-party",
+            pluginId: "code",
+            capabilities: ["code.execute"],
+          },
+          { kind: "bundled", pluginId: "artifacts" },
         ]),
       },
       {
         submission_id: "sub_b",
         owner_user_id: member,
         tool_set_json: JSON.stringify([
-          { pluginId: "code", capabilities: ["code.execute"] },
+          {
+            kind: "first-party",
+            pluginId: "code",
+            capabilities: ["code.execute"],
+          },
+          { kind: "bundled", pluginId: "artifacts" },
         ]),
       },
     ]);

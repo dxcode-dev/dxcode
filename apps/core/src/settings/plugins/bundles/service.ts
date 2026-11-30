@@ -1,4 +1,5 @@
 import {
+  isManifestMcpServer,
   isReservedPluginName,
   isStdioMcpServer,
   MAX_MCP_SERVERS_PER_SCOPE,
@@ -512,7 +513,7 @@ export class PluginBundleService extends Context.Service<
         const sharedServers = (yield* mcpRepository.list(
           shared.target as McpServerTarget,
         ))
-          .filter(({ server }) => server.pluginId === shared.id)
+          .filter(({ server }) => isManifestMcpServer(server, shared.id))
           .map(({ server }) => server);
         const codeModules =
           shared.manifest.code === undefined
@@ -753,7 +754,11 @@ export class PluginBundleService extends Context.Service<
             const remote = remoteServers(bundle.manifest);
             const existing = (yield* mcpRepository.list(
               target as McpServerTarget,
-            )).filter(({ server }) => !own(server.pluginId));
+            )).filter(
+              // Servers people added for the plugin's program stay.
+              ({ server }) =>
+                !(own(server.pluginId) && server.run === undefined),
+            );
             const taken = new Set(
               existing.map(({ server }) => effectiveMcpModuleId(server)),
             );
@@ -834,8 +839,8 @@ export class PluginBundleService extends Context.Service<
           const installedSkills = scopeSkills.filter(
             ({ skill }) => skill.pluginId === id,
           );
-          const installedServers = scopeServers.filter(
-            ({ server }) => server.pluginId === id,
+          const installedServers = scopeServers.filter(({ server }) =>
+            isManifestMcpServer(server, id),
           );
           return {
             installedSkills,

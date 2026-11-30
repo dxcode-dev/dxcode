@@ -10,3 +10,9 @@
     align-items: flex-end;
   }
 }
+
+/* Run fields wrap long values (a URL, a secret name, an install command). */
+.mcp-server-form .dx-textarea[data-mono][data-wrap] {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

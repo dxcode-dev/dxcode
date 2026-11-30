@@ -6,6 +6,7 @@ import { FileText } from "lucide-react";
 import * as React from "react";
 import { useOpenArtifact } from "../../shared/navigation/open-artifact.js";
 import { Button } from "../../shared/ui/button.js";
+import { useBundledPluginOn } from "../settings/settings-context-queries.js";
 import { ArtifactDeleteLine } from "./artifact-delete-line.js";
 import { record, stringField } from "./transcript-activity-summary.js";
 
@@ -33,8 +34,9 @@ function ArtifactDeleteConfirm({
   readonly title: string;
 }) {
   const params = useParams({ strict: false }) as { threadId?: string };
+  const artifactsOn = useBundledPluginOn("artifacts");
   const fallback = <ArtifactDeleteLine title={title} state="asked" />;
-  if (params.threadId === undefined) return fallback;
+  if (params.threadId === undefined || !artifactsOn) return fallback;
   return (
     <React.Suspense fallback={fallback}>
       <ArtifactDeleteControls
@@ -114,7 +116,7 @@ export function ArtifactToolCard({ part }: { readonly part: ToolPart }) {
   );
 }
 
-/** Opens the artifact in the Thread's Artifacts view. */
+/** Opens the artifact in the Thread's Artifacts view, while it is on. */
 function OpenArtifactButton({
   artifactId,
   title,
@@ -123,6 +125,10 @@ function OpenArtifactButton({
   readonly title: string;
 }) {
   const open = useOpenArtifact();
+  const artifactsOn = useBundledPluginOn("artifacts");
+  // With the bundled Artifacts plugin off, the card stays as a record of
+  // what the agent did, with nothing to open.
+  if (!artifactsOn) return null;
   return (
     <span className="transcript-artifact-actions">
       <Button

@@ -17,9 +17,14 @@ import { Option, Schema } from "effect";
 import { type Context, Hono } from "hono";
 import { readBoundedText } from "../http/bounded-body.js";
 import type { AppEnv } from "../http/types.js";
+import { pluginOffMessage } from "../plugins/bundled-access.js";
 import { scheduleArtifactInvalidation } from "../realtime/publication.js";
 import { canUseSharedThreads } from "../thread-sharing/access.js";
-import { findLibraryItem, type LibraryReader, listLibrary } from "./library.js";
+import {
+  findLibraryAccess,
+  type LibraryReader,
+  listLibrary,
+} from "./library.js";
 import {
   createFolder,
   deleteFolder,
@@ -49,6 +54,7 @@ const STATUS = {
   ARTIFACT_FOLDER_EXISTS: 409,
   ARTIFACT_FOLDER_LIMIT: 409,
   ARTIFACTS_UNAVAILABLE: 503,
+  PLUGIN_OFF: 403,
 } as const satisfies Record<ArtifactLibraryErrorCode, number>;
 
 const MESSAGES: Record<ArtifactLibraryErrorCode, string> = {
@@ -62,6 +68,7 @@ const MESSAGES: Record<ArtifactLibraryErrorCode, string> = {
   ARTIFACT_FOLDER_EXISTS: "You already have a folder with that name.",
   ARTIFACT_FOLDER_LIMIT: "You have as many folders as you can keep.",
   ARTIFACTS_UNAVAILABLE: "Artifacts are temporarily unavailable.",
+  PLUGIN_OFF: pluginOffMessage("artifacts"),
 };
 
 const refuse = (
@@ -73,7 +80,13 @@ const refuse = (
   return context.json(
     {
       status: "error",
-      data: { code, message, requestId: context.get("requestId") },
+      data: {
+        code,
+        message,
+        requestId: context.get("requestId"),
+        // Every library route belongs to Artifacts.
+        ...(code === "PLUGIN_OFF" ? { plugin: "artifacts" } : {}),
+      },
     },
     STATUS[code],
   );
@@ -125,14 +138,32 @@ const decodeJson = async <A, I>(
   }
 };
 
+/**
+ * An artifact the reader may open, read with whether its workspace has
+ * Artifacts off; a refusal when it is missing or off.
+ */
+const openable = async (
+  context: Context<AppEnv>,
+  db: D1Database,
+  artifactId: string,
+) => {
+  const found = await findLibraryAccess(db, readerOf(context), artifactId);
+  if (found === undefined)
+    return { refusal: refuse(context, "ARTIFACT_NOT_FOUND") } as const;
+  if (found.artifactsOff)
+    return { refusal: refuse(context, "PLUGIN_OFF") } as const;
+  return { item: found.item } as const;
+};
+
 const answerItem = async (
   context: Context<AppEnv>,
   db: D1Database,
   artifactId: string,
   status: 200 | 201,
 ) => {
-  const item = await findLibraryItem(db, readerOf(context), artifactId);
-  if (item === undefined) return refuse(context, "ARTIFACT_NOT_FOUND");
+  const found = await openable(context, db, artifactId);
+  if (found.refusal !== undefined) return found.refusal;
+  const item = found.item;
   context.header("Cache-Control", "no-store");
   return context.json(
     Schema.encodeUnknownSync(ArtifactLibraryItemResponseSchema)({
@@ -155,6 +186,8 @@ const answerFolder = (
       return refuse(context, "ARTIFACT_FOLDER_EXISTS");
     case "limit":
       return refuse(context, "ARTIFACT_FOLDER_LIMIT");
+    case "off":
+      return refuse(context, "PLUGIN_OFF");
     case "saved":
       context.header("Cache-Control", "no-store");
       return context.json(
@@ -174,12 +207,13 @@ const pin = async (
   pinned: boolean,
 ) => {
   const reader = readerOf(context);
-  const item = await findLibraryItem(
+  const found = await openable(
+    context,
     db,
-    reader,
     context.req.param("artifactId") ?? "",
   );
-  if (item === undefined) return refuse(context, "ARTIFACT_NOT_FOUND");
+  if (found.refusal !== undefined) return found.refusal;
+  const item = found.item;
   await setPinned(db, reader.userId, item.id, pinned);
   return answerItem(context, db, item.id, 200);
 };
@@ -229,7 +263,9 @@ export const artifactLibraryRoutes = new Hono<AppEnv>()
         readerOf(context).userId,
         context.req.param("folderId") ?? "",
       );
-      if (!deleted) return refuse(context, "ARTIFACT_FOLDER_NOT_FOUND");
+      if (deleted === "off") return refuse(context, "PLUGIN_OFF");
+      if (deleted === "not-found")
+        return refuse(context, "ARTIFACT_FOLDER_NOT_FOUND");
       context.header("Cache-Control", "no-store");
       return context.json(
         Schema.encodeUnknownSync(DeleteArtifactFolderResponseSchema)({
@@ -249,6 +285,13 @@ export const artifactLibraryRoutes = new Hono<AppEnv>()
       const query = context.req.query("q") ?? "";
       if (Option.isNone(filter) || query.length > 200)
         return refuse(context, "INVALID_REQUEST");
+      // The folders' read says whether the person's workspace has
+      // Artifacts off, before the library is read.
+      const { artifactsOff, folders } = await listFolders(
+        db,
+        readerOf(context).userId,
+      );
+      if (artifactsOff) return refuse(context, "PLUGIN_OFF");
       const items = await listLibrary(db, readerOf(context), {
         query,
         filter: filter.value,
@@ -260,7 +303,7 @@ export const artifactLibraryRoutes = new Hono<AppEnv>()
           status: "success",
           data: {
             items,
-            folders: await listFolders(db, readerOf(context).userId),
+            folders,
           },
         }),
         200,
@@ -288,6 +331,7 @@ export const artifactLibraryRoutes = new Hono<AppEnv>()
       );
       if (result.kind === "invalid")
         return refuse(context, "INVALID_REQUEST", result.message);
+      if (result.kind === "off") return refuse(context, "PLUGIN_OFF");
       logger.info("Standalone artifact created.", {
         event: "standalone_artifact_created",
         requestId: context.get("requestId"),
@@ -316,12 +360,13 @@ export const artifactLibraryRoutes = new Hono<AppEnv>()
       const body = await decodeJson(context, MoveArtifactToFolderRequestSchema);
       if (body === undefined) return refuse(context, "INVALID_REQUEST");
       const reader = readerOf(context);
-      const item = await findLibraryItem(
+      const found = await openable(
+        context,
         db,
-        reader,
         context.req.param("artifactId") ?? "",
       );
-      if (item === undefined) return refuse(context, "ARTIFACT_NOT_FOUND");
+      if (found.refusal !== undefined) return found.refusal;
+      const item = found.item;
       if (!(await moveToFolder(db, reader.userId, item.id, body.folderId)))
         return refuse(context, "ARTIFACT_FOLDER_NOT_FOUND");
       return answerItem(context, db, item.id, 200);
@@ -336,12 +381,13 @@ export const artifactLibraryRoutes = new Hono<AppEnv>()
       );
       if (body === undefined) return refuse(context, "INVALID_REQUEST");
       const reader = readerOf(context);
-      const item = await findLibraryItem(
+      const found = await openable(
+        context,
         db,
-        reader,
         context.req.param("artifactId") ?? "",
       );
-      if (item === undefined) return refuse(context, "ARTIFACT_NOT_FOUND");
+      if (found.refusal !== undefined) return found.refusal;
+      const item = found.item;
       if (item.access !== "owner")
         return refuse(context, "ARTIFACT_SHARING_OWNER_ONLY");
       if (item.source.kind !== "standalone")

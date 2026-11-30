@@ -1,8 +1,10 @@
-import type {
-  PluginEnablement,
-  PluginProviderId,
-  PluginResolution,
-  PluginToolSet,
+import {
+  BUNDLED_PLUGINS,
+  type BundledPlugin,
+  type PluginEnablement,
+  type PluginProviderId,
+  type PluginResolution,
+  type PluginToolSet,
 } from "@dx/domain";
 import { D1Client } from "@effect/sql-d1";
 import { Layer } from "effect";
@@ -103,10 +105,23 @@ export interface PluginState {
   readonly personalOverridesAllowed: boolean;
 }
 
+/**
+ * A bundled plugin for one user: on unless their workspace turned it off.
+ * Only a workspace decides; a person cannot turn one off for themselves, so
+ * everyone in a shared Thread sees the same places.
+ */
+export interface BundledPluginState {
+  readonly plugin: BundledPlugin;
+  readonly workspaceSetting: StoredPluginSetting | undefined;
+  readonly on: boolean;
+}
+
 export interface ResolvedCapabilities {
   readonly userId: string;
   readonly workspaceId: string | undefined;
   readonly plugins: ReadonlyArray<PluginState>;
+  /** Read from the same plugin settings rows: no read of its own. */
+  readonly bundled: ReadonlyArray<BundledPluginState>;
 }
 
 export interface PluginResolutionContext {
@@ -298,6 +313,20 @@ const resolvedFrom = (
   return {
     userId,
     workspaceId: workspace.workspaceId,
+    bundled: BUNDLED_PLUGINS.map((plugin) => {
+      const workspaceSetting =
+        workspace.workspaceId === undefined
+          ? undefined
+          : settings.find(
+              (setting) =>
+                setting.scope === "workspace" && setting.pluginId === plugin.id,
+            );
+      return {
+        plugin,
+        workspaceSetting,
+        on: workspaceSetting?.enablement !== "disabled",
+      };
+    }),
     plugins: plugins.map((plugin) => {
       const personalSetting = settings.find(
         (setting) =>
@@ -339,16 +368,24 @@ const resolvedFrom = (
 
 /**
  * The plugin tools a submission mounts: active plugins and their
- * capabilities. Plugins resolved per Thread (Execution) are not part of it.
+ * capabilities, then the bundled plugins that are on. Plugins resolved per
+ * Thread (Execution) are not part of it.
  */
-export const pluginToolSet = (resolved: ResolvedCapabilities): PluginToolSet =>
-  resolved.plugins.flatMap(({ plugin, resolution }) =>
+export const pluginToolSet = (
+  resolved: ResolvedCapabilities,
+): PluginToolSet => [
+  ...resolved.plugins.flatMap(({ plugin, resolution }) =>
     resolution.status === "active" && plugin.resolvedPerThread !== true
       ? [
           {
+            kind: "first-party" as const,
             pluginId: plugin.id,
             capabilities: resolution.capabilities,
           },
         ]
       : [],
-  );
+  ),
+  ...resolved.bundled.flatMap(({ plugin, on }) =>
+    on ? [{ kind: "bundled" as const, pluginId: plugin.id }] : [],
+  ),
+];

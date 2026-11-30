@@ -5,6 +5,7 @@ import {
   MAX_PLUGIN_CODE_MODULE_BYTES,
   MAX_PLUGIN_CODE_MODULES,
   MAX_PLUGIN_CODE_TOTAL_BYTES,
+  MAX_PLUGIN_MCP_PRESETS,
   MAX_PLUGIN_SERVICE_LISTENERS,
   MAX_PLUGIN_SERVICE_SCHEDULES,
   MAX_PLUGIN_SERVICE_TOOLS,
@@ -24,8 +25,10 @@ import {
   type PluginDataViewEntry,
   type PluginExport,
   type PluginHostKind,
+  PluginMcpPreset,
   PluginService,
   PluginServiceListener,
+  type PluginServiceMcp,
   PluginServiceSchedule,
   pluginRebuildMessage,
   RETIRED_PLUGIN_UI_GRANT,
@@ -77,7 +80,17 @@ const blockFields = new Set([
   "service",
   "schedules",
   "listeners",
+  // Bundled plugins' places; an installed plugin's are skipped.
+  "contributes",
 ]);
+
+/**
+ * Why an installed plugin's `contributes` is skipped: these places are
+ * drawn by dx's own code, from bundled plugins (`@dx/domain`
+ * `BUNDLED_PLUGINS`), until installed plugins get them.
+ */
+export const CONTRIBUTES_BUNDLED_ONLY =
+  "Dock links, top-level pages, Thread panels drawn by dx, link previews, and artifact kinds come only from plugins built into dx for now. Show a screen with views instead.";
 
 const permissionFields = new Set([
   "events",
@@ -221,8 +234,19 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
     return undefined;
   }
   if (!isRecord(block)) return off("The block is not an object.");
-  // A block with only an icon dresses a plugin that has no code.
-  if (Object.keys(block).every((field) => field === "icon")) return undefined;
+  if (block.contributes !== undefined)
+    folder.skip(`${label}.contributes`, CONTRIBUTES_BUNDLED_ONLY);
+  // A block with only an icon, or a bundled plugin's places, describes a
+  // plugin that has no code.
+  const fields = Object.keys(block);
+  if (
+    fields.every((field) => field === "icon") ||
+    (block.contributes !== undefined &&
+      fields.every((field) =>
+        ["icon", "apiVersion", "contributes"].includes(field),
+      ))
+  )
+    return undefined;
   // Features dx removed: the plugin must be rebuilt, not run half.
   const rebuild = pluginRebuildMessage({
     ...block,
@@ -555,6 +579,15 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
         );
     }
   }
+  // A preset fills variables only from secrets the plugin may read.
+  for (const preset of (service?.ok === true
+    ? service.value.service?.mcp?.presets
+    : undefined) ?? [])
+    for (const [variable, secret] of Object.entries(preset.secrets))
+      if (!permissions.value.secrets.includes(secret))
+        return off(
+          `The MCP preset ${preset.id} fills ${variable} from the secret ${secret}, which permissions.secrets does not list.`,
+        );
   // ─── Binaries ───
   // Host-neutral checks only; each host applies its own rules when it runs.
   const rawBinaries = block.binaries ?? [];
@@ -759,6 +792,18 @@ const serviceFields = [
   "tools",
   "app",
   "http",
+  "mcp",
+];
+const serviceMcpFields = ["presets"];
+const serviceMcpPresetFields = [
+  "id",
+  "name",
+  "description",
+  "command",
+  "args",
+  "env",
+  "secrets",
+  "install",
 ];
 const serviceToolFields = ["name", "description", "input"];
 const scheduleFields = ["name", "every", "cron"];
@@ -906,11 +951,14 @@ const readServiceProgram = (
       serviceToolFields,
       `${label}.service.tools[${index}]`,
     );
+  const mcp = readServiceMcp(block.service.mcp, label, skipField);
+  if (mcp !== undefined && !mcp.ok) return mcp;
   const service = Schema.decodeUnknownOption(PluginService)({
     orb: "shared",
     keepRunning: false,
     ...block.service,
     ...(rawTools.length === 0 ? { tools: undefined } : {}),
+    mcp: mcp?.value,
   });
   if (Option.isNone(service))
     return failed(
@@ -921,6 +969,10 @@ const readServiceProgram = (
     return failed(
       'service.app.path must be an absolute path of letters, digits, and . _ ~ - /, such as "/app/".',
     );
+  if (service.value.mcp !== undefined && service.value.http !== true)
+    return failed(
+      "service.mcp needs service.http set to true: dx reaches each MCP server at the program's address.",
+    );
   const names = new Set<string>();
   for (const tool of service.value.tools ?? []) {
     if (names.has(tool.name))
@@ -928,4 +980,59 @@ const readServiceProgram = (
     names.add(tool.name);
   }
   return { ok: true, value: service.value };
+};
+
+/**
+ * `service.mcp`: the program runs MCP servers people add in dx's MCP
+ * servers settings. Its presets are servers the settings page offers to add
+ * with these values filled in.
+ */
+const readServiceMcp = (
+  raw: unknown,
+  label: string,
+  skipField: (path: string, reason: string) => void,
+):
+  | undefined
+  | { readonly ok: false; readonly reason: string }
+  | { readonly ok: true; readonly value: PluginServiceMcp } => {
+  const failed = (reason: string) => ({ ok: false, reason }) as const;
+  if (raw === undefined) return undefined;
+  if (!isRecord(raw))
+    return failed(
+      'service.mcp must be an object, such as { "presets": [] } or {}.',
+    );
+  skipUnknownFields(skipField, raw, serviceMcpFields, `${label}.service.mcp`);
+  const rawPresets = raw.presets ?? [];
+  if (!Array.isArray(rawPresets))
+    return failed("service.mcp.presets must be a list.");
+  if (rawPresets.length > MAX_PLUGIN_MCP_PRESETS)
+    return failed(
+      `service.mcp lists at most ${MAX_PLUGIN_MCP_PRESETS} presets.`,
+    );
+  const presets: Array<PluginMcpPreset> = [];
+  for (const [index, item] of rawPresets.entries()) {
+    skipUnknownFields(
+      skipField,
+      item,
+      serviceMcpPresetFields,
+      `${label}.service.mcp.presets[${index}]`,
+    );
+    const preset = Schema.decodeUnknownOption(PluginMcpPreset)({
+      args: [],
+      env: {},
+      secrets: {},
+      ...(isRecord(item) ? item : {}),
+    });
+    if (Option.isNone(preset))
+      return failed(
+        `service.mcp.presets[${index}] needs an id (lowercase letters, digits, and hyphens), a name of at most 80 characters, and a command; args is a list of strings, env an object of variable names to values, secrets an object of variable names to secret names, and install an optional command.`,
+      );
+    if (presets.some(({ id }) => id === preset.value.id))
+      return failed(`Two MCP presets share the id ${preset.value.id}.`);
+    presets.push(preset.value);
+  }
+  return {
+    ok: true,
+    value: presets.length === 0 ? {} : { presets },
+  };
 };

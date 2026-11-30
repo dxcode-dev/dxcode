@@ -1,6 +1,8 @@
 import type {
   EnvironmentVariableData,
   McpServerData,
+  McpServerRunData,
+  McpServerRunnerData,
   McpToolData,
   ProjectData,
 } from "@dx/api";
@@ -32,6 +34,8 @@ export const listMcpServers = async (
 export type {
   EnvironmentVariableData,
   McpServerData,
+  McpServerRunData,
+  McpServerRunnerData,
   McpToolData,
   ProjectData,
 };
@@ -85,4 +89,22 @@ export interface McpServerInput {
   readonly projectIds?: ReadonlyArray<string>;
   /** Omitted: all workspace roles (API default). */
   readonly roles?: ReadonlyArray<string>;
+}
+
+/** How a plugin's program runs a server: its command, environment, and secrets. */
+export interface McpPluginRunInput {
+  readonly command: string;
+  readonly args: ReadonlyArray<string>;
+  readonly env: Readonly<Record<string, string>>;
+  /** Variable name to the name of a secret the plugin may read. */
+  readonly secrets: Readonly<Record<string, string>>;
+  /** Empty for none. */
+  readonly install: string;
+}
+
+/** A server an installed plugin's program runs; dx picks its address and token. */
+export interface McpPluginServerInput {
+  readonly name: string;
+  readonly timeoutMs: number;
+  readonly run: McpPluginRunInput & { readonly pluginId: string };
 }

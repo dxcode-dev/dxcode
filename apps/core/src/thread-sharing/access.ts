@@ -1,4 +1,8 @@
-import type { Principal, UserId } from "@dx/domain";
+import type { BundledPluginId, Principal, UserId } from "@dx/domain";
+import {
+  bundledPluginsOffSql,
+  decodeBundledPluginsOff,
+} from "../plugins/bundled-access.js";
 import {
   activeMemberSql,
   threadProjectReachableSql,
@@ -49,6 +53,8 @@ export interface SharedThreadGrant {
   readonly access: SharedThreadAccess;
   /** The Thread's plugin type. */
   readonly pluginThreadType?: string;
+  /** The bundled plugins the owner's workspace has off. */
+  readonly workspacePluginsOff: ReadonlyArray<BundledPluginId>;
 }
 
 /** A member's access to another member's shared Thread, if any. */
@@ -63,7 +69,8 @@ export const findSharedThreadGrant = async (
       `SELECT thread.owner_user_id, thread.lifecycle_state,
               thread.snoozed_until IS NOT NULL AS snoozed,
               thread.kind, thread.plugin_thread_type,
-              ${sharedThreadAccessSql("thread", "?3")} AS access
+              ${sharedThreadAccessSql("thread", "?3")} AS access,
+              ${bundledPluginsOffSql("thread.owner_user_id")} AS bundled_plugins_off
          FROM threads AS thread
          JOIN projects AS project ON project.id = thread.project_id
         WHERE thread.id = ?1
@@ -78,6 +85,7 @@ export const findSharedThreadGrant = async (
       kind: string;
       plugin_thread_type: string | null;
       access: SharedThreadAccess;
+      bundled_plugins_off: string | null;
     }>();
   return row === null
     ? undefined
@@ -87,6 +95,7 @@ export const findSharedThreadGrant = async (
         snoozed: row.snoozed === 1,
         space: row.kind === "space",
         access: row.access,
+        workspacePluginsOff: decodeBundledPluginsOff(row.bundled_plugins_off),
         ...(row.plugin_thread_type === null
           ? {}
           : { pluginThreadType: row.plugin_thread_type }),

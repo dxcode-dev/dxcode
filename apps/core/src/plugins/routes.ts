@@ -9,7 +9,10 @@ import {
   WorkspaceFirstPartyPluginParamsSchema,
 } from "@dx/api";
 import {
+  BundledPluginId,
+  bundledPluginContributions,
   type Principal,
+  pluginContributionLines,
   SettingsScopeForbidden,
   type WorkspaceSlug,
   workspaceRoleHasPermission,
@@ -76,6 +79,16 @@ const listData = (
 ): FirstPartyPluginListData => ({
   scope: target.scope,
   canUpdate: target.canUpdate,
+  bundled: resolved.bundled.map(({ plugin, workspaceSetting, on }) => ({
+    id: plugin.id,
+    name: plugin.manifest.name,
+    displayName: plugin.manifest.displayName,
+    description: plugin.manifest.description,
+    version: plugin.manifest.version,
+    adds: pluginContributionLines(bundledPluginContributions(plugin)),
+    enablement: workspaceSetting?.enablement ?? null,
+    on,
+  })),
   plugins: resolved.plugins.map((state) => {
     const own = scopeView(state, target.scope);
     const workspace = state.workspaceSetting;
@@ -298,6 +311,38 @@ const mutation = async (
   return listData(await resolveFor(c, db, target), target);
 };
 
+/**
+ * Turns a bundled plugin on or off for a workspace. Only a workspace
+ * decides, so everyone in it, and in its shared Threads, sees the same
+ * places; its data stays untouched either way.
+ */
+const setBundledEnablement = async (
+  c: Context<AppEnv>,
+  resolveTarget: (c: Context<AppEnv>, db: D1Database) => Promise<ScopeTarget>,
+  pluginId: BundledPluginId,
+  enablement: "enabled" | "disabled" | null,
+) => {
+  const db = await database(c);
+  const target = await resolveTarget(c, db);
+  if (target.scope !== "workspace")
+    throw new PluginSettingsFailure("INVALID_PLUGIN_REQUEST", 400);
+  await resolveFor(c, db, target);
+  if (!target.canUpdate) {
+    audit(c, target, "plugin.enablement.set", "rejected", pluginId);
+    throw new PluginSettingsFailure("PLUGIN_SETTINGS_FORBIDDEN", 403);
+  }
+  await putPluginEnablement(
+    db,
+    target.scope,
+    target.targetId,
+    pluginId,
+    enablement,
+    new Date().toISOString(),
+  );
+  audit(c, target, "plugin.enablement.set", "success", pluginId);
+  return listData(await resolveFor(c, db, target), target);
+};
+
 const mount = (
   router: Hono<AppEnv>,
   resolveTarget: (c: Context<AppEnv>, db: D1Database) => Promise<ScopeTarget>,
@@ -316,6 +361,16 @@ const mount = (
         c,
         SetFirstPartyPluginEnablementRequestSchema,
       );
+      const bundled = Schema.decodeUnknownOption(BundledPluginId)(
+        c.req.param("pluginId"),
+      );
+      if (Option.isSome(bundled))
+        return setBundledEnablement(
+          c,
+          resolveTarget,
+          bundled.value,
+          body.enablement,
+        );
       return mutation(
         c,
         resolveTarget,

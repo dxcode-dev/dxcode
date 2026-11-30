@@ -4,9 +4,15 @@ import {
   type SettingsContextData,
   type WorkspaceProfileData,
 } from "@dx/api";
-import type { UserId, WorkspaceSlug } from "@dx/domain";
-import { queryOptions } from "@tanstack/react-query";
+import {
+  type BundledPluginId,
+  bundledPluginOn,
+  type UserId,
+  type WorkspaceSlug,
+} from "@dx/domain";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import { ApiError, dxClient } from "../../shared/api/client.js";
+import { useIdentity } from "../../shared/auth/auth-context.js";
 
 const getWorkspaceProfile = async (
   workspaceSlug: WorkspaceSlug,
@@ -72,3 +78,31 @@ export const settingsContextQueryOptions = (
  */
 export const isMissingWorkspaceError = (error: unknown) =>
   error instanceof ApiError && (error.status === 403 || error.status === 404);
+
+/**
+ * The web app's side of the bundled plugins (`@dx/domain` `BUNDLED_PLUGINS`):
+ * each plugin's places (a dock link, a page, a Thread panel, link previews)
+ * register in dx's own slots at build time, and show only while the
+ * person's workspace has the plugin on, from this context's `pluginsOff`.
+ * Until the context loads a plugin counts as on, as it is for almost
+ * everyone, so its places never pop in late. Its page while it is off is
+ * `features/plugins/bundled-plugin-page.tsx`.
+ */
+export const pluginOn = (
+  context: SettingsContextData | undefined,
+  id: BundledPluginId,
+) => bundledPluginOn(context?.pluginsOff, id);
+
+/**
+ * The same, for a component deep in a page: it reads the context the
+ * product shell already loads and never fetches it, so a place drawn
+ * outside a signed-in page (a story, a test) counts the plugin as on.
+ */
+export const useBundledPluginOn = (id: BundledPluginId) => {
+  const identity = useIdentity()?.identity.id;
+  const context = useQuery({
+    ...settingsContextQueryOptions(identity ?? ("" as UserId)),
+    enabled: false,
+  });
+  return pluginOn(context.data, id);
+};

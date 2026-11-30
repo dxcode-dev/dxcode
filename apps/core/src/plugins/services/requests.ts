@@ -18,6 +18,7 @@ import {
   type ServiceInstall,
 } from "./installs.js";
 import { pluginServiceLogger } from "./log.js";
+import { pluginMcpServerEntries } from "./mcp-server-list.js";
 import { runnablePluginOrb } from "./orb-owner.js";
 import { setServiceViewState } from "./views.js";
 
@@ -33,7 +34,8 @@ import { setServiceViewState } from "./views.js";
  * Paths: `/state/<key>` (GET, PUT, DELETE), `/state?prefix=` (GET),
  * `/settings` (GET, the install's settings over their defaults),
  * `/views/<viewId>/state` (POST), `/threads` (POST), `/threads/<id>/messages`
- * (POST), `/id-token` (POST). Replies are JSON; errors are
+ * (POST), `/id-token` (POST), and `/mcp/servers` (GET, for a program that
+ * runs MCP servers: see mcp-servers.ts). Replies are JSON; errors are
  * `{ error: { code, message } }`.
  */
 
@@ -212,6 +214,17 @@ const route = async (
     case "id-token":
       if (request.method !== "POST") break;
       return issueInstallToken(bindings, db, install, body);
+    case "mcp":
+      if (
+        request.method !== "GET" ||
+        second !== "servers" ||
+        third !== undefined ||
+        install.code.service?.mcp === undefined
+      )
+        break;
+      return reply(200, {
+        servers: await pluginMcpServerEntries(db, install.pluginId),
+      });
   }
   return refuse(
     404,

@@ -25,6 +25,8 @@ import type {
 import { mutationOptions, type QueryClient } from "@tanstack/react-query";
 import { dxClient } from "../../../shared/api/client.js";
 import {
+  type McpPluginRunInput,
+  type McpPluginServerInput,
   type McpServerData,
   type McpServerInput,
   type McpServersTarget,
@@ -33,7 +35,7 @@ import {
 
 const createMcpServer = async (
   target: McpServersTarget,
-  input: McpServerInput,
+  input: McpServerInput | McpPluginServerInput,
 ): Promise<McpServerData> =>
   (target.scope === "personal"
     ? await dxClient.call(CreatePersonalMcpServerEndpoint, { body: input })
@@ -50,6 +52,8 @@ const updateMcpServer = async (
     readonly authType?: "none" | "bearer" | "oauth";
     readonly authReference?: EnvironmentVariableConfigReference | null;
     readonly enabled?: boolean;
+    /** Only for a server a plugin runs. */
+    readonly run?: McpPluginRunInput;
   },
 ): Promise<McpServerData> =>
   (target.scope === "personal"

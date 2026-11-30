@@ -4,6 +4,7 @@ import { ProjectId } from "../projects/project-id.js";
 import { UserId } from "../users/user-id.js";
 import { EnvironmentVariableConfigReference } from "./environment-variable.js";
 import { PluginId } from "./plugin-id.js";
+import { PluginMcpServerRun } from "./plugin-service.js";
 import { WorkspaceId, WorkspaceRole } from "./workspace.js";
 
 export const MAX_MCP_SERVERS_PER_SCOPE = 20;
@@ -259,6 +260,12 @@ export const StoredMcpServer = Schema.Struct({
   ),
   /** The plugin bundle that installed this server, when one did. */
   pluginId: Schema.optional(PluginId),
+  /**
+   * Set when plugin `pluginId`'s program runs this server (`service.mcp`):
+   * someone added it in the MCP servers settings, not the plugin's manifest,
+   * and its endpoint is the program's address under `/mcp/<id>`.
+   */
+  run: Schema.optional(PluginMcpServerRun),
   createdAt: Timestamp,
   updatedAt: Timestamp,
 });
@@ -269,3 +276,13 @@ export const normalizeMcpServerName = (value: string): string => value.trim();
 
 export const flueMcpServerName = (id: McpServerId): string =>
   `dx_${id.replace(/[^A-Za-z0-9_-]/g, "_")}`;
+
+/**
+ * Whether plugin `pluginId`'s manifest declared this server, as opposed to a
+ * server someone added for the plugin's program to run. Bundle update,
+ * sharing, and export handle only declared servers.
+ */
+export const isManifestMcpServer = (
+  server: Pick<StoredMcpServer, "pluginId" | "run">,
+  pluginId: string,
+) => server.pluginId === pluginId && server.run === undefined;

@@ -333,6 +333,33 @@ export const installPluginsApi = (scene: PluginsFixtureScene) => {
       mcpServers: [],
     };
   };
+  // The bundled Artifacts plugin: on until a workspace admin turns it off.
+  let artifactsEnablement: "enabled" | "disabled" | null = null;
+  const firstPartyPlugins = () => ({
+    scope: workspace ? "workspace" : "personal",
+    canUpdate: canMutate,
+    plugins: [],
+    bundled: [
+      {
+        id: "artifacts",
+        name: "dev.dxcode.artifacts",
+        displayName: "Artifacts",
+        description:
+          "Documents and drawing boards that people and the agent write together, with comments, mentions, and links that show a preview.",
+        version: "1.0.0",
+        adds: [
+          "A link to Artifacts in the sidebar",
+          "Pages at /artifacts, /artifacts/…",
+          "A panel in every Thread: Artifacts",
+          "The agent tool artifact: Lets the agent create, read, and edit documents and boards, and answer comments.",
+          "Previews of /artifacts/… links in documents and chat",
+          "Artifact kinds: Document, Drawing board",
+        ],
+        enablement: artifactsEnablement,
+        on: artifactsEnablement !== "disabled",
+      },
+    ],
+  });
   window.fetch = async (input, init) => {
     const url = new URL(
       typeof input === "string"
@@ -347,12 +374,15 @@ export const installPluginsApi = (scene: PluginsFixtureScene) => {
       "",
     );
     const method = init?.method ?? "GET";
-    if (path === "/first-party-plugins")
-      return ok({
-        scope: workspace ? "workspace" : "personal",
-        canUpdate: canMutate,
-        plugins: [],
-      });
+    if (
+      path === "/first-party-plugins/artifacts/enablement" &&
+      method === "PUT"
+    ) {
+      const { enablement } = JSON.parse(String(init?.body ?? "{}"));
+      artifactsEnablement = enablement;
+      return ok(firstPartyPlugins());
+    }
+    if (path === "/first-party-plugins") return ok(firstPartyPlugins());
     if (path === "/plugin-bundles" && method === "GET")
       return ok({
         items: plugins.map(({ data }) => data),

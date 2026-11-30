@@ -52,7 +52,10 @@ import {
   projectQueryOptions,
 } from "../projects/project-queries.js";
 import { composerDefaultsQueryOptions } from "../settings/composer/composer-defaults-queries.js";
-import { settingsContextQueryOptions } from "../settings/settings-context-queries.js";
+import {
+  pluginOn,
+  settingsContextQueryOptions,
+} from "../settings/settings-context-queries.js";
 import { AgentPanel, type AgentPanelOptions } from "./agent-panel.js";
 import { ThreadScheduleHint } from "./automations/thread-schedule-hint.js";
 import { ChangesPane } from "./changes/changes-pane.js";
@@ -333,6 +336,11 @@ export function ThreadWorkspace({
   // The page opens only once the server admitted the creation.
   const optimisticCreation = useOptimisticThreadCreation(registry, id);
   const threadQuery = useQuery(threadQueryOptions(identity.id, id));
+  // The bundled Artifacts plugin: its full-screen sheet only while it is on.
+  const artifactsOn = pluginOn(
+    useQuery(settingsContextQueryOptions(identity.id)).data,
+    "artifacts",
+  );
   // A member of a shared Thread cannot read the owner's Project, and nobody
   // reads a deleted one; the Thread detail carries its name instead.
   const sharedWithMe =
@@ -477,7 +485,7 @@ export function ThreadWorkspace({
         Desktop={Desktop}
         renderTitleBar={renderTitleBar}
       />
-      {artifactSheet ? (
+      {artifactSheet && artifactsOn ? (
         <React.Suspense fallback={null}>
           <ArtifactSheet
             threadId={thread.id}
@@ -1122,6 +1130,7 @@ function usePaneViewContents({
   Terminal,
   Desktop,
   portalDomain,
+  artifactsOn,
   onReviewPrompt,
   onWorkspaceStatusChange,
   openFile,
@@ -1131,6 +1140,8 @@ function usePaneViewContents({
   readonly Terminal: ThreadSessionProps["Terminal"];
   readonly Desktop: ThreadDesktopComponent | undefined;
   readonly portalDomain: string | undefined;
+  /** The bundled Artifacts plugin is on: its panel is one of the views. */
+  readonly artifactsOn: boolean;
   readonly onReviewPrompt: React.ComponentProps<
     typeof ChangesPane
   >["onReviewPrompt"];
@@ -1190,20 +1201,24 @@ function usePaneViewContents({
       onOpenFile={openFile}
     />
   );
-  const artifacts = (active: boolean) => (
-    <ArtifactsTab
-      threadId={thread.id}
-      active={active}
-      readOnly={
-        thread.access === "view" || thread.lifecycleState === "archived"
+  const artifacts = artifactsOn
+    ? {
+        artifacts: (active: boolean) => (
+          <ArtifactsTab
+            threadId={thread.id}
+            active={active}
+            readOnly={
+              thread.access === "view" || thread.lifecycleState === "archived"
+            }
+          />
+        ),
       }
-    />
-  );
-  if (!orbVisible) return { changes, artifacts };
+    : {};
+  if (!orbVisible) return { changes, ...artifacts };
   return {
     changes,
     files,
-    artifacts,
+    ...artifacts,
     ...(terminal === undefined ? {} : { terminal }),
     ...(portal === undefined ? {} : { portal }),
     ...(desktop === undefined ? {} : { desktop }),
@@ -1395,6 +1410,7 @@ function ThreadSessionContent({
     Terminal,
     Desktop,
     portalDomain: settingsQuery.data?.portalDomain,
+    artifactsOn: pluginOn(settingsQuery.data, "artifacts"),
     onReviewPrompt: draft.set,
     onWorkspaceStatusChange: setLiveWorkspaceStatus,
     openFile: fileTabs.openFile,

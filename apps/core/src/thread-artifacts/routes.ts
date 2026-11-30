@@ -23,6 +23,7 @@ import { authorizeStandaloneArtifact } from "../artifact-library/access.js";
 import { attachmentOrigin, sniffAttachmentType } from "../attachments/store.js";
 import { readBoundedBody, readBoundedText } from "../http/bounded-body.js";
 import type { AppEnv } from "../http/types.js";
+import { pluginOffMessage } from "../plugins/bundled-access.js";
 import {
   scheduleArtifactInvalidation,
   scheduleRealtimeInvalidation,
@@ -87,6 +88,7 @@ const MESSAGES: Record<ThreadArtifactErrorCode, string> = {
   ARTIFACT_STORAGE_FULL:
     "These artifacts are full. Delete an artifact, or old revisions, to save more.",
   ARTIFACTS_UNAVAILABLE: "Artifacts are temporarily unavailable.",
+  PLUGIN_OFF: pluginOffMessage("artifacts"),
 };
 
 const STATUS = {
@@ -103,6 +105,7 @@ const STATUS = {
   ARTIFACT_TOO_LARGE: 413,
   ARTIFACT_STORAGE_FULL: 413,
   ARTIFACTS_UNAVAILABLE: 503,
+  PLUGIN_OFF: 403,
 } as const satisfies Record<ThreadArtifactErrorCode, number>;
 
 const refuse = (
@@ -118,6 +121,8 @@ const refuse = (
         code,
         message: options.message ?? MESSAGES[code],
         requestId: context.get("requestId"),
+        // Every route here belongs to Artifacts.
+        ...(code === "PLUGIN_OFF" ? { plugin: "artifacts" as const } : {}),
         ...(options.current === undefined ? {} : { current: options.current }),
       },
     },
@@ -570,12 +575,27 @@ const resolveCommentRoute = handle("resolve-comment", async (context) =>
 );
 
 /**
+ * Refuses while the Thread owner's workspace has the bundled Artifacts
+ * plugin off. `authorizeThread` read it in the statement that authorized
+ * the request, so this costs no D1 read.
+ */
+const refuseWhileOff = async (
+  context: Context<AppEnv>,
+  next: () => Promise<void>,
+) => {
+  if (context.get("threadPluginsOff")?.includes("artifacts") === true)
+    return refuse(context, "PLUGIN_OFF");
+  await next();
+};
+
+/**
  * A Thread's artifacts, mounted at `/v1/threads` behind `authorizeThread`:
  * the owner and Contribute members read and write; View members read only
  * (`viewerMayRequest` refuses their writes). Nothing here needs the Orb, so
  * artifacts stay readable while it sleeps and while the Thread is archived.
  */
 export const threadArtifactRoutes = new Hono<AppEnv>()
+  .use("/:threadId/artifacts/*", refuseWhileOff)
   .get("/:threadId/artifacts", listRoute)
   .post("/:threadId/artifacts", createRoute)
   .post("/:threadId/artifacts/images", uploadImageRoute)

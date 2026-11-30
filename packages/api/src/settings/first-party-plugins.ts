@@ -1,4 +1,5 @@
 import {
+  BundledPluginId,
   FirstPartyPluginId,
   ORB_PROVIDER_IDS,
   PluginCapabilityId,
@@ -68,10 +69,33 @@ export const FirstPartyPluginDataSchema = Schema.Struct({
 
 export type FirstPartyPluginData = typeof FirstPartyPluginDataSchema.Type;
 
+/**
+ * A bundled plugin (`@dx/domain` `BUNDLED_PLUGINS`): one of dx's own
+ * features, shaped as a plugin, that a workspace may turn off.
+ */
+export const BundledPluginDataSchema = Schema.Struct({
+  id: BundledPluginId,
+  /** The manifest's name, such as `dev.dxcode.artifacts`. */
+  name: Schema.String,
+  displayName: Schema.String,
+  description: Schema.String,
+  version: Schema.String,
+  /** What it adds to dx, one plain sentence each. */
+  adds: Schema.Array(Schema.String),
+  /** The workspace's choice; null when it never chose (on). */
+  enablement: Schema.NullOr(PluginEnablement),
+  /** Whether it is on for this workspace, or for the viewer's. */
+  on: Schema.Boolean,
+});
+
+export type BundledPluginData = typeof BundledPluginDataSchema.Type;
+
 export const FirstPartyPluginListDataSchema = Schema.Struct({
   scope: Schema.Literals(["personal", "workspace"]),
   canUpdate: Schema.Boolean,
   plugins: Schema.Array(FirstPartyPluginDataSchema),
+  /** Only a workspace turns one off; personal pages show its state. */
+  bundled: Schema.Array(BundledPluginDataSchema),
 });
 
 export type FirstPartyPluginListData =
@@ -86,7 +110,7 @@ export const WorkspaceFirstPartyPluginParamsSchema = Schema.Struct({
 });
 
 export const FirstPartyPluginParamsSchema = Schema.Struct({
-  pluginId: FirstPartyPluginId,
+  pluginId: Schema.Union([FirstPartyPluginId, BundledPluginId]),
 });
 
 export const SetFirstPartyPluginEnablementRequestSchema = Schema.Struct({

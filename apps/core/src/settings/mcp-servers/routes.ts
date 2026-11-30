@@ -35,6 +35,7 @@ import {
   type McpClientName,
   type McpServerAuthType,
   McpServerEndpoint,
+  McpServerId,
   McpServerLimitExceeded,
   McpServerName,
   McpServerNotFound,
@@ -52,6 +53,7 @@ import {
   projectReaderOf,
   SettingsMembershipInvariantViolation,
   SettingsScopeForbidden,
+  type StoredMcpServer,
   WorkspacePolicyDenied,
   WorkspaceSlug,
   workspaceRoleHasPermission,
@@ -100,6 +102,13 @@ import {
   mcpOAuthAccessToken,
   mcpServerAdvertisesOAuth,
 } from "./oauth.js";
+import {
+  checkPluginMcpRun,
+  newPluginMcpToken,
+  pluginMcpEndpoint,
+  pluginMcpRunners,
+  storePluginMcpToken,
+} from "./plugin-run.js";
 import { McpServerRepositoryD1 } from "./repository-d1.js";
 import {
   consumeMcpOAuthTransaction,
@@ -277,6 +286,9 @@ const data = (
       reviewedAt: tool.reviewedAt,
     } as const;
   }),
+  ...(server.run === undefined || server.pluginId === undefined
+    ? {}
+    : { run: { pluginId: server.pluginId, ...server.run } }),
   createdAt: server.createdAt,
   updatedAt: server.updatedAt,
 });
@@ -808,6 +820,260 @@ const registerRoutes = (
       );
     });
 
+  /**
+   * Sends the plugin's program its server list. The change is saved either
+   * way; a program that missed it reads the list when it starts.
+   */
+  const syncRunner = (context: Context<AppEnv>, pluginId: string) =>
+    Effect.promise(() =>
+      // Loaded on use: the plugin Orb host is not part of the settings
+      // routes' own module graph.
+      import("../../plugins/services/mcp-servers.js")
+        .then(({ syncPluginMcpServers }) =>
+          syncPluginMcpServers(context.env, pluginId),
+        )
+        .catch(
+          (error: unknown) =>
+            ({
+              ok: false,
+              message: error instanceof Error ? error.message : String(error),
+            }) as const,
+        ),
+    );
+
+  /** A server a plugin's program runs: dx picks its address and token. */
+  const createRunServer = (
+    context: Context<AppEnv>,
+    db: D1Database,
+    target: McpServerTarget,
+    body: Omit<typeof CreateMcpServerRequestSchema.Type, "name" | "run"> & {
+      readonly name: McpServerName;
+      readonly timeoutMs: McpServerTimeoutMs;
+      readonly run: NonNullable<typeof CreateMcpServerRequestSchema.Type.run>;
+    },
+  ) =>
+    Effect.gen(function* () {
+      if (
+        body.endpoint !== undefined ||
+        body.authType !== undefined ||
+        body.authToken !== undefined ||
+        body.authReference !== undefined ||
+        body.headers !== undefined ||
+        body.clientName !== undefined ||
+        body.oauthClientId !== undefined ||
+        body.oauthClientSecret !== undefined
+      )
+        return yield* invalid(
+          fieldError(
+            "request",
+            "A server a plugin runs has no URL or authentication to set: dx connects it to the plugin.",
+          ),
+        );
+      const runners = yield* credentialEffect(
+        "settings.mcpServers.listRunners",
+        () => pluginMcpRunners(db, target),
+      );
+      const runner = runners.find(
+        ({ pluginId }) => pluginId === body.run.pluginId,
+      );
+      if (runner === undefined)
+        return yield* invalid(
+          fieldError(
+            "run.pluginId",
+            "No plugin installed here runs MCP servers under that ID.",
+          ),
+        );
+      if (!runner.enabled)
+        return yield* invalid(
+          fieldError(
+            "run.pluginId",
+            `${runner.name} is off. Turn it on in Plugins first.`,
+          ),
+        );
+      const run = yield* checked(checkPluginMcpRun(body.run, runner));
+      const moduleId =
+        body.moduleId === undefined || body.moduleId.trim() === ""
+          ? undefined
+          : yield* checked(checkMcpModuleId(body.moduleId));
+      const grants = yield* validateGrants(
+        body.projectIds,
+        body.roles,
+        context.get("principal"),
+      ).pipe(Effect.provide(layers(db)));
+      const id = yield* Schema.decodeEffect(McpServerId)(
+        `mcp_${crypto.randomUUID()}`,
+      );
+      const endpoint = pluginMcpEndpoint(context.env, runner.pluginId, id);
+      if (endpoint === undefined)
+        return yield* invalid(
+          fieldError(
+            "run.pluginId",
+            "This deployment has no https address, so dx cannot reach a server a plugin runs.",
+          ),
+        );
+      const keyring = yield* loadConfigEncryptionKeyring(context.env);
+      const created = yield* withService(
+        db,
+        Effect.gen(function* () {
+          const service = yield* McpServerService;
+          return yield* service.create(
+            target,
+            {
+              name: body.name,
+              endpoint,
+              authType: "bearer",
+              timeoutMs: body.timeoutMs,
+              headers: [],
+              pluginId: runner.pluginId,
+              run,
+              ...(moduleId === undefined ? {} : { moduleId }),
+              ...grants,
+            },
+            audit(context),
+            { id },
+          );
+        }),
+      );
+      const token = newPluginMcpToken();
+      const now = new Date().toISOString();
+      // A server whose token could not be stored is removed again.
+      yield* credentialEffect(
+        "settings.mcpServers.putPluginRunToken",
+        async () => {
+          await putMcpServerCredential(db, keyring, created, token, now);
+          await storePluginMcpToken(db, runner.pluginId, id, token, now);
+        },
+      ).pipe(
+        Effect.tapError(() =>
+          withService(
+            db,
+            Effect.gen(function* () {
+              const repository = yield* McpServerRepository;
+              yield* repository.remove(target, id);
+            }),
+          ).pipe(Effect.ignore),
+        ),
+      );
+      // The program starts the server before dx asks it for its tools.
+      yield* syncRunner(context, runner.pluginId);
+      yield* discover(context, db, target, id).pipe(Effect.ignore);
+      const server = yield* present(context, db, target, id);
+      return yield* Schema.encodeUnknownEffect(CreateMcpServerResponseSchema)({
+        status: "success",
+        data: server,
+      });
+    });
+
+  /**
+   * Edits a server a plugin's program runs: its name, module, timeout,
+   * grants, on or off, and how it runs. Its address and token stay dx's.
+   */
+  const updateRunServer = (
+    context: Context<AppEnv>,
+    db: D1Database,
+    target: McpServerTarget,
+    current: StoredMcpServer,
+    body: typeof UpdateMcpServerRequestSchema.Type,
+  ) =>
+    Effect.gen(function* () {
+      if (current.run === undefined || current.pluginId === undefined)
+        return yield* invalid(
+          fieldError(
+            "run",
+            "Only a server a plugin runs has a command, environment, and secrets.",
+          ),
+        );
+      if (
+        body.endpoint !== undefined ||
+        body.authType !== undefined ||
+        body.authToken !== undefined ||
+        body.authReference !== undefined ||
+        body.headers !== undefined ||
+        body.clientName !== undefined ||
+        body.oauthClientId !== undefined ||
+        body.oauthClientSecret !== undefined
+      )
+        return yield* invalid(
+          fieldError(
+            "request",
+            "A server a plugin runs keeps the plugin's address and token.",
+          ),
+        );
+      const pluginId = current.pluginId;
+      const name =
+        body.name === undefined ? undefined : yield* validateName(body.name);
+      const timeoutMs =
+        body.timeoutMs === undefined
+          ? undefined
+          : yield* validateTimeout(body.timeoutMs);
+      const moduleId =
+        body.moduleId === undefined
+          ? undefined
+          : body.moduleId.trim() === ""
+            ? null
+            : yield* checked(checkMcpModuleId(body.moduleId));
+      const runInput = body.run;
+      const run =
+        runInput === undefined
+          ? undefined
+          : yield* Effect.gen(function* () {
+              const runners = yield* credentialEffect(
+                "settings.mcpServers.listRunners",
+                () => pluginMcpRunners(db, target),
+              );
+              const runner = runners.find(
+                (candidate) => candidate.pluginId === pluginId,
+              ) ?? { secrets: [] };
+              return yield* checked(checkPluginMcpRun(runInput, runner));
+            });
+      const grants =
+        body.projectIds === undefined && body.roles === undefined
+          ? undefined
+          : yield* validateGrants(
+              body.projectIds ?? current.projectIds,
+              body.roles ?? current.roles,
+              context.get("principal"),
+            ).pipe(Effect.provide(layers(db)));
+      const server = yield* withService(
+        db,
+        Effect.gen(function* () {
+          const service = yield* McpServerService;
+          return yield* service.update(
+            target,
+            current.id,
+            {
+              ...(name === undefined ? {} : { name }),
+              ...(timeoutMs === undefined ? {} : { timeoutMs }),
+              ...(body.enabled === undefined ? {} : { enabled: body.enabled }),
+              ...(grants ?? {}),
+              ...(moduleId === undefined ? {} : { moduleId }),
+              ...(run === undefined ? {} : { run }),
+            },
+            audit(context),
+            { current },
+          );
+        }),
+      );
+      const runChanged =
+        run !== undefined &&
+        JSON.stringify(run) !== JSON.stringify(current.run);
+      const started = server.enabled && !current.enabled;
+      if (
+        runChanged ||
+        server.enabled !== current.enabled ||
+        server.name !== current.name
+      )
+        yield* syncRunner(context, pluginId);
+      // A server started again, or started another way, may offer other
+      // tools: ask, as connecting does.
+      if (server.enabled && (runChanged || started))
+        yield* discover(context, db, target, current.id).pipe(Effect.ignore);
+      return yield* Schema.encodeUnknownEffect(UpdateMcpServerResponseSchema)({
+        status: "success",
+        data: yield* present(context, db, target, current.id),
+      });
+    });
+
   router.get("/", async (context) => {
     const operation = Effect.gen(function* () {
       const db = yield* decodeD1Binding(context.env.DB);
@@ -833,16 +1099,21 @@ const registerRoutes = (
               }),
             )
           : undefined;
-      const listed = yield* withSignIns(
-        db,
-        context.get("principal").userId,
-        items,
+      const [listed, runners] = yield* Effect.all(
+        [
+          withSignIns(db, context.get("principal").userId, items),
+          credentialEffect("settings.mcpServers.listRunners", () =>
+            pluginMcpRunners(db, authorized.target),
+          ),
+        ],
+        { concurrency: "unbounded" },
       );
       return yield* Schema.encodeUnknownEffect(ListMcpServersResponseSchema)({
         status: "success",
         data: {
           items: listed,
           canMutate: authorized.canMutate,
+          runners,
           ...(allowPersonalServers === undefined
             ? {}
             : { allowPersonalServers }),
@@ -869,8 +1140,19 @@ const registerRoutes = (
         context.get("principal").userId,
       ).pipe(Effect.provide(layers(db)));
       const name = yield* validateName(body.name);
-      const endpoint = yield* validateEndpoint(body.endpoint);
       const timeoutMs = yield* validateTimeout(body.timeoutMs);
+      if (body.run !== undefined)
+        return yield* createRunServer(context, db, authorized.target, {
+          ...body,
+          run: body.run,
+          name,
+          timeoutMs,
+        });
+      if (body.endpoint === undefined)
+        return yield* invalid(
+          fieldError("endpoint", "Enter the MCP server's URL."),
+        );
+      const endpoint = yield* validateEndpoint(body.endpoint);
       if (body.authToken !== undefined && body.authReference !== undefined) {
         return yield* invalid(
           fieldError(
@@ -1055,6 +1337,15 @@ const registerRoutes = (
         authorized.target,
         context.get("principal").userId,
       ).pipe(Effect.provide(layers(db)));
+      const current = (yield* findServer(db, authorized.target, id)).server;
+      if (current.run !== undefined || body.run !== undefined)
+        return yield* updateRunServer(
+          context,
+          db,
+          authorized.target,
+          current,
+          body,
+        );
       const name =
         body.name === undefined ? undefined : yield* validateName(body.name);
       const endpoint =
@@ -1087,7 +1378,6 @@ const registerRoutes = (
         body.oauthClientId === undefined
           ? undefined
           : body.oauthClientId.trim() || null;
-      const current = (yield* findServer(db, authorized.target, id)).server;
       // Legacy clients change auth through authToken and authReference only.
       const authType: McpServerAuthType =
         body.authType ??
@@ -1479,6 +1769,7 @@ const registerRoutes = (
         authorized.target,
         context.get("principal").userId,
       ).pipe(Effect.provide(layers(db)));
+      const removed = (yield* findServer(db, authorized.target, id)).server;
       yield* withService(
         db,
         Effect.gen(function* () {
@@ -1486,6 +1777,9 @@ const registerRoutes = (
           yield* service.remove(authorized.target, id, audit(context));
         }),
       );
+      // The program stops a server it no longer finds in the list.
+      if (removed.run !== undefined && removed.pluginId !== undefined)
+        yield* syncRunner(context, removed.pluginId);
       return yield* Schema.encodeUnknownEffect(DeleteMcpServerResponseSchema)({
         status: "success",
         data: { deletedMcpServerId: id },

@@ -4,6 +4,7 @@ import { Link } from "@tanstack/react-router";
 import { Files, Mail } from "lucide-react";
 import { ProjectsIcon } from "../../shared/ui/projects-icon.js";
 import { mailboxQueryOptions } from "../mailbox/mailbox-summary-queries.js";
+import { pluginOn } from "../settings/settings-context-queries.js";
 import {
   createSidebarSections,
   type SidebarSectionRegistration,
@@ -24,9 +25,11 @@ const projects: SidebarSectionRegistration = {
   ),
 };
 
+/** The bundled Artifacts plugin's dock link, while the workspace has it on. */
 const artifacts: SidebarSectionRegistration = {
   id: "dx.artifacts",
   slot: "dock",
+  shownWhen: ({ settingsContext }) => pluginOn(settingsContext, "artifacts"),
   render: ({ pathname, onNavigate }) => (
     <Link
       to="/artifacts"

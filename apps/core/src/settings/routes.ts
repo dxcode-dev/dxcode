@@ -4,6 +4,7 @@ import {
   GetSettingsContextPersistenceUnavailableResponseSchema,
   GetSettingsContextResponseSchema,
 } from "@dx/api";
+import type { BundledPluginId } from "@dx/domain";
 import { D1Client } from "@effect/sql-d1";
 import { Effect, Layer, Match, Result, Schema } from "effect";
 import { type Context, Hono } from "hono";
@@ -26,6 +27,10 @@ import {
   workspaceOrbProviderRoutes,
 } from "../plugins/execution/orb-provider-routes.js";
 import {
+  type ResolvedCapabilities,
+  resolveCapabilities,
+} from "../plugins/resolution.js";
+import {
   personalFirstPartyPluginRoutes,
   workspaceFirstPartyPluginRoutes,
 } from "../plugins/routes.js";
@@ -34,7 +39,7 @@ import {
   pluginPluginOrbRoutes,
   workspacePluginOrbRoutes,
 } from "../plugins/services/orb-choice.js";
-import { resolveDictation } from "../plugins/speech/transcription.js";
+import { dictationFrom } from "../plugins/speech/transcription.js";
 import { portalConfiguration } from "../portals/host.js";
 import { personalRunnerRoutes } from "../runners/routes.js";
 import { spaceAgentModelRoutes } from "../spaces/agent-model.js";
@@ -98,9 +103,11 @@ const responseData = (
   mailDomain: string | undefined,
   spaces: boolean,
   serverTranscript: boolean,
+  pluginsOff: ReadonlyArray<BundledPluginId>,
 ) => ({
   activeScope: access.activeScope,
   dictationAvailable: dictation !== undefined,
+  ...(pluginsOff.length > 0 ? { pluginsOff } : {}),
   // Only when the deployment offers them.
   ...(composerQuickActions ? { composerQuickActions } : {}),
   ...(huddle ? { huddle } : {}),
@@ -142,20 +149,29 @@ const handlePersonalSettingsContext = async (context: Context<AppEnv>) => {
         SettingsService.layer.pipe(Layer.provide(repositoryLayer)),
       ),
     );
-    // Dictation is the Speech plugin: available only when it resolves a
-    // provider for this user. A resolution failure hides the microphone
-    // rather than failing the settings context.
-    const dictation = yield* Effect.promise(() =>
-      resolveDictation(
-        { db, bindings: context.env },
-        context.get("principal").userId,
-      ).catch(() => {
-        dictationLogger.warn("Dictation availability could not be resolved.", {
-          event: "dictation_availability_failed",
-          requestId,
-        });
-        return undefined;
-      }),
+    // One plugin resolution answers both: dictation is the Speech plugin,
+    // available only when it resolves a provider for this user, and the
+    // bundled plugins their workspace turned off hide their places. A
+    // resolution failure hides the microphone and keeps every bundled
+    // plugin's places rather than failing the settings context.
+    const host = { db, bindings: context.env };
+    const resolved: ResolvedCapabilities | undefined = yield* Effect.promise(
+      () =>
+        resolveCapabilities(
+          { userId: context.get("principal").userId },
+          host,
+        ).catch(() => {
+          dictationLogger.warn(
+            "Dictation availability could not be resolved.",
+            { event: "dictation_availability_failed", requestId },
+          );
+          return undefined;
+        }),
+    );
+    const dictation =
+      resolved === undefined ? undefined : dictationFrom(host, resolved);
+    const pluginsOff = (resolved?.bundled ?? []).flatMap(({ plugin, on }) =>
+      on ? [] : [plugin.id],
     );
     // Composer quick actions need Workers AI's Clef Flash; Huddle needs the
     // deployment's RealtimeKit app, which it turns on only when it chooses
@@ -184,6 +200,7 @@ const handlePersonalSettingsContext = async (context: Context<AppEnv>) => {
         ))?.domain,
         spacesEnabled(context.env),
         serverTranscript,
+        pluginsOff,
       ),
     });
   });

@@ -92,6 +92,20 @@ export {
   ThreadNotFound,
 } from "./persistence/errors.js";
 export { Timestamp } from "./persistence/timestamp.js";
+export {
+  BUNDLED_PLUGINS,
+  type BundledPlugin,
+  BundledPluginManifest,
+  bundledPlugin,
+  bundledPluginContributions,
+  PluginContributions,
+  pluginContributionLines,
+} from "./plugins/bundled.js";
+export {
+  BUNDLED_PLUGIN_IDS,
+  BundledPluginId,
+  bundledPluginOn,
+} from "./plugins/bundled-id.js";
 export * from "./plugins/data-view.js";
 export * from "./plugins/data-view-state.js";
 export * from "./plugins/data-view-validate.js";
@@ -110,7 +124,9 @@ export {
   OrbProviderPreparationProgress,
 } from "./plugins/orb-provider.js";
 export {
+  BundledPluginTools,
   FirstPartyPluginId,
+  FirstPartyPluginTools,
   MAX_PLUGIN_CREDENTIAL_LENGTH,
   MeteredPluginCall,
   PluginCapabilityId,
@@ -392,6 +408,7 @@ export {
   DEFAULT_MCP_CLIENT_NAME,
   DEFAULT_MCP_TIMEOUT_MS,
   flueMcpServerName,
+  isManifestMcpServer,
   MAX_MCP_HEADERS,
   MAX_MCP_SERVERS_PER_SCOPE,
   MAX_MCP_SERVERS_PER_THREAD,
@@ -750,21 +767,32 @@ export {
 } from "./settings/plugin-repository.js";
 export {
   isCommandListener,
+  MAX_PLUGIN_MCP_ARGS,
+  MAX_PLUGIN_MCP_ENV,
+  MAX_PLUGIN_MCP_INSTALL,
+  MAX_PLUGIN_MCP_PRESETS,
+  MAX_PLUGIN_MCP_SECRETS,
+  MAX_PLUGIN_MCP_VALUE,
   MAX_PLUGIN_SERVICE_COMMAND,
   MAX_PLUGIN_SERVICE_LISTENERS,
   MAX_PLUGIN_SERVICE_SCHEDULES,
   MAX_PLUGIN_SERVICE_TOOLS,
   PLUGIN_JOB_ID,
+  PLUGIN_MCP_ENV_NAME,
   PLUGIN_SERVICE_APP_PATH,
   PLUGIN_SERVICE_HTTP_TOKEN_PREFIX,
   PLUGIN_SERVICE_ORBS,
   PluginJobId,
+  PluginMcpPreset,
+  PluginMcpServerRun,
   PluginService,
   PluginServiceCommand,
   PluginServiceListener,
+  PluginServiceMcp,
   type PluginServiceOrb,
   PluginServiceSchedule,
   PluginServiceTool,
+  pluginMcpServerPath,
   pluginServiceGrants,
 } from "./settings/plugin-service.js";
 export {

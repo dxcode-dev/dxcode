@@ -17,6 +17,7 @@ import {
   listLibrary,
 } from "../artifact-library/library.js";
 import { createStandaloneArtifact } from "../artifact-library/standalone.js";
+import { pluginOffMessage } from "../plugins/bundled-access.js";
 import {
   publishArtifactInvalidation,
   publishRealtimeInvalidation,
@@ -900,6 +901,8 @@ export const createArtifactTools = (
             },
           );
           if (made.kind === "invalid") throw new Error(made.message);
+          if (made.kind === "off")
+            throw new Error(pluginOffMessage("artifacts"));
           target = null;
           saved = made.value;
         } else

@@ -16,7 +16,9 @@ import {
  * What differs between artifact types. Everything else (revisions and their
  * compare-and-swap, retention, comments, sharing, notifications, the agent's
  * `artifact` tool) is shared and asks the type only these questions. A new
- * type (a flowchart, a mind map) adds a value to `ARTIFACT_KINDS`, a handler
+ * type (a flowchart, a mind map) adds a value to `ARTIFACT_KINDS`, an entry
+ * in the bundled Artifacts plugin's manifest (`contributes.artifactKinds` in
+ * `packages/domain/src/plugins/bundled/artifacts/plugin.json`), a handler
  * here, and an editor in the web app's kinds registry.
  */
 export interface ArtifactKindHandler {

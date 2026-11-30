@@ -1,14 +1,16 @@
 import type { ThreadArtifactErrorCode } from "@dx/api";
 import type { MiddlewareHandler } from "hono";
 import type { AppEnv } from "../http/types.js";
+import { pluginOffMessage } from "../plugins/bundled-access.js";
 import { canUseSharedThreads } from "../thread-sharing/access.js";
-import { findLibraryItem } from "./library.js";
+import { findLibraryAccess } from "./library.js";
 
 /**
  * Who may use a standalone artifact's routes (`/v1/standalone-artifacts/
  * :artifactId/*`): its owner, and members of the owner's workspace while it
  * is shared with it. View sharing reads only; only the owner deletes. An
  * artifact the person may not open, or a Thread's artifact, is not found.
+ * While the owner's workspace has Artifacts off, every route refuses.
  */
 export const authorizeStandaloneArtifact: MiddlewareHandler<AppEnv> = async (
   context,
@@ -19,11 +21,16 @@ export const authorizeStandaloneArtifact: MiddlewareHandler<AppEnv> = async (
     return context.json(
       {
         status: "error",
-        data: { code, message, requestId: context.get("requestId") },
+        data: {
+          code,
+          message,
+          requestId: context.get("requestId"),
+          ...(code === "PLUGIN_OFF" ? { plugin: "artifacts" } : {}),
+        },
       },
       code === "ARTIFACT_NOT_FOUND"
         ? 404
-        : code === "ARTIFACT_READ_ONLY"
+        : code === "ARTIFACT_READ_ONLY" || code === "PLUGIN_OFF"
           ? 403
           : 503,
     );
@@ -35,13 +42,18 @@ export const authorizeStandaloneArtifact: MiddlewareHandler<AppEnv> = async (
       "Artifacts are temporarily unavailable.",
     );
   const principal = context.get("principal");
-  const item = await findLibraryItem(
+  const found = await findLibraryAccess(
     db,
     { userId: principal.userId, shared: canUseSharedThreads(principal) },
     context.req.param("artifactId") ?? "",
   );
+  const item = found?.item;
   if (item === undefined || item.threadId !== null)
     return refuse("ARTIFACT_NOT_FOUND", "Artifact not found.");
+  // The owner's workspace turned the bundled Artifacts plugin off; read
+  // with the artifact, so it costs no D1 read.
+  if (found?.artifactsOff === true)
+    return refuse("PLUGIN_OFF", pluginOffMessage("artifacts"));
   const method = context.req.method;
   if (method === "DELETE" && item.access !== "owner")
     return refuse(
