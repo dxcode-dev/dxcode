@@ -429,6 +429,10 @@ export const pluginLinkRemarkQueryOptions = (threadId: ThreadId) =>
 export const invalidatePluginUi = (client: QueryClient, threadId: ThreadId) =>
   client.invalidateQueries({ queryKey: ["plugin-ui", threadId] });
 
+/** Every Thread's plugin UI, after realtime hints may have been missed. */
+export const invalidateAllPluginUi = (client: QueryClient) =>
+  client.invalidateQueries({ queryKey: ["plugin-ui"] });
+
 export type ThreadListClientItem = ThreadData &
   Partial<
     Pick<

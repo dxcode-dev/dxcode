@@ -10,7 +10,7 @@ import {
 } from "@dx/domain";
 import { Effect, Schema } from "effect";
 import { Hono } from "hono";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { authorizeThread } from "../../src/auth/authorize-thread.js";
 import { errorHandler } from "../../src/http/http-errors.js";
 import { requestId } from "../../src/http/request-id.js";
@@ -476,6 +476,102 @@ describe("Thread sharing in workerd with real D1", () => {
     const seen = await detail(member);
     expect(seen.body?.data.sharing).toEqual({ workspaceAccess: "view" });
     expect(seen.body?.data.access).toBe("view");
+  });
+
+  describe("eight days after multiplayer starts", () => {
+    const DAY = 24 * 60 * 60 * 1_000;
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+    /** The member's access, sharing, and a send, with the clock moved on. */
+    const memberAfter = async (days: number) => {
+      vi.useFakeTimers({ now: Date.now() + days * DAY, toFake: ["Date"] });
+      const seen = await detail(member);
+      const send_ = await send(member, `/agents/${sharedThread.id}`, "POST", {
+        kind: "user",
+        body: "Still here?",
+      });
+      return {
+        access: seen.body?.data.access,
+        sharing: seen.body?.data.sharing,
+        sendStatus: send_.status,
+      };
+    };
+    const stored = async () =>
+      (
+        await env.DB.prepare(
+          "SELECT contribute_until FROM threads WHERE id = ?",
+        )
+          .bind(sharedThread.id)
+          .first<{ contribute_until: string }>()
+      )?.contribute_until;
+
+    it("keeps a permanent share on Contribute", async () => {
+      const response = await share({
+        workspaceAccess: "contribute",
+        contributeFor: "permanent",
+      });
+      expect(response.status).toBe(200);
+      expect(
+        (await response.json<{ data: { sharing: unknown } }>()).data.sharing,
+      ).toEqual({ workspaceAccess: "contribute" });
+      expect(await stored()).toBe("9999-12-31T23:59:59.999Z");
+      expect(await memberAfter(8)).toEqual({
+        access: "contribute",
+        sharing: { workspaceAccess: "contribute" },
+        sendStatus: 202,
+      });
+      expect(await memberAfter(10 * 365)).toMatchObject({
+        access: "contribute",
+        sendStatus: 202,
+      });
+    });
+
+    it("ends a 7-day share, which falls back to View", async () => {
+      const response = await share({
+        workspaceAccess: "contribute",
+        contributeFor: "7d",
+      });
+      const until = (
+        await response.json<{
+          data: { sharing: { contributeUntil: string } };
+        }>()
+      ).data.sharing.contributeUntil;
+      expect(Date.parse(until) - Date.now()).toBeGreaterThan(7 * DAY - 60_000);
+      expect(await memberAfter(6)).toMatchObject({
+        access: "contribute",
+        sendStatus: 202,
+      });
+      vi.useRealTimers();
+      expect(await memberAfter(8)).toEqual({
+        access: "view",
+        sharing: { workspaceAccess: "view" },
+        sendStatus: 403,
+      });
+    });
+
+    it("stops a permanent share only when the owner does", async () => {
+      await share({
+        workspaceAccess: "contribute",
+        contributeFor: "permanent",
+      });
+      await share({ workspaceAccess: "view" });
+      expect(await stored()).toBeNull();
+      expect(await memberAfter(0)).toMatchObject({
+        access: "view",
+        sendStatus: 403,
+      });
+      await share({ workspaceAccess: "none" });
+      expect((await detail(member)).status).toBe(404);
+    });
+
+    it("still refuses durations it does not offer", async () => {
+      for (const contributeFor of ["30d", "forever", ""])
+        expect(
+          (await share({ workspaceAccess: "contribute", contributeFor }))
+            .status,
+        ).toBe(400);
+    });
   });
 
   it("revokes access when the owner unshares or the member leaves", async () => {

@@ -25,11 +25,11 @@ for (const [path, version] of [
     version,
   );
 }
-const revision = "ff1c6b0cc82f5c7ce1831fc77dc18e293c006f07";
+const revision = "d412203d7c134bd248769f0838f55ac41b770f37";
 const artifact = readFileSync(resolve(here, `runtime-${revision}.tgz`));
 assert.equal(
   createHash("sha256").update(artifact).digest("hex"),
-  "bd02488d942dd59d16f478002b4100d0212ad062ad6d80a5d4dbb405aeaeb652",
+  "01d80f4240432b6cfb56fc9c2c82694bc4e3cf44811f90afef8ed6ff6455a67b",
 );
 assert.ok(
   readFileSync(resolve(runtime, "DX_SOURCE_REVISION"), "utf8").includes(
@@ -44,17 +44,17 @@ for (const [name, directory, hash] of [
   [
     "sdk",
     sdk,
-    "67e44cd58c61d841216ebd6918d989e82d65effcc692687ea79a297f1f186a32",
+    "f5331306570af00e8a783af544c00a3f29ed4674beb1d5df9906608dd423aea6",
   ],
   [
     "react",
     react,
-    "3a25a3e0f04f36742b5000f1549cd1f78a29ed82a1b42f7b6c581eeb1e2cb31e",
+    "3b9bb927c45d9ebce73784e52dd56f408830a3665dabd4f3c3237b78e3fbf316",
   ],
   [
     "vite",
     vite,
-    "5ae6d3a97d416d4d849ebc33d36396ba17c382680301bb022c6eae3dea2e240c",
+    "31e7e545f70237035d17954e03bcbffd8024260ebdf50e0b89d459776d433bde",
   ],
 ]) {
   assert.ok(

@@ -4,7 +4,7 @@ import type {
   ThreadParticipantData,
 } from "@dx/api";
 import type { UserId } from "@dx/domain";
-import { ChevronRight, Settings2, UserRoundX, UsersRound } from "lucide-react";
+import { Settings2, UserRoundX, UsersRound } from "lucide-react";
 import { useAuthenticatedIdentity } from "../../../shared/auth/auth-context.js";
 import { Avatar, ParticipantStack } from "../../../shared/ui/avatar.js";
 import { Badge } from "../../../shared/ui/badge.js";
@@ -32,6 +32,7 @@ const durations: ReadonlyArray<{
   { value: "3h", label: "3 Hours" },
   { value: "3d", label: "3 Days" },
   { value: "7d", label: "7 Days" },
+  { value: "permanent", label: "Permanent" },
 ];
 
 /** People shown for a Thread: participants, live ones first. */
@@ -150,14 +151,19 @@ export function ThreadParticipantsMenuContent({
         ))}
       </MenuGroup>
       {own ? <MenuSeparator /> : null}
-      {own && multiplayer && contributeUntil ? (
+      {own && multiplayer ? (
         <MenuSubmenuRoot>
           <MenuSubmenuTrigger>
-            <span>
-              Remaining:{" "}
-              <TimeText text={(now) => formatRemaining(contributeUntil, now)} />
-            </span>
-            <ChevronRight />
+            {contributeUntil === undefined ? (
+              <span>Keep On: Permanent</span>
+            ) : (
+              <span>
+                Remaining:{" "}
+                <TimeText
+                  text={(now) => formatRemaining(contributeUntil, now)}
+                />
+              </span>
+            )}
           </MenuSubmenuTrigger>
           <MenuPopup sideOffset={2}>
             <MenuGroup>

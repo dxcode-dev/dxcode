@@ -21,19 +21,24 @@ export const ThreadViewerAccessSchema = Schema.Literals([
 
 export type ThreadViewerAccess = typeof ThreadViewerAccessSchema.Type;
 
-/** How long Contribute (multiplayer) stays on. */
+/**
+ * How long Contribute (multiplayer) stays on. `permanent` never ends: it
+ * stays on until the owner disables multiplayer or stops sharing.
+ */
 export const ThreadContributeDurationSchema = Schema.Literals([
   "1h",
   "3h",
   "3d",
   "7d",
+  "permanent",
 ]);
 
 export type ThreadContributeDuration =
   typeof ThreadContributeDurationSchema.Type;
 
+/** The durations that end, and how long each lasts. */
 export const THREAD_CONTRIBUTE_DURATION_MS: Record<
-  ThreadContributeDuration,
+  Exclude<ThreadContributeDuration, "permanent">,
   number
 > = {
   "1h": 60 * 60 * 1_000,
@@ -44,7 +49,8 @@ export const THREAD_CONTRIBUTE_DURATION_MS: Record<
 
 /**
  * Effective workspace sharing. Contribute past `contributeUntil` is reported
- * as View: multiplayer ended but the Thread stays shared.
+ * as View: multiplayer ended but the Thread stays shared. Contribute without
+ * `contributeUntil` is permanent.
  */
 export const ThreadSharingDataSchema = Schema.Struct({
   workspaceAccess: Schema.Literals(["view", "contribute"]),
@@ -70,7 +76,7 @@ export const UpdateThreadSharingParamsSchema = Schema.Struct({
 
 export const UpdateThreadSharingRequestSchema = Schema.Struct({
   workspaceAccess: ThreadWorkspaceAccessSchema,
-  /** Contribute only; defaults to 7 days. */
+  /** Contribute only; defaults to 7 days. `permanent` has no end. */
   contributeFor: Schema.optional(ThreadContributeDurationSchema),
   /** Remember "Don't ask me again" for the multiplayer confirmation. */
   skipMultiplayerConfirmation: Schema.optional(Schema.Boolean),

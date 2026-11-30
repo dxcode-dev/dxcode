@@ -395,11 +395,13 @@ export const updateThreadSharing = async (
       "Join or create a workspace to share Threads.",
     );
   const contributeUntil =
-    workspaceAccess === "contribute"
-      ? new Date(
-          now.getTime() + THREAD_CONTRIBUTE_DURATION_MS[contributeFor],
-        ).toISOString()
-      : null;
+    workspaceAccess !== "contribute"
+      ? null
+      : contributeFor === "permanent"
+        ? CONTRIBUTE_WITHOUT_END
+        : new Date(
+            now.getTime() + THREAD_CONTRIBUTE_DURATION_MS[contributeFor],
+          ).toISOString();
   // A family (a root Thread and its children) shares as one unit: the
   // same access reaches the root and every child.
   const family = (

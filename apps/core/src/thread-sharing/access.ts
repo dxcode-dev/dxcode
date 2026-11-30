@@ -31,8 +31,9 @@ export const sharedThreadVisibleSql = (
   AND ${threadProjectReachableSql(project, `${thread}.owner_user_id`)})`;
 
 /**
- * `contribute_until` for Contribute that never ends: a Space shared with its
- * workspace lets every member chat in it for as long as it stays shared.
+ * `contribute_until` for Contribute that never ends: a Thread the owner kept
+ * on Permanent, or a Space shared with its workspace, lets every member
+ * contribute for as long as it stays shared.
  */
 export const CONTRIBUTE_WITHOUT_END = "9999-12-31T23:59:59.999Z";
 

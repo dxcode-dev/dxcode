@@ -12,6 +12,7 @@ import { Option, Schema } from "effect";
 import { type Context, Hono } from "hono";
 import { readBoundedText } from "../../http/bounded-body.js";
 import type { AppEnv } from "../../http/types.js";
+import { primaryDatabase } from "../../persistence/d1-session.js";
 import {
   answerDxPrompt,
   type DxOutcome,
@@ -331,9 +332,13 @@ export const pluginThreadUiRoutes = new Hono<AppEnv>()
     );
     const [running, shown, quickActions, drafts] = await Promise.all([
       runningPromise,
+      // Prompts at the primary: the agent or a plugin writes one outside
+      // this browser's requests and announces it with a single realtime
+      // hint, so a replica that has not applied it yet would hide the card
+      // (or keep an ended one) until the page reads again on its own.
       archived
         ? { prompts: [], notices: [] }
-        : listThreadPrompts(db, threadId, namesPromise),
+        : listThreadPrompts(primaryDatabase(db), threadId, namesPromise),
       readOnly ? [] : listThreadQuickActions(db, threadId, namesPromise),
       // The Thread's own drafts: one call to its object, never D1.
       archived ? [] : threadDrafts(context.env, threadId).catch(() => []),

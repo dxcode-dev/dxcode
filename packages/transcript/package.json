@@ -9,6 +9,6 @@
   },
   "dependencies": {
     "@dx/api": "workspace:^",
-    "@flue/sdk": "file:../../third-party/flue/sdk-ff1c6b0cc82f5c7ce1831fc77dc18e293c006f07.tgz"
+    "@flue/sdk": "file:../../third-party/flue/sdk-d412203d7c134bd248769f0838f55ac41b770f37.tgz"
   }
 }

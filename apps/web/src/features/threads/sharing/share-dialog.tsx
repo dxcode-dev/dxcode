@@ -131,7 +131,7 @@ function PermissionMenu({
 }
 
 /** Where the Thread stands now: Private, shared for viewing, or multiplayer. */
-function SharingStatus({
+export function SharingStatus({
   thread,
   ownerName,
 }: {
@@ -173,7 +173,7 @@ function SharingStatus({
         <strong>Multiplayer</strong>
         <span>
           {sharing.contributeUntil === undefined
-            ? "On. "
+            ? "On permanently, until it is turned off. "
             : `On until ${formatUntil(sharing.contributeUntil)}. `}
           Contributors can ask the agent to run commands and tools as{" "}
           {own ? "you" : (ownerName ?? "the owner")}, and send messages using{" "}

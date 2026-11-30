@@ -46,6 +46,7 @@ import {
 } from "../orb-memory/orb-memory-cache-queries.js";
 import { invalidateMessageReactions } from "../sharing/message-reactions-cache-queries.js";
 import {
+  invalidateAllPluginUi,
   invalidateAllThreadQueries,
   invalidatePluginUi,
   invalidateReadinessQuery,
@@ -57,6 +58,7 @@ const invalidateAllRealtimeState = (
   userId: UserId,
 ) => {
   void invalidateAllThreadQueries(queryClient, userId);
+  void invalidateAllPluginUi(queryClient);
   void invalidateAllChanges(queryClient);
   void invalidateAllOrbMemory(queryClient);
   void invalidateAllOrbDisk(queryClient);
