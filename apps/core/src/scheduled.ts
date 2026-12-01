@@ -60,6 +60,27 @@ export const scheduled = (
       },
     ),
   );
+  // An ask's deadline is minutes away, and an on-call page waits on it.
+  context.waitUntil(
+    import("./asks/asks.js")
+      .then(({ sweepAsks }) =>
+        sweepAsks(bindings, new Date(controller.scheduledTime)),
+      )
+      .then(({ deadlines, expired }) => {
+        if (deadlines + expired > 0)
+          notificationLogger.info("Asks swept.", {
+            event: "asks_swept",
+            deadlines,
+            expired,
+          });
+      })
+      .catch((cause) =>
+        notificationLogger.error("Ask sweep failed.", {
+          event: "ask_sweep_failed",
+          cause,
+        }),
+      ),
+  );
   // Bitbucket connections renew their single-use tokens here, whether or
   // not anyone uses dx (#1952).
   context.waitUntil(

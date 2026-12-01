@@ -21,7 +21,10 @@ import {
 
 const logger = getLogger(["dx", "settings", "manage-dx"]);
 
-/** One settings request a change runs, relative to `/v1/settings`. */
+/**
+ * One request a change runs: relative to `/v1/settings`, or a Project's
+ * scripts route given in full (`/v1/projects/:id/orb-scripts/:kind`).
+ */
 export interface DxRequest {
   readonly method: "POST" | "PATCH" | "PUT" | "DELETE";
   readonly path: string;
@@ -73,6 +76,18 @@ const settingsRoutes = () => {
   return settingsRoutesModule;
 };
 
+let orbScriptRoutesModule:
+  | Promise<typeof import("../../projects/orb-scripts.js")>
+  | undefined;
+const orbScriptRoutes = () => {
+  orbScriptRoutesModule ??= import("../../projects/orb-scripts.js");
+  return orbScriptRoutesModule;
+};
+
+/** Where a plan's request goes: a full `/v1/` path, or under `/v1/settings`. */
+export const settingsPath = (path: string) =>
+  path.startsWith("/v1/") ? path : `/v1/settings${path}`;
+
 const decodeBase64 = (value: string) =>
   Uint8Array.from(atob(value), (character) => character.charCodeAt(0));
 
@@ -123,6 +138,7 @@ const settingsClient = async (context: Context<AppEnv>) => {
     await next();
   });
   app.route("/v1/settings", routes);
+  app.route("/v1/projects", (await orbScriptRoutes()).projectOrbScriptRoutes);
   const forwarded = new Headers();
   for (const name of ["cookie", "authorization", "origin", "user-agent"]) {
     const value = context.req.header(name);
@@ -149,7 +165,7 @@ const settingsClient = async (context: Context<AppEnv>) => {
       executionCtx = undefined;
     }
     const response = await app.request(
-      `/v1/settings${path}`,
+      settingsPath(path),
       { method, headers, ...(payload === undefined ? {} : { body: payload }) },
       context.env,
       executionCtx as never,

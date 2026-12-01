@@ -1,5 +1,7 @@
 import {
+  ASK_SENDER_EVENTS,
   CHANNEL_DELIVER_EVENT,
+  CHANNEL_WITHDRAW_EVENT,
   DIRECT_TRIGGER_EVENT,
   directTriggerHeaderRefusal,
   MAX_DIRECT_TRIGGER_HEADERS,
@@ -486,10 +488,12 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
     ...(Array.isArray(block.triggers) && block.triggers.length > 0
       ? [DIRECT_TRIGGER_EVENT]
       : []),
-    // So do the deliveries on a channel it provides.
+    // So do the deliveries on a channel it provides, and their withdrawal.
     ...(Array.isArray(block.channels) && block.channels.length > 0
-      ? [CHANNEL_DELIVER_EVENT]
+      ? [CHANNEL_DELIVER_EVENT, CHANNEL_WITHDRAW_EVENT]
       : []),
+    // A plugin that notifies people hears about the asks it opens.
+    ...(rawPermissions.notifications === true ? ASK_SENDER_EVENTS : []),
   ];
   const permissions = Schema.decodeUnknownOption(PluginCodePermissions)({
     events: [...new Set([...events, ...implied])],

@@ -96,8 +96,8 @@ export const mailThreadRequest = (
 /**
  * Starts the Thread as `POST /v1/threads` would for the person. Its first
  * message carries `automation="email"`, so the email is untrusted data and
- * `manage_dx` refuses the turn. Answers with `/v1/threads`' own response, so
- * the composer reads it as a new Thread's.
+ * `manage_dx` changes nothing without the owner's card. Answers with
+ * `/v1/threads`' own response, so the composer reads it as a new Thread's.
  */
 export const startMailThread = (
   bindings: Bindings,

@@ -219,6 +219,12 @@ export interface NotificationDeliverEvent {
   readonly urgent: true;
   /** A test the person asked for in Settings: no outcome to report. */
   readonly test?: true;
+  /**
+   * The notification carries an open ask: offer its choices in order, and
+   * report the one the person picks with `ctx.notifications.respond`. A
+   * phone call says "press 1 to acknowledge" for the first.
+   */
+  readonly ask?: { readonly choices: ReadonlyArray<AskChoice> };
   readonly message: {
     /** "Database timeouts jumped". */
     readonly headline: string;
@@ -242,6 +248,11 @@ export type NotificationDeliverResult =
 /** How one person was reached by `ctx.notifications.send`. */
 export interface NotificationReach {
   readonly userId: string;
+  /**
+   * Their notification, which `notification.outcome` and `ctx.asks.get`
+   * name. Absent for a duplicate.
+   */
+  readonly notificationId?: string;
   /** They already had this `key`: nothing new was sent. */
   readonly duplicate?: true;
   readonly attempted: ReadonlyArray<{
@@ -276,6 +287,13 @@ export interface PluginNotifications {
     readonly message: string;
     readonly urgent?: boolean;
     readonly key?: string;
+    /**
+     * Asks the people to acknowledge, on every channel: the first answer
+     * wins and stops the rest. Every page of one incident passes the same
+     * `id`; each adds its people. `deadline` (ISO 8601) fires
+     * `ask.deadline` once if nobody answered by then.
+     */
+    readonly ask?: { readonly id: string; readonly deadline?: string };
   }): Promise<{
     readonly recipients: ReadonlyArray<NotificationReach>;
     /** Whom it could not notify at all: not a member, cannot open it. */
@@ -283,12 +301,164 @@ export interface PluginNotifications {
       readonly to: string;
       readonly reason: string;
     }>;
+    /** The ask, when `ask` was passed. */
+    readonly ask?: { readonly id: string; readonly state: AskState };
   }>;
   /** What happened to a delivery this install accepted; once each. */
   outcome?(options: {
     readonly deliveryId: string;
-    readonly outcome: "answered" | "not_answered" | "failed";
+    readonly outcome: DeliveryOutcome;
   }): Promise<{ readonly recorded: boolean }>;
+  /**
+   * The person a delivery reached picked one of its ask's choices on this
+   * channel, such as pressing 1 on a call. dx decides whether it answers
+   * the ask: it must still be open and the person may still answer.
+   */
+  respond?(options: {
+    readonly deliveryId: string;
+    /** A choice id from the delivery's `ask.choices`. */
+    readonly choice: string;
+  }): Promise<{ readonly answered: boolean; readonly state: AskState | null }>;
+}
+
+/**
+ * How a delivery on a channel ended: `picked_up` (a person picked up),
+ * `voicemail` (a machine did), `not_answered` (rang out, busy, rejected),
+ * or `failed`. A pickup is not an answer to an ask: pressing a key is.
+ * `answered`, the name before asks, still means `picked_up`.
+ */
+export type DeliveryOutcome =
+  | "picked_up"
+  | "voicemail"
+  | "not_answered"
+  | "failed";
+
+// ─── Asks ───
+
+/**
+ * One way to answer an ask. Version 1 offers one:
+ * `{ id: "acknowledge", label: "Acknowledge" }`.
+ */
+export interface AskChoice {
+  readonly id: string;
+  readonly label: string;
+}
+
+/**
+ * `open` until the first answer (`answered`), the sender closing it
+ * (`closed`), or its maximum life of 24 hours passing (`expired`).
+ */
+export type AskState = "open" | "answered" | "closed" | "expired";
+
+/** Where a person answered: `sender` when the asking plugin answered for them. */
+export type AskAnswerChannel = "phone" | "push" | "email" | "web" | "sender";
+
+/** An ask, as `ctx.asks.get` reads it: what dx holds is the truth. */
+export interface AskInfo {
+  /** The sender's own id for it, as passed to `send({ ask: { id } })`. */
+  readonly id: string;
+  readonly threadId: string;
+  readonly state: AskState;
+  readonly choices: ReadonlyArray<AskChoice>;
+  /** When `ask.deadline` fires, if the sender set one (ISO 8601). */
+  readonly deadline?: string;
+  /** When it expires on its own: 24 hours after it opened. */
+  readonly expiresAt: string;
+  readonly createdAt: string;
+  readonly answer?: {
+    readonly userId: string;
+    readonly choice: string;
+    readonly channel: AskAnswerChannel;
+    readonly at: string;
+  };
+  readonly closedAt?: string;
+  /** Who may answer, and every notification the ask sent them. */
+  readonly people: ReadonlyArray<{
+    readonly userId: string;
+    readonly notifications: ReadonlyArray<{
+      readonly notificationId: string;
+      readonly createdAt: string;
+      readonly deliveries: ReadonlyArray<{
+        readonly channel: "email" | "push" | "phone";
+        readonly status: "sent" | "failed";
+        readonly outcome?: DeliveryOutcome;
+        readonly outcomeAt?: string;
+      }>;
+    }>;
+  }>;
+}
+
+/**
+ * `ctx.asks`, with `permissions.notifications`: the asks this install
+ * opened with `ctx.notifications.send({ ask })`, by the id it chose. Its
+ * events (`ask.answered`, `ask.deadline`, `ask.expired`,
+ * `notification.outcome`) may arrive late or twice: make handlers
+ * idempotent and read `get` when it matters.
+ */
+export interface PluginAsks {
+  /** The ask, or null when this install opened none by that id. */
+  get(id: string): Promise<AskInfo | null>;
+  /** Moves the deadline (ISO 8601), or clears it with null. */
+  update(
+    id: string,
+    options: { readonly deadline: string | null },
+  ): Promise<AskInfo | null>;
+  /**
+   * Answers for a person the ask names: `userId` defaults to `ctx.caller`,
+   * the person who pressed the plugin's own button. `answered` is false
+   * when it was no longer open or they may not answer.
+   */
+  answer(
+    id: string,
+    options?: { readonly choice?: string; readonly userId?: string },
+  ): Promise<{ readonly answered: boolean; readonly ask: AskInfo | null }>;
+  /** Stops asking everywhere: the incident is resolved. */
+  close(id: string): Promise<AskInfo | null>;
+}
+
+/** `ask.answered`: a person answered one of this install's asks. */
+export interface AskAnsweredEvent {
+  readonly ask: string;
+  readonly threadId: string;
+  readonly userId: string;
+  readonly choice: string;
+  readonly channel: AskAnswerChannel;
+  readonly at: string;
+}
+
+/** `ask.deadline`: the deadline the sender set passed with no answer. */
+export interface AskDeadlineEvent {
+  readonly ask: string;
+  readonly threadId: string;
+  readonly deadline: string;
+}
+
+/** `ask.expired`: the ask reached its maximum life with no answer. */
+export interface AskExpiredEvent {
+  readonly ask: string;
+  readonly threadId: string;
+  readonly expiresAt: string;
+}
+
+/** `notification.outcome`: how a delivery of one of its asks ended. */
+export interface NotificationOutcomeEvent {
+  readonly ask: string;
+  readonly notificationId: string;
+  readonly userId: string;
+  readonly channel: "email" | "push" | "phone";
+  readonly outcome: DeliveryOutcome;
+  readonly at: string;
+}
+
+/**
+ * `notification.withdraw`, for a channel: the delivery's ask was answered,
+ * closed, or expired, so stop asking, such as hanging up a call still
+ * ringing. Nothing to report back.
+ */
+export interface NotificationWithdrawEvent {
+  readonly deliveryId: string;
+  readonly kind: "phone";
+  readonly reason: "answered" | "closed" | "expired";
 }
 
 /**
@@ -405,6 +575,36 @@ export interface PluginEvents {
   readonly "notification.deliver": {
     readonly event: NotificationDeliverEvent;
     readonly result: NotificationDeliverResult;
+    readonly context: TriggerPluginContext;
+  };
+  /** One of its asks was answered. Runs as the install's person, no Thread. */
+  readonly "ask.answered": {
+    readonly event: AskAnsweredEvent;
+    readonly result: undefined;
+    readonly context: BackgroundPluginContext;
+  };
+  /** One of its asks passed the deadline it set, unanswered. */
+  readonly "ask.deadline": {
+    readonly event: AskDeadlineEvent;
+    readonly result: undefined;
+    readonly context: BackgroundPluginContext;
+  };
+  /** One of its asks expired, unanswered. */
+  readonly "ask.expired": {
+    readonly event: AskExpiredEvent;
+    readonly result: undefined;
+    readonly context: BackgroundPluginContext;
+  };
+  /** A channel reported how a delivery of one of its asks ended. */
+  readonly "notification.outcome": {
+    readonly event: NotificationOutcomeEvent;
+    readonly result: undefined;
+    readonly context: BackgroundPluginContext;
+  };
+  /** For a channel it provides: stop asking on one delivery. */
+  readonly "notification.withdraw": {
+    readonly event: NotificationWithdrawEvent;
+    readonly result: undefined;
     readonly context: TriggerPluginContext;
   };
   readonly "changes.prompt": {
@@ -1138,6 +1338,8 @@ export interface PluginContext {
   };
   /** Notifying people, and a channel's delivery outcomes. */
   readonly notifications?: PluginNotifications;
+  /** The asks it opened: with `permissions.notifications`. */
+  readonly asks?: PluginAsks;
 }
 
 /** Where a plugin's code runs; see the manifest's `host`. */

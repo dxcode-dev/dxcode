@@ -161,6 +161,11 @@ const OrbNotices = lazyRouteComponent(
   () => import("./orb-notices.js"),
   "OrbNotices",
 );
+// An ask, such as an alert to acknowledge, shows only while one is open.
+const AskNotices = lazyRouteComponent(
+  () => import("./ask-notice.js"),
+  "AskNotices",
+);
 /** A plugin's pane and its sandboxed frame load with the first pane shown. */
 const PluginPane = lazyRouteComponent(
   () => import("./plugin-ui/plugin-pane.js"),
@@ -1226,6 +1231,30 @@ function usePaneViewContents({
 }
 
 /**
+ * What shows above the composer: the person's open asks in this Thread,
+ * for everyone an ask names, archived or not; then, for contributors to a
+ * live Thread, the Orb's notices, plugin UI, and Ship outcomes.
+ */
+function threadComposerNotice(
+  thread: ThreadSessionProps["thread"],
+  project: ThreadProject,
+  onOpenTerminal: (() => void) | undefined,
+) {
+  const orb = orbComposerNotice(thread, project, onOpenTerminal);
+  return (
+    send: (message: string) => void,
+    source: AgentSource<UseFlueAgentResult>,
+  ) => (
+    <React.Fragment key={thread.id}>
+      <React.Suspense fallback={null}>
+        <AskNotices threadId={thread.id} />
+      </React.Suspense>
+      {orb?.(send, source)}
+    </React.Fragment>
+  );
+}
+
+/**
  * Process names, commands, and folders are Terminal-level detail:
  * contributors only. So are a Ship or Push to Branch run's outcomes.
  */
@@ -1241,7 +1270,7 @@ function orbComposerNotice(
     send: (message: string) => void,
     source: AgentSource<UseFlueAgentResult>,
   ) => (
-    <React.Fragment key={thread.id}>
+    <React.Fragment>
       {/* A runner's disk and memory are its owner's machine's, not an Orb's
           for the agent to free. */}
       {ready && thread.runner === undefined ? (
@@ -1401,7 +1430,7 @@ function ThreadSessionContent({
     Terminal === undefined
       ? undefined
       : () => dispatch({ type: "open-view", view: "terminal" });
-  const composerNotice = orbComposerNotice(thread, project, openTerminal);
+  const composerNotice = threadComposerNotice(thread, project, openTerminal);
   // Archived or still-preparing Threads have no workspace to show.
   const toolsAvailable = !archived && thread.executionWorkspace.ready;
   const views = usePaneViewContents({

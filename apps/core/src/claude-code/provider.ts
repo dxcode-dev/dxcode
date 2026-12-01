@@ -28,12 +28,12 @@ import type {
 } from "@flue/runtime";
 import { claudeCodeExecutor } from "../executor/sandbox.js";
 import { claudeCodeLogger } from "../logging.js";
-import { classifyRunFailure, markRunFailure } from "../runtime/run-failure.js";
 import {
   CLAUDE_CODE_API,
+  CLAUDE_CODE_SMALL_MODEL,
   catalogProviderModels,
-} from "../settings/model-routing/catalog.js";
-import { CLAUDE_CODE_SMALL_MODEL } from "../settings/model-routing/claude-code-token.js";
+} from "../models/models.js";
+import { classifyRunFailure, markRunFailure } from "../runtime/run-failure.js";
 import {
   claudeCodeTitleInput,
   sanitizeGeneratedTitle,

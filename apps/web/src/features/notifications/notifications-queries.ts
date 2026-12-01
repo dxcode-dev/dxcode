@@ -19,6 +19,8 @@ export const notificationKeys = {
     ["notifications", userId, "preferences"] as const,
   push: (userId: UserId) => ["notifications", userId, "push"] as const,
   phone: (userId: UserId) => ["notifications", userId, "phone"] as const,
+  /** The open asks the person may answer, by Thread. */
+  asks: (userId: UserId) => ["notifications", userId, "asks"] as const,
   pushBrowser: (userId: UserId) =>
     ["notifications", userId, "push", "browser"] as const,
 };
@@ -38,8 +40,18 @@ export const notificationInboxQueryOptions = (userId: UserId) =>
     refetchOnWindowFocus: true,
   });
 
+/**
+ * Realtime `notifications.invalidated`: Core sends it when the inbox
+ * changes, and to everyone an ask names when the ask opens, is answered,
+ * closes, or expires.
+ */
 export const invalidateNotifications = (client: QueryClient, userId: UserId) =>
-  client.invalidateQueries({ queryKey: notificationKeys.inbox(userId) });
+  client.invalidateQueries({
+    predicate: ({ queryKey }) =>
+      queryKey[0] === "notifications" &&
+      queryKey[1] === userId &&
+      (queryKey[2] === "inbox" || queryKey[2] === "asks"),
+  });
 
 const markReadLocally = (
   client: QueryClient,

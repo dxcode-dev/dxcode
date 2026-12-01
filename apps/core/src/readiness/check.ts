@@ -3,6 +3,7 @@ import type { Bindings } from "../http/types.js";
 import {
   loadOffCloudflareSettings,
   type Platform,
+  type PlatformFeature,
   type Protection,
   reportOffCloudflareSettingsOnce,
 } from "../off-cloudflare/settings.js";
@@ -18,6 +19,7 @@ export type ReadinessCheck =
       readonly platform?: {
         readonly name: Exclude<Platform, "cloudflare">;
         readonly protections: readonly Protection[];
+        readonly features: readonly PlatformFeature[];
       };
     }
   | {
@@ -96,6 +98,7 @@ async function runReadinessCheck(bindings: Bindings): Promise<ReadinessCheck> {
           platform: {
             name: offCloudflare.platform,
             protections: offCloudflare.protections,
+            features: offCloudflare.features,
           },
         };
 

@@ -42,6 +42,8 @@ const checkoutLocalOptionalVariableNames = [
   "DX_PLATFORM",
   "DX_CLIENT_ADDRESS_HEADER",
   "DX_EGRESS_ALLOWED_HOSTS",
+  "DX_WORKERS_AI_URL",
+  "DX_WORKERS_AI_API_TOKEN",
   // A local deployment admin, for Settings → People.
   "DX_DEPLOYMENT_ADMIN_EMAILS",
 ] as const;

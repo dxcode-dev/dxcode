@@ -10,14 +10,12 @@ import {
   ThreadUsageRequestsQuerySchema,
   ThreadUsageUnavailableResponseSchema,
 } from "@dx/api";
+import type { UserId } from "@dx/domain";
 import { Option, Schema } from "effect";
 import { type Context, Hono } from "hono";
 import type { AppEnv } from "../http/types.js";
+import { askModels } from "../models/models.js";
 import { selectWorkspaceRuntime } from "../runtime/workspace-composition.js";
-import {
-  lastThreadClaudeConnection,
-  loadThreadClaudePlan,
-} from "../settings/model-routing/connection-store-d1.js";
 import {
   readThreadOrbSessions,
   readThreadUsage,
@@ -98,27 +96,17 @@ export const threadUsageRoutes = new Hono<AppEnv>()
         }),
         403,
       );
-    const threadId = threadIdOf(context);
-    const plan = await loadThreadClaudePlan(db, threadId);
-    // Threads from before plans were bound ran on the plan of their latest
-    // Claude Code turn, which their next turn binds.
-    const connectionId =
-      plan.connectionId ??
-      (plan.boundAt === undefined
-        ? await lastThreadClaudeConnection(
-            db,
-            context.get("threadOwnerUserId"),
-            threadId,
-          )
-        : undefined);
+    const plan = await askModels(context.env, (models) =>
+      models.threadClaudePlan(
+        context.get("threadOwnerUserId") as UserId,
+        threadIdOf(context),
+      ),
+    );
     context.header("cache-control", "no-store");
     return context.json(
       Schema.encodeUnknownSync(GetThreadClaudePlanResponseSchema)({
         status: "success",
-        data:
-          connectionId !== undefined
-            ? { state: "bound", connectionId }
-            : { state: plan.boundAt === undefined ? "none" : "removed" },
+        data: plan,
       }),
       200,
     );

@@ -18,12 +18,34 @@ const initial = (name: string | undefined) =>
 const capitalized = (value: string) =>
   `${value.at(0)?.toUpperCase() ?? ""}${value.slice(1)}`;
 
+/**
+ * An open ask's choices, each a link to dx's confirm page with this
+ * person's signed token. Opening it only asks; its button answers, so a
+ * mail scanner that follows links answers nothing.
+ */
+const answerLinks = (ask: ChannelDelivery["ask"]) =>
+  ask === undefined
+    ? []
+    : ask.choices.flatMap(({ id, label }) => {
+        const token = ask.tokens[id];
+        return token === undefined
+          ? []
+          : [
+              {
+                label,
+                url: `${ask.answerUrl}?token=${encodeURIComponent(token)}`,
+              },
+            ];
+      });
+
 /** A notification email: who did what, the message in a card, one link. */
 export const notificationEmail = ({
   content,
   topicNoun,
   links,
+  ask,
 }: ChannelDelivery) => {
+  const answers = answerLinks(ask);
   const open = escapeHtml(links.open);
   const unsubscribe = escapeHtml(links.unsubscribe);
   const unsubscribeLabel = `Unsubscribe from ${topicNoun} emails`;
@@ -33,6 +55,7 @@ export const notificationEmail = ({
     content.title,
     content.body,
     "",
+    ...answers.map(({ label, url }) => `${label}: ${url}`),
     `Open thread: ${links.open}`,
     "",
     `You received this email because ${content.reason}.`,
@@ -59,6 +82,12 @@ export const notificationEmail = ({
               </tr>
             </table>
           </td></tr>
+          ${answers
+            .map(
+              ({ label, url }) =>
+                `<tr><td style="padding-bottom:16px;"><a href="${escapeHtml(url)}" style="display:inline-block;font-size:15px;font-weight:600;color:#ffffff;background:#14171a;border-radius:8px;padding:10px 18px;text-decoration:none;">${escapeHtml(label)}</a></td></tr>`,
+            )
+            .join("")}
           <tr><td style="padding-bottom:28px;font-size:15px;">
             <a href="${open}" style="color:#5b3fb1;text-decoration:underline;">Open thread &rarr;</a>
           </td></tr>

@@ -10,7 +10,11 @@ import {
   pluginThreadGrants,
   RETIRED_PLUGIN_UI_GRANT,
 } from "./plugin-bundle.js";
-import type { PluginChannelKind } from "./plugin-channel.js";
+import {
+  ASK_SENDER_EVENTS,
+  CHANNEL_WITHDRAW_EVENT,
+  type PluginChannelKind,
+} from "./plugin-channel.js";
 import { isCommandListener } from "./plugin-service.js";
 
 /**
@@ -65,7 +69,19 @@ const EVENT_TEXT = {
   "trigger.request": "Answers requests to its URLs on the internet",
   "notification.deliver":
     "Delivers dx's notifications on the channels it provides",
+  "notification.withdraw":
+    "Stops a delivery on its channel once nobody needs an answer from it",
+  "ask.answered": "Hears when someone acknowledges one of its alerts",
+  "ask.deadline": "Hears when nobody acknowledged one of its alerts in time",
+  "ask.expired": "Hears when one of its alerts was never acknowledged",
+  "notification.outcome":
+    "Hears how each call or message about its alerts ended",
 } as const satisfies Record<PluginCodeEvent, string>;
+
+const SAID_ELSEWHERE: ReadonlySet<string> = new Set([
+  ...ASK_SENDER_EVENTS,
+  CHANNEL_WITHDRAW_EVENT,
+]);
 
 const UI_TEXT = {
   prompt: "Asks you questions above the message box",
@@ -192,7 +208,7 @@ export const pluginCapabilities = (
   if (permissions.notifications === true)
     add(
       "notifications",
-      "Notifies people about Threads: your workspace's members for a workspace install, you for your own",
+      "Notifies people about Threads, and may ask them to acknowledge an alert by phone, push, email, or in dx: your workspace's members for a workspace install, you for your own",
     );
   // Schedules and listeners: on the program when there is one, else inside
   // dx with no Orb, so no Orb cost.
@@ -211,8 +227,10 @@ export const pluginCapabilities = (
     );
   for (const grant of permissions.ui ?? [])
     if (grant !== RETIRED_PLUGIN_UI_GRANT) add(`ui:${grant}`, UI_TEXT[grant]);
+  // The notifications and channel lines above already say what a plugin
+  // hears about its asks and deliveries.
   for (const event of permissions.events)
-    add(`event:${event}`, EVENT_TEXT[event]);
+    if (!SAID_ELSEWHERE.has(event)) add(`event:${event}`, EVENT_TEXT[event]);
   if ((permissions.plugins ?? []).length > 0)
     add(
       "plugins",

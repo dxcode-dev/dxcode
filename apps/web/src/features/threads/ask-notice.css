@@ -1,0 +1,8 @@
+/* An ask in the composer dock: the dock passes clicks through to the
+   transcript, so the row takes them back, at the composer's width. */
+.ask-notice-row {
+  width: 100%;
+  max-width: 41rem;
+  margin: 0 auto var(--space-2);
+  pointer-events: auto;
+}

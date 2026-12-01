@@ -234,6 +234,19 @@ export const PushPayloadSchema = Schema.Struct({
   topic: Schema.String,
   /** Collapses repeats of the same event on the device. */
   tag: Schema.String,
+  /**
+   * An open ask: the service worker shows one action per choice and posts
+   * that choice's token to `answerUrl` (same origin) when it is pressed.
+   */
+  ask: Schema.optional(
+    Schema.Struct({
+      choices: Schema.Array(
+        Schema.Struct({ id: Schema.String, label: Schema.String }),
+      ),
+      answerUrl: Schema.String,
+      tokens: Schema.Record(Schema.String, Schema.String),
+    }),
+  ),
 });
 
 export type PushPayload = typeof PushPayloadSchema.Type;

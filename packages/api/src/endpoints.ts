@@ -23,6 +23,7 @@ import {
   SaveStandaloneArtifactEndpoint,
   UploadStandaloneArtifactImageEndpoint,
 } from "./artifacts/standalone-artifact-endpoints.js";
+import { AnswerAskEndpoint, ListAsksEndpoint } from "./asks/asks-endpoints.js";
 import {
   CompleteAttachmentEndpoint,
   CreateAttachmentEndpoint,
@@ -798,6 +799,8 @@ export const dxEndpoints: ReadonlyArray<Endpoint> = [
   ListPersonalModelSubscriptionsEndpoint,
   PollPersonalModelSubscriptionAuthorizationEndpoint,
   RefreshPersonalModelSubscriptionEndpoint,
+  ListAsksEndpoint,
+  AnswerAskEndpoint,
   GetNotificationPreferencesEndpoint,
   GetPhoneStateEndpoint,
   GetPushStateEndpoint,

@@ -1,10 +1,20 @@
-import type { NotificationChannel, NotificationTopic } from "@dx/api";
+import type { AskState, NotificationChannel, NotificationTopic } from "@dx/api";
 import type { ThreadId, UserId } from "@dx/domain";
+import {
+  ACKNOWLEDGE,
+  type AskRow,
+  type AskSender,
+  addAskPeople,
+  askChoices,
+  openAsk,
+} from "../asks/store.js";
+import { signAnswerToken } from "../asks/tokens.js";
 import type { Bindings } from "../http/types.js";
 import { notificationLogger } from "../logging.js";
 import { publishNotificationsInvalidation } from "../realtime/publication.js";
 import { userIdentity } from "../thread-sharing/service.js";
 import {
+  type ChannelDelivery,
   ChannelDeliveryError,
   ChannelNotReachable,
 } from "./channels/channel.js";
@@ -48,11 +58,25 @@ export interface NotificationEvent {
    * what it is about; urgency is the sender's call for this one.
    */
   readonly urgent?: boolean;
+  /**
+   * Asks the recipients to answer (acknowledge), on every channel: opens the
+   * sender's ask under `key`, or adds these people to the one it opened
+   * before. `deadline` replaces the ask's deadline; null clears it. An ask
+   * that already ended is not asked again: the notification goes out
+   * without choices.
+   */
+  readonly ask?: {
+    readonly sender: AskSender;
+    readonly key: string;
+    readonly deadline?: string | null;
+  };
 }
 
 /** How one recipient was reached, for a sender that escalates on it. */
 export interface RecipientReach {
   readonly userId: UserId;
+  /** Their new notification; absent for a duplicate. */
+  readonly notificationId?: string;
   /** They already had this event: nothing new was sent. */
   readonly duplicate?: true;
   /** Channels that tried, and whether the medium took it. */
@@ -69,6 +93,8 @@ export interface RecipientReach {
 
 export interface PublishResult {
   readonly recipients: ReadonlyArray<RecipientReach>;
+  /** The ask, by the sender's key, when the event carried one. */
+  readonly ask?: { readonly id: string; readonly state: AskState };
 }
 
 const EXCERPT_LENGTH = 280;
@@ -159,10 +185,27 @@ export const publishNotification = async (
       ? AGENT_NOTIFICATION_EXCERPT_LENGTH
       : EXCERPT_LENGTH,
   );
+  // The ask opens before any row, so every notification can carry it.
+  const ask: AskRow | undefined =
+    event.ask === undefined
+      ? undefined
+      : await openAsk(db, {
+          sender: event.ask.sender,
+          key: event.ask.key,
+          threadId: event.threadId,
+          choices: [ACKNOWLEDGE],
+          ...(event.subject === undefined ? {} : { subject: event.subject }),
+          ...(event.ask.deadline === undefined
+            ? {}
+            : { deadline: event.ask.deadline }),
+        });
+  const asking = ask?.state === "open" ? ask : undefined;
+  if (asking !== undefined) await addAskPeople(db, asking.id, recipients);
   const created = await insertNotifications(db, {
     ...event,
     recipients,
     excerpt,
+    ...(asking === undefined ? {} : { askId: asking.id }),
     // dx's own notifications (no person, sent as "dx") show dx as sender.
     ...(event.actorUserId === undefined && event.actorName === "dx"
       ? { actorKind: "agent" as const }
@@ -180,14 +223,21 @@ export const publishNotification = async (
   const result = (): PublishResult => ({
     recipients: recipients.map((userId) => {
       const found = reach.get(userId);
-      return created.some(({ recipientUserId }) => recipientUserId === userId)
+      const mine = created.find(
+        ({ recipientUserId }) => recipientUserId === userId,
+      );
+      return mine !== undefined
         ? {
             userId,
+            notificationId: mine.id,
             attempted: found?.attempted ?? [],
             notReached: found?.notReached ?? [],
           }
         : { userId, duplicate: true, attempted: [], notReached: [] };
     }),
+    ...(ask === undefined
+      ? {}
+      : { ask: { id: ask.sender_key, state: ask.state } }),
   });
   if (created.length === 0) return result();
   const userIds = created.map(({ recipientUserId }) => recipientUserId);
@@ -240,6 +290,26 @@ export const publishNotification = async (
     ...(event.subject === undefined ? {} : { subject: event.subject }),
   });
   const open = `${origin}${notificationPath(event)}`;
+  // Each person's answer on each channel is its own token, so a forwarded
+  // email answers as its recipient and says it came by email.
+  const askFor = async (
+    userId: UserId,
+    channel: NotificationChannel,
+  ): Promise<ChannelDelivery["ask"]> => {
+    if (asking === undefined) return undefined;
+    const choices = askChoices(asking);
+    const tokens: Record<string, string> = {};
+    if (channel === "email" || channel === "push")
+      for (const choice of choices)
+        tokens[choice.id] = await signAnswerToken(secret, {
+          askId: asking.id,
+          userId,
+          choice: choice.id,
+          channel,
+          expiresAt: Date.parse(asking.expires_at),
+        });
+    return { choices, answerUrl: `${origin}/api/asks/answer`, tokens };
+  };
   await Promise.all(
     created.flatMap(({ id, recipientUserId }) =>
       channels.map(async (channel) => {
@@ -261,8 +331,10 @@ export const publishNotification = async (
         // Decide the outcome from delivery alone; recording it is separate,
         // so a failed write never relabels a sent message as failed.
         let outcome: { status: "sent" } | { status: "failed"; error: string };
+        const askOnChannel = await askFor(recipientUserId, channel.id);
         try {
           await channel.deliver({
+            ...(askOnChannel === undefined ? {} : { ask: askOnChannel }),
             notificationId: id,
             recipient: { userId: recipientUserId, ...recipient },
             content,

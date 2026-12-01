@@ -41,8 +41,10 @@ export const readStartingSpace = async (
 
 /**
  * The person whose message a turn answers: the author of a person's own
- * message. A message from another Thread's agent or an automation, a chat
- * message, or a signal names no one.
+ * message. A message from another Thread's agent or an automation, one a
+ * plugin's code posted (its tag names the owner, but the text is the
+ * plugin's, which can relay anything), a chat message, or a signal names
+ * no one.
  */
 export const deliveryRequester = (
   delivery: DeliveredMessage | undefined,
@@ -53,6 +55,7 @@ export const deliveryRequester = (
     tag.author === undefined ||
     tag.sourceThreadId !== undefined ||
     tag.automation !== undefined ||
+    tag.plugin !== undefined ||
     tag.chat === true
   )
     return undefined;

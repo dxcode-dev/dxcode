@@ -750,7 +750,9 @@ export {
 } from "./settings/plugin-catalog.js";
 export { PluginCatalogReference } from "./settings/plugin-catalog-id.js";
 export {
+  ASK_SENDER_EVENTS,
   CHANNEL_DELIVER_EVENT,
+  CHANNEL_WITHDRAW_EVENT,
   MAX_PLUGIN_CHANNELS,
   PluginChannel,
   PluginChannelKind,

@@ -24,6 +24,9 @@ export interface Bindings {
   readonly DX_CLIENT_ADDRESS_HEADER?: string;
   /** Off Cloudflare only: internal hosts Core may reach (off-cloudflare/allow-list.ts). */
   readonly DX_EGRESS_ALLOWED_HOSTS?: string;
+  /** Off Cloudflare only: Workers AI over Cloudflare's REST API (workers-ai/enabled.ts). */
+  readonly DX_WORKERS_AI_URL?: string;
+  readonly DX_WORKERS_AI_API_TOKEN?: string;
   readonly DX_RUNTIME_MODE?: string;
   readonly DX_AUTH_URL?: string;
   readonly DX_AUTH_TRUSTED_ORIGINS?: string;

@@ -1,4 +1,7 @@
-import type { NotificationChannel as NotificationChannelId } from "@dx/api";
+import type {
+  AskChoice,
+  NotificationChannel as NotificationChannelId,
+} from "@dx/api";
 import type { UserId } from "@dx/domain";
 import type { Bindings } from "../../http/types.js";
 import { notificationLogger } from "../../logging.js";
@@ -245,6 +248,8 @@ export interface PluginDeliveryEvent {
   readonly urgent: true;
   /** A test the person asked for in Settings; nothing to report. */
   readonly test?: true;
+  /** The open ask it carries: offer these choices, in order. */
+  readonly ask?: { readonly choices: ReadonlyArray<AskChoice> };
   readonly message: {
     readonly headline: string;
     readonly title: string;
@@ -395,10 +400,68 @@ export const pluginChannel = (
           body: delivery.content.body,
         },
         link: delivery.links.open,
+        ...(delivery.ask === undefined
+          ? {}
+          : {
+              ask: {
+                choices: delivery.ask.choices.map(({ id, label }) => ({
+                  id,
+                  label,
+                })),
+              },
+            }),
       });
     },
   };
 };
+
+/**
+ * How a delivery on a plugin's channel ended. `answered` is the name before
+ * asks: a pickup, now `picked_up`, so a plugin built before them keeps
+ * working.
+ */
+export type DeliveryOutcome =
+  | "picked_up"
+  | "voicemail"
+  | "not_answered"
+  | "failed";
+
+export const readDeliveryOutcome = (
+  value: unknown,
+): DeliveryOutcome | undefined =>
+  value === "answered"
+    ? "picked_up"
+    : value === "picked_up" ||
+        value === "voicemail" ||
+        value === "not_answered" ||
+        value === "failed"
+      ? value
+      : undefined;
+
+/**
+ * The delivery a channel's install made, with the person it reached and the
+ * ask it carries: what `ctx.notifications.respond` answers for.
+ */
+export const pluginDelivery = (
+  db: D1Database,
+  pluginId: string,
+  deliveryId: string,
+) =>
+  db
+    .prepare(
+      `SELECT notification.recipient_user_id AS user_id, notification.ask_id,
+              delivery.channel
+         FROM notification_delivery AS delivery
+         JOIN notification ON notification.id = delivery.notification_id
+        WHERE delivery.notification_id = ?1
+          AND delivery.provider_plugin_id = ?2`,
+    )
+    .bind(deliveryId, pluginId)
+    .first<{
+      user_id: UserId;
+      ask_id: string | null;
+      channel: NotificationChannelId;
+    }>();
 
 /**
  * Records what a plugin reports about one of its deliveries. Only the
@@ -409,7 +472,7 @@ export const recordDeliveryOutcome = async (
   input: {
     readonly pluginId: string;
     readonly deliveryId: string;
-    readonly outcome: "answered" | "not_answered" | "failed";
+    readonly outcome: DeliveryOutcome;
   },
   now = new Date(),
 ): Promise<boolean> => {

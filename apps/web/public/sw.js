@@ -15,15 +15,50 @@ const FALLBACK = {
   tag: "dx",
 };
 
+/**
+ * An ask the notification carries, such as an alert to acknowledge: a
+ * button per choice, each with a signed token that answers for this person
+ * without signing in. Only dx's own origin receives a token.
+ */
+const askOf = (value) => {
+  if (!value || typeof value !== "object") return undefined;
+  if (!Array.isArray(value.choices) || typeof value.answerUrl !== "string")
+    return undefined;
+  let answerUrl;
+  try {
+    answerUrl = new URL(value.answerUrl, self.location.origin);
+  } catch {
+    return undefined;
+  }
+  if (answerUrl.origin !== self.location.origin) return undefined;
+  const tokens =
+    value.tokens && typeof value.tokens === "object" ? value.tokens : {};
+  const choices = value.choices.filter(
+    (choice) =>
+      choice &&
+      typeof choice.id === "string" &&
+      typeof choice.label === "string" &&
+      typeof tokens[choice.id] === "string",
+  );
+  if (choices.length === 0) return undefined;
+  return {
+    choices: choices.map(({ id, label }) => ({ id, label })),
+    answerUrl: answerUrl.href,
+    tokens: Object.fromEntries(choices.map(({ id }) => [id, tokens[id]])),
+  };
+};
+
 const payloadOf = (event) => {
   if (!event.data) return FALLBACK;
   try {
     const data = event.data.json();
+    const ask = askOf(data.ask);
     return {
       title: typeof data.title === "string" ? data.title : FALLBACK.title,
       body: typeof data.body === "string" ? data.body : FALLBACK.body,
       url: typeof data.url === "string" ? data.url : FALLBACK.url,
       tag: typeof data.tag === "string" ? data.tag : FALLBACK.tag,
+      ...(ask === undefined ? {} : { ask }),
     };
   } catch {
     return FALLBACK;
@@ -54,10 +89,59 @@ self.addEventListener("push", (event) => {
       // The tag collapses repeats; renotify alerts again for a new event in
       // the same Thread instead of silently replacing the last one.
       renotify: true,
-      data: { url: payload.url },
+      // A button per choice of an ask. Browsers without action buttons
+      // (iOS) open the Thread on a tap, where the ask shows too.
+      ...(payload.ask === undefined
+        ? {}
+        : {
+            actions: payload.ask.choices.map((choice) => ({
+              action: choice.id,
+              title: choice.label,
+            })),
+          }),
+      data: {
+        url: payload.url,
+        ...(payload.ask === undefined ? {} : { ask: payload.ask }),
+      },
     }),
   );
 });
+
+/**
+ * Answers the ask with the button's token, then replaces the notification
+ * with how it ended. Nothing opens: the person stays where they were.
+ */
+const answerFromNotification = async (notification, choice) => {
+  const ask = notification.data.ask;
+  let body = "Your answer didn't reach dx. Open the Thread to try again.";
+  try {
+    const response = await fetch(ask.answerUrl, {
+      method: "POST",
+      credentials: "omit",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token: ask.tokens[choice] }),
+    });
+    // dx answers 200 with { answered, message }, and 400 with { message }
+    // for a token that no longer works; anything else keeps the fallback.
+    if (response.ok || response.status === 400) {
+      const result = await response.json().catch(() => ({}));
+      const said = typeof result.message === "string" ? result.message : null;
+      if (response.ok && result.answered === true)
+        body = choice === "acknowledge" ? "Acknowledged." : "Answered.";
+      else if (response.ok) body = said ?? "Already handled.";
+      else if (said !== null) body = said;
+    }
+  } catch {
+    // The fallback text above.
+  }
+  await self.registration.showNotification(notification.title, {
+    body,
+    tag: notification.tag,
+    icon: "/icon-192.png",
+    badge: "/icon-192.png",
+    data: { url: notification.data.url },
+  });
+};
 
 /**
  * How long a dx window has to answer before the worker navigates it instead.
@@ -83,6 +167,12 @@ const routeInWindow = (client, url) =>
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
+  // A choice's button answers the ask in place.
+  const tokens = event.notification.data?.ask?.tokens;
+  if (event.action && tokens && typeof tokens[event.action] === "string") {
+    event.waitUntil(answerFromNotification(event.notification, event.action));
+    return;
+  }
   const target = new URL(
     event.notification.data?.url ?? "/",
     self.location.origin,

@@ -47,7 +47,7 @@ import {
 } from "../../runtime/run-failure.js";
 import { CLAUDE_CODE_TITLE_DEFERRED } from "../../threads/dx-title-agent.js";
 import { WARM_PATH, warmResponse } from "../../threads/initial-objects.js";
-import { workersAiEnabled } from "../../workers-ai/enabled.js";
+import { workersAi, workersAiEnabled } from "../../workers-ai/enabled.js";
 import type { ConfigEncryptionKeyring } from "../config-encryption.js";
 import { loadConfigEncryptionKeyring } from "../config-encryption.js";
 import {
@@ -1902,7 +1902,9 @@ export class ByokCredentialCoordinatorObject extends DurableObject<Bindings> {
           : connection.kind === "deployment" &&
               (dxBinding || (!dx && workersAiEnabled(this.env))) &&
               this.env.AI !== undefined
-            ? createDxCloudflareModelProvider(this.env.AI).streamSimple(
+            ? createDxCloudflareModelProvider(
+                workersAi(this.env) ?? this.env.AI,
+              ).streamSimple(
                 minted,
                 envelope.context as never,
                 {

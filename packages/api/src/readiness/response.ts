@@ -18,6 +18,10 @@ export const ReadinessResponseSchema = successResponse(
       Schema.Struct({
         name: Schema.Literal("openorange"),
         protections: Schema.Array(ReadinessProtectionSchema),
+        /** Features served differently off Cloudflare, and by what. */
+        features: Schema.Array(
+          Schema.Struct({ name: Schema.String, detail: Schema.String }),
+        ),
       }),
     ),
   }),

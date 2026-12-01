@@ -49,6 +49,8 @@ export const insertNotifications = async (
     /** dx's agent sent it, and no person did. */
     readonly actorKind?: "agent";
     readonly excerpt: string;
+    /** The open ask it carries. */
+    readonly askId?: string;
   },
   now = new Date(),
 ): Promise<ReadonlyArray<NewNotification>> => {
@@ -57,10 +59,18 @@ export const insertNotifications = async (
     input.recipients.map((recipient) =>
       db
         .prepare(
-          `INSERT INTO notification
+          // A notification without an ask runs the statement it always ran.
+          input.askId === undefined
+            ? `INSERT INTO notification
              (id, recipient_user_id, topic, source_key, thread_id, message_id,
               actor_user_id, excerpt, created_at, actor_kind)
            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+           ON CONFLICT (recipient_user_id, source_key) DO NOTHING
+           RETURNING id, recipient_user_id`
+            : `INSERT INTO notification
+             (id, recipient_user_id, topic, source_key, thread_id, message_id,
+              actor_user_id, excerpt, created_at, actor_kind, ask_id)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
            ON CONFLICT (recipient_user_id, source_key) DO NOTHING
            RETURNING id, recipient_user_id`,
         )
@@ -77,6 +87,7 @@ export const insertNotifications = async (
           input.actorUserId === undefined && input.actorKind === "agent"
             ? "agent"
             : null,
+          ...(input.askId === undefined ? [] : [input.askId]),
         ),
     ),
   );

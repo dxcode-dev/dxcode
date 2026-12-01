@@ -4,8 +4,8 @@ import {
   type UserId,
 } from "@dx/domain";
 import type { Bindings } from "../../http/types.js";
+import { askModels } from "../../models/models.js";
 import { listenForThreadHints } from "../../realtime/thread-hints.js";
-import { pluginAgentClaudePlan } from "../../settings/model-routing/submission.js";
 import { ownerRequest } from "../../threads/owner-request.js";
 import { insertPluginAudit } from "../audit/audit.js";
 import type { PluginInstallRecord } from "../worker-host/host.js";
@@ -314,10 +314,8 @@ export const startAgentThread = async (
   // most room that resets soonest; nobody is there to pick.
   let claudeConnectionId: string | undefined;
   try {
-    claudeConnectionId = await pluginAgentClaudePlan(
-      bindings,
-      input.ownerUserId as UserId,
-      selection,
+    claudeConnectionId = await askModels(bindings, (models) =>
+      models.agentClaudePlan(input.ownerUserId as UserId, selection),
     );
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);

@@ -8,7 +8,7 @@ import {
 import type { Bindings } from "../http/types.js";
 import { spaceLogger } from "../logging.js";
 import { threadProjectReachableSql } from "../settings/members/membership-sql.js";
-import { workersAiEnabled } from "../workers-ai/enabled.js";
+import { workersAi, workersAiEnabled } from "../workers-ai/enabled.js";
 
 /**
  * New Space's "From your recent threads": up to three Spaces that would
@@ -263,11 +263,9 @@ export const workersAiSpaceSuggester: SpaceSuggester = async ({
 }) => {
   if (threads.length < 2) return [];
   if (localWithoutModel(bindings)) return suggestionsByProject(threads);
-  if (!workersAiEnabled(bindings) || bindings.AI === undefined) return [];
-  const run = bindings.AI.run as (
-    model: string,
-    input: unknown,
-  ) => Promise<unknown>;
+  const ai = workersAi(bindings);
+  if (!workersAiEnabled(bindings) || ai === undefined) return [];
+  const run = ai.run as (model: string, input: unknown) => Promise<unknown>;
   const listing = threads
     .map(
       (thread, index) =>
@@ -277,7 +275,7 @@ export const workersAiSpaceSuggester: SpaceSuggester = async ({
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const response = await Promise.race([
-      run.call(bindings.AI, SPACE_SUGGESTION_MODEL, {
+      run.call(ai, SPACE_SUGGESTION_MODEL, {
         messages: [
           { role: "system", content: SYSTEM_PROMPT },
           { role: "user", content: `<threads>\n${listing}\n</threads>` },

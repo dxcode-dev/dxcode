@@ -24,6 +24,7 @@ import {
   pendingTitleOwner,
   storeGeneratedTitle,
 } from "./threads/dx-title-agent.js";
+import { workersAi } from "./workers-ai/clef.js";
 
 export { PortalFeedback } from "./feedback-widget/portal-feedback-entrypoint.js";
 export { OrbProviderPreparationObject } from "./plugins/execution/preparation-object.js";
@@ -88,9 +89,12 @@ if (
   bindings.DX_LOCAL_MODEL_PREVIEW === "1" &&
   bindings.AI !== undefined
 ) {
-  setProvider(createDxCloudflareModelProvider(bindings.AI), {
-    selectContextAttachments: dxContextAttachments,
-  });
+  setProvider(
+    createDxCloudflareModelProvider(workersAi(bindings) ?? bindings.AI),
+    {
+      selectContextAttachments: dxContextAttachments,
+    },
+  );
 } else if (
   bindings.DX_RUNTIME_MODE !== "local" &&
   bindings.DB !== undefined &&

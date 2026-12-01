@@ -13,6 +13,24 @@ import { Schema } from "effect";
 
 export const CHANNEL_DELIVER_EVENT = "notification.deliver";
 
+/**
+ * A channel also hears that a delivery's ask ended, so it can stop asking,
+ * such as hanging up a call still ringing.
+ */
+export const CHANNEL_WITHDRAW_EVENT = "notification.withdraw";
+
+/**
+ * What dx tells a plugin that notifies people (`permissions.notifications`)
+ * about the asks it opened: answered, past its deadline, expired, and how
+ * each delivery ended. Notifying grants them.
+ */
+export const ASK_SENDER_EVENTS = [
+  "ask.answered",
+  "ask.deadline",
+  "ask.expired",
+  "notification.outcome",
+] as const;
+
 /** The kinds of address a plugin may deliver to. */
 export const PluginChannelKind = Schema.Literals(["phone"]);
 

@@ -1,8 +1,7 @@
 import type { FlueObservation } from "@flue/runtime";
+import { modelContextWindow } from "../models/models.js";
 import { moduleListLines } from "../plugins/code/catalog.js";
 import { TOOL_SEARCH_TOOL } from "../plugins/code/definitions.js";
-import { findCatalogModel } from "../settings/model-routing/catalog.js";
-import { effectiveContextWindow } from "../settings/model-routing/context-window.js";
 
 /**
  * A Thread's current context window: what its last agent request sent, by
@@ -149,12 +148,7 @@ export const takeTurnComposition = (threadId: string, turnId: string) => {
 };
 
 /** The window dx gives `providerId/modelId`, when the catalog knows it. */
-export const contextWindowOf = (providerId: string, modelId: string) => {
-  const native = findCatalogModel(providerId, modelId)?.contextWindow;
-  return native === undefined || native <= 0
-    ? null
-    : effectiveContextWindow(`${providerId}/${modelId}`, native);
-};
+export const contextWindowOf = modelContextWindow;
 
 /** The upsert of a Thread's context window after one agent turn. */
 export const contextWindowStatement = (

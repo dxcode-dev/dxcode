@@ -1,4 +1,5 @@
 import type {
+  AskChoice,
   NotificationChannel as NotificationChannelId,
   NotificationTopic,
 } from "@dx/api";
@@ -26,6 +27,16 @@ export interface ChannelDelivery {
     readonly open: string;
     /** Turns this topic off on this channel, without signing in. */
     readonly unsubscribe: string;
+  };
+  /**
+   * The open ask this notification carries: show its choices in order. Email
+   * and push also get one signed answer token per choice, for this person
+   * on this channel, posted to `answerUrl` (`asks/routes.ts`).
+   */
+  readonly ask?: {
+    readonly choices: ReadonlyArray<AskChoice>;
+    readonly answerUrl: string;
+    readonly tokens: Readonly<Record<string, string>>;
   };
 }
 

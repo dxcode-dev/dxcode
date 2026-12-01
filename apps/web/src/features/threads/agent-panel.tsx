@@ -1768,6 +1768,20 @@ function ArchivedComposerDock({
 const composerDockRef = (node: HTMLDivElement | null) =>
   node === null ? undefined : observeComposerDock(node);
 
+/**
+ * The panel's `composerNotice`, given what a function notice needs. A
+ * viewer's read-only dock shows it too, so they still see what the Thread
+ * asks of them, such as an alert to acknowledge.
+ */
+const renderComposerNotice = (
+  composerNotice: AgentPanelProps["composerNotice"],
+  submit: (message: string) => Promise<unknown> | void,
+  source: AgentSource<UseFlueAgentResult>,
+) =>
+  typeof composerNotice === "function"
+    ? composerNotice((message) => void submit(message), source)
+    : composerNotice;
+
 export function AgentPanel({
   source: retainedSource,
   agent: renderedAgent,
@@ -1928,11 +1942,10 @@ export function AgentPanel({
     return () =>
       void imageCollection.settle().then(() => imageCollection.dispose());
   };
+  const notice = renderComposerNotice(composerNotice, submit, source);
   const errorCard = (
     <>
-      {typeof composerNotice === "function"
-        ? composerNotice((message) => void submit(message), source)
-        : composerNotice}
+      {notice}
       <InitialDispatchFailureCard
         source={source}
         initialDispatch={initialDispatch}
@@ -2013,6 +2026,7 @@ export function AgentPanel({
           <ArchivedComposerDock>{archivedComposer}</ArchivedComposerDock>
         ) : readOnlyNotice !== undefined ? (
           <div className="agent-composer-dock" ref={composerDockRef}>
+            {notice}
             {readOnlyNotice}
           </div>
         ) : (

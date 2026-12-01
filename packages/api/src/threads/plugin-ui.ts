@@ -116,6 +116,8 @@ export const PluginPrompt = Schema.Union([
     kind: Schema.Literal("change"),
     /** Where it applies, such as "Personal" or "Workspace Acme". */
     scope: Text(160),
+    /** dx's line when the owner did not start the turn that asked. */
+    askedIn: OptionalText(200),
     confirmLabel: OptionalText(40),
     destructive: Schema.optional(Schema.Boolean),
     items: Schema.Array(DxChangeItem).check(Schema.isMaxLength(40)),
@@ -131,6 +133,8 @@ export const PluginPrompt = Schema.Union([
     name: Text(128),
     /** Where it is stored, such as "Project dx" or "Personal". */
     scope: Text(160),
+    /** dx's line when the owner did not start the turn that asked. */
+    askedIn: OptionalText(200),
     /** A secret with this name exists there and is replaced. */
     replaces: Schema.optional(Schema.Boolean),
   }),

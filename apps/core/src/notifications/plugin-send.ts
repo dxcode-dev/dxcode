@@ -39,6 +39,12 @@ export interface PluginSendInput {
   readonly urgent?: boolean;
   /** Names the event: the same key again notifies nobody twice. */
   readonly key?: string;
+  /**
+   * Asks them to acknowledge (asks/asks.ts): `id` is the plugin's own name
+   * for the ask, the same on every page of one incident. `deadline` fires
+   * `ask.deadline` once when it passes unanswered.
+   */
+  readonly ask?: { readonly id: string; readonly deadline?: string };
 }
 
 export interface PluginSendResult extends PublishResult {
@@ -92,6 +98,7 @@ export const readPluginSendInput = (raw: unknown): PluginSendInput => {
     (typeof input.key !== "string" || !/^[\w.:-]{1,128}$/.test(input.key))
   )
     throw new PluginSendError("key is up to 128 letters, digits, and . _ : -.");
+  const ask = readAsk(input.ask);
   return {
     threadId,
     ...(to === undefined ? {} : { to: to as ReadonlyArray<string> }),
@@ -99,7 +106,39 @@ export const readPluginSendInput = (raw: unknown): PluginSendInput => {
     message: text("message", 300),
     ...(input.urgent === true ? { urgent: true } : {}),
     ...(typeof input.key === "string" ? { key: input.key } : {}),
+    ...(ask === undefined ? {} : { ask }),
   };
+};
+
+/** An ask lives 24 hours (asks/store.ts); its deadline can't be later. */
+const DEADLINE_LIMIT_MS = 24 * 60 * 60_000;
+
+const readAsk = (raw: unknown): PluginSendInput["ask"] => {
+  if (raw === undefined) return undefined;
+  const ask = raw as Record<string, unknown> | null;
+  if (
+    ask === null ||
+    typeof ask !== "object" ||
+    typeof ask.id !== "string" ||
+    !/^[\w.:-]{1,128}$/.test(ask.id)
+  )
+    throw new PluginSendError(
+      "ask.id is up to 128 letters, digits, and . _ : -: the same for every page of one incident.",
+    );
+  if (ask.deadline === undefined) return { id: ask.id };
+  const at =
+    typeof ask.deadline === "string" ? Date.parse(ask.deadline) : Number.NaN;
+  if (Number.isNaN(at))
+    throw new PluginSendError(
+      "ask.deadline is a date and time, such as 2026-12-01T10:10:00Z.",
+    );
+  if (at > Date.now() + DEADLINE_LIMIT_MS)
+    throw new PluginSendError(
+      "ask.deadline is at most 24 hours away: an ask expires then.",
+    );
+  // One format, so the sweep compares deadlines as text: what
+  // toISOString() writes, as a sender that passed one gets it back.
+  return { id: ask.id, deadline: new Date(at).toISOString() };
 };
 
 /**
@@ -263,6 +302,21 @@ export const sendPluginNotification = async (
     subject: input.subject,
     excerpt: input.message,
     ...(input.urgent === true ? { urgent: true } : {}),
+    ...(input.ask === undefined
+      ? {}
+      : {
+          ask: {
+            sender: {
+              type: "plugin" as const,
+              id: install.pluginId,
+              name: install.displayName.slice(0, 128),
+            },
+            key: input.ask.id,
+            ...(input.ask.deadline === undefined
+              ? {}
+              : { deadline: input.ask.deadline }),
+          },
+        }),
   });
   return { ...published, refused };
 };

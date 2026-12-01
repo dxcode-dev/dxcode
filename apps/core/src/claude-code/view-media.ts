@@ -1,5 +1,6 @@
 import type { Sandbox, ToolDefinition } from "@flue/runtime";
 import * as v from "valibot";
+import { CLAUDE_CODE_SMALL_MODEL } from "../models/models.js";
 import {
   type AnalyzeMedia,
   MEDIA_ANALYSIS_SYSTEM_PROMPT,
@@ -10,7 +11,6 @@ import {
   type ViewMediaDeps,
   viewMedia,
 } from "../plugins/execution/media/view-media.js";
-import { CLAUDE_CODE_SMALL_MODEL } from "../settings/model-routing/claude-code-token.js";
 import { showClaudeCodeToolImage } from "./dx-tools.js";
 import { claudeCodeAnswer } from "./workspace-run.js";
 

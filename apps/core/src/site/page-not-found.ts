@@ -1,6 +1,7 @@
 import { isAppRoutePath } from "@dx/api";
 import type { Context, NotFoundHandler } from "hono";
 import type { AppEnv } from "../http/types.js";
+import { staticAssets } from "../off-cloudflare/static-assets.js";
 
 /** Core's own paths: a miss there is an API error, not a page. */
 const API_PATH = /^\/(?:api|v1)(?:\/|$)|^\/(?:healthz|readyz)$/;
@@ -30,7 +31,8 @@ const servedAs = (file: Response, status: number) => {
 export const pageNotFound =
   (apiNotFound: NotFoundHandler<AppEnv>): NotFoundHandler<AppEnv> =>
   async (context: Context<AppEnv>) => {
-    const assets = context.env?.ASSETS;
+    const assets =
+      context.env === undefined ? undefined : staticAssets(context.env);
     const { method } = context.req;
     const url = new URL(context.req.url);
     if (

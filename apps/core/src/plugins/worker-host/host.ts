@@ -1862,29 +1862,183 @@ export class PluginHost extends RpcTarget {
         "ctx.notifications.outcome runs for an install that provides a channel.",
       );
     const input = (options ?? {}) as Record<string, unknown>;
-    const outcome = input.outcome;
-    if (
-      outcome !== "answered" &&
-      outcome !== "not_answered" &&
-      outcome !== "failed"
-    )
-      throw new Error('outcome is "answered", "not_answered", or "failed".');
+    const { readDeliveryOutcome, recordDeliveryOutcome } = await import(
+      "../../notifications/channels/plugin-channel.js"
+    );
+    const outcome = readDeliveryOutcome(input.outcome);
+    if (outcome === undefined)
+      throw new Error(
+        'outcome is "picked_up", "voicemail", "not_answered", or "failed".',
+      );
     const deliveryId = input.deliveryId;
     if (
       typeof deliveryId !== "string" ||
       !/^ntf_[0-9a-f]{32}$/.test(deliveryId)
     )
       return { recorded: false };
-    const { recordDeliveryOutcome } = await import(
+    const recorded = await recordDeliveryOutcome(dependencies.db, {
+      pluginId: dependencies.install.pluginId,
+      deliveryId,
+      outcome,
+    });
+    // The ask's sender hears how its page ended, after this call answers.
+    if (recorded) {
+      const { reportOutcomeToSender } = await import("../../asks/asks.js");
+      await this.#defer(
+        reportOutcomeToSender(dependencies.bindings, deliveryId),
+      );
+    }
+    return { recorded };
+  }
+
+  /**
+   * Runs follow-up work after the call when it can outlive it, else waits:
+   * a promise nobody holds is cancelled when the request ends.
+   */
+  async #defer(work: Promise<unknown>) {
+    const quiet = work.catch(() => undefined);
+    const waitUntil = this.#dependencies.waitUntil;
+    if (waitUntil === undefined) await quiet;
+    else waitUntil(quiet);
+  }
+
+  /** The `Defer` the asks module takes, from this call's `waitUntil`. */
+  #askDefer() {
+    const waitUntil = this.#dependencies.waitUntil;
+    return waitUntil === undefined
+      ? undefined
+      : (work: Promise<unknown>) => waitUntil(work);
+  }
+
+  /**
+   * `ctx.notifications.respond({ deliveryId, choice })`: the person one of
+   * this install's deliveries reached picked a choice on its channel, such
+   * as pressing 1. dx answers the delivery's ask for them if it may.
+   */
+  async notificationsRespond(options: unknown) {
+    const dependencies = this.#check();
+    if (pluginCallInfo(dependencies).grants.notificationsOutcome !== true)
+      throw new Error(
+        "ctx.notifications.respond runs for an install that provides a channel.",
+      );
+    const input = (options ?? {}) as Record<string, unknown>;
+    const deliveryId = input.deliveryId;
+    const choice = input.choice;
+    if (typeof choice !== "string" || !/^[a-z][a-z0-9_]{0,31}$/.test(choice))
+      throw new Error("choice is a choice id from the delivery's ask.");
+    if (
+      typeof deliveryId !== "string" ||
+      !/^ntf_[0-9a-f]{32}$/.test(deliveryId)
+    )
+      return { answered: false, state: null };
+    const { pluginDelivery } = await import(
       "../../notifications/channels/plugin-channel.js"
     );
+    const delivery = await pluginDelivery(
+      dependencies.db,
+      dependencies.install.pluginId,
+      deliveryId,
+    );
+    if (delivery === null || delivery.ask_id === null)
+      return { answered: false, state: null };
+    const { answerAsk } = await import("../../asks/asks.js");
+    const { answered, ask } = await answerAsk(
+      dependencies.bindings,
+      {
+        askId: delivery.ask_id,
+        userId: delivery.user_id,
+        choice,
+        channel: delivery.channel === "phone" ? "phone" : "sender",
+      },
+      this.#askDefer(),
+    );
+    return { answered, state: ask?.state ?? null };
+  }
+
+  /** The ask this install opened under `id`, or null. */
+  async #senderAsk(id: unknown) {
+    const dependencies = this.#check();
+    if (pluginCallInfo(dependencies).grants.notificationsSend !== true)
+      throw new Error(
+        "ctx.asks runs for a personal or workspace install whose manifest sets permissions.notifications.",
+      );
+    if (typeof id !== "string" || !/^[\w.:-]{1,128}$/.test(id))
+      throw new Error("An ask id is up to 128 letters, digits, and . _ : -.");
+    const { readSenderAsk } = await import("../../asks/store.js");
+    return readSenderAsk(
+      dependencies.db,
+      { type: "plugin", id: dependencies.install.pluginId },
+      id,
+    );
+  }
+
+  /** `ctx.asks.get(id)`. */
+  async asksGet(id: unknown) {
+    const ask = await this.#senderAsk(id);
+    if (ask === null) return null;
+    const { askInfo } = await import("../../asks/asks.js");
+    return askInfo(this.#check().db, ask);
+  }
+
+  /** `ctx.asks.update(id, { deadline })`. */
+  async asksUpdate(id: unknown, options: unknown) {
+    const ask = await this.#senderAsk(id);
+    if (ask === null) return null;
+    const raw = ((options ?? {}) as Record<string, unknown>).deadline;
+    const at = typeof raw === "string" ? Date.parse(raw) : Number.NaN;
+    if (raw !== null && Number.isNaN(at))
+      throw new Error(
+        "deadline is a date and time, such as 2026-12-01T10:10:00Z, or null.",
+      );
+    const { askInfo, updateAskDeadline } = await import("../../asks/asks.js");
+    const { db } = this.#check();
+    const updated = await updateAskDeadline(
+      db,
+      ask,
+      raw === null ? null : new Date(at).toISOString(),
+    );
+    return updated === null ? null : askInfo(db, updated);
+  }
+
+  /**
+   * `ctx.asks.answer(id, { choice, userId })`: for a person the ask names,
+   * by default the person who pressed the plugin's own button.
+   */
+  async asksAnswer(id: unknown, options: unknown) {
+    const ask = await this.#senderAsk(id);
+    const dependencies = this.#check();
+    if (ask === null) return { answered: false, ask: null };
+    const input = (options ?? {}) as Record<string, unknown>;
+    const choice = input.choice ?? "acknowledge";
+    const userId =
+      input.userId ?? dependencies.actorUserId ?? dependencies.ownerUserId;
+    if (typeof choice !== "string" || typeof userId !== "string")
+      throw new Error("choice and userId are text.");
+    const { answerAsk, askInfo } = await import("../../asks/asks.js");
+    const result = await answerAsk(
+      dependencies.bindings,
+      { askId: ask.id, userId: userId as UserId, choice, channel: "sender" },
+      this.#askDefer(),
+    );
     return {
-      recorded: await recordDeliveryOutcome(dependencies.db, {
-        pluginId: dependencies.install.pluginId,
-        deliveryId,
-        outcome,
-      }),
+      answered: result.answered,
+      ask:
+        result.ask === null ? null : await askInfo(dependencies.db, result.ask),
     };
+  }
+
+  /** `ctx.asks.close(id)`: stop asking everywhere. */
+  async asksClose(id: unknown) {
+    const ask = await this.#senderAsk(id);
+    if (ask === null) return null;
+    const dependencies = this.#check();
+    const { askInfo, closeAsk } = await import("../../asks/asks.js");
+    const closed = await closeAsk(
+      dependencies.bindings,
+      ask.id,
+      this.#askDefer(),
+    );
+    return closed === null ? null : askInfo(dependencies.db, closed);
   }
 
   /** `ctx.identity.token(audience, ttlSeconds)`: the install's OIDC token. */

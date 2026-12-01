@@ -154,4 +154,19 @@ describe("readiness off Cloudflare", () => {
     );
     expect(JSON.stringify(warn.mock.calls)).not.toContain("not-a-platform");
   });
+
+  it("is not ready with half of the Workers AI REST setting", async () => {
+    const warn = await expectNotReady(
+      createTestBindings({
+        DX_PLATFORM: "openorange",
+        DX_WORKERS_AI_URL:
+          "https://api.cloudflare.com/client/v4/accounts/a/ai/run",
+      }),
+      "off_cloudflare_configuration",
+    );
+    expect(warn).toHaveBeenCalledWith(
+      "Runtime readiness check failed.",
+      expect.objectContaining({ readinessCheck: "DX_WORKERS_AI_API_TOKEN" }),
+    );
+  });
 });

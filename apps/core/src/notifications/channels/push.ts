@@ -43,6 +43,15 @@ export const pushPayload = (
   url: delivery.links.open,
   topic,
   tag: `${topic}:${threadId}`,
+  ...(delivery.ask === undefined
+    ? {}
+    : {
+        ask: {
+          choices: delivery.ask.choices.map(({ id, label }) => ({ id, label })),
+          answerUrl: delivery.ask.answerUrl,
+          tokens: delivery.ask.tokens,
+        },
+      }),
 });
 
 export interface PushChannelContext {

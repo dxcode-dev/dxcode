@@ -4,7 +4,6 @@ import {
   UpdateSpaceAgentModelRequestSchema,
 } from "@dx/api";
 import {
-  CLAUDE_CODE_PROVIDER_ID,
   ClaudePlanRefused,
   claudeCodeModelFor,
   ModelNotServed,
@@ -13,14 +12,12 @@ import {
   type ThreadModelSelection,
   type UserId,
 } from "@dx/domain";
-import { Option, Schema } from "effect";
+import { Effect, type Layer, Option, Schema } from "effect";
 import { Hono } from "hono";
 import { readBoundedJson } from "../http/bounded-body.js";
 import type { AppEnv, Bindings } from "../http/types.js";
 import { spaceLogger } from "../logging.js";
-import { findCatalogModel } from "../settings/model-routing/catalog.js";
-import { loadRoutableConnections } from "../settings/model-routing/connection-store-d1.js";
-import { resolveSelectionForUser } from "../settings/model-routing/submission.js";
+import { Models, type ModelsShape, modelName } from "../models/models.js";
 
 /**
  * The model a person's new Spaces run on, and the route a new Space takes
@@ -55,14 +52,6 @@ export const loadSpaceAgentModel = async (
   );
 };
 
-const modelName = (canonical: string) => {
-  const slash = canonical.indexOf("/");
-  return (
-    findCatalogModel(canonical.slice(0, slash), canonical.slice(slash + 1))
-      ?.name ?? canonical
-  );
-};
-
 /** A new Space's route, and what its Thread is created with. */
 export interface SpaceAgentResolution {
   readonly route: SpaceAgentRoute;
@@ -76,8 +65,9 @@ export interface SpaceAgentResolution {
 export class SpacePlanRefused extends Error {}
 
 /**
- * Where a new Space of `userId`'s would run now. Each step asks Model
- * Routing exactly as a new Thread's creation does, so the answer is the one
+ * Where a new Space of `userId`'s would run now. Each step asks the models
+ * entry (`Models.resolve`) exactly as a new Thread's creation does, so the
+ * answer is the one
  * the Space's Thread is created with. `claudeConnectionId` is the plan the
  * person picked, as a new Thread's plan list picks one; it applies only when
  * the Space runs on Claude Code, and a picked plan that cannot serve throws
@@ -89,9 +79,17 @@ export const resolveSpaceAgentRoute = async (
   claudeConnectionId?: string,
   /** The model picked for this one Space, over the person's setting. */
   override?: Pin,
+  models: Layer.Layer<Models> = Models.layer(bindings),
 ): Promise<SpaceAgentResolution> => {
   const db = bindings.DB;
   if (db === undefined) throw new Error("Model routing is not configured.");
+  // Rejects with the entry's own failure, such as ModelNotServed.
+  const ask = <A, E>(question: (entry: ModelsShape) => Effect.Effect<A, E>) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        return yield* question(yield* Models);
+      }).pipe(Effect.provide(models)),
+    );
   const effective: Pin = override ??
     (await loadSpaceAgentModel(db, userId)) ?? {
       model: SPACE_AGENT_DEFAULT.model as Pin["model"],
@@ -100,10 +98,7 @@ export const resolveSpaceAgentRoute = async (
   const thinking = effective.thinking;
   const claudeCode = claudeCodeModelFor(effective.model);
   if (claudeCode !== undefined) {
-    const plans = (await loadRoutableConnections(db, userId)).filter(
-      ({ providerId, enabled }) =>
-        providerId === CLAUDE_CODE_PROVIDER_ID && enabled,
-    );
+    const plans = await ask((entry) => entry.claudePlans(userId));
     if (plans.length > 0) {
       const selection = {
         kind: "model",
@@ -111,11 +106,12 @@ export const resolveSpaceAgentRoute = async (
         thinking,
       } as unknown as ThreadModelSelection;
       const attempt = async (claudeConnectionId?: string) =>
-        resolveSelectionForUser(
-          bindings,
-          userId,
-          selection,
-          claudeConnectionId,
+        ask((entry) =>
+          entry.resolve(
+            userId,
+            selection,
+            claudeConnectionId === undefined ? {} : { claudeConnectionId },
+          ),
         );
       if (claudeConnectionId !== undefined) {
         try {
@@ -183,7 +179,7 @@ export const resolveSpaceAgentRoute = async (
     thinking,
   } as unknown as ThreadModelSelection;
   try {
-    const resolved = await resolveSelectionForUser(bindings, userId, selection);
+    const resolved = await ask((entry) => entry.resolve(userId, selection));
     return {
       route: {
         kind: "model-routing",

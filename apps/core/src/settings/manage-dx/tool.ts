@@ -41,7 +41,12 @@ import { writeZip } from "../plugins/bundles/zip-writer.js";
 import { createSkillTools } from "../skills/agent-tools.js";
 import { proposalBundle } from "../skills/proposals.js";
 import { frontMatter } from "../skills/skill-files.js";
-import type { DxChangePlan, DxOutcome, DxRequest } from "./apply.js";
+import {
+  type DxChangePlan,
+  type DxOutcome,
+  type DxRequest,
+  settingsPath,
+} from "./apply.js";
 import { askOwner, type DxPrompt } from "./ask.js";
 import { unifiedDiff } from "./diff.js";
 import { readWorkspaceFile, writeWorkspaceFile } from "./workspace-zip.js";
@@ -234,7 +239,7 @@ const Input = v.object({
       v.minLength(1),
       v.maxLength(4_096),
       v.description(
-        "plugins: a .zip path in this Thread's workspace, relative to its root or absolute. read: writes the installed plugin's whole ZIP there, as Settings exports it. create/update: installs or updates the plugin from that ZIP, byte for byte, instead of files.",
+        "plugins: a .zip path in this Thread's workspace, relative to its root or absolute. read: writes the installed plugin's whole ZIP there, as Settings exports it. create/update: installs or updates the plugin from that ZIP, byte for byte, instead of files, only in a turn the owner started.",
       ),
     ),
   ),
@@ -344,9 +349,9 @@ const DESCRIPTION = [
   "Manage the owner's dx settings for them: skills, plugins, secrets, environment variables, agent instructions, MCP servers, and the Project's Orb setup scripts. Use it when the owner asks you to add, change, or remove one, to build them a skill or plugin, or to set up the Project's Orbs.",
   "Do what the owner asks without asking them to confirm in chat first. Reads (list, read) answer at once. A change to the owner's own personal settings applies at once: creating, updating, or turning on or off a skill; their personal instructions; updating a plugin without new permissions; turning a plugin or MCP server on or off. Its result says what changed; tell the owner in one line. Every other change shows the owner a card above the composer with exactly what changes and waits until they apply or cancel it, up to 10 minutes: anything at workspace scope (workspace admins only), setting a variable or secret, a new plugin, a plugin update that asks for new permissions, adding an MCP server, and every delete outside project scripts. The card is the confirmation. Once applied, a plugin change works in this Thread from your next tool call and in other Threads from their next message; a skill change reaches new Threads.",
   "Secrets: never put a secret value in any input or message. secrets request asks the owner to type it into a card above the composer; dx stores it directly (personal, project, or workspace) and you never see it. If the owner pastes a secret into chat, tell them to rotate it and use secrets request.",
-  "Project scripts: the Project's Orb setup, saved in dx and run in the Orb of every Thread in the Project. Kinds: pre-clone runs in /home/user/workspace before dx clones the repository; setup runs once from the repository root when dx prepares a fresh Orb; resume runs from the repository root each time the Orb starts or wakes; desktop-resume runs when the Desktop starts. They replace the repository's .agents/setup, .agents/resume, and .agents/desktop/resume, which dx no longer runs, so change them here, not by committing those files. set and delete apply at once, with no card, when the owner may manage the Project (its creator or a workspace admin); otherwise they fail and the owner can only list and read. set replaces the whole script: read it first to edit it.",
+  "Project scripts: the Project's Orb setup, saved in dx and run in the Orb of every Thread in the Project. Kinds: pre-clone runs in /home/user/workspace before dx clones the repository; setup runs once from the repository root when dx prepares a fresh Orb; resume runs from the repository root each time the Orb starts or wakes; desktop-resume runs when the Desktop starts. They replace the repository's .agents/setup, .agents/resume, and .agents/desktop/resume, which dx no longer runs, so change them here, not by committing those files. set and delete apply at once, with no card, in a turn the owner started when they may manage the Project (its creator or a workspace admin); otherwise they fail and the owner can only list and read. set replaces the whole script: read it first to edit it.",
   "Plugins: create one from the owner's description by writing its files. Load the building-plugins skill first for the format, permissions, and code API; plugins docs returns the full @dxcode/plugin reference (query narrows it) when the skill does not settle a detail. update: read the plugin, edit its files, and send all of them. Plugins installed from GitHub update from their source in Settings instead. A whole plugin as a ZIP: read with zip writes its ZIP into this workspace; create or update with zip (a workspace path, instead of files) installs that ZIP byte for byte, at once, without a card.",
-  "Only a message the owner wrote in this Thread can use this tool; turns started by automations, GitHub or webhook events, other Threads, or teammates are refused.",
+  "Any turn can read. In a turn the owner did not start themselves (an automation, a GitHub or webhook event, an email, another Thread, or a teammate's message), every change waits on the owner's card, including the ones that would otherwise apply at once, and the card says what started the turn.",
 ].join("\n\n");
 
 interface RunContext {
@@ -363,13 +368,25 @@ interface RunContext {
     readonly role: WorkspaceRole;
   };
   readonly signal?: AbortSignal;
+  /**
+   * The owner's own message started this turn. Otherwise every change
+   * waits on their card, which `askedIn` explains.
+   */
+  readonly ownerTurn: boolean;
+  /** dx's line on a card raised in a turn the owner did not start. */
+  readonly askedIn?: string;
 }
 
 /** The Thread, its Project, and the owner's workspace, in one D1 read. */
 const loadRunContext = async (
   db: D1Database,
   threadId: string,
-): Promise<Omit<RunContext, "db" | "bindings" | "threadId" | "signal">> => {
+): Promise<
+  Omit<
+    RunContext,
+    "db" | "bindings" | "threadId" | "signal" | "ownerTurn" | "askedIn"
+  >
+> => {
   const row = await db
     .prepare(
       `SELECT t.owner_user_id, t.project_id, p.name AS project_name,
@@ -595,7 +612,7 @@ const applyNow = async (
     const { response, payload } = await ownerRequest(
       { bindings: run.bindings, ownerUserId: run.owner },
       request.method,
-      `/v1/settings${request.path}`,
+      settingsPath(request.path),
       request.json,
       request.zip === undefined
         ? undefined
@@ -628,9 +645,20 @@ const applyNow = async (
   return { approved: true, applied: true, results };
 };
 
+/** The card's context: who waits on it, and dx's line on who asked. */
+const cardContext = (run: RunContext) => ({
+  db: run.db,
+  bindings: run.bindings,
+  threadId: run.threadId,
+  ...(run.signal === undefined ? {} : { signal: run.signal }),
+  ...(run.askedIn === undefined ? {} : { askedIn: run.askedIn }),
+});
+
 /**
  * Applies a low-risk change at once, or asks the owner on a card, and turns
- * the outcome into the tool's result.
+ * the outcome into the tool's result. Only a turn the owner started applies
+ * at once: in any other turn the text that asked may be injected (a webhook
+ * body, an email, another Thread), so the owner applies every change.
  */
 const confirm = async (
   run: RunContext,
@@ -638,7 +666,7 @@ const confirm = async (
   after: (outcome: Extract<DxOutcome, { approved: true }>) => string,
   instant = false,
 ) => {
-  if (instant && prompt.kind === "change") {
+  if (instant && run.ownerTurn && prompt.kind === "change") {
     const outcome = await applyNow(run, prompt.plan);
     logger[outcome.applied ? "info" : "warn"](
       "manage_dx applied a change at once.",
@@ -670,15 +698,7 @@ const confirm = async (
     topic: prompt.plan.topic,
     operation: prompt.plan.operation,
   });
-  const outcome = await askOwner(
-    {
-      db: run.db,
-      bindings: run.bindings,
-      threadId: run.threadId,
-      ...(run.signal === undefined ? {} : { signal: run.signal }),
-    },
-    prompt,
-  );
+  const outcome = await askOwner(cardContext(run), prompt);
   if (outcome === "expired")
     return "The owner did not answer the card within 10 minutes, so nothing changed. Ask whether they still want it before trying again.";
   if (!outcome.approved)
@@ -1246,6 +1266,17 @@ const plugins = async (run: RunContext, input: InputData) => {
     );
     return JSON.stringify(listed);
   }
+  // A ZIP installs at once, permissions accepted, with no card; its files
+  // need not be text the card could show. So a turn the owner did not
+  // start takes the files path, whose card shows every file.
+  if (
+    (op === "create" || op === "update") &&
+    input.zip !== undefined &&
+    !run.ownerTurn
+  )
+    fail(
+      "This turn was not started by the owner, so a plugin installs or updates only on their card, which shows every file. Send the plugin's files with create or update instead of zip, or ask the owner to install the ZIP. Nothing changed.",
+    );
   const where = target(run, "plugins", input, op !== "read");
   const installed = await listPlugins(run, where.base);
   if (op === "create" && input.zip !== undefined)
@@ -1688,32 +1719,24 @@ const variables = async (run: RunContext, input: InputData) => {
       topic: "secrets",
       operation: "request",
     });
-    const outcome = await askOwner(
-      {
-        db: run.db,
-        bindings: run.bindings,
-        threadId: run.threadId,
-        ...(run.signal === undefined ? {} : { signal: run.signal }),
-      },
-      {
-        kind: "secret",
-        title: `${existing === undefined ? "Add" : "Replace"} the secret ${name}`,
-        ...(input.reason === undefined || input.reason === ""
-          ? {}
-          : { message: input.reason.slice(0, 2_000) }),
+    const outcome = await askOwner(cardContext(run), {
+      kind: "secret",
+      title: `${existing === undefined ? "Add" : "Replace"} the secret ${name}`,
+      ...(input.reason === undefined || input.reason === ""
+        ? {}
+        : { message: input.reason.slice(0, 2_000) }),
+      name,
+      scope: where.label,
+      replaces: existing !== undefined,
+      plan: {
+        topic: "secrets",
+        operation: "request",
+        path: where.base,
+        query: where.query,
         name,
-        scope: where.label,
-        replaces: existing !== undefined,
-        plan: {
-          topic: "secrets",
-          operation: "request",
-          path: where.base,
-          query: where.query,
-          name,
-          scope: where.createScope,
-        },
+        scope: where.createScope,
       },
-    );
+    });
     if (outcome === "expired")
       return `The owner did not enter ${name} within 10 minutes, so nothing was stored.`;
     if (!outcome.approved)
@@ -2049,6 +2072,42 @@ const projectScripts = async (run: RunContext, input: InputData) => {
   if (new TextEncoder().encode(value).length > MAX_PROJECT_ORB_SCRIPT_BYTES)
     fail(`A script is at most ${MAX_PROJECT_ORB_SCRIPT_BYTES} bytes.`);
   const body = value.trim() === "" ? undefined : value;
+  const done =
+    body === undefined
+      ? `Removed ${project.name}'s ${kind} script.`
+      : `Saved ${project.name}'s ${kind} script. ${SCRIPT_TIMING[kind]}`;
+  if (!run.ownerTurn) {
+    // A script runs in every Orb of the Project, so a turn the owner did
+    // not start changes one only through their card, which runs the
+    // Project settings route in their own request.
+    const before =
+      (await readProjectOrbScripts(run.db, projectId)).find(
+        (saved) => saved.kind === kind,
+      )?.body ?? "";
+    if (before === (body ?? ""))
+      return `${project.name}'s ${kind} script already says exactly this.`;
+    return confirm(
+      run,
+      changePrompt(run, input, {
+        title:
+          body === undefined
+            ? `Remove ${project.name}'s ${kind} script`
+            : `${before === "" ? "Add" : "Change"} ${project.name}'s ${kind} script`,
+        scope: `Project ${project.name}`,
+        confirmLabel: body === undefined ? "Remove script" : "Save script",
+        ...(body === undefined ? { destructive: true } : {}),
+        items: diff(`${kind} script`, before, body ?? ""),
+        requests: [
+          {
+            method: "PUT",
+            path: `/v1/projects/${encodeURIComponent(projectId)}/orb-scripts/${kind}`,
+            json: { body: body ?? "" },
+          },
+        ],
+      }),
+      () => done,
+    );
+  }
   const written = await writeProjectOrbScript(run.db, {
     projectId,
     kind,
@@ -2064,17 +2123,39 @@ const projectScripts = async (run: RunContext, input: InputData) => {
     kind,
     action: body === undefined ? "clear" : "set",
   });
-  return body === undefined
-    ? `Removed ${project.name}'s ${kind} script.`
-    : `Saved ${project.name}'s ${kind} script. ${SCRIPT_TIMING[kind]}`;
+  return done;
 };
 
 // ─── Tool ────────────────────────────────────────────────────────────────────
 
-const refusal = (requesterUserId: UserId | undefined) =>
-  requesterUserId === undefined
-    ? "manage_dx refused: this turn was not started by a message the Thread's owner wrote here (it came from an automation, a GitHub or webhook event, or another Thread), so nothing was read or changed. Tell the owner what you would change; they can ask you directly."
-    : "manage_dx refused: only the Thread's owner can manage their dx settings, and this message is from someone else. Nothing was read or changed.";
+/**
+ * dx's own line on a card raised in a turn the owner did not start, so they
+ * can tell a change they never asked for. The agent cannot write it.
+ */
+const askedIn = async (db: D1Database, requesterUserId: UserId | undefined) => {
+  if (requesterUserId === undefined)
+    return "Asked in a turn you did not start: an automation, a GitHub or webhook event, an email, or another Thread.";
+  // The handle, which is unique, not only the display name, which a
+  // teammate could set to the owner's.
+  const person = await db
+    .prepare(
+      `SELECT u.name, a.username FROM "user" u
+         LEFT JOIN personal_account a ON a.user_id = u.id
+        WHERE u.id = ?`,
+    )
+    .bind(requesterUserId)
+    .first<{ name: string | null; username: string | null }>();
+  const name = person?.name?.trim().slice(0, 80) ?? "";
+  const who =
+    person?.username == null
+      ? name === ""
+        ? "a teammate"
+        : `${name}, a teammate,`
+      : name === ""
+        ? `@${person.username}`
+        : `${name} (@${person.username})`;
+  return `Asked in a turn ${who} started, not you.`;
+};
 
 /**
  * `propose` files a change for review on the Settings page, the path the
@@ -2085,8 +2166,17 @@ const propose = async (
   legacy: ToolDefinition | undefined,
   given: InputData,
   signal: AbortSignal | undefined,
+  asked: string | undefined,
 ) => {
   const input = withSkillFolder(given);
+  // The reviewer reads dx's line on who asked before the agent's note.
+  const note =
+    asked === undefined
+      ? input.reason
+      : [asked, input.reason ?? ""]
+          .filter((part) => part !== "")
+          .join("\n\n")
+          .slice(0, 1_000);
   if (legacy === undefined) fail("Proposals are unavailable here.");
   const data =
     input.topic === "skills"
@@ -2098,7 +2188,7 @@ const propose = async (
           instructions: input.instructions,
           resources: input.resources,
           mcp_server_ids: input.mcp_server_ids,
-          note: input.reason,
+          note,
         }
       : {
           action: "propose_plugin",
@@ -2106,7 +2196,7 @@ const propose = async (
           ...(input.url === undefined
             ? { name: input.name }
             : { url: input.url }),
-          note: input.reason,
+          note,
         };
   const result = (await (legacy as ToolDefinition).run({
     data: Object.fromEntries(
@@ -2134,25 +2224,29 @@ export const createManageDxTool = (
     run: async ({ data, signal }) => {
       const { db, bindings } = getContext();
       const loaded = await loadRunContext(db, threadId);
-      if (requesterUserId === undefined || requesterUserId !== loaded.owner) {
-        logger.warn("manage_dx refused a turn the owner did not start.", {
-          event: "manage_dx_refused_turn",
+      // Any turn reads; a turn the owner did not start changes nothing
+      // without their card (`confirm`).
+      const ownerTurn =
+        requesterUserId !== undefined && requesterUserId === loaded.owner;
+      if (!ownerTurn)
+        logger.info("manage_dx ran in a turn the owner did not start.", {
+          event: "manage_dx_other_turn",
           threadId,
           topic: data.topic,
           operation: data.operation,
           requester: requesterUserId === undefined ? "none" : "not-owner",
         });
-        return refusal(requesterUserId);
-      }
       if (!ALLOWED[data.topic].includes(data.operation))
         fail(
           `${data.topic} supports ${ALLOWED[data.topic].join(", ")}; not ${data.operation}.`,
         );
+      const asked = ownerTurn ? undefined : await askedIn(db, requesterUserId);
       if (data.operation === "propose")
         return propose(
           createSkillTools(threadId, getContext, submissionId)[0],
           data,
           signal,
+          asked,
         );
       const run: RunContext = {
         db,
@@ -2160,6 +2254,8 @@ export const createManageDxTool = (
         threadId,
         ...loaded,
         ...(signal === undefined ? {} : { signal }),
+        ownerTurn,
+        ...(asked === undefined ? {} : { askedIn: asked }),
       };
       switch (data.topic) {
         case "skills":

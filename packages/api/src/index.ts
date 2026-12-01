@@ -1,4 +1,6 @@
 export * from "./artifacts/library.js";
+export * from "./asks/asks.js";
+export * from "./asks/asks-endpoints.js";
 export * from "./artifacts/library-endpoints.js";
 export * from "./artifacts/standalone-artifact-endpoints.js";
 export * from "./attachments/attachments-endpoints.js";

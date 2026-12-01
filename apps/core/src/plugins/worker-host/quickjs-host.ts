@@ -66,6 +66,12 @@ const HOST_METHODS = new Set([
   // Notifying people, and a channel delivery's outcome.
   "notificationsSend",
   "notificationsOutcome",
+  "notificationsRespond",
+  // The asks it opened.
+  "asksGet",
+  "asksUpdate",
+  "asksAnswer",
+  "asksClose",
   // Durable host.
   "sqlExec",
   "blobPut",

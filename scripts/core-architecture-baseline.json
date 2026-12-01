@@ -25,6 +25,7 @@
   },
   "harness-by-model-id": {
     "apps/core/src/agents/dx-agent.ts": 1,
+    "apps/core/src/models/models.ts": 1,
     "apps/core/src/plugins/agents/definition.ts": 1,
     "apps/core/src/runtime/agent-composition.ts": 1,
     "apps/core/src/settings/model-byok/invocation.ts": 1,
@@ -35,7 +36,6 @@
     "apps/core/src/settings/model-routing/resolver.ts": 1,
     "apps/core/src/settings/model-routing/service.ts": 1,
     "apps/core/src/settings/model-routing/submission.ts": 1,
-    "apps/core/src/spaces/agent-model.ts": 1,
     "apps/core/src/spaces/routes.ts": 1,
     "apps/core/src/thread-usage/repository-d1.ts": 1,
     "apps/core/src/threads/agent-tools.ts": 1,

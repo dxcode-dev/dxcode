@@ -130,6 +130,23 @@
 .dx-prompt-hint {
   font-size: var(--text-xs);
 }
+/* dx's own line, not the agent's: the owner did not start this turn. */
+.dx-prompt-asked-in {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  color: var(--warning);
+  font-size: var(--text-xs);
+  font-weight: 550;
+}
+.dx-prompt-asked-in > svg {
+  flex: none;
+  width: 1.2em;
+  height: 1.2em;
+}
+.dx-prompt-reason-label {
+  color: var(--muted-foreground);
+}
 .dx-change-items {
   display: flex;
   flex-direction: column;

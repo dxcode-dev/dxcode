@@ -9,6 +9,7 @@ import {
   withdrawThreadMessage,
 } from "./agents/routes.js";
 import { artifactLibraryRoutes } from "./artifact-library/routes.js";
+import { askAnswerRoutes, askRoutes } from "./asks/routes.js";
 import { LOCAL_R2_BUCKET, localR2Routes } from "./attachments/local-r2.js";
 import { attachmentRoutes } from "./attachments/routes.js";
 import { authenticate } from "./auth/authenticate.js";
@@ -51,6 +52,7 @@ import {
 } from "./notifications/routes.js";
 import { installFlueObservation } from "./observability/flue.js";
 import { installRuntimeTracing } from "./observability/platform-tracing.js";
+import { offCloudflareStaticAssets } from "./off-cloudflare/static-assets.js";
 import { onboardingRoutes } from "./onboarding/routes.js";
 import { threadOrbDiskRoutes } from "./orb-disk/routes.js";
 import { threadOrbMemoryRoutes } from "./orb-memory/routes.js";
@@ -149,6 +151,8 @@ app.use("*", requestId);
 app.use("*", requestLogging);
 app.use("*", d1Session);
 app.use("*", contentSecurityPolicy);
+// Off Cloudflare only: static assets with the package's _headers rules.
+app.use("*", offCloudflareStaticAssets);
 
 app.get("/healthz", healthHandler);
 app.get("/readyz", readinessHandler);
@@ -167,6 +171,8 @@ app.route("/api/invites", publicInviteRoutes);
 // Other deployments forward bug reports here with an intake key, not a session.
 app.route("/api/bug-reports", bugReportIntakeRoutes);
 app.route("/api/notifications/unsubscribe", notificationUnsubscribeRoutes);
+// An email link or a push button answers an ask with its signed token.
+app.route("/api/asks/answer", askAnswerRoutes);
 // Websites embed the Feedback Widget; its panel signs in with its own grant.
 app.route("/api/feedback-widget", feedbackWidgetPublicRoutes);
 app.route("/api/source/bitbucket/git", bitbucketGitGatewayRoutes);
@@ -224,6 +230,7 @@ app.route("/v1/dictation", dictationRoutes);
 app.route("/v1/huddle-links", huddleLinkRoutes);
 app.route("/v1/invites", inviteAcceptRoutes);
 app.route("/v1/notifications", notificationRoutes);
+app.route("/v1/asks", askRoutes);
 app.route("/v1/integrations/bitbucket", bitbucketControlPlaneRoutes);
 app.route("/v1/integrations/github", githubControlPlaneRoutes);
 app.route("/v1/plugin-agents", pluginAgentRoutes);

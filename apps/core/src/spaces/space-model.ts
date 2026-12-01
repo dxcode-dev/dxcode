@@ -1,6 +1,6 @@
 import type { Bindings } from "../http/types.js";
 import { spaceLogger } from "../logging.js";
-import { workersAiEnabled } from "../workers-ai/enabled.js";
+import { workersAi, workersAiEnabled } from "../workers-ai/enabled.js";
 
 /**
  * The small, fast Workers AI text model Spaces write short text with: a
@@ -44,16 +44,13 @@ export const runSpaceModel = async (
     readonly maxTokens: number;
   },
 ): Promise<string | undefined> => {
-  if (!spaceModelAvailable(bindings) || bindings.AI === undefined)
-    return undefined;
-  const run = bindings.AI.run as (
-    model: string,
-    input: unknown,
-  ) => Promise<unknown>;
+  const ai = workersAi(bindings);
+  if (!spaceModelAvailable(bindings) || ai === undefined) return undefined;
+  const run = ai.run as (model: string, input: unknown) => Promise<unknown>;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const response = await Promise.race([
-      run.call(bindings.AI, SPACE_TEXT_MODEL, {
+      run.call(ai, SPACE_TEXT_MODEL, {
         messages: [
           { role: "system", content: input.system },
           { role: "user", content: input.user },

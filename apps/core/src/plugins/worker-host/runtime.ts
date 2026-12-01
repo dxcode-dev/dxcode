@@ -44,7 +44,15 @@ export const TRIGGER_HANDLER_TIMEOUT_MS = 25_000;
  * A schedule's run and a listener's message are the whole call, so their
  * handlers get the call's limit (`callMs`, `pluginCallLimitMs`).
  */
-const CALL_LIMIT_EVENTS: ReadonlyArray<string> = ["job.run", "listener.event"];
+const CALL_LIMIT_EVENTS: ReadonlyArray<string> = [
+  "job.run",
+  "listener.event",
+  // What dx tells an ask's sender: it may page the next person from here.
+  "ask.answered",
+  "ask.deadline",
+  "ask.expired",
+  "notification.outcome",
+];
 /**
  * A webhook delivery, a direct trigger's request, and a delivery on a
  * channel the plugin provides get the trigger limit.
@@ -53,6 +61,7 @@ const TRIGGER_EVENTS: ReadonlyArray<string> = [
   "trigger.received",
   "trigger.request",
   "notification.deliver",
+  "notification.withdraw",
 ];
 
 /** How long one handler of `event` has, in a call that gets `callMs`. */
@@ -88,7 +97,7 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import { AsyncLocalStorage } from "node:async_hooks";
 import * as pluginModule from ${JSON.stringify(`./${entry}`)};
 
-const EVENTS = new Set(["session.start", "agent.start", "agent.end", "tool.call", "tool.result", "trigger.received", "trigger.request", "notification.deliver", "changes.prompt", "thread.archived", "thread.unarchived", "job.run", "listener.event"]);
+const EVENTS = new Set(["session.start", "agent.start", "agent.end", "tool.call", "tool.result", "trigger.received", "trigger.request", "notification.deliver", "notification.withdraw", "notification.outcome", "ask.answered", "ask.deadline", "ask.expired", "changes.prompt", "thread.archived", "thread.unarchived", "job.run", "listener.event"]);
 // handlerTimeoutMs, in the worker.
 const handlerMs = (event, callMs) =>
   ${JSON.stringify(CALL_LIMIT_EVENTS)}.includes(event) ? (callMs ?? ${HANDLER_TIMEOUT_MS})
@@ -445,7 +454,18 @@ const context = (call, host, time) => {
   if (call.grants.notificationsSend || call.grants.notificationsOutcome)
     ctx.notifications = Object.freeze({
       ...(call.grants.notificationsSend ? { send: (options) => host.notificationsSend(plain(options) ?? {}) } : {}),
-      ...(call.grants.notificationsOutcome ? { outcome: (options) => host.notificationsOutcome(plain(options) ?? {}) } : {}),
+      ...(call.grants.notificationsOutcome ? {
+        outcome: (options) => host.notificationsOutcome(plain(options) ?? {}),
+        respond: (options) => host.notificationsRespond(plain(options) ?? {}),
+      } : {}),
+    });
+  // The asks it opened with ctx.notifications.send({ ask }).
+  if (call.grants.notificationsSend)
+    ctx.asks = Object.freeze({
+      get: (id) => host.asksGet(String(id)),
+      update: (id, options) => host.asksUpdate(String(id), plain(options) ?? {}),
+      answer: (id, options) => host.asksAnswer(String(id), plain(options) ?? {}),
+      close: (id) => host.asksClose(String(id)),
     });
   // The install's cloud identity (POST /id-token for a service).
   if (call.grants.identity)

@@ -8,7 +8,9 @@ import {
 
 /**
  * Core's responses that set no policy of their own get `apiPolicy`. Static
- * documents never reach Core; the package's `_headers` file covers them.
+ * documents never reach Core on Cloudflare; the package's `_headers` file
+ * covers them. Off Cloudflare, Core serves them with the same rules
+ * (off-cloudflare/static-assets.ts) before this middleware sees them.
  * Pages with their own policy (Portal pages, sandboxed files) keep theirs,
  * and WebSocket upgrades carry no document.
  */

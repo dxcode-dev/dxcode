@@ -11,14 +11,14 @@ import {
   type ThreadUsageRouteKind,
 } from "@dx/api";
 import {
-  DEV_WORKERS_AI_CONNECTION_ID,
-  devWorkersAiConnection,
-} from "../runtime/model-routing-dev-defaults.js";
-import {
   DX_CONNECTION_NAME,
   isDxConnectionId,
   loadDeploymentModels,
-} from "../settings/model-routing/deployment-models.js";
+} from "../models/models.js";
+import {
+  DEV_WORKERS_AI_CONNECTION_ID,
+  devWorkersAiConnection,
+} from "../runtime/model-routing-dev-defaults.js";
 import { usageModelName } from "../settings/usage/display-names.js";
 import { backfillChunk, backfillRollups } from "../settings/usage/rollup-d1.js";
 import { contextWindowOf } from "./context-window.js";

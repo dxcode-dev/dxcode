@@ -1080,6 +1080,7 @@ describe("phone calls from a plugin's channel", () => {
       recipients: [
         {
           userId: ben.userId,
+          notificationId: expect.stringMatching(/^ntf_[0-9a-f]{32}$/),
           attempted: [{ channel: "phone", status: "sent" }],
           // This deployment sends no email or push.
           notReached: [
@@ -1089,6 +1090,7 @@ describe("phone calls from a plugin's channel", () => {
         },
         {
           userId: cat.userId,
+          notificationId: expect.stringMatching(/^ntf_[0-9a-f]{32}$/),
           attempted: [],
           notReached: [
             { channel: "email", reason: "unavailable" },
@@ -1142,7 +1144,8 @@ describe("phone calls from a plugin's channel", () => {
         .first(),
     ).toEqual({
       status: "sent",
-      outcome: "answered",
+      // "answered", the name before asks, is a pickup.
+      outcome: "picked_up",
       provider_plugin_id: pagerId,
     });
 

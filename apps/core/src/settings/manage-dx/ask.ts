@@ -56,11 +56,17 @@ export const askOwner = async (
     readonly bindings: Bindings;
     readonly threadId: string;
     readonly signal?: AbortSignal;
+    /** dx's line on a card raised in a turn the owner did not start. */
+    readonly askedIn?: string;
   },
   prompt: DxPrompt,
 ): Promise<DxOutcome | "expired"> => {
   const { db, bindings, threadId } = context;
-  const { kind, plan, ...spec } = prompt;
+  const { kind, plan, ...asked } = prompt;
+  const spec =
+    context.askedIn === undefined
+      ? asked
+      : { ...asked, askedIn: context.askedIn };
   // The page drops a card it cannot decode, so check it the same way first.
   const now = new Date().toISOString();
   if (

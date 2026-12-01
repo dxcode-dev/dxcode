@@ -9,7 +9,7 @@ import { Effect } from "effect";
 import { ExecutionWorkspaces } from "../execution/execution-workspaces.js";
 import type { Bindings } from "../http/types.js";
 import { agentModelLogger } from "../logging.js";
-import { loadThreadRoute } from "../settings/model-routing/connection-store-d1.js";
+import { askModels } from "../models/models.js";
 import {
   loadRuntimeConfiguration,
   selectRuntimeAdapters,
@@ -169,11 +169,10 @@ const localClaudeCodeModelAdapter = (
   resolvePromptData: async (context) => {
     const db = bindings.DB;
     if (db === undefined || context.scope?.kind !== "prompt") return undefined;
-    const thread = await loadThreadRoute(db, context.instanceId);
-    if (
-      thread?.selection.kind !== "model" ||
-      !isClaudeCodeModel(thread.selection.model)
-    )
+    const selection = await askModels(bindings, (models) =>
+      models.threadSelection(context.instanceId),
+    );
+    if (selection?.kind !== "model" || !isClaudeCodeModel(selection.model))
       return undefined;
     return resolvePromptData(bindings)(context);
   },

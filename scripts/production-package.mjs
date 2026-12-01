@@ -63,6 +63,18 @@ const docsRedirects = `/docs ${HOSTED_DOCS_ORIGIN}/docs 302
  * HTML (inline script hashes) and the deployment's Portal domain.
  */
 const staticHeadersPath = "assets/_headers";
+/**
+ * Both rule files again, as one JSON file Core reads off Cloudflare: OpenOrange
+ * serves assets without applying `_headers` or `_redirects`, and does not serve
+ * those two files, so Core applies them itself
+ * (apps/core/src/off-cloudflare/static-assets.ts).
+ */
+const staticRulesPath = "assets/_dx-static-rules.json";
+const staticRules = (root, servesDocs) =>
+  `${JSON.stringify({
+    headers: readFileSync(resolve(root, staticHeadersPath), "utf8"),
+    redirects: servesDocs ? "" : docsRedirects,
+  })}\n`;
 const STORAGE_ORIGIN = /^https:\/\/[0-9a-f]{32}\.r2\.cloudflarestorage\.com$/;
 const PORTAL_DOMAIN =
   /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
@@ -949,6 +961,11 @@ export const createProductionPackage = async ({
     }),
     { mode: 0o644 },
   );
+  writeFileSync(
+    resolve(outputRoot, staticRulesPath),
+    staticRules(outputRoot, docs !== undefined),
+    { mode: 0o644 },
+  );
 
   const files = packageFiles(outputRoot);
   const manifest = {
@@ -1159,6 +1176,13 @@ export const validateProductionPackage = async (root) => {
     throw new Error(
       "Production package _headers do not match its documents and policy.",
     );
+  if (
+    readFileSync(resolve(root, staticRulesPath), "utf8") !==
+    staticRules(root, servesDocs)
+  )
+    throw new Error(
+      "Production package _dx-static-rules.json does not match its _headers and _redirects.",
+    );
 
   const files = packageFiles(root);
   if (JSON.stringify(files) !== JSON.stringify(manifest.files))
@@ -1251,6 +1275,7 @@ export const validateProductionPackage = async (root) => {
     ...(manifest.graph?.docs ?? []).map((path) => `assets/docs/${path}`),
     ...(servesDocs ? [] : [docsRedirectsPath]),
     staticHeadersPath,
+    staticRulesPath,
     "assets/apple-touch-icon.png",
     "assets/deployment-bootstrap.json",
     "assets/favicon.svg",

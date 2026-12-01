@@ -135,126 +135,131 @@ const seed = (db: DatabaseSync) => {
 const all = (db: DatabaseSync, table: string) =>
   db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all();
 
-describe("migration 0251: trigger delivery and scope", () => {
-  it("keeps every trigger and audit row as it was, personal and queued", () => {
-    const db = new DatabaseSync(":memory:");
-    db.exec("PRAGMA foreign_keys = ON");
-    apply(db, (file) => file < TARGET);
-    const id = seed(db);
-    const triggers = all(db, "plugin_trigger");
-    const audits = all(db, "plugin_trigger_audit");
+// The public export squashes migrations, so it has no file by this name:
+// there it skips (see migration-0254.test.ts).
+describe.skipIf(!readdirSync(migrations).includes(TARGET))(
+  "migration 0251: trigger delivery and scope",
+  () => {
+    it("keeps every trigger and audit row as it was, personal and queued", () => {
+      const db = new DatabaseSync(":memory:");
+      db.exec("PRAGMA foreign_keys = ON");
+      apply(db, (file) => file < TARGET);
+      const id = seed(db);
+      const triggers = all(db, "plugin_trigger");
+      const audits = all(db, "plugin_trigger_audit");
 
-    apply(db, (file) => file === TARGET);
+      apply(db, (file) => file === TARGET);
 
-    const after = all(db, "plugin_trigger");
-    expect(after).toEqual(
-      triggers.map((row) => ({
-        ...row,
-        delivery: "queued",
-        scope: "personal",
-        workspace_id: null,
-      })),
-    );
-    expect(all(db, "plugin_trigger_audit")).toEqual(audits);
-    expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
-    expect(db.prepare("PRAGMA integrity_check").get()).toEqual({
-      integrity_check: "ok",
-    });
+      const after = all(db, "plugin_trigger");
+      expect(after).toEqual(
+        triggers.map((row) => ({
+          ...row,
+          delivery: "queued",
+          scope: "personal",
+          workspace_id: null,
+        })),
+      );
+      expect(all(db, "plugin_trigger_audit")).toEqual(audits);
+      expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+      expect(db.prepare("PRAGMA integrity_check").get()).toEqual({
+        integrity_check: "ok",
+      });
 
-    // One live trigger per capability, per person, as before.
-    const insert = db.prepare(
-      `INSERT INTO plugin_trigger (id, owner_user_id, plugin_id,
+      // One live trigger per capability, per person, as before.
+      const insert = db.prepare(
+        `INSERT INTO plugin_trigger (id, owner_user_id, plugin_id,
          plugin_version, capability_name, source, event_type, action_name,
          idempotent, status, capability_hash, created_at, updated_at,
          rotated_at, scope, workspace_id, delivery)
        VALUES (?, ?, 'plg_1', '1.0.0', 'webhook', 'webhook',
          'trigger.received', 'webhook', 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    );
-    expect(() =>
+      );
+      expect(() =>
+        insert.run(
+          id(5),
+          "usr_a",
+          "active",
+          hash(5),
+          at,
+          at,
+          at,
+          "personal",
+          null,
+          "queued",
+        ),
+      ).toThrow(/UNIQUE/);
+      expect(() =>
+        insert.run(
+          id(6),
+          "usr_b",
+          "active",
+          hash(6),
+          at,
+          at,
+          at,
+          "personal",
+          null,
+          "queued",
+        ),
+      ).toThrow(/UNIQUE/);
+      // A workspace's trigger is its own: person A's live one does not block it.
+      db.prepare(
+        "INSERT INTO organization (id, name, slug, createdAt) VALUES ('org_1', 'Acme', 'acme', 1)",
+      ).run();
       insert.run(
-        id(5),
+        id(7),
         "usr_a",
         "active",
-        hash(5),
-        at,
-        at,
-        at,
-        "personal",
-        null,
-        "queued",
-      ),
-    ).toThrow(/UNIQUE/);
-    expect(() =>
-      insert.run(
-        id(6),
-        "usr_b",
-        "active",
-        hash(6),
-        at,
-        at,
-        at,
-        "personal",
-        null,
-        "queued",
-      ),
-    ).toThrow(/UNIQUE/);
-    // A workspace's trigger is its own: person A's live one does not block it.
-    db.prepare(
-      "INSERT INTO organization (id, name, slug, createdAt) VALUES ('org_1', 'Acme', 'acme', 1)",
-    ).run();
-    insert.run(
-      id(7),
-      "usr_a",
-      "active",
-      hash(7),
-      at,
-      at,
-      at,
-      "workspace",
-      "org_1",
-      "queued",
-    );
-    expect(() =>
-      insert.run(
-        id(8),
-        "usr_b",
-        "active",
-        hash(8),
+        hash(7),
         at,
         at,
         at,
         "workspace",
         "org_1",
         "queued",
-      ),
-    ).toThrow(/UNIQUE/);
-    expect(() =>
-      insert.run(
-        id(9),
-        "usr_a",
-        "active",
-        hash(9),
-        at,
-        at,
-        at,
-        "personal",
-        null,
-        "sideways",
-      ),
-    ).toThrow(/CHECK/);
-    expect(() =>
-      insert.run(
-        id(10),
-        "usr_a",
-        "revoked",
-        hash(10),
-        at,
-        at,
-        at,
-        "team",
-        null,
-        "queued",
-      ),
-    ).toThrow(/CHECK/);
-  });
-});
+      );
+      expect(() =>
+        insert.run(
+          id(8),
+          "usr_b",
+          "active",
+          hash(8),
+          at,
+          at,
+          at,
+          "workspace",
+          "org_1",
+          "queued",
+        ),
+      ).toThrow(/UNIQUE/);
+      expect(() =>
+        insert.run(
+          id(9),
+          "usr_a",
+          "active",
+          hash(9),
+          at,
+          at,
+          at,
+          "personal",
+          null,
+          "sideways",
+        ),
+      ).toThrow(/CHECK/);
+      expect(() =>
+        insert.run(
+          id(10),
+          "usr_a",
+          "revoked",
+          hash(10),
+          at,
+          at,
+          at,
+          "team",
+          null,
+          "queued",
+        ),
+      ).toThrow(/CHECK/);
+    });
+  },
+);

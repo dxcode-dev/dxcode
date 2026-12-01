@@ -1,7 +1,7 @@
 import { REPLY_OFFER_MAX_LENGTH } from "@dx/api";
 import type { Bindings } from "../http/types.js";
 import { agentModelLogger } from "../logging.js";
-import { workersAiEnabled } from "../workers-ai/enabled.js";
+import { workersAi, workersAiEnabled } from "../workers-ai/enabled.js";
 
 /**
  * Writes the replies a person might send next, from the agent's final
@@ -107,20 +107,14 @@ export const workersAiReplyWriter: ReplyWriter = async ({
   bindings,
   message,
 }) => {
-  if (
-    !workersAiEnabled(bindings) ||
-    bindings.AI === undefined ||
-    message.trim() === ""
-  )
+  const ai = workersAi(bindings);
+  if (!workersAiEnabled(bindings) || ai === undefined || message.trim() === "")
     return [];
-  const run = bindings.AI.run as (
-    model: string,
-    input: unknown,
-  ) => Promise<unknown>;
+  const run = ai.run as (model: string, input: unknown) => Promise<unknown>;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const response = await Promise.race([
-      run.call(bindings.AI, REPLY_WRITER_MODEL, {
+      run.call(ai, REPLY_WRITER_MODEL, {
         messages: [
           { role: "system", content: SYSTEM_PROMPT },
           {

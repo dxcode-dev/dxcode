@@ -37,8 +37,8 @@ const availablePort = async () => {
   return address.port;
 };
 
-const waitForWorker = async (origin, child) => {
-  const deadline = Date.now() + 20_000;
+const waitForWorker = async (origin, child, timeoutMs = 20_000) => {
+  const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (child.exitCode !== null)
       throw new Error("Packaged Worker exited before smoke verification.");
@@ -208,7 +208,26 @@ const verifyPageStatuses = async (origin, packageRoot, manifest) => {
   }
 };
 
-export const smokeProductionPackage = async (packageRoot) => {
+/**
+ * OpenOrange (wiki/running-dx-off-cloudflare.md) serves the same package with
+ * `orange dev`, Node 24 on PATH. It does not apply `_headers` or `_redirects`,
+ * so every request goes to Core first, and Core serves the assets with their
+ * rules (`run_worker_first: true`).
+ */
+const orangeCommand = () => {
+  const bin = process.env.DX_ORANGE_BIN?.trim();
+  return bin
+    ? [bin, []]
+    : ["npm", ["exec", "--yes", "--package=open-orange@1.0.8", "--", "orange"]];
+};
+
+export const smokeProductionPackage = async (
+  packageRoot,
+  { runtime = "workerd" } = {},
+) => {
+  if (runtime !== "workerd" && runtime !== "openorange")
+    throw new Error(`Unknown package smoke runtime: ${runtime}`);
+  const openOrange = runtime === "openorange";
   const manifest = await validateProductionPackage(packageRoot);
   const migrations = await loadMigrationManifest();
   const smokeRoot = resolve(
@@ -391,7 +410,9 @@ export const smokeProductionPackage = async (packageRoot) => {
       // Alchemy binds every deployed Worker's assets as ASSETS.
       binding: "ASSETS",
       not_found_handling: "none",
-      run_worker_first: ["/api/*", "/v1", "/v1/*", "/healthz", "/readyz"],
+      run_worker_first: openOrange
+        ? true
+        : ["/api/*", "/v1", "/v1/*", "/healthz", "/readyz"],
     },
     vars: {
       ...scalarValues,
@@ -425,36 +446,65 @@ export const smokeProductionPackage = async (packageRoot) => {
   writeFileSync(resolve(smokeRoot, "wrangler.json"), JSON.stringify(config));
 
   const port = await availablePort();
-  const child = spawn(
-    resolve(workspaceRoot, "apps/core/node_modules/.bin/wrangler"),
-    [
-      "dev",
-      "--config",
-      resolve(smokeRoot, "wrangler.json"),
-      "--local",
-      "--no-bundle",
-      "--port",
-      String(port),
-      "--show-interactive-dev-session=false",
-      "--test-scheduled",
-    ],
-    {
-      cwd: smokeRoot,
-      env: {
-        CI: "1",
-        HOME: smokeHome,
-        PATH: process.env.PATH ?? "",
-      },
-      stdio: ["ignore", "ignore", "pipe"],
-    },
-  );
+  const [orange, orangeArgs] = orangeCommand();
+  const child = openOrange
+    ? // Its own process group: `orange` runs the Worker in a child process.
+      spawn(
+        orange,
+        [
+          ...orangeArgs,
+          "dev",
+          "-c",
+          resolve(smokeRoot, "wrangler.json"),
+          "--port",
+          String(port),
+          "--test-scheduled",
+        ],
+        {
+          cwd: smokeRoot,
+          detached: true,
+          env: {
+            CI: "1",
+            HOME: process.env.HOME ?? smokeHome,
+            PATH: process.env.PATH ?? "",
+          },
+          stdio: ["ignore", "ignore", "pipe"],
+        },
+      )
+    : spawn(
+        resolve(workspaceRoot, "apps/core/node_modules/.bin/wrangler"),
+        [
+          "dev",
+          "--config",
+          resolve(smokeRoot, "wrangler.json"),
+          "--local",
+          "--no-bundle",
+          "--port",
+          String(port),
+          "--show-interactive-dev-session=false",
+          "--test-scheduled",
+        ],
+        {
+          cwd: smokeRoot,
+          env: {
+            CI: "1",
+            HOME: smokeHome,
+            PATH: process.env.PATH ?? "",
+          },
+          stdio: ["ignore", "ignore", "pipe"],
+        },
+      );
   let errors = "";
   child.stderr.on("data", (chunk) => {
     errors = `${errors}${chunk}`.slice(-4000);
   });
   const origin = `http://127.0.0.1:${port}`;
   try {
-    const health = await waitForWorker(origin, child);
+    const health = await waitForWorker(
+      origin,
+      child,
+      openOrange ? 120_000 : 20_000,
+    );
     if (
       JSON.stringify(await health.json()) !==
       JSON.stringify({ status: "success", data: { state: "live" } })
@@ -562,7 +612,7 @@ export const smokeProductionPackage = async (packageRoot) => {
       );
     // A cron trigger reaches only the handlers the generated entry exports.
     const sweep = await fetch(
-      `${origin}/cdn-cgi/handler/scheduled?cron=${encodeURIComponent("* * * * *")}`,
+      `${origin}${openOrange ? "/__scheduled" : "/cdn-cgi/handler/scheduled"}?cron=${encodeURIComponent("* * * * *")}`,
     );
     if (sweep.status !== 200)
       throw new Error(
@@ -572,17 +622,28 @@ export const smokeProductionPackage = async (packageRoot) => {
     if (errors) console.error(errors);
     throw error;
   } finally {
-    await stopSmokeChild(child);
+    if (openOrange && child.pid !== undefined && child.exitCode === null) {
+      // The whole group: orange and the Worker process it started.
+      process.kill(-child.pid, "SIGTERM");
+      await new Promise((resolveWait) => setTimeout(resolveWait, 2_000));
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch {}
+    } else await stopSmokeChild(child);
     rmSync(smokeRoot, { recursive: true, force: true });
   }
   console.log(
-    "Package evidence passed: exact packaged Worker loaded and routed health, static application, protected API, and cron handler under workerd with synthetic bindings. This does not prove Cloudflare, E2B, resident dxd, or a model provider.",
+    `Package evidence passed: exact packaged Worker loaded and routed health, static application, protected API, and cron handler under ${openOrange ? "OpenOrange" : "workerd"} with synthetic bindings. This does not prove Cloudflare, E2B, resident dxd, or a model provider.`,
   );
 };
 
 if (process.argv[1] === import.meta.filename) {
   const packageRoot = process.argv[2];
   if (packageRoot === undefined)
-    throw new Error("Usage: smoke-production-package.mjs <package-directory>");
-  await smokeProductionPackage(resolve(packageRoot));
+    throw new Error(
+      "Usage: smoke-production-package.mjs <package-directory> [--openorange]",
+    );
+  await smokeProductionPackage(resolve(packageRoot), {
+    runtime: process.argv.includes("--openorange") ? "openorange" : "workerd",
+  });
 }

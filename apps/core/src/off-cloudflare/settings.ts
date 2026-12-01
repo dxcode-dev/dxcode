@@ -25,6 +25,22 @@ export interface OffCloudflareBindings {
    * supply. Unset: none.
    */
   readonly DX_EGRESS_ALLOWED_HOSTS?: string;
+  /**
+   * Off Cloudflare: where Workers AI runs, everything before the model name:
+   * Cloudflare's REST API or an AI Gateway. Set with
+   * `DX_WORKERS_AI_API_TOKEN`. Unset: OpenOrange's own `AI` binding.
+   */
+  readonly DX_WORKERS_AI_URL?: string;
+  /** Off Cloudflare: the Cloudflare API token for `DX_WORKERS_AI_URL`. */
+  readonly DX_WORKERS_AI_API_TOKEN?: string;
+}
+
+/** A feature Core runs differently off Cloudflare, and how. */
+export interface PlatformFeature {
+  /** A stable name, such as `workers-ai`. */
+  readonly name: string;
+  /** What serves it here, in plain words. */
+  readonly detail: string;
 }
 
 export interface Protection {
@@ -48,8 +64,14 @@ export type OffCloudflareSettings =
       readonly clientAddressHeader: string | undefined;
       /** What `egressFetch` lets through besides public addresses. */
       readonly egressAllowList: EgressAllowList;
+      /** Off Cloudflare: Workers AI over Cloudflare's REST API, when set. */
+      readonly workersAiRest:
+        | { readonly url: string; readonly token: string }
+        | undefined;
       /** Empty on Cloudflare, where the platform provides each protection. */
       readonly protections: readonly Protection[];
+      /** Empty on Cloudflare, where every feature runs as it always has. */
+      readonly features: readonly PlatformFeature[];
     }
   | {
       readonly valid: false;
@@ -112,6 +134,58 @@ const NO_ALLOW_LIST: EgressAllowList = {
   ranges: [],
 };
 
+const workersAiSetting = (
+  bindings: OffCloudflareBindings,
+):
+  | {
+      readonly rest:
+        | { readonly url: string; readonly token: string }
+        | undefined;
+    }
+  | { readonly setting: string; readonly problem: string } => {
+  const url = bindings.DX_WORKERS_AI_URL?.trim() ?? "";
+  const token = bindings.DX_WORKERS_AI_API_TOKEN?.trim() ?? "";
+  if (url === "" && token === "") return { rest: undefined };
+  if (url === "")
+    return {
+      setting: "DX_WORKERS_AI_URL",
+      problem:
+        "DX_WORKERS_AI_API_TOKEN is set without DX_WORKERS_AI_URL. Set both, such as https://api.cloudflare.com/client/v4/accounts/<account id>/ai/run, or neither.",
+    };
+  if (token === "")
+    return {
+      setting: "DX_WORKERS_AI_API_TOKEN",
+      problem:
+        "DX_WORKERS_AI_URL is set without DX_WORKERS_AI_API_TOKEN, a Cloudflare API token with Workers AI Read. Set both, or neither.",
+    };
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return {
+      setting: "DX_WORKERS_AI_URL",
+      problem:
+        "DX_WORKERS_AI_URL must be a URL, such as https://api.cloudflare.com/client/v4/accounts/<account id>/ai/run.",
+    };
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:")
+    return {
+      setting: "DX_WORKERS_AI_URL",
+      problem: "DX_WORKERS_AI_URL must be an https:// URL.",
+    };
+  return { rest: { url, token } };
+};
+
+const workersAiFeature = (
+  rest: { readonly url: string } | undefined,
+): PlatformFeature => ({
+  name: "workers-ai",
+  detail:
+    rest === undefined
+      ? "Default models, titles, quick replies, Spaces, and Clef go to OpenOrange's AI binding, which serves only the text and embedding models ORANGE_AI_MODELS maps, through ORANGE_AI_BASE_URL. Set DX_WORKERS_AI_URL and DX_WORKERS_AI_API_TOKEN to use every Workers AI model through Cloudflare."
+      : `Workers AI runs through ${new URL(rest.url).host}, with every model the AI binding has, billed to that Cloudflare account.`,
+});
+
 export function loadOffCloudflareSettings(
   bindings: OffCloudflareBindings,
   detected: Platform = detectPlatform(),
@@ -131,7 +205,9 @@ export function loadOffCloudflareSettings(
       platform,
       clientAddressHeader: "cf-connecting-ip",
       egressAllowList: NO_ALLOW_LIST,
+      workersAiRest: undefined,
       protections: [],
+      features: [],
     };
 
   const header = bindings.DX_CLIENT_ADDRESS_HEADER?.trim().toLowerCase() ?? "";
@@ -153,15 +229,19 @@ export function loadOffCloudflareSettings(
       problem:
         "DX_EGRESS_ALLOWED_HOSTS must be a comma-separated list of host names (git.corp.example), wildcards (*.corp.example), addresses, or ranges (10.20.0.0/16).",
     };
+  const workersAi = workersAiSetting(bindings);
+  if ("problem" in workersAi) return { valid: false, ...workersAi };
   return {
     valid: true,
     platform,
     clientAddressHeader,
     egressAllowList,
+    workersAiRest: workersAi.rest,
     protections: [
       clientAddressProtection(clientAddressHeader),
       egressProtection(egressAllowList),
     ],
+    features: [workersAiFeature(workersAi.rest)],
   };
 }
 
@@ -227,6 +307,12 @@ export function reportOffCloudflareSettingsOnce(
     });
     return;
   }
+  for (const feature of settings.features)
+    offCloudflareLogger.info(`${feature.name}: ${feature.detail}`, {
+      event: "off_cloudflare_feature",
+      platform: settings.platform,
+      feature: feature.name,
+    });
   for (const protection of settings.protections)
     if (!protection.on)
       offCloudflareLogger.warn(

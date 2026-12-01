@@ -86,11 +86,11 @@ import {
   withMessageAuthor,
 } from "@dx/api";
 import {
-  ClaudePlanRefused,
+  type ClaudePlanRefused,
   defaultThreadModelSelection,
   isClaudeCodeModel,
   isThreadTitlePending,
-  ModelNotServed,
+  type ModelNotServed,
   type PageCursor,
   PersistenceUnavailable,
   type ProjectId,
@@ -146,6 +146,7 @@ import {
 } from "../http/request-decoding.js";
 import type { AppEnv } from "../http/types.js";
 import { threadPersistenceLogger } from "../logging.js";
+import { Models } from "../models/models.js";
 import { StartupTraceCorrelation } from "../observability/startup-phase.js";
 import {
   recordStartupPhases,
@@ -182,10 +183,6 @@ import { SettingsAudit } from "../settings/audit.js";
 import { signingBackendCapabilities } from "../settings/keys/backend.js";
 import { resolveMcpAgentConnectionsFor } from "../settings/mcp-servers/execution.js";
 import { McpServerRepositoryD1 } from "../settings/mcp-servers/repository-d1.js";
-import {
-  pluginAgentClaudePlan,
-  resolveSelectionForUser,
-} from "../settings/model-routing/submission.js";
 import { projectDefaultsLayersFor } from "../settings/project-defaults/routes.js";
 import { ProjectDefaultsService } from "../settings/project-defaults/service.js";
 import { SettingsService } from "../settings/service.js";
@@ -947,21 +944,23 @@ export const createThreadRoutes = (
               )
             ? undefined
             : (input.claudeConnectionId ??
-              (yield* Effect.tryPromise({
-                try: () =>
-                  pluginAgentClaudePlan(
-                    context.env,
-                    principal.userId,
-                    creationSelection,
+              (yield* Effect.gen(function* () {
+                const models = yield* Models;
+                return yield* models.agentClaudePlan(
+                  principal.userId,
+                  creationSelection,
+                );
+              }).pipe(
+                Effect.provide(Models.layer(context.env)),
+                Effect.catchTag("ModelsUnavailable", ({ cause }) =>
+                  Effect.fail(
+                    PersistenceUnavailable.new(
+                      { operation: "thread.pluginAgentClaudePlan" },
+                      cause,
+                    ),
                   ),
-                catch: (cause) =>
-                  cause instanceof ClaudePlanRefused
-                    ? cause
-                    : PersistenceUnavailable.new(
-                        { operation: "thread.pluginAgentClaudePlan" },
-                        cause,
-                      ),
-              })));
+                ),
+              )));
       // A Thread shared from its start passes the Share dialog's checks
       // before anything is read or written: a signed-in person, in an
       // active workspace, which the Thread is then shared with.
@@ -1144,26 +1143,27 @@ export const createThreadRoutes = (
                     ),
                   ),
                 );
-              const modelRoute = Effect.tryPromise({
-                try: () =>
-                  resolveSelectionForUser(
-                    context.env,
-                    principal.userId,
-                    creationSelection ?? defaultThreadModelSelection(),
-                    creationClaudeConnectionId,
+              const modelRoute = Effect.gen(function* () {
+                const models = yield* Models;
+                return yield* models.resolve(
+                  principal.userId,
+                  creationSelection ?? defaultThreadModelSelection(),
+                  creationClaudeConnectionId === undefined
+                    ? {}
+                    : { claudeConnectionId: creationClaudeConnectionId },
+                );
+              }).pipe(
+                Effect.provide(Models.layer(context.env)),
+                Effect.catchTag("ModelsUnavailable", ({ cause }) =>
+                  Effect.fail(
+                    PersistenceUnavailable.new(
+                      { operation: "thread.resolveModelSelection" },
+                      cause,
+                    ),
                   ),
-                catch: (cause) => {
-                  if (
-                    cause instanceof ModelNotServed ||
-                    cause instanceof ClaudePlanRefused
-                  )
-                    return cause;
-                  return PersistenceUnavailable.new(
-                    { operation: "thread.resolveModelSelection" },
-                    cause,
-                  );
-                },
-              }).pipe(createPhase("model"));
+                ),
+                createPhase("model"),
+              );
               const requestedRunner =
                 requestedRunnerProfileId === undefined
                   ? Effect.succeed(undefined)
@@ -2660,23 +2660,31 @@ export const createThreadRoutes = (
           );
         if (kind === "space")
           return yield* Effect.fail(new ThreadModelLocked());
-        yield* Effect.tryPromise({
-          try: () =>
-            resolveSelectionForUser(
-              context.env,
-              principal.userId,
-              selection,
-              undefined,
-              { pickClaudePlan: false },
-            ),
-          catch: (cause) =>
-            cause instanceof ModelNotServed
-              ? cause
-              : PersistenceUnavailable.new(
+        yield* Effect.gen(function* () {
+          const models = yield* Models;
+          return yield* models.resolve(principal.userId, selection, {
+            pickClaudePlan: false,
+          });
+        }).pipe(
+          Effect.provide(Models.layer(context.env)),
+          Effect.catchTags({
+            ModelsUnavailable: ({ cause }) =>
+              Effect.fail(
+                PersistenceUnavailable.new(
                   { operation: "thread.resolveModelChange" },
                   cause,
                 ),
-        });
+              ),
+            // No plan is picked, so none is refused.
+            ClaudePlanRefused: (cause) =>
+              Effect.fail(
+                PersistenceUnavailable.new(
+                  { operation: "thread.resolveModelChange" },
+                  cause,
+                ),
+              ),
+          }),
+        );
       }
       const thread = yield* Effect.gen(function* () {
         const service = yield* ThreadService;

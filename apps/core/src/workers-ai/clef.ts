@@ -1,5 +1,7 @@
 import type { Bindings } from "../http/types.js";
-import { workersAiEnabled } from "./enabled.js";
+import { workersAi, workersAiEnabled } from "./enabled.js";
+
+export { workersAi } from "./enabled.js";
 
 /**
  * Cloudflare's Clef on Workers AI: a decision model that answers typed
@@ -32,16 +34,16 @@ export const runClef = async (input: {
   readonly questions: Record<string, unknown>;
 }): Promise<ClefCall> => {
   const { bindings, model, selector, state, questions } = input;
-  if (!workersAiEnabled(bindings) || bindings.AI === undefined)
-    return { ok: false };
-  const run = bindings.AI.run as (
+  const ai = workersAi(bindings);
+  if (!workersAiEnabled(bindings) || ai === undefined) return { ok: false };
+  const run = ai.run as (
     model: string,
     input: unknown,
     options?: unknown,
   ) => Promise<unknown>;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const response = await Promise.race([
-    run.call(bindings.AI, model, { model: selector, state, questions }),
+    run.call(ai, model, { model: selector, state, questions }),
     new Promise<never>((_, reject) => {
       timer = setTimeout(
         () => reject(new Error("Clef did not answer in time.")),

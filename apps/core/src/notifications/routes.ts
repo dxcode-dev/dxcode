@@ -524,7 +524,12 @@ export const notificationPreferenceRoutes = new Hono<AppEnv>()
     }),
   );
 
-const page = (heading: string, body: string, form?: string) => `<!doctype html>
+/** A small page dx serves without sign-in: unsubscribe, an ask answered by link. */
+export const page = (
+  heading: string,
+  body: string,
+  form?: string,
+) => `<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />

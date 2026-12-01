@@ -247,6 +247,13 @@ export const PLUGIN_CODE_EVENTS = [
   // One notification to deliver on a channel it provides; it answers
   // { accepted: true } or { accepted: false, error }.
   "notification.deliver",
+  // That delivery's ask ended: stop asking on it.
+  "notification.withdraw",
+  // For a plugin that notifies people, about the asks it opened.
+  "ask.answered",
+  "ask.deadline",
+  "ask.expired",
+  "notification.outcome",
 ] as const;
 
 export const PluginCodeEvent = Schema.Literals(PLUGIN_CODE_EVENTS);

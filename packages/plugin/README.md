@@ -307,6 +307,28 @@ person's choices, addresses, and limits apply.
   });
   const rang = recipients[0]?.attempted.some(({ channel }) => channel === "phone");
   ```
+- **Ask them to acknowledge.** Add `ask: { id, deadline }` to `send`. dx
+  asks on every channel (press 1 on a call, a push button, an email
+  button, the Thread on the web), the first answer wins, and the rest stop
+  asking. Pass the same `id` on every page of one incident: each adds its
+  people. Your code hears `ask.answered` (`{ ask, userId, choice, channel,
+  at }`), `ask.deadline` once each deadline you set passes unanswered,
+  `ask.expired` 24 hours after it opened, and `notification.outcome`
+  (`picked_up`, `voicemail`, `not_answered`, `failed`) for each delivery,
+  under the `notificationId` the send returned per person. Events can come
+  late or twice: keep handlers idempotent, and read `ctx.asks.get(id)`
+  when it matters. `ctx.asks.update(id, { deadline })` moves the deadline,
+  `ctx.asks.answer(id)` answers for the person who pressed your own button
+  (or `{ userId }` among those it named), and `ctx.asks.close(id)` stops
+  asking. Escalation is yours: page the next step from `ask.deadline`.
+
+  ```js
+  await ctx.notifications.send({ threadId, to, subject, message, urgent: true,
+    key: `${incident.id}.${step}`,
+    ask: { id: incident.id, deadline: new Date(Date.now() + 10 * 60_000).toISOString() } });
+  dx.on("ask.answered", async ({ ask, userId, channel }, ctx) => acknowledge(ctx, ask, userId, channel));
+  dx.on("ask.deadline", async ({ ask }, ctx) => pageNextStep(ctx, ask));
+  ```
 - **Provide a channel.** `"channels": [{ "kind": "phone" }]` makes the plugin
   a provider of phone calls for dx. dx keeps people's numbers and decides
   who is called: only urgent notifications, only a number its owner
@@ -317,8 +339,13 @@ person's choices, addresses, and limits apply.
   it, or `{ accepted: false, error: "invalid_number" }`. A `test: true`
   delivery is the person's test call. Report how a call ended, usually from
   a direct trigger, with `ctx.notifications.outcome({ deliveryId, outcome })`:
-  `"answered"`, `"not_answered"`, or `"failed"`. The number is personal
-  data: never log it.
+  `"picked_up"` (a person), `"voicemail"` (a machine), `"not_answered"`, or
+  `"failed"`. When the delivery carries `ask: { choices }`, offer the
+  choices in order ("press 1 to acknowledge") and report the one picked
+  with `ctx.notifications.respond({ deliveryId, choice })`; dx decides
+  whether it answers the ask. `notification.withdraw { deliveryId, reason }`
+  means the ask ended: stop asking, such as hanging up a call still
+  ringing. The number is personal data: never log it.
 
 ## Manifest
 

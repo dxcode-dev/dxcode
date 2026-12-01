@@ -1,7 +1,12 @@
 import type { DxChangeItem, PluginPrompt } from "@dx/api";
 import type { ThreadId } from "@dx/domain";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, KeyRound, SlidersHorizontal } from "lucide-react";
+import {
+  ChevronRight,
+  KeyRound,
+  SlidersHorizontal,
+  TriangleAlert,
+} from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { Button } from "../../../shared/ui/button.js";
@@ -81,8 +86,20 @@ export function DxPromptCard({
             {queued > 0 ? ` · ${queued} more waiting` : ""}
           </span>
           <strong>{prompt.title}</strong>
+          {prompt.askedIn === undefined ? null : (
+            <p className="plugin-prompt-message dx-prompt-asked-in">
+              <TriangleAlert aria-hidden="true" />
+              {prompt.askedIn}
+            </p>
+          )}
           {prompt.message === undefined ? null : (
-            <p className="plugin-prompt-message">{prompt.message}</p>
+            <p className="plugin-prompt-message">
+              {/* Beside dx's line, the agent's words read as its own. */}
+              {prompt.askedIn === undefined ? null : (
+                <span className="dx-prompt-reason-label">The agent says: </span>
+              )}
+              {prompt.message}
+            </p>
           )}
           {prompt.kind === "change" ? (
             <ChangeItems items={prompt.items} />
