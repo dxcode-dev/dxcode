@@ -18,6 +18,7 @@ import {
   readBounded,
   resolvePublicDns,
 } from "../../http/egress.js";
+import { egressFetch } from "../../off-cloudflare/egress.js";
 import type { ConfigEncryptionKeyring } from "../config-encryption.js";
 import {
   type McpOAuthGrantPayload,
@@ -74,7 +75,7 @@ export const createMcpOAuthFetch =
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), OAUTH_TIMEOUT_MS);
     try {
-      const response = await (options.fetch ?? fetch)(
+      const response = await (options.fetch ?? egressFetch)(
         new Request(request.url, {
           method: request.method,
           headers: request.headers,

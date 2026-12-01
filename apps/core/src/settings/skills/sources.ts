@@ -8,6 +8,7 @@ import {
 } from "@dx/domain";
 import { Effect, Schema } from "effect";
 import { readBounded } from "../../http/egress.js";
+import { egressFetch } from "../../off-cloudflare/egress.js";
 import { PluginBundleSourceUnavailable } from "../plugins/bundles/errors.js";
 import {
   fetchGitHubPlugin,
@@ -146,7 +147,7 @@ const cachedFetch = async (
         throw new RequestsSpent();
     }
     try {
-      const response = await fetch(url, {
+      const response = await egressFetch(url, {
         headers: { "user-agent": USER_AGENT },
         signal: AbortSignal.timeout(15_000),
       });

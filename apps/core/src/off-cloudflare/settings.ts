@@ -1,4 +1,5 @@
 import { offCloudflareLogger } from "../logging.js";
+import { type EgressAllowList, parseEgressAllowList } from "./allow-list.js";
 
 /**
  * Settings for running Core off Cloudflare Workers (on OpenOrange), in one
@@ -18,6 +19,12 @@ export interface OffCloudflareBindings {
    * `x-real-ip` behind nginx. Unset: callers' addresses are unknown.
    */
   readonly DX_CLIENT_ADDRESS_HEADER?: string;
+  /**
+   * Off Cloudflare: internal hosts (`git.corp.example`, `*.corp.example`)
+   * and address ranges (`10.20.0.0/16`) Core may reach through URLs people
+   * supply. Unset: none.
+   */
+  readonly DX_EGRESS_ALLOWED_HOSTS?: string;
 }
 
 export interface Protection {
@@ -39,6 +46,8 @@ export type OffCloudflareSettings =
        * Cloudflare, the declared one off it, or none when it is unknown.
        */
       readonly clientAddressHeader: string | undefined;
+      /** What `egressFetch` lets through besides public addresses. */
+      readonly egressAllowList: EgressAllowList;
       /** Empty on Cloudflare, where the platform provides each protection. */
       readonly protections: readonly Protection[];
     }
@@ -87,12 +96,20 @@ const clientAddressProtection = (header: string | undefined): Protection =>
         detail: `Callers' addresses come from the ${header} header, which the front proxy overwrites.`,
       };
 
-const egressProtection: Protection = {
-  name: "private-network-egress",
-  on: false,
-  detail:
-    "URLs people supply (plugins, MCP servers, model endpoints, push endpoints) can reach private and metadata addresses.",
-  fix: "Deny that traffic in the network until Core's guard lands (wiki/running-dx-off-cloudflare.md).",
+const egressProtection = (allow: EgressAllowList): Protection => {
+  const allowed =
+    allow.hosts.size + allow.suffixes.length + allow.ranges.length;
+  return {
+    name: "private-network-egress",
+    on: true,
+    detail: `URLs people supply (plugin fetches and listeners, MCP servers, model endpoints, push endpoints, skill sources) reach only public addresses${allowed === 0 ? "" : `, and the ${allowed} ${allowed === 1 ? "entry" : "entries"} in DX_EGRESS_ALLOWED_HOSTS`}. A plugin's WebSocket listener is checked before it connects, not pinned to the checked address.`,
+  };
+};
+
+const NO_ALLOW_LIST: EgressAllowList = {
+  hosts: new Set(),
+  suffixes: [],
+  ranges: [],
 };
 
 export function loadOffCloudflareSettings(
@@ -113,6 +130,7 @@ export function loadOffCloudflareSettings(
       valid: true,
       platform,
       clientAddressHeader: "cf-connecting-ip",
+      egressAllowList: NO_ALLOW_LIST,
       protections: [],
     };
 
@@ -125,13 +143,24 @@ export function loadOffCloudflareSettings(
         "DX_CLIENT_ADDRESS_HEADER must be one header name, such as cf-connecting-ip or x-real-ip, or unset.",
     };
   const clientAddressHeader = header === "" ? undefined : header;
+  const egressAllowList = parseEgressAllowList(
+    bindings.DX_EGRESS_ALLOWED_HOSTS,
+  );
+  if (egressAllowList === undefined)
+    return {
+      valid: false,
+      setting: "DX_EGRESS_ALLOWED_HOSTS",
+      problem:
+        "DX_EGRESS_ALLOWED_HOSTS must be a comma-separated list of host names (git.corp.example), wildcards (*.corp.example), addresses, or ranges (10.20.0.0/16).",
+    };
   return {
     valid: true,
     platform,
     clientAddressHeader,
+    egressAllowList,
     protections: [
       clientAddressProtection(clientAddressHeader),
-      egressProtection,
+      egressProtection(egressAllowList),
     ],
   };
 }

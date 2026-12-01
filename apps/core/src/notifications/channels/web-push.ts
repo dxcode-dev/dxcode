@@ -10,6 +10,8 @@
  * authentication secret that unwrap it.
  */
 
+import { egressFetch } from "../../off-cloudflare/egress.js";
+
 const utf8 = new TextEncoder();
 
 export const base64UrlToBytes = (value: string): Uint8Array => {
@@ -302,7 +304,7 @@ export const sendPushMessage = async (
   }
   let response: Response;
   try {
-    response = await fetch(target.endpoint, {
+    response = await egressFetch(target.endpoint, {
       method: "POST",
       headers: {
         authorization,

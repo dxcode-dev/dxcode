@@ -138,7 +138,7 @@ describe("readiness off Cloudflare", () => {
     expect(body.data.platform.protections).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ name: "per-address-limits", on: false }),
-        expect.objectContaining({ name: "private-network-egress", on: false }),
+        expect.objectContaining({ name: "private-network-egress", on: true }),
       ]),
     );
   });

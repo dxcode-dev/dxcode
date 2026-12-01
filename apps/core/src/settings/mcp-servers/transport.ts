@@ -25,6 +25,7 @@ import {
   readBounded as readBoundedBytes,
   resolvePublicDns,
 } from "../../http/egress.js";
+import { egressFetch } from "../../off-cloudflare/egress.js";
 
 const MAX_MCP_REQUEST_BYTES = 65_536;
 export const MAX_MCP_RESPONSE_BYTES = 1_048_576;
@@ -216,7 +217,7 @@ export const createMcpNetworkFetch = (
   options: McpNetworkOptions = {},
 ): typeof fetch => {
   const expected = new URL(endpoint);
-  const fetchImpl = options.fetch ?? fetch;
+  const fetchImpl = options.fetch ?? egressFetch;
   const resolveDns = options.resolveDns ?? resolvePublicDns;
   return async (input, init) => {
     const request = new Request(input, init);

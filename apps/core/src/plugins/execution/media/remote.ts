@@ -6,6 +6,7 @@ import {
   readBounded,
   resolvePublicDns,
 } from "../../../http/egress.js";
+import { egressFetch } from "../../../off-cloudflare/egress.js";
 import { IMAGE_MAX_SOURCE_BYTES, sniffMedia } from "./image.js";
 
 /**
@@ -228,7 +229,7 @@ export const fetchRemoteMedia = async (
   const id = attachmentId(url);
   const session: Session = {
     // Workers' fetch throws "Illegal invocation" when called as a method.
-    fetch: options.fetch ?? ((input, init) => fetch(input, init)),
+    fetch: options.fetch ?? ((input, init) => egressFetch(input, init)),
     resolveDns: options.resolveDns ?? resolvePublicDns,
     signal,
     token: id === undefined ? undefined : await options.githubToken(),

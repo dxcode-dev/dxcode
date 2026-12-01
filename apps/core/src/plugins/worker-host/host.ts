@@ -18,6 +18,7 @@ import { D1Client } from "@effect/sql-d1";
 import { getLogger } from "@logtape/logtape";
 import { Effect, Layer, Option, Schema } from "effect";
 import type { Bindings } from "../../http/types.js";
+import { egressFetch } from "../../off-cloudflare/egress.js";
 import {
   decryptEnvironmentVariable,
   loadConfigEncryptionKeyring,
@@ -646,7 +647,7 @@ export class PluginHost extends RpcTarget {
         `${install.name} may not reach ${target.hostname}; its manifest grants ${network.join(", ") || "no hosts"}.`,
       );
     const method = (init.method ?? "GET").toUpperCase();
-    const response = await fetch(target, {
+    const response = await egressFetch(target, {
       method,
       headers: init.headers ?? {},
       ...(init.body === undefined || method === "GET" || method === "HEAD"

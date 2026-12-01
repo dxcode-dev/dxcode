@@ -22,6 +22,8 @@ export interface Bindings {
    * caller's address (off-cloudflare/settings.ts). Ignored on Cloudflare.
    */
   readonly DX_CLIENT_ADDRESS_HEADER?: string;
+  /** Off Cloudflare only: internal hosts Core may reach (off-cloudflare/allow-list.ts). */
+  readonly DX_EGRESS_ALLOWED_HOSTS?: string;
   readonly DX_RUNTIME_MODE?: string;
   readonly DX_AUTH_URL?: string;
   readonly DX_AUTH_TRUSTED_ORIGINS?: string;

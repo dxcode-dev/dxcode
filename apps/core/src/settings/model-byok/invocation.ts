@@ -32,6 +32,7 @@ import {
   observeExternal,
   traceInvocation,
 } from "../../observability/boundaries.js";
+import { egressFetch } from "../../off-cloudflare/egress.js";
 import { createDxCloudflareModelProvider } from "../../runtime/cloudflare-model-provider.js";
 import {
   builtInDeploymentModelEnabled,
@@ -148,7 +149,9 @@ const CLAUDE_CODE_MODELS_MAX_AGE_MS = 12 * 60 * 60 * 1_000;
  * indirection so workerd tests can swap it inside the isolate
  * (`globalThis.fetch` is read-only there). Production never reassigns it.
  */
-export const upstreamFetch: { current: typeof fetch } = { current: fetch };
+export const upstreamFetch: { current: typeof fetch } = {
+  current: egressFetch,
+};
 export const upstreamDns = { current: resolvePublicDns };
 /**
  * Bound on the D1 work that prepares a submission route. Cloudflare resets

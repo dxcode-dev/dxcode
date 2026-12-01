@@ -10,7 +10,7 @@ import {
 describe("platform detection in workerd", () => {
   it("detects Cloudflare and turns on nothing off-Cloudflare", () => {
     expect(detectPlatform()).toBe("cloudflare");
-    expect(loadOffCloudflareSettings({})).toEqual({
+    expect(loadOffCloudflareSettings({})).toMatchObject({
       valid: true,
       platform: "cloudflare",
       clientAddressHeader: "cf-connecting-ip",

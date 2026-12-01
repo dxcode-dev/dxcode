@@ -1,6 +1,7 @@
 import { isCommandListener } from "@dx/domain";
 import { getLogger } from "@logtape/logtape";
 import type { Bindings } from "../../../http/types.js";
+import { egressFetch } from "../../../off-cloudflare/egress.js";
 import { pluginCallLimitMs } from "../../limits.js";
 import {
   actingUserOf,
@@ -226,7 +227,7 @@ export class PluginListenerHost {
         const target = new URL(url);
         if (target.protocol === "wss:") {
           target.protocol = "https:";
-          const response = await fetch(target, {
+          const response = await egressFetch(target, {
             headers: { Upgrade: "websocket", "user-agent": USER_AGENT },
             signal: controller.signal,
             // A redirect could leave the hosts the manifest grants.
@@ -255,7 +256,7 @@ export class PluginListenerHost {
           this.#opened(install, name, url, "websocket");
           return;
         }
-        const response = await fetch(target, {
+        const response = await egressFetch(target, {
           headers: { accept: "text/event-stream", "user-agent": USER_AGENT },
           signal: controller.signal,
           redirect: "manual",

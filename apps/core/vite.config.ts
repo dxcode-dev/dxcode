@@ -38,6 +38,10 @@ const checkoutLocalOptionalVariableNames = [
   "DX_GOOGLE_CLIENT_SECRET",
   "DX_TERMS_URL",
   "DX_PRIVACY_URL",
+  // Off Cloudflare (pnpm dev:orange): wiki/running-dx-off-cloudflare.md.
+  "DX_PLATFORM",
+  "DX_CLIENT_ADDRESS_HEADER",
+  "DX_EGRESS_ALLOWED_HOSTS",
   // A local deployment admin, for Settings → People.
   "DX_DEPLOYMENT_ADMIN_EMAILS",
 ] as const;
