@@ -159,7 +159,8 @@ export const SELFHOST_SETTINGS = Object.freeze([
     group: "Model routing",
     kind: "boolean",
     label: "Workers AI",
-    description: "Offer Cloudflare Workers AI models on this account.",
+    description:
+      "Offer Cloudflare Workers AI models on this account. Billed per use, so off unless turned on.",
     example: "true",
     get: (config) => config.workersAi,
     set: (config, value) => ({ ...config, workersAi: value }),

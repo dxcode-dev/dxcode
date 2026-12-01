@@ -1026,13 +1026,17 @@ const environment = {
     : process.env.DX_NOTIFICATION_LIMITS?.trim()
       ? { DX_NOTIFICATION_LIMITS: process.env.DX_NOTIFICATION_LIMITS.trim() }
       : {}),
-  ...(selfhostConfig !== undefined
-    ? {
-        DX_MODEL_WORKERS_AI_ENABLED: selfhostConfig.workersAi
-          ? "true"
-          : "false",
-      }
-    : {}),
+  // Workers AI is billed, so branch previews and staging turn it off and
+  // Core's test model stub answers their Threads instead; an operator who
+  // needs a real-model run there sets DX_MODEL_WORKERS_AI_ENABLED=true.
+  DX_MODEL_WORKERS_AI_ENABLED:
+    selfhostConfig !== undefined
+      ? selfhostConfig.workersAi
+        ? "true"
+        : "false"
+      : process.env.DX_MODEL_WORKERS_AI_ENABLED?.trim() === "true"
+        ? "true"
+        : "false",
   // Huddle costs money, so it is a deploy-time choice: the self-host config's
   // `huddle` integration, else the operator's DX_DEPLOYMENT_HUDDLE (staging);
   // unset, previews have it and everything else does not.

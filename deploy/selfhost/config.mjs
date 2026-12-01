@@ -482,7 +482,8 @@ export const validateSelfhostConfig = (input) => {
         ? input.allowSignup === true
         : signIn.admission === "open",
     signIn,
-    workersAi: input.workersAi !== false,
+    // Workers AI is billed, so it is off unless the operator turns it on.
+    workersAi: input.workersAi === true,
     // Absent means the operator was never asked; the installer asks once.
     ...(input.workerTraces === undefined
       ? {}

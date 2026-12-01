@@ -1,9 +1,10 @@
 import type { Profile, StoredModelConnection, Timestamp } from "@dx/domain";
 import type { Bindings } from "../../http/types.js";
 import {
+  builtInDeploymentModelEnabled,
   DEV_PROFILE,
+  deploymentModelStubEnabled,
   devWorkersAiConnection,
-  workersAiDeploymentEnabled,
 } from "../../runtime/model-routing-dev-defaults.js";
 import { DEFAULT_PROFILE } from "./defaults.js";
 import {
@@ -14,8 +15,9 @@ import {
 
 /**
  * The connections the installation itself provides to everyone, after
- * people's own: the dx models (deployment-models.ts) and, in dev and
- * preview only, the Workers AI binding. Also the default profile they
+ * people's own: the dx models (deployment-models.ts) and, in dev, previews,
+ * and staging only, the Workers AI binding or the test model stub that
+ * stands in for it. Also the default profile they
  * imply: the operator's dx mode defaults over dx's shipped (or dev) one.
  */
 export const deploymentRouting = async (
@@ -28,13 +30,19 @@ export const deploymentRouting = async (
   readonly profile: Profile;
 }> => {
   const now = new Date().toISOString() as never as Timestamp;
-  const workersAi = workersAiDeploymentEnabled(bindings);
+  const builtIn = builtInDeploymentModelEnabled(bindings);
   const models = await loadDeploymentModels(bindings.DB);
   return {
     connections: [
       ...dxConnections(models, now),
-      ...(workersAi ? [devWorkersAiConnection(now)] : []),
+      ...(builtIn
+        ? [
+            devWorkersAiConnection(now, {
+              stub: deploymentModelStubEnabled(bindings),
+            }),
+          ]
+        : []),
     ],
-    profile: withDxModes(workersAi ? DEV_PROFILE : DEFAULT_PROFILE, models),
+    profile: withDxModes(builtIn ? DEV_PROFILE : DEFAULT_PROFILE, models),
   };
 };

@@ -634,7 +634,7 @@ export const collectDeploymentConfig = async ({
   const githubCopilotClientId = (await yes("Configure GitHub Copilot sign-in"))
     ? await answer("GitHub Copilot OAuth client ID")
     : undefined;
-  const workersAi = await yes("Enable Workers AI", true);
+  const workersAi = await yes("Enable Workers AI", false);
   const workerTraces = await yes(WORKER_TRACES_PROMPT, false);
   // Without a list, people can add a key for every catalog provider.
   const modelDeploymentProviders = (await yes(

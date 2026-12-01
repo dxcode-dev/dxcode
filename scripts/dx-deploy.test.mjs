@@ -81,7 +81,7 @@ describe("common deployment installer", () => {
       authEmailFrom: "sign-in@auth.example.com",
       adminEmail: "owner@example.com",
       integrations: [],
-      workersAi: true,
+      workersAi: false,
       workerTraces: false,
       allowSignup: false,
       signIn: {

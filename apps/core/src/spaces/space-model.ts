@@ -1,5 +1,6 @@
 import type { Bindings } from "../http/types.js";
 import { spaceLogger } from "../logging.js";
+import { workersAiEnabled } from "../workers-ai/enabled.js";
 
 /**
  * The small, fast Workers AI text model Spaces write short text with: a
@@ -16,9 +17,7 @@ const CALL_TIMEOUT_MS = 20_000;
  * fall back to text dx writes itself.
  */
 export const spaceModelAvailable = (bindings: Bindings) =>
-  bindings.AI !== undefined &&
-  bindings.DX_MODEL_WORKERS_AI_ENABLED !== "false" &&
-  bindings.DX_RUNTIME_MODE !== "local";
+  workersAiEnabled(bindings) && bindings.DX_RUNTIME_MODE !== "local";
 
 /** The model's text: OpenAI-style choices, or Workers AI's `response`. */
 const textOf = (response: unknown): string | undefined => {

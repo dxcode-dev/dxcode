@@ -33,7 +33,11 @@ import {
   traceInvocation,
 } from "../../observability/boundaries.js";
 import { createDxCloudflareModelProvider } from "../../runtime/cloudflare-model-provider.js";
-import { workersAiDeploymentEnabled } from "../../runtime/model-routing-dev-defaults.js";
+import {
+  builtInDeploymentModelEnabled,
+  deploymentModelStubEnabled,
+} from "../../runtime/model-routing-dev-defaults.js";
+import { streamModelStub } from "../../runtime/model-stub.js";
 import {
   classifyRunFailure,
   markRunFailure,
@@ -42,6 +46,7 @@ import {
 } from "../../runtime/run-failure.js";
 import { CLAUDE_CODE_TITLE_DEFERRED } from "../../threads/dx-title-agent.js";
 import { WARM_PATH, warmResponse } from "../../threads/initial-objects.js";
+import { workersAiEnabled } from "../../workers-ai/enabled.js";
 import type { ConfigEncryptionKeyring } from "../config-encryption.js";
 import { loadConfigEncryptionKeyring } from "../config-encryption.js";
 import {
@@ -1769,8 +1774,10 @@ export class ByokCredentialCoordinatorObject extends DurableObject<Bindings> {
     if (
       connection.kind === "deployment" &&
       (dxBinding
-        ? this.env.AI === undefined
-        : !dx && !workersAiDeploymentEnabled(this.env))
+        ? // An admin added this dx model on purpose, so it runs on the
+          // binding even while dx's own use of Workers AI is off.
+          this.env.AI === undefined
+        : !dx && !builtInDeploymentModelEnabled(this.env))
     )
       return jsonResponse({ code: "BINDING_MISSING" }, 400);
     const asDx = (event: AssistantMessageEvent): AssistantMessageEvent => {
@@ -1881,28 +1888,37 @@ export class ByokCredentialCoordinatorObject extends DurableObject<Bindings> {
             throw new Error(DX_MODEL_UNAVAILABLE.message);
           })()
         : connection.kind === "deployment" &&
-            (dxBinding || !dx) &&
-            this.env.AI !== undefined
-          ? createDxCloudflareModelProvider(this.env.AI).streamSimple(
+            !dx &&
+            deploymentModelStubEnabled(this.env)
+          ? // Previews and staging: the stub answers, never Workers AI.
+            streamModelStub(
               minted,
               envelope.context as never,
-              {
+              { ...envelope.options, maxRetries: 0, signal } as never,
+            )
+          : connection.kind === "deployment" &&
+              (dxBinding || (!dx && workersAiEnabled(this.env))) &&
+              this.env.AI !== undefined
+            ? createDxCloudflareModelProvider(this.env.AI).streamSimple(
+                minted,
+                envelope.context as never,
+                {
+                  ...envelope.options,
+                  maxRetries: 0,
+                  signal,
+                  headers: ownHeaders(connection.headers),
+                  apiKey,
+                } as never,
+              )
+            : await adapter(minted, {
                 ...envelope.options,
                 maxRetries: 0,
                 signal,
                 headers: ownHeaders(connection.headers),
                 apiKey,
-              } as never,
-            )
-          : await adapter(minted, {
-              ...envelope.options,
-              maxRetries: 0,
-              signal,
-              headers: ownHeaders(connection.headers),
-              apiKey,
-              bearerToken:
-                entry.api === "bedrock-converse-stream" ? apiKey : undefined,
-            });
+                bearerToken:
+                  entry.api === "bedrock-converse-stream" ? apiKey : undefined,
+              });
     const encoder = new TextEncoder();
     const record = (errorMessage?: string) =>
       this.#recordOutcome(
@@ -2409,7 +2425,7 @@ export class ByokCredentialCoordinatorObject extends DurableObject<Bindings> {
             : { state: "unhealthy", code: "NO_ACTIVE_MODELS" };
       }
     } else if (connection.kind === "deployment") {
-      health = !workersAiDeploymentEnabled(this.env)
+      health = !builtInDeploymentModelEnabled(this.env)
         ? { state: "unhealthy", code: "BINDING_MISSING" }
         : { state: "healthy", code: "BINDING_CONFIGURED" };
     } else {

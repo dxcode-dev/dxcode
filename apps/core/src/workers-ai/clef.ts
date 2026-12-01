@@ -1,4 +1,5 @@
 import type { Bindings } from "../http/types.js";
+import { workersAiEnabled } from "./enabled.js";
 
 /**
  * Cloudflare's Clef on Workers AI: a decision model that answers typed
@@ -15,8 +16,7 @@ export type ClefCall =
 const CALL_TIMEOUT_MS = 60_000;
 
 /** Whether the deployment can call Clef: its Workers AI binding, not turned off. */
-export const clefAvailable = (bindings: Bindings) =>
-  bindings.AI !== undefined && bindings.DX_MODEL_WORKERS_AI_ENABLED !== "false";
+export const clefAvailable = (bindings: Bindings) => workersAiEnabled(bindings);
 
 /**
  * One Clef call. Rejects when Workers AI fails or does not answer within a
@@ -32,7 +32,8 @@ export const runClef = async (input: {
   readonly questions: Record<string, unknown>;
 }): Promise<ClefCall> => {
   const { bindings, model, selector, state, questions } = input;
-  if (bindings.AI === undefined) return { ok: false };
+  if (!workersAiEnabled(bindings) || bindings.AI === undefined)
+    return { ok: false };
   const run = bindings.AI.run as (
     model: string,
     input: unknown,

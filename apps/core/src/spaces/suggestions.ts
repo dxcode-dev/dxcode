@@ -8,6 +8,7 @@ import {
 import type { Bindings } from "../http/types.js";
 import { spaceLogger } from "../logging.js";
 import { threadProjectReachableSql } from "../settings/members/membership-sql.js";
+import { workersAiEnabled } from "../workers-ai/enabled.js";
 
 /**
  * New Space's "From your recent threads": up to three Spaces that would
@@ -262,7 +263,7 @@ export const workersAiSpaceSuggester: SpaceSuggester = async ({
 }) => {
   if (threads.length < 2) return [];
   if (localWithoutModel(bindings)) return suggestionsByProject(threads);
-  if (bindings.AI === undefined) return [];
+  if (!workersAiEnabled(bindings) || bindings.AI === undefined) return [];
   const run = bindings.AI.run as (
     model: string,
     input: unknown,

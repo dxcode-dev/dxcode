@@ -20,6 +20,7 @@ import {
   TEST_CONFIG_ENCRYPTION_KEYS,
   TEST_RUNNER_PROFILE_CATALOG,
 } from "../../src/testing/bindings.js";
+import { holdClockInsideMonth } from "./month-clock.js";
 import { direct as r2Transfer } from "./r2-harness.js";
 
 /**
@@ -658,6 +659,8 @@ describe("plugin services", () => {
     const orb = await ensureInstallPluginOrb(deployed, install);
     if (!orb.ok) throw new Error(orb.message);
     await place(install.pluginId, orb.orb.id);
+    // Twelve minutes this month, as the plugin's month counts them.
+    holdClockInsideMonth(30 * 60_000);
     const startedAt = Date.now() - 30 * 60_000;
     await env.DB.prepare(
       `INSERT INTO thread_orb_session

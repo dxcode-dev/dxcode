@@ -427,9 +427,10 @@ export default Alchemy.Stack(
       notificationLimits: Config.option(
         Config.NonEmptyString("DX_NOTIFICATION_LIMITS"),
       ),
+      // Workers AI is billed, so it is off unless turned on.
       workersAiEnabled: Config.withDefault(
         Config.Boolean("DX_MODEL_WORKERS_AI_ENABLED"),
-        true,
+        false,
       ),
       // Spaces: on unless the deployment turned them off. Off binds
       // DX_SPACES_ENABLED=false; Core then hides and refuses every Space.
