@@ -248,6 +248,78 @@ never starts an Orb.
 `ctx.threads.open`, `ctx.threads.post`, and `ctx.identity` exist for a
 personal or workspace install, never for a plugin a repository carries.
 
+## Triggers: URLs that reach the plugin
+
+A trigger is a URL on dx that someone outside dx calls, listed in Settings →
+Triggers with pause, resume, New URL, and its recent history. It delivers in
+one of two ways:
+
+- **Queued.** A person creates it in Settings → Triggers for code that
+  handles `trigger.received`, and copies its URL once. The sender posts dx's
+  envelope (`{ "event": "trigger.received", "data": … }` with `x-dx-*`
+  headers and an optional signature), gets a 202 at once, and dx delivers
+  it to the code with retries. Use it for a sender that can speak dx's
+  format and needs no answer.
+- **Direct.** The manifest declares it, and dx creates it with the install:
+  `"triggers": [{ "name": "calls", "delivery": "direct", "headers": ["x-vobiz-signature-v3"] }]`.
+  Each request reaches the code as it arrived, as `trigger.request` with
+  `{ trigger, method, url, path, query, headers, body }`, and the handler's
+  `{ status, headers, body }` is the response: no queue, no retry, since the
+  sender retries. `url` is the public URL without the query, which a
+  sender's signature usually covers, so check the sender's signature on every
+  request; for a sender that signs the whole URL, rebuild it as
+  `` `${url}?${query}` `` when `query` is not empty. The code reads the URL with `await ctx.triggers.url("calls")`; a
+  sub-path after it reaches the code as `path`. Use it for a sender that
+  dictates its own format or needs the answer in the response, such as a
+  phone provider fetching what to say.
+
+A direct trigger takes GET and POST, bodies of at most 64 KiB as text, and
+a burst of 60 requests then one a second (in each dx isolate, so not an
+exact global rate). Its code sees `accept`, `content-type`, `user-agent`,
+and the headers the manifest lists; never `authorization`, cookies, or
+dx's own headers, which the manifest may not list. Every reply carries
+`content-security-policy: default-src 'none'; sandbox`, `nosniff`, and
+`no-referrer`, since the URL opens in a browser on dx's origin. A workspace
+install's triggers are the workspace's, shown to its admins; they run as the
+person who installed the plugin and stop if that person leaves the
+workspace. A draft has none. Its URL changes when an admin presses New
+URL (or after the deployment's secret changes, when `ctx.triggers.url`
+throws until they do), so read it when it is needed.
+
+## Notifying people, and channels
+
+A plugin reaches people outside dx through dx's notifications, so each
+person's choices, addresses, and limits apply.
+
+- **Send an alert.** With `"permissions": { "notifications": true }`, the
+  code calls `ctx.notifications.send({ threadId, to, subject, message,
+  urgent, key })`. A workspace install reaches its workspace's members (by
+  user id or `@handle`) about its workspace's Threads; a personal install
+  only its person. `urgent: true` may ring a phone the person confirmed.
+  The same `key` again notifies nobody twice. The answer lists, for each
+  person, the channels that tried and those that could not, with why
+  (`"no phone number"`, `"turned off"`), and whom it refused:
+
+  ```js
+  const { recipients } = await ctx.notifications.send({
+    threadId, to: ["@ada"], subject: "Database timeouts jumped",
+    message: "p95 over 5 s on checkout-db.", urgent: true, key: incidentId,
+  });
+  const rang = recipients[0]?.attempted.some(({ channel }) => channel === "phone");
+  ```
+- **Provide a channel.** `"channels": [{ "kind": "phone" }]` makes the plugin
+  a provider of phone calls for dx. dx keeps people's numbers and decides
+  who is called: only urgent notifications, only a number its owner
+  confirmed with a test call, through the install that runs for that
+  person (the workspace's, or their own copy where it replaces it). Each call reaches the code as
+  `notification.deliver` with `{ deliveryId, kind, to, message: { headline,
+  title, body }, link }`; answer `{ accepted: true }` once the provider took
+  it, or `{ accepted: false, error: "invalid_number" }`. A `test: true`
+  delivery is the person's test call. Report how a call ended, usually from
+  a direct trigger, with `ctx.notifications.outcome({ deliveryId, outcome })`:
+  `"answered"`, `"not_answered"`, or `"failed"`. The number is personal
+  data: never log it.
+
 ## Manifest
 
 ```json
@@ -273,7 +345,8 @@ personal or workspace install, never for a plugin a repository carries.
     "views": [{ "id": "board", "title": "Board", "file": "views/board.json", "show": ["panel"] }],
     "exports": [{ "name": "status", "description": "The open incident, if any." }],
     "schedules": [{ "name": "sync", "every": "5m" }],
-    "listeners": [{ "name": "alerts", "url": "wss://api.example.com/alerts" }]
+    "listeners": [{ "name": "alerts", "url": "wss://api.example.com/alerts" }],
+    "triggers": [{ "name": "calls", "delivery": "direct", "headers": ["x-example-signature"] }]
   }
 }
 ```

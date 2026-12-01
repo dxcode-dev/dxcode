@@ -19,7 +19,7 @@ const newNotificationId = () =>
  * SQL predicate: the recipient can still open the notification's Thread,
  * as its owner or as a member it is shared with.
  */
-const reachableSql = (recipient: string) => `
+export const reachableSql = (recipient: string) => `
   thread.lifecycle_state != 'deleted'
   AND (
     (thread.owner_user_id = ${recipient}

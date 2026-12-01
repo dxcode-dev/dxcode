@@ -12,6 +12,7 @@ import {
   SettingsHeading,
   SettingsToggle,
 } from "../settings-primitives.js";
+import type { SettingsSectionProps } from "../settings-registration.js";
 import {
   CreateTriggerForm,
   TriggerDetails,
@@ -26,6 +27,7 @@ import {
 } from "./triggers-mutations.js";
 import {
   type PluginTriggerData,
+  type TriggersTarget,
   triggersQueryOptions,
 } from "./triggers-queries.js";
 
@@ -39,13 +41,16 @@ type Dialog =
       readonly kind: "url";
       readonly capability: OneTimeTriggerCapability;
       readonly signed: boolean;
+      readonly direct?: boolean;
     };
 
 /** Why a trigger can't run as shown, in a few words; absent when it can. */
 const triggerHint = (trigger: PluginTriggerData) =>
   trigger.deliverySummary.deadLetter > 0
     ? `${trigger.deliverySummary.deadLetter} failed`
-    : undefined;
+    : trigger.deliveryMode === "direct"
+      ? `${trigger.capabilityName} · made by the plugin, answers callers`
+      : undefined;
 
 function TriggerRow({
   trigger,
@@ -95,18 +100,29 @@ function TriggerRow({
   );
 }
 
-export function PluginTriggersSettings() {
+export function PluginTriggersSettings({
+  workspaceSlug,
+}: Partial<SettingsSectionProps>) {
   const { identity } = useAuthenticatedIdentity();
   const queryClient = useQueryClient();
-  const resource = useQuery(triggersQueryOptions(identity.id));
+  // The workspace section manages the workspace's triggers; the personal
+  // one, the person's own.
+  const target: TriggersTarget =
+    workspaceSlug === undefined
+      ? { scope: "personal", userId: identity.id }
+      : { scope: "workspace", workspaceSlug };
+  const resource = useQuery(triggersQueryOptions(target));
   const environment = useQuery(
-    environmentVariablesQueryOptions(identity.id, { scope: "personal" }),
+    environmentVariablesQueryOptions(
+      identity.id,
+      workspaceSlug === undefined
+        ? { scope: "personal" }
+        : { scope: "workspace", workspaceSlug },
+    ),
   );
-  const mutation = useMutation(
-    triggersMutationOptions(queryClient, identity.id),
-  );
+  const mutation = useMutation(triggersMutationOptions(queryClient, target));
   const capabilityMutation = useMutation(
-    triggerCapabilityMutationOptions(queryClient, identity.id),
+    triggerCapabilityMutationOptions(queryClient, target),
   );
   const [dialog, setDialog] = React.useState<Dialog>();
   const [busy, setBusy] = React.useState(false);
@@ -139,7 +155,14 @@ export function PluginTriggersSettings() {
     const outcome = await settle(() => capabilityMutation.mutateAsync(action));
     if (outcome.ok) {
       setMessage(success);
-      setDialog({ kind: "url", capability: outcome.value.capability, signed });
+      // A plugin's own trigger too: its old URL has stopped, and whoever
+      // gave it to a provider by hand needs the new one.
+      setDialog({
+        kind: "url",
+        capability: outcome.value.capability,
+        signed,
+        direct: outcome.value.trigger.deliveryMode === "direct",
+      });
     } else fail(outcome.error);
     setBusy(false);
     capabilityMutation.reset();
@@ -149,7 +172,10 @@ export function PluginTriggersSettings() {
     setDialogError(undefined);
   };
   const data = resource.data;
-  const capabilities = data?.availableCapabilities ?? [];
+  // A plugin's own triggers come with its install; people make the others.
+  const capabilities = (data?.availableCapabilities ?? []).filter(
+    ({ deliveryMode }) => deliveryMode !== "direct",
+  );
   // A revoked trigger can't be restored, so it leaves the list.
   const triggers = (data?.items ?? []).filter(
     ({ status }) => status !== "revoked",
@@ -163,7 +189,11 @@ export function PluginTriggersSettings() {
     <div className="plugin-triggers-settings">
       <SettingsHeading
         title="Triggers"
-        description="Webhooks that run an action in a plugin you trust. Pausing stops new deliveries; one already running may still finish."
+        description={
+          workspaceSlug === undefined
+            ? "Webhooks that run an action in a plugin you trust. Pausing stops new deliveries; one already running may still finish."
+            : "Webhooks for the workspace's plugins, which its admins manage. Each runs as one person: whoever made it, or for a plugin's own trigger, whoever installed the plugin. It stops if that person leaves the workspace."
+        }
         actions={
           <span className="first-party-plugins-heading-actions">
             <span aria-live="polite">
@@ -258,6 +288,7 @@ export function PluginTriggersSettings() {
               <TriggerUrl
                 capability={dialog.capability}
                 signed={dialog.signed}
+                direct={dialog.direct === true}
                 onDone={close}
               />
             ) : opened === undefined ? null : (
@@ -271,7 +302,9 @@ export function PluginTriggersSettings() {
                   void runCapability(
                     { type: "rotate", triggerId: opened.id },
                     opened.hmacConfigured,
-                    `${opened.pluginDisplayName} trigger has a new URL.`,
+                    opened.deliveryMode === "direct"
+                      ? `${opened.pluginDisplayName} trigger has a new URL; the old one stopped.`
+                      : `${opened.pluginDisplayName} trigger has a new URL.`,
                   )
                 }
                 onDone={close}

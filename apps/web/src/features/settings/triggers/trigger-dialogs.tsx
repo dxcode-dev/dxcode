@@ -1,10 +1,13 @@
 import type { PluginTriggerDeliveryId } from "@dx/domain";
+import { DateTime } from "effect";
 import { Webhook } from "lucide-react";
 import * as React from "react";
 import { Button } from "../../../shared/ui/button.js";
 import { ConfirmDialog } from "../../../shared/ui/confirm-dialog.js";
 import { DialogDescription, DialogTitle } from "../../../shared/ui/dialog.js";
 import { Input } from "../../../shared/ui/input.js";
+import { TimeText } from "../../../shared/ui/time-text.js";
+import { formatRelativeTime } from "../../../shared/utils.js";
 import { PluginStatusBadge } from "../plugins/plugin-status-badge.js";
 import { SettingsSelect } from "../settings-primitives.js";
 import type {
@@ -140,20 +143,26 @@ export function CreateTriggerForm({
 export function TriggerUrl({
   capability,
   signed,
+  direct = false,
   onDone,
 }: {
   readonly capability: OneTimeTriggerCapability;
   readonly signed: boolean;
+  /** A plugin's own trigger, after New URL: the old URL has stopped. */
+  readonly direct?: boolean;
   readonly onDone: () => void;
 }) {
   const [copied, setCopied] = React.useState(false);
   return (
     <div className="plugin-bundle-form">
       <header>
-        <DialogTitle>Copy the webhook URL</DialogTitle>
+        <DialogTitle>
+          {direct ? "The trigger has a new URL" : "Copy the webhook URL"}
+        </DialogTitle>
         <DialogDescription>
-          dx shows it only now. Anyone with it can send events, so store it as a
-          secret.
+          {direct
+            ? "The old URL stopped working. The plugin reads the new one for what it registers from now on; if you gave the old URL to a provider yourself, give it this one. Anyone with it can call the plugin, so store it as a secret."
+            : "dx shows it only now. Anyone with it can send events, so store it as a secret."}
         </DialogDescription>
       </header>
       <div className="plugin-bundle-field">
@@ -179,7 +188,7 @@ export function TriggerUrl({
           </Button>
         </span>
       </div>
-      <WebhookContract signed={signed} />
+      {direct ? null : <WebhookContract signed={signed} />}
       <footer className="plugin-bundle-actions">
         <Button size="xs" onClick={onDone}>
           Done
@@ -225,6 +234,16 @@ export function TriggerDetails({
     void run(
       { type: "retryDelivery", triggerId: trigger.id, deliveryId },
       "Delivery queued again.",
+    );
+  if (trigger.deliveryMode === "direct")
+    return (
+      <DirectTriggerDetails
+        trigger={trigger}
+        busy={busy}
+        {...(error === undefined ? {} : { error })}
+        onRotate={onRotate}
+        onDone={onDone}
+      />
     );
   return (
     <div className="plugin-bundle-form">
@@ -336,6 +355,103 @@ export function TriggerDetails({
         >
           Revoke
         </Button>
+        <Button size="xs" variant="outline" disabled={busy} onClick={onRotate}>
+          New URL
+        </Button>
+        <Button size="xs" onClick={onDone}>
+          Done
+        </Button>
+      </footer>
+    </div>
+  );
+}
+
+/**
+ * A plugin's own trigger: dx made it with the install and the plugin reads
+ * its URL, so nothing is revoked here (it goes with the plugin). New URL
+ * stops the old one at once and shows the new one.
+ */
+function DirectTriggerDetails({
+  trigger,
+  busy,
+  error,
+  onRotate,
+  onDone,
+}: {
+  readonly trigger: PluginTriggerData;
+  readonly busy: boolean;
+  readonly error?: string;
+  readonly onRotate: () => void;
+  readonly onDone: () => void;
+}) {
+  const requests = trigger.requests ?? [];
+  return (
+    <div className="plugin-bundle-form">
+      <header>
+        <DialogTitle>{trigger.pluginDisplayName}</DialogTitle>
+        <p className="plugin-bundle-source-line">
+          <Webhook aria-hidden="true" />
+          <span>{trigger.capabilityName}</span>
+          <span>version {trigger.pluginVersion}</span>
+        </p>
+        <DialogDescription>
+          Made by the plugin when it was installed. The plugin answers each
+          request to its URL itself and reads the URL on its own. New URL stops
+          the old one at once and shows the new one. It goes when the plugin is
+          removed.
+        </DialogDescription>
+      </header>
+      <div className="plugin-bundle-items">
+        <section className="plugin-bundle-group" aria-label="Requests">
+          <h3>
+            <span>Requests</span>
+            <span className="plugin-bundle-count">
+              {plural(requests.length, "request", "requests")}
+            </span>
+          </h3>
+          <ul>
+            {requests.length === 0 ? (
+              <li>
+                <span>No requests yet.</span>
+              </li>
+            ) : (
+              requests.map((request) => (
+                <li
+                  key={`${request.createdAt}-${request.method}-${request.path}-${request.status}`}
+                >
+                  <code title={request.path}>
+                    {request.method} {request.path}
+                  </code>
+                  <span>
+                    <TimeText
+                      text={(now) =>
+                        formatRelativeTime(
+                          {
+                            epochMilliseconds: DateTime.toEpochMillis(
+                              request.createdAt,
+                            ),
+                          },
+                          now,
+                        )
+                      }
+                    />
+                  </span>
+                  <PluginStatusBadge
+                    tone={request.status < 400 ? "added" : "removed"}
+                    label={String(request.status)}
+                  />
+                </li>
+              ))
+            )}
+          </ul>
+        </section>
+      </div>
+      {error === undefined ? null : (
+        <p className="plugin-bundle-error" role="alert">
+          {error}
+        </p>
+      )}
+      <footer className="plugin-bundle-actions">
         <Button size="xs" variant="outline" disabled={busy} onClick={onRotate}>
           New URL
         </Button>

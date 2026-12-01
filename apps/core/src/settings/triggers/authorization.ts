@@ -1,4 +1,5 @@
 import {
+  DIRECT_TRIGGER_EVENT,
   PersistenceUnavailable,
   type PluginTarget,
   PluginTriggerId,
@@ -132,6 +133,19 @@ export const loadAuthorizedTriggerDelivery = Effect.fn(
         : failure,
     ),
   );
+  return yield* authorizeTrigger(db, trigger);
+});
+
+/**
+ * Whether a trigger may deliver now, and to which install: active, its
+ * plugin still runs for its owner, and the owner's workspace allows what it
+ * needs. Queued deliveries (the delivery object) and direct requests
+ * (direct-ingress.ts) both check it.
+ */
+export const authorizeTrigger = Effect.fn("authorizeTrigger")(function* (
+  db: D1Database,
+  trigger: StoredPluginTrigger,
+) {
   if (trigger.status !== "active") {
     return yield* new TriggerDeliveryForbidden({ reason: trigger.status });
   }
@@ -177,10 +191,25 @@ export const loadAuthorizedTriggerDelivery = Effect.fn(
         ),
     });
     if (install === undefined) return yield* refuse(db, trigger);
+    // The install must still take this trigger's event: a queued trigger
+    // needs code that handles trigger.received, a direct one its declared
+    // name. An install found only for its direct triggers runs no queued one.
+    const handles =
+      trigger.event === DIRECT_TRIGGER_EVENT
+        ? (install.code.triggers ?? []).some(
+            ({ name }) => name === trigger.capabilityName,
+          )
+        : install.code.permissions.events.some(
+            (event) => event === trigger.event,
+          );
+    if (!handles) return yield* refuse(db, trigger);
     // A personal secret (the trigger's HMAC key, or one a personal install
     // reads) needs the workspace to allow personal secret overrides.
+    // A workspace's trigger signs with the workspace's secret: the policy
+    // on personal secrets does not apply to it.
     if (
-      trigger.hmacSecretReference !== undefined ||
+      (trigger.hmacSecretReference !== undefined &&
+        trigger.workspaceId === undefined) ||
       (install.scope === "personal" &&
         install.code.permissions.secrets.length > 0)
     )

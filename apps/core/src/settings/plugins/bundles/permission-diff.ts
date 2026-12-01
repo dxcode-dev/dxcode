@@ -59,6 +59,7 @@ export const pluginGrantRows = {
     models: "models",
     agents: "agents",
     shell: "shell",
+    notifications: "notifications",
     plugins: "plugins",
   } as const satisfies {
     readonly [Key in keyof PluginCodePermissions]-?: PluginPermission;
@@ -87,6 +88,10 @@ export const pluginGrantRows = {
     service: "service",
     schedules: "service",
     listeners: "service",
+    // Direct triggers: a URL on the internet the code answers.
+    triggers: "service",
+    // A channel receives people's addresses.
+    channels: "notifications",
   } as const satisfies {
     readonly [Key in keyof PluginBundleCode]-?: PluginPermission | null;
   },
@@ -175,6 +180,11 @@ const lists = (manifest: Grants) => {
         ? []
         : pluginHostKinds(code).filter((kind) => kind !== "worker"),
     service: pluginServiceGrants(code),
+    // Each channel kind receives addresses of that kind; sending notifies.
+    notifications: [
+      ...(code?.channels ?? []).map(({ kind }) => kind),
+      ...(permissions?.notifications === true ? ["send"] : []),
+    ],
   } satisfies Record<PluginPermission, ReadonlyArray<string>>;
 };
 

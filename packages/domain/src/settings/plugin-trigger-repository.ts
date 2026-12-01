@@ -1,6 +1,7 @@
 import { Context, type Effect, Schema } from "effect";
 import type { PersistenceUnavailable } from "../persistence/errors.js";
 import type { UserId } from "../users/user-id.js";
+import type { PluginTarget } from "./plugin.js";
 import type {
   PluginTriggerCapabilityHash,
   PluginTriggerId,
@@ -43,14 +44,15 @@ export interface PluginTriggerAuditRecord {
 }
 
 export interface PluginTriggerRepositoryShape {
+  /** A person's own triggers, or a workspace's. */
   readonly list: (
-    ownerUserId: UserId,
+    target: PluginTarget,
   ) => Effect.Effect<
     ReadonlyArray<StoredPluginTrigger>,
     PluginTriggerRepositoryFailure
   >;
   readonly find: (
-    ownerUserId: UserId,
+    target: PluginTarget,
     id: PluginTriggerId,
   ) => Effect.Effect<
     StoredPluginTrigger,
@@ -69,7 +71,7 @@ export interface PluginTriggerRepositoryShape {
     PluginTriggerRepositoryFailure | PluginTriggerConflict
   >;
   readonly updateStatus: (
-    ownerUserId: UserId,
+    target: PluginTarget,
     id: PluginTriggerId,
     status: PluginTriggerStatus,
     updatedAt: StoredPluginTrigger["updatedAt"],
@@ -78,7 +80,7 @@ export interface PluginTriggerRepositoryShape {
     PluginTriggerRepositoryFailure | PluginTriggerNotFound
   >;
   readonly rotateCapability: (
-    ownerUserId: UserId,
+    target: PluginTarget,
     id: PluginTriggerId,
     hash: PluginTriggerCapabilityHash,
     rotatedAt: StoredPluginTrigger["rotatedAt"],

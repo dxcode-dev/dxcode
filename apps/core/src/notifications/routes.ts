@@ -6,10 +6,12 @@ import {
   NotificationErrorResponseSchema,
   NotificationPreferencesResponseSchema,
   type NotificationSubscriptionData,
+  PhoneStateResponseSchema,
   PushStateResponseSchema,
   RegisterPushDeviceRequestSchema,
   RemovePushDeviceRequestSchema,
   SendTestPushResponseSchema,
+  SetPhoneNumberRequestSchema,
   UpdateNotificationPreferenceRequestSchema,
 } from "@dx/api";
 import type { UserId } from "@dx/domain";
@@ -21,7 +23,21 @@ import { notificationLogger } from "../logging.js";
 import { publishNotificationsInvalidation } from "../realtime/publication.js";
 import { ChannelNotReachable } from "./channels/channel.js";
 import { deploymentVapidKeys, notificationChannels } from "./channels/index.js";
+import {
+  dispatchDelivery,
+  personalProviders,
+  providerName,
+} from "./channels/plugin-channel.js";
 import { deliverPush, type PushChannelContext } from "./channels/push.js";
+import { installLimits } from "./limits.js";
+import {
+  claimAddressTest,
+  confirmAddress,
+  readAddress,
+  recordAddressTested,
+  removeAddress,
+  setAddress,
+} from "./person-address.js";
 import { subscribed } from "./publish.js";
 import {
   listPushDevices,
@@ -41,7 +57,7 @@ import { verifyUnsubscribeToken } from "./unsubscribe-token.js";
 const failure = (
   context: Context<AppEnv>,
   code: NotificationErrorCode,
-  status: 400 | 503,
+  status: 400 | 429 | 503,
   message: string,
 ) =>
   context.json(
@@ -118,6 +134,49 @@ const pushStateResponse = async (
         available: pushContext(context.env) !== undefined,
         ...(keys === undefined ? {} : { publicKey: keys.publicKey }),
         devices: await listPushDevices(db, userId),
+      },
+    }),
+    200,
+  );
+};
+
+/**
+ * The person's phone number for urgent notifications, only ever to them,
+ * and the plugins that can call it.
+ */
+const phoneStateResponse = async (
+  context: Context<AppEnv>,
+  db: D1Database,
+  userId: UserId,
+) => {
+  const [address, providers] = await Promise.all([
+    readAddress(db, userId, "phone"),
+    personalProviders(db, "phone", userId),
+  ]);
+  return context.json(
+    Schema.encodeUnknownSync(PhoneStateResponseSchema)({
+      status: "success",
+      data: {
+        available: providers.length > 0,
+        providers: providers.map((provider) => ({
+          pluginId: provider.id,
+          name: providerName(provider),
+          scope: provider.scope === "workspace" ? "workspace" : "personal",
+          ...(provider.workspace_name === null
+            ? {}
+            : { workspaceName: provider.workspace_name.slice(0, 256) }),
+        })),
+        ...(address === undefined
+          ? {}
+          : {
+              number: address.value,
+              ...(address.testedAt === undefined
+                ? {}
+                : { testedAt: address.testedAt }),
+              ...(address.confirmedAt === undefined
+                ? {}
+                : { confirmedAt: address.confirmedAt }),
+            }),
       },
     }),
     200,
@@ -240,6 +299,119 @@ export const notificationRoutes = new Hono<AppEnv>()
       return pushStateResponse(context, db, userId);
     }),
   )
+  .get("/phone", (context) =>
+    handle(context, (db, userId) => phoneStateResponse(context, db, userId)),
+  )
+  /** A new number starts unconfirmed: nothing rings it until it is. */
+  .put("/phone", (context) =>
+    handle(context, async (db, userId) => {
+      const body = Schema.decodeUnknownOption(SetPhoneNumberRequestSchema)(
+        await readBoundedJson(context.req.raw).catch(() => undefined),
+      );
+      if (Option.isNone(body))
+        return failure(
+          context,
+          "INVALID_REQUEST",
+          400,
+          "Enter the number with its country code, such as +15550100.",
+        );
+      await setAddress(db, userId, "phone", body.value.number);
+      return phoneStateResponse(context, db, userId);
+    }),
+  )
+  .delete("/phone", (context) =>
+    handle(context, async (db, userId) => {
+      await removeAddress(db, userId, "phone");
+      return phoneStateResponse(context, db, userId);
+    }),
+  )
+  /**
+   * Calls the person's number through the first plugin that can, so they
+   * can confirm it reached them. One a minute.
+   */
+  .post("/phone/test", (context) =>
+    handle(context, async (db, userId) => {
+      const [address, providers] = await Promise.all([
+        readAddress(db, userId, "phone"),
+        personalProviders(db, "phone", userId),
+      ]);
+      if (address === undefined)
+        return failure(
+          context,
+          "PHONE_NOT_TESTED",
+          400,
+          "Add your phone number first.",
+        );
+      const provider = providers[0];
+      if (provider === undefined)
+        return failure(
+          context,
+          "PHONE_UNAVAILABLE",
+          400,
+          "No plugin installed for you or your workspace places phone calls.",
+        );
+      // The test costs whoever installed the plugin that places it, so its
+      // workspace's limits apply.
+      const limits = await installLimits(context.env, db, {
+        scope: provider.scope,
+        targetId: provider.target_id,
+      });
+      if (
+        !(await claimAddressTest(db, userId, "phone", {
+          perDay: limits.phoneTestsPerDay,
+          intervalSeconds: limits.phoneTestIntervalSeconds,
+        }))
+      )
+        return failure(
+          context,
+          "PHONE_TEST_TOO_SOON",
+          429,
+          `One test call every ${limits.phoneTestIntervalSeconds} seconds, and ${limits.phoneTestsPerDay} a day. Try again later.`,
+        );
+      const origin = context.env.DX_AUTH_URL?.trim().replace(/\/+$/, "") ?? "";
+      try {
+        await dispatchDelivery(context.env, db, provider, {
+          deliveryId: `test_${crypto.randomUUID().replaceAll("-", "")}`,
+          kind: "phone",
+          to: address.value,
+          urgent: true,
+          test: true,
+          message: {
+            headline: "Test call from dx",
+            title: "dx",
+            body: "This is a test call from dx. If you can hear it, go back to Settings and confirm your number.",
+          },
+          link: `${origin}/settings/notifications`,
+        });
+      } catch {
+        return failure(
+          context,
+          "PHONE_TEST_FAILED",
+          400,
+          `${providerName(provider)} could not place the call. Check the number and the plugin's settings.`,
+        );
+      }
+      await recordAddressTested(db, userId, "phone", address.value);
+      notificationLogger.info("Phone test call placed.", {
+        event: "phone_test_call_placed",
+        pluginId: provider.id,
+      });
+      return phoneStateResponse(context, db, userId);
+    }),
+  )
+  /** The person says the test call reached them: urgent calls may ring. */
+  .post("/phone/confirm", (context) =>
+    handle(context, async (db, userId) => {
+      if (!(await confirmAddress(db, userId, "phone")))
+        return failure(
+          context,
+          "PHONE_NOT_TESTED",
+          400,
+          "Place a test call to this number first.",
+        );
+      return phoneStateResponse(context, db, userId);
+    }),
+  )
   /** Sends one push through the same path a notification takes. */
   .post("/push/test", (context) =>
     handle(context, async (_db, userId) => {
@@ -277,7 +449,10 @@ const subscriptions = async (
   bindings: Bindings,
   userId: UserId,
 ): Promise<ReadonlyArray<NotificationSubscriptionData>> => {
-  const preferences = await notificationPreferences(db, [userId]);
+  const [preferences, phoneProviders] = await Promise.all([
+    notificationPreferences(db, [userId]),
+    personalProviders(db, "phone", userId),
+  ]);
   const channels = Object.values(notificationChannels(bindings));
   // Only the pairs a topic offers: an agent update or a woken Thread is a
   // nudge, not mail.
@@ -290,7 +465,10 @@ const subscriptions = async (
         title: channel.subscriptionTitle(topic.noun),
         description: channel.subscriptionDescription(topic.trigger),
         enabled: subscribed(preferences, userId, topic.id, channel.id),
-        available: channel.available,
+        // A call needs a plugin that places it for this person.
+        available:
+          channel.available &&
+          (channel.id !== "phone" || phoneProviders.length > 0),
       })),
   );
 };

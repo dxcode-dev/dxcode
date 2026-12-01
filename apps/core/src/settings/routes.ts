@@ -19,6 +19,7 @@ import type { AppEnv } from "../http/types.js";
 import { realtimeKitAccess } from "../huddles/realtimekit.js";
 import { authorizationLogger, dictationLogger } from "../logging.js";
 import { mailboxFor } from "../mail/config.js";
+import { workspaceNotificationLimitsRoutes } from "../notifications/limits-routes.js";
 import { notificationPreferenceRoutes } from "../notifications/routes.js";
 import { personalOrbUsageRoutes } from "../orb-usage/routes.js";
 import { decodeD1Binding } from "../persistence/d1-binding.js";
@@ -86,7 +87,10 @@ import {
 import { personalSecurityRoutes } from "./security/routes.js";
 import { type SettingsAccessContext, SettingsService } from "./service.js";
 import { personalSkillRoutes, workspaceSkillRoutes } from "./skills/routes.js";
-import { personalPluginTriggerRoutes } from "./triggers/routes.js";
+import {
+  personalPluginTriggerRoutes,
+  workspacePluginTriggerRoutes,
+} from "./triggers/routes.js";
 import { personalUsageRoutes } from "./usage/routes.js";
 import { workspaceUsageRoutes } from "./usage/workspace-routes.js";
 import { WorkspaceRepositoryD1 } from "./workspace/repository-d1.js";
@@ -326,6 +330,14 @@ settingsRoutes.route(
 );
 
 settingsRoutes.route("/workspaces/:workspaceSlug/usage", workspaceUsageRoutes);
+settingsRoutes.route(
+  "/workspaces/:workspaceSlug/triggers",
+  workspacePluginTriggerRoutes,
+);
+settingsRoutes.route(
+  "/workspaces/:workspaceSlug/notification-limits",
+  workspaceNotificationLimitsRoutes,
+);
 settingsRoutes.route(
   "/workspaces/:workspaceSlug/dictation-vocabulary",
   workspaceDictationVocabularyRoutes,

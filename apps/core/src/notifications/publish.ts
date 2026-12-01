@@ -18,7 +18,7 @@ import {
   recordDelivery,
   threadTitle,
 } from "./repository.js";
-import { NOTIFICATION_TOPICS } from "./topics.js";
+import { NOTIFICATION_TOPICS, topicOffersChannel } from "./topics.js";
 import { signUnsubscribeToken } from "./unsubscribe-token.js";
 
 /** Something happened in a Thread that concerns some people. */
@@ -42,6 +42,33 @@ export interface NotificationEvent {
   readonly excerpt: string;
   /** A headline the sender chose (the agent's `notify_user` title). */
   readonly subject?: string;
+  /**
+   * Worth interrupting someone for: only an urgent notification reaches a
+   * channel that rings or costs money, such as a phone call. The topic says
+   * what it is about; urgency is the sender's call for this one.
+   */
+  readonly urgent?: boolean;
+}
+
+/** How one recipient was reached, for a sender that escalates on it. */
+export interface RecipientReach {
+  readonly userId: UserId;
+  /** They already had this event: nothing new was sent. */
+  readonly duplicate?: true;
+  /** Channels that tried, and whether the medium took it. */
+  readonly attempted: ReadonlyArray<{
+    readonly channel: NotificationChannel;
+    readonly status: "sent" | "failed";
+  }>;
+  /** Channels that could not try, and why: no number, turned off, … */
+  readonly notReached: ReadonlyArray<{
+    readonly channel: NotificationChannel;
+    readonly reason: string;
+  }>;
+}
+
+export interface PublishResult {
+  readonly recipients: ReadonlyArray<RecipientReach>;
 }
 
 const EXCERPT_LENGTH = 280;
@@ -113,20 +140,22 @@ export const subscribed = (
  * to refresh, then delivers on every channel the deployment offers and the
  * recipient subscribes to and records each delivery's outcome. Recipients
  * who already have the event are skipped, so a retry notifies once. A failed
- * channel never fails the inbox or other channels.
+ * channel never fails the inbox or other channels. An urgent event also
+ * considers the urgent-only channels; any other never reads anything for
+ * them. Returns how each recipient was reached.
  */
 export const publishNotification = async (
   bindings: Bindings,
   event: NotificationEvent,
-) => {
+): Promise<PublishResult> => {
   const db = bindings.DB;
-  if (db === undefined) return;
+  if (db === undefined) return { recipients: [] };
   const recipients = [...new Set(event.recipients)].filter(
     (userId) => userId !== event.actorUserId,
   );
   const excerpt = excerptOf(
     withoutInternalTags(event.excerpt),
-    event.topic === "agent_notification"
+    event.topic === "agent_notification" || event.topic === "alert"
       ? AGENT_NOTIFICATION_EXCERPT_LENGTH
       : EXCERPT_LENGTH,
   );
@@ -139,20 +168,57 @@ export const publishNotification = async (
       ? { actorKind: "agent" as const }
       : {}),
   });
-  if (created.length === 0) return;
+  const reach = new Map(
+    recipients.map((userId) => [
+      userId,
+      {
+        attempted: [] as Array<RecipientReach["attempted"][number]>,
+        notReached: [] as Array<RecipientReach["notReached"][number]>,
+      },
+    ]),
+  );
+  const result = (): PublishResult => ({
+    recipients: recipients.map((userId) => {
+      const found = reach.get(userId);
+      return created.some(({ recipientUserId }) => recipientUserId === userId)
+        ? {
+            userId,
+            attempted: found?.attempted ?? [],
+            notReached: found?.notReached ?? [],
+          }
+        : { userId, duplicate: true, attempted: [], notReached: [] };
+    }),
+  });
+  if (created.length === 0) return result();
   const userIds = created.map(({ recipientUserId }) => recipientUserId);
   // The inbox is the source of truth: refresh open apps before any channel
   // runs, so a slow or failing channel never delays or hides the badge.
   await Promise.all(
     userIds.map((userId) => publishNotificationsInvalidation(bindings, userId)),
   );
-  const channels = Object.values(notificationChannels(bindings)).filter(
-    (channel) => channel.available,
+  const topic = NOTIFICATION_TOPICS[event.topic];
+  // An urgent-only channel is not even considered for anything else, nor
+  // for a topic that does not offer it.
+  const considered = Object.values(notificationChannels(bindings)).filter(
+    (channel) =>
+      channel.urgentOnly !== true ||
+      (event.urgent === true && topicOffersChannel(topic, channel.id)),
   );
+  const channels = considered.filter((channel) => channel.available);
   const origin = bindings.DX_AUTH_URL?.trim().replace(/\/+$/, "");
   const secret = bindings.BETTER_AUTH_SECRET;
-  if (channels.length === 0 || !origin || secret === undefined) return;
-  const topic = NOTIFICATION_TOPICS[event.topic];
+  // An urgent sender learns which of the topic's channels could not try.
+  if (event.urgent === true)
+    for (const channel of considered)
+      if (
+        topicOffersChannel(topic, channel.id) &&
+        (!channel.available || !origin || secret === undefined)
+      )
+        for (const userId of userIds)
+          reach
+            .get(userId)
+            ?.notReached.push({ channel: channel.id, reason: "unavailable" });
+  if (channels.length === 0 || !origin || secret === undefined) return result();
   const [preferences, contacts, title, actor] = await Promise.all([
     notificationPreferences(db, userIds),
     recipientContacts(db, userIds),
@@ -160,6 +226,12 @@ export const publishNotification = async (
     event.actorUserId === undefined
       ? Promise.resolve({ name: event.actorName ?? "Someone" })
       : userIdentity(db, event.actorUserId),
+    // Only the channels that read per publish, such as a plugin's.
+    ...channels.flatMap((channel) =>
+      channel.prepare === undefined
+        ? []
+        : [channel.prepare({ recipients: userIds, threadId: event.threadId })],
+    ),
   ]);
   const content = topic.content({
     actorName: actor.name,
@@ -172,11 +244,15 @@ export const publishNotification = async (
     created.flatMap(({ id, recipientUserId }) =>
       channels.map(async (channel) => {
         const recipient = contacts.get(recipientUserId);
-        if (
-          recipient === undefined ||
-          !subscribed(preferences, recipientUserId, topic.id, channel.id)
-        )
+        const reached = reach.get(recipientUserId);
+        if (recipient === undefined) return;
+        if (!subscribed(preferences, recipientUserId, topic.id, channel.id)) {
+          reached?.notReached.push({
+            channel: channel.id,
+            reason: "turned off",
+          });
           return;
+        }
         const token = await signUnsubscribeToken(secret, {
           userId: recipientUserId,
           topic: topic.id,
@@ -187,6 +263,7 @@ export const publishNotification = async (
         let outcome: { status: "sent" } | { status: "failed"; error: string };
         try {
           await channel.deliver({
+            notificationId: id,
             recipient: { userId: recipientUserId, ...recipient },
             content,
             topic: topic.id,
@@ -200,7 +277,13 @@ export const publishNotification = async (
           outcome = { status: "sent" };
         } catch (cause) {
           // Nothing was tried: the person has no address on this channel.
-          if (cause instanceof ChannelNotReachable) return;
+          if (cause instanceof ChannelNotReachable) {
+            reached?.notReached.push({
+              channel: channel.id,
+              reason: cause.reason,
+            });
+            return;
+          }
           const error =
             cause instanceof ChannelDeliveryError ? cause.code : "unexpected";
           notificationLogger.warn("Notification delivery failed.", {
@@ -212,6 +295,10 @@ export const publishNotification = async (
           });
           outcome = { status: "failed", error };
         }
+        reached?.attempted.push({
+          channel: channel.id,
+          status: outcome.status,
+        });
         await recordDelivery(db, {
           notificationId: id,
           channel: channel.id,
@@ -228,6 +315,7 @@ export const publishNotification = async (
       }),
     ),
   );
+  return result();
 };
 
 const missingExecutionContextMessage = "This context has no ExecutionContext";
@@ -243,12 +331,14 @@ export const scheduleNotification = async (
   bindings: Bindings,
   event: NotificationEvent,
 ): Promise<void> => {
-  const publication = publishNotification(bindings, event).catch((cause) =>
-    notificationLogger.error("Notification was not published.", {
-      event: "notification_publish_failed",
-      topic: event.topic,
-      cause,
-    }),
+  const publication = publishNotification(bindings, event).then(
+    () => undefined,
+    (cause) =>
+      notificationLogger.error("Notification was not published.", {
+        event: "notification_publish_failed",
+        topic: event.topic,
+        cause,
+      }),
   );
   try {
     executionContext().waitUntil(publication);

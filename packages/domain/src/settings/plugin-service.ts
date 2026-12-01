@@ -222,6 +222,12 @@ export const pluginServiceGrants = (
         readonly service?: PluginService | undefined;
         readonly schedules?: ReadonlyArray<PluginServiceSchedule> | undefined;
         readonly listeners?: ReadonlyArray<PluginServiceListener> | undefined;
+        readonly triggers?:
+          | ReadonlyArray<{
+              readonly name: string;
+              readonly headers: ReadonlyArray<string>;
+            }>
+          | undefined;
       }
     | undefined,
 ): ReadonlyArray<string> => {
@@ -247,6 +253,13 @@ export const pluginServiceGrants = (
         ? `listens to ${listener.name}: ${listener.run}`
         : `listens to ${listener.name}: ${listener.url}`,
     ),
+    // A direct trigger, and each header it reads: adding either asks again.
+    ...(code?.triggers ?? []).flatMap(({ name, headers }) => [
+      `has a URL on the internet that answers callers: ${name}`,
+      ...headers.map(
+        (header) => `reads the request header ${header} at ${name}`,
+      ),
+    ]),
     ...(service?.tools ?? []).map(({ name }) => `answers the tool ${name}`),
     ...(service?.app === undefined
       ? []

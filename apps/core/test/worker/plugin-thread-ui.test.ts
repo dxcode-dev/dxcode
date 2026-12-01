@@ -206,7 +206,11 @@ const install = async (
         }),
         bundle.codeModules,
       );
-    }).pipe(Effect.provide(PluginBundleRepositoryD1(env.DB))),
+    }).pipe(
+      Effect.provide(
+        PluginBundleRepositoryD1(env.DB, { triggerSecret: undefined }),
+      ),
+    ),
   );
   return bundle;
 };

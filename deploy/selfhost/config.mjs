@@ -20,6 +20,7 @@ const CONFIG_KEYS = new Set([
   "githubCopilotClientId",
   "modelDeploymentProviders",
   "modelEndpointAllowlist",
+  "notificationLimits",
   "bugReportReaders",
   "deploymentAdminEmails",
   "bugReportDestination",
@@ -103,6 +104,43 @@ const optionalString = (value, label) => {
   if (typeof value !== "string" || value.trim() === "")
     throw new Error(`${label} must be a non-empty string when configured.`);
   return value.trim();
+};
+
+/**
+ * The deployment's notification limits: a JSON object of whole numbers by
+ * limit, checked here so a mistake shows when it is configured, not only as
+ * a Worker warning (apps/core/src/notifications/limits.ts holds the ranges).
+ */
+const NOTIFICATION_LIMIT_KEYS = Object.freeze([
+  "urgentPerHour",
+  "pluginAlertsPerHour",
+  "phoneTestsPerDay",
+  "phoneTestIntervalSeconds",
+]);
+const notificationLimits = (value) => {
+  const text = optionalString(value, "notificationLimits");
+  if (text === undefined) return undefined;
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    parsed = undefined;
+  }
+  if (
+    parsed === null ||
+    typeof parsed !== "object" ||
+    Array.isArray(parsed) ||
+    Object.entries(parsed).some(
+      ([key, limit]) =>
+        !NOTIFICATION_LIMIT_KEYS.includes(key) ||
+        !Number.isInteger(limit) ||
+        limit < 1,
+    )
+  )
+    throw new Error(
+      `notificationLimits must be a JSON object of whole numbers for ${NOTIFICATION_LIMIT_KEYS.join(", ")}.`,
+    );
+  return text;
 };
 
 const httpsUrl = (value, label) => {
@@ -487,9 +525,13 @@ export const validateSelfhostConfig = (input) => {
         "githubCopilotClientId",
         "modelDeploymentProviders",
         "modelEndpointAllowlist",
+        "notificationLimits",
         "dxdBinary",
       ].flatMap((key) => {
-        const value = optionalString(input[key], key);
+        const value =
+          key === "notificationLimits"
+            ? notificationLimits(input[key])
+            : optionalString(input[key], key);
         return value === undefined ? [] : [[key, value]];
       }),
     ),

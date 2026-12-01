@@ -1019,6 +1019,13 @@ const environment = {
         DX_MODEL_ENDPOINT_ALLOWLIST: selfhostConfig.modelEndpointAllowlist,
       }
     : {}),
+  // The operator's notification limits, JSON: a self-host's from its
+  // config, else the environment's (see wiki, Notifications).
+  ...(selfhostConfig?.notificationLimits !== undefined
+    ? { DX_NOTIFICATION_LIMITS: selfhostConfig.notificationLimits }
+    : process.env.DX_NOTIFICATION_LIMITS?.trim()
+      ? { DX_NOTIFICATION_LIMITS: process.env.DX_NOTIFICATION_LIMITS.trim() }
+      : {}),
   ...(selfhostConfig !== undefined
     ? {
         DX_MODEL_WORKERS_AI_ENABLED: selfhostConfig.workersAi

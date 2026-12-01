@@ -129,6 +129,13 @@ export interface Bindings {
    */
   readonly DX_PUSH_VAPID_PUBLIC_KEY?: string;
   readonly DX_PUSH_VAPID_PRIVATE_KEY?: string;
+  /**
+   * The deployment's notification limits, as JSON with any of
+   * `urgentPerHour`, `pluginAlertsPerHour`, `phoneTestsPerDay`, and
+   * `phoneTestIntervalSeconds`. A workspace's admins may set their own; dx's
+   * defaults fill what neither sets (notifications/limits.ts).
+   */
+  readonly DX_NOTIFICATION_LIMITS?: string;
   readonly E2B_API_KEY?: string;
   /**
    * Deployment administrators: comma-separated emails, matched against a
@@ -221,6 +228,11 @@ export interface Bindings {
 
 export interface Variables {
   readonly requestId: string;
+  /**
+   * The response answers a caller outside dx on dx's origin (a direct
+   * trigger): no cookie is set on it, a D1 bookmark included.
+   */
+  readonly cookieless?: true;
   readonly requestStartedAt: number;
   readonly authenticatedAt: number;
   readonly threadAuthorizedAt: number;

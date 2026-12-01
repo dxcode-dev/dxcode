@@ -7957,6 +7957,19 @@ img.orb-provider-logo {
 .notification-settings .settings-row-control {
   align-self: center;
 }
+/* The phone number's field and its buttons, or Change and Remove. */
+.notification-settings-phone-form,
+.notification-settings-phone-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.notification-limits-input.dx-input {
+  width: 6rem;
+}
+.notification-settings-phone-form .dx-input {
+  width: 11rem;
+}
 /* Status, then the link to the other scope's Plugins page. */
 .first-party-plugins-heading-actions {
   display: flex;

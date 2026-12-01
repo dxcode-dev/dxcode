@@ -4,7 +4,12 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { GITHUB_APP_EVENTS } from "../../packages/domain/src/source-control/github-app-configuration.ts";
 import { checkGitHubApp, GITHUB_APP_EVENT_NAMES } from "./github-app-check.mjs";
-import { DERIVED_BINDINGS, settingBindings } from "./settings.mjs";
+import {
+  DERIVED_BINDINGS,
+  SELFHOST_SETTINGS,
+  SETTING_GROUPS,
+  settingBindings,
+} from "./settings.mjs";
 
 const workspaceRoot = resolve(import.meta.dirname, "../..");
 
@@ -23,6 +28,14 @@ describe("the settings registry", () => {
         .filter(
           (name) => !covered.has(name) && !DERIVED_BINDINGS.includes(name),
         ),
+    ).toEqual([]);
+  });
+
+  it("puts every setting in a group the configure walk visits", () => {
+    expect(
+      SELFHOST_SETTINGS.filter(
+        ({ group }) => !SETTING_GROUPS.includes(group),
+      ).map(({ id, group }) => `${id} (${group})`),
     ).toEqual([]);
   });
 

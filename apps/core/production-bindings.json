@@ -219,6 +219,12 @@
       "optional": true
     },
     {
+      "name": "DX_NOTIFICATION_LIMITS",
+      "type": "text",
+      "provenance": "alchemy",
+      "optional": true
+    },
+    {
       "name": "DX_PORTAL_DOMAIN",
       "type": "text",
       "provenance": "alchemy",

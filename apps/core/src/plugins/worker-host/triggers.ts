@@ -1,4 +1,5 @@
 import type { TriggerPluginCapabilityData } from "@dx/api";
+import { DIRECT_TRIGGER_EVENT, type PluginTarget } from "@dx/domain";
 import { Context, Effect, Layer, Option } from "effect";
 import type { Bindings } from "../../http/types.js";
 import { pluginRunsForOwnerSql } from "../../settings/plugins/bundles/overlap.js";
@@ -40,9 +41,11 @@ const installOf = (row: InstallRow): PluginInstallRecord | undefined => {
     return undefined;
   }
   const code = decodePluginCode(manifest.code, row);
+  // Code that takes webhook deliveries, or answers direct triggers.
   if (
     Option.isNone(code) ||
-    !code.value.permissions.events.includes(CODE_TRIGGER_EVENT)
+    (!code.value.permissions.events.includes(CODE_TRIGGER_EVENT) &&
+      (code.value.triggers?.length ?? 0) === 0)
   )
     return undefined;
   const scope = row.scope === "workspace" ? "workspace" : "personal";
@@ -119,8 +122,33 @@ export const listCodePluginTriggerCapabilities = async (
     )
     .bind(ownerUserId)
     .all<InstallRow>();
+  return capabilitiesOf(rows.results);
+};
+
+/**
+ * A workspace's own installs' trigger capabilities, for the triggers its
+ * admins manage in its settings.
+ */
+export const listWorkspaceCodePluginTriggerCapabilities = async (
+  db: D1Database,
+  workspaceId: string,
+): Promise<ReadonlyArray<TriggerPluginCapabilityData>> => {
+  const rows = await db
+    .prepare(
+      `${installSelect}
+         AND plugin.scope = 'workspace' AND plugin.target_id = ?1
+       ORDER BY plugin.name, plugin.id`,
+    )
+    .bind(workspaceId)
+    .all<InstallRow>();
+  return capabilitiesOf(rows.results);
+};
+
+const capabilitiesOf = (
+  rows: ReadonlyArray<InstallRow>,
+): ReadonlyArray<TriggerPluginCapabilityData> => {
   const capabilities: Array<TriggerPluginCapabilityData> = [];
-  for (const row of rows.results) {
+  for (const row of rows) {
     const install = installOf(row);
     if (install === undefined) continue;
     let label = "Plugin";
@@ -135,6 +163,25 @@ export const listCodePluginTriggerCapabilities = async (
           ? `GitHub: ${source.repository ?? ""}`
           : (source.label ?? label);
     } catch {}
+    // Direct triggers: dx made them with the install; listed so the
+    // Triggers page names their plugin, never offered for a person to make.
+    for (const trigger of install.code.triggers ?? [])
+      capabilities.push({
+        pluginId: install.pluginId,
+        pluginName: install.name,
+        pluginDisplayName: install.displayName,
+        version: install.version,
+        source: "webhook",
+        sourceLabel: label,
+        capabilityName: trigger.name,
+        description: `${install.displayName} answers each request to this URL itself.`,
+        event: DIRECT_TRIGGER_EVENT,
+        action: trigger.name,
+        permission: "trigger-delivery",
+        idempotent: false,
+        deliveryMode: "direct",
+      } as unknown as TriggerPluginCapabilityData);
+    if (!install.code.permissions.events.includes(CODE_TRIGGER_EVENT)) continue;
     capabilities.push({
       pluginId: install.pluginId,
       pluginName: install.name,
@@ -201,8 +248,9 @@ export const deliverCodePluginTrigger = (
 export class CodePluginTriggerCapabilities extends Context.Service<
   CodePluginTriggerCapabilities,
   {
+    /** A person's reachable installs, or a workspace's own. */
     readonly list: (
-      ownerUserId: string,
+      target: PluginTarget,
     ) => Effect.Effect<ReadonlyArray<TriggerPluginCapabilityData>, unknown>;
   }
 >()("@dx/core/plugins/worker-host/CodePluginTriggerCapabilities") {
@@ -210,9 +258,11 @@ export class CodePluginTriggerCapabilities extends Context.Service<
     Layer.succeed(
       CodePluginTriggerCapabilities,
       CodePluginTriggerCapabilities.of({
-        list: (ownerUserId) =>
+        list: (target) =>
           Effect.tryPromise(() =>
-            listCodePluginTriggerCapabilities(db, ownerUserId),
+            target.scope === "workspace"
+              ? listWorkspaceCodePluginTriggerCapabilities(db, target.id)
+              : listCodePluginTriggerCapabilities(db, target.id),
           ),
       }),
     );

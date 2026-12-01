@@ -12,6 +12,7 @@ import {
   PluginTriggersBrowserSessionRequiredResponseSchema,
   PluginTriggersInvalidRequestResponseSchema,
   PluginTriggersPolicyDeniedResponseSchema,
+  PluginTriggersScopeForbiddenResponseSchema,
   PluginTriggersUnavailableResponseSchema,
   PluginTriggerWebhookHeadersSchema,
   PluginTriggerWebhookPayloadSchema,
@@ -26,22 +27,30 @@ import {
   EnvironmentVariableRepository,
   MAX_TRIGGER_PAYLOAD_BYTES,
   PersistenceUnavailable,
+  type PluginTarget,
   PluginTriggerCapability,
   PluginTriggerCapabilityForbidden,
   PluginTriggerConflict,
   PluginTriggerDelivery,
   PluginTriggerDeliverySummary,
+  PluginTriggerDirectRequest,
   PluginTriggerId,
   PluginTriggerLimitExceeded,
   PluginTriggerNotFound,
   PluginTriggerRepository,
+  SettingsScopeForbidden,
   type StoredPluginTrigger,
   TRIGGER_REPLAY_WINDOW_MS,
+  type WorkspaceId,
   WorkspacePolicyDenied,
+  WorkspaceSlug,
+  workspaceRoleHasPermission,
 } from "@dx/domain";
 import { D1Client } from "@effect/sql-d1";
+import { getLogger } from "@logtape/logtape";
 import { DateTime, Effect, Layer, Option, Result, Schema } from "effect";
 import { type Context, Hono } from "hono";
+import { routePath } from "hono/route";
 import { readBoundedBody } from "../../http/bounded-body.js";
 import {
   decodeJsonBody,
@@ -60,13 +69,18 @@ import { SettingsService } from "../service.js";
 import { WorkspaceRepositoryD1 } from "../workspace/repository-d1.js";
 import { WorkspacePolicyRepositoryD1 } from "../workspace-policy/repository-d1.js";
 import { WorkspacePolicyService } from "../workspace-policy/service.js";
+import { directTriggerSecret, redactTriggerCapabilities } from "./direct.js";
+import { answerDirectTrigger, sandboxed } from "./direct-ingress.js";
 import { PluginTriggerRepositoryD1 } from "./repository-d1.js";
 import {
   capabilityHashesEqual,
   capabilityMatchesTrigger,
+  DirectTriggerSecret,
   hashPluginTriggerCapability,
   PluginTriggerService,
 } from "./service.js";
+
+const triggerIngressLogger = getLogger(["dx", "settings", "triggers"]);
 
 class InvalidTriggerRequest extends Schema.TaggedError<InvalidTriggerRequest>()(
   "InvalidTriggerRequest",
@@ -90,6 +104,7 @@ class TriggerDeliveryUnavailable extends Schema.TaggedError<TriggerDeliveryUnava
 interface DurableStatus {
   readonly deliverySummary: typeof PluginTriggerDeliverySummary.Type;
   readonly deliveries: PluginTriggerData["deliveries"];
+  readonly requests?: PluginTriggerData["requests"];
 }
 
 const emptyStatus: DurableStatus = {
@@ -111,7 +126,7 @@ const fieldError = (field: string, message: string): SettingsFieldError => ({
 const invalid = (field: string, message: string) =>
   new InvalidTriggerRequest({ fieldErrors: [fieldError(field, message)] });
 
-const layers = (db: D1Database) => {
+const layers = (db: D1Database, secret: string | undefined) => {
   const d1 = D1Client.layer({ db });
   const triggers = PluginTriggerRepositoryD1(db);
   const environment = EnvironmentVariableRepositoryD1(db);
@@ -135,6 +150,7 @@ const layers = (db: D1Database) => {
         policy,
         SettingsAudit.layer,
         CodePluginTriggerCapabilities.layer(db),
+        Layer.succeed(DirectTriggerSecret, { value: secret }),
       ),
     ),
   );
@@ -187,6 +203,7 @@ const durableStatus = Effect.fn("pluginTriggerDurableStatus")(function* (
     Schema.Struct({
       deliverySummary: PluginTriggerDeliverySummary,
       deliveries: Schema.Array(PluginTriggerDelivery),
+      requests: Schema.optional(Schema.Array(PluginTriggerDirectRequest)),
     }),
   )(body).pipe(Effect.mapError(() => new TriggerDeliveryUnavailable()));
 });
@@ -219,18 +236,21 @@ const triggerData = (
     createdAt: trigger.createdAt,
     updatedAt: trigger.updatedAt,
     rotatedAt: trigger.rotatedAt,
+    ...(trigger.deliveryMode === "direct"
+      ? { deliveryMode: "direct" as const }
+      : {}),
     ...status,
   };
 };
 
 const listData = Effect.fn("pluginTriggersListData")(function* (
   context: Context<AppEnv>,
+  target: PluginTarget,
 ) {
   const service = yield* PluginTriggerService;
-  const owner = context.get("principal").userId;
   const [triggers, available] = yield* Effect.all([
-    service.list(owner),
-    service.availableCapabilities(owner),
+    service.list(target),
+    service.availableCapabilities(target),
   ]);
   const statuses = yield* Effect.all(
     triggers.map((trigger) => durableStatus(context, trigger.id)),
@@ -331,6 +351,13 @@ const failureResponse = (context: Context<AppEnv>, failure: unknown) => {
       403,
     );
   }
+  if (failure instanceof SettingsScopeForbidden)
+    return response(
+      PluginTriggersScopeForbiddenResponseSchema,
+      403,
+      "SETTINGS_SCOPE_FORBIDDEN",
+      "The settings scope is unavailable for this user.",
+    );
   if (failure instanceof PluginTriggerConflict)
     return response(
       PluginTriggerConflictResponseSchema,
@@ -364,21 +391,54 @@ const run = async <A, E>(
     : failureResponse(context, result.failure);
 };
 
+type TriggerRouteMode = "personal" | "workspace";
+
+/**
+ * Whose triggers a request manages: the person's own, with no read, or the
+ * workspace in its path, for a member who may manage its integrations.
+ */
+const triggerTarget = Effect.fn("pluginTriggerTarget")(function* (
+  context: Context<AppEnv>,
+  mode: TriggerRouteMode,
+) {
+  const principal = context.get("principal");
+  if (mode === "personal")
+    return { scope: "personal", id: principal.userId } as PluginTarget;
+  const slug = Schema.decodeOption(WorkspaceSlug)(
+    context.req.param("workspaceSlug") ?? "",
+  );
+  if (Option.isNone(slug))
+    return yield* new SettingsScopeForbidden({ scope: "workspace" });
+  const settings = yield* SettingsService;
+  const access = yield* settings.workspace(principal, slug.value);
+  if (!workspaceRoleHasPermission(access.workspace.role, "integrations:manage"))
+    return yield* new SettingsScopeForbidden({ scope: "workspace" });
+  return {
+    scope: "workspace",
+    id: access.workspace.workspace.id,
+  } as PluginTarget;
+});
+
 const operation = <A, E, R>(
   context: Context<AppEnv>,
-  use: (db: D1Database) => Effect.Effect<A, E, R>,
+  mode: TriggerRouteMode,
+  use: (target: PluginTarget) => Effect.Effect<A, E, R>,
 ) =>
   Effect.gen(function* () {
     const db = yield* decodeD1Binding(context.env.DB);
-    return yield* use(db).pipe(Effect.provide(layers(db)));
+    return yield* Effect.gen(function* () {
+      const target = yield* triggerTarget(context, mode);
+      return yield* use(target);
+    }).pipe(Effect.provide(layers(db, directTriggerSecret(context.env))));
   });
 
 const currentData = Effect.fn("pluginTriggerCurrentData")(function* (
   context: Context<AppEnv>,
+  target: PluginTarget,
   trigger: StoredPluginTrigger,
 ) {
   const service = yield* PluginTriggerService;
-  const available = yield* service.availableCapabilities(trigger.ownerUserId);
+  const available = yield* service.availableCapabilities(target);
   const status = yield* durableStatus(context, trigger.id);
   return triggerData(trigger, available, status);
 });
@@ -396,172 +456,167 @@ const control = Effect.fn("pluginTriggerControl")(function* (
   if (!response.ok) return yield* new TriggerDeliveryUnavailable();
 });
 
-export const personalPluginTriggerRoutes = new Hono<AppEnv>();
+/**
+ * Settings → Triggers, for a person's own triggers (`/personal/triggers`)
+ * or a workspace's (`/workspaces/:workspaceSlug/triggers`, for members who
+ * may manage its integrations). The same calls either way.
+ */
+const pluginTriggerRoutes = (mode: TriggerRouteMode) => {
+  const router = new Hono<AppEnv>();
 
-personalPluginTriggerRoutes.get("/", (context) =>
-  run(
-    context,
-    operation(context, () =>
-      Effect.gen(function* () {
-        const data = yield* listData(context);
-        return yield* Schema.encodeUnknownEffect(
-          ListPluginTriggersResponseSchema,
-        )({ status: "success", data });
-      }),
+  router.get("/", (context) =>
+    run(
+      context,
+      operation(context, mode, (target) =>
+        Effect.gen(function* () {
+          const data = yield* listData(context, target);
+          return yield* Schema.encodeUnknownEffect(
+            ListPluginTriggersResponseSchema,
+          )({ status: "success", data });
+        }),
+      ),
     ),
-  ),
-);
+  );
 
-personalPluginTriggerRoutes.post("/", (context) =>
-  run(
-    context,
-    operation(context, (_db) =>
-      Effect.gen(function* () {
-        const body = yield* decodeJsonBody(
-          context.req,
-          CreatePluginTriggerRequestSchema,
-          () => invalid("request", "Choose an available plugin trigger."),
-        );
-        const service = yield* PluginTriggerService;
-        const available = yield* service.availableCapabilities(
-          context.get("principal").userId,
-        );
-        const created = yield* service.create(
-          context.get("principal").userId,
-          body,
-          {
+  router.post("/", (context) =>
+    run(
+      context,
+      operation(context, mode, (target) =>
+        Effect.gen(function* () {
+          const body = yield* decodeJsonBody(
+            context.req,
+            CreatePluginTriggerRequestSchema,
+            () => invalid("request", "Choose an available plugin trigger."),
+          );
+          const service = yield* PluginTriggerService;
+          const available = yield* service.availableCapabilities(target);
+          const created = yield* service.create(target, body, {
             userId: context.get("principal").userId,
             requestId: context.get("requestId"),
-          },
-        );
-        const origin = new URL(context.req.url).origin;
-        return yield* Schema.encodeUnknownEffect(
-          CreatePluginTriggerResponseSchema,
-        )({
-          status: "success",
-          data: {
-            trigger: triggerData(created.trigger, available, emptyStatus),
-            capability: {
-              capabilityUrl: `${origin}/api/triggers/${created.trigger.id}/${created.capability}`,
-              token: created.capability,
+          });
+          const origin = new URL(context.req.url).origin;
+          return yield* Schema.encodeUnknownEffect(
+            CreatePluginTriggerResponseSchema,
+          )({
+            status: "success",
+            data: {
+              trigger: triggerData(created.trigger, available, emptyStatus),
+              capability: {
+                capabilityUrl: `${origin}/api/triggers/${created.trigger.id}/${created.capability}`,
+                token: created.capability,
+              },
             },
-          },
-        });
-      }),
+          });
+        }),
+      ),
+      201,
     ),
-    201,
-  ),
-);
+  );
 
-personalPluginTriggerRoutes.patch("/:triggerId", (context) =>
-  run(
-    context,
-    operation(context, () =>
-      Effect.gen(function* () {
-        const triggerId = yield* parseTriggerId(context);
-        const body = yield* decodeJsonBody(
-          context.req,
-          UpdatePluginTriggerStateRequestSchema,
-          () => invalid("status", "Choose active or paused."),
-        );
-        const service = yield* PluginTriggerService;
-        const trigger = yield* service.changeStatus(
-          context.get("principal").userId,
-          triggerId,
-          body.status,
-          {
-            userId: context.get("principal").userId,
-            requestId: context.get("requestId"),
-          },
-        );
-        yield* control(
-          context,
-          triggerId,
-          body.status === "active" ? "resume" : "pause",
-        );
-        return yield* Schema.encodeUnknownEffect(
-          UpdatePluginTriggerStateResponseSchema,
-        )({ status: "success", data: yield* currentData(context, trigger) });
-      }),
+  router.patch("/:triggerId", (context) =>
+    run(
+      context,
+      operation(context, mode, (target) =>
+        Effect.gen(function* () {
+          const triggerId = yield* parseTriggerId(context);
+          const body = yield* decodeJsonBody(
+            context.req,
+            UpdatePluginTriggerStateRequestSchema,
+            () => invalid("status", "Choose active or paused."),
+          );
+          const service = yield* PluginTriggerService;
+          const trigger = yield* service.changeStatus(
+            target,
+            triggerId,
+            body.status,
+            {
+              userId: context.get("principal").userId,
+              requestId: context.get("requestId"),
+            },
+          );
+          yield* control(
+            context,
+            triggerId,
+            body.status === "active" ? "resume" : "pause",
+          );
+          return yield* Schema.encodeUnknownEffect(
+            UpdatePluginTriggerStateResponseSchema,
+          )({
+            status: "success",
+            data: yield* currentData(context, target, trigger),
+          });
+        }),
+      ),
     ),
-  ),
-);
+  );
 
-personalPluginTriggerRoutes.post("/:triggerId/rotate", (context) =>
-  run(
-    context,
-    operation(context, (_db) =>
-      Effect.gen(function* () {
-        const triggerId = yield* parseTriggerId(context);
-        const service = yield* PluginTriggerService;
-        const current = yield* service
-          .list(context.get("principal").userId)
-          .pipe(
+  router.post("/:triggerId/rotate", (context) =>
+    run(
+      context,
+      operation(context, mode, (target) =>
+        Effect.gen(function* () {
+          const triggerId = yield* parseTriggerId(context);
+          const service = yield* PluginTriggerService;
+          const current = yield* service.list(target).pipe(
             Effect.flatMap((triggers) => {
               const trigger = triggers.find(({ id }) => id === triggerId);
               return trigger === undefined
                 ? Effect.fail(new PluginTriggerNotFound())
-                : currentData(context, trigger);
+                : currentData(context, target, trigger);
             }),
           );
-        const rotated = yield* service.rotate(
-          context.get("principal").userId,
-          triggerId,
-          {
+          const rotated = yield* service.rotate(target, triggerId, {
             userId: context.get("principal").userId,
             requestId: context.get("requestId"),
-          },
-        );
-        const origin = new URL(context.req.url).origin;
-        return yield* Schema.encodeUnknownEffect(
-          RotatePluginTriggerResponseSchema,
-        )({
-          status: "success",
-          data: {
-            trigger: {
-              ...current,
-              updatedAt: rotated.trigger.updatedAt,
-              rotatedAt: rotated.trigger.rotatedAt,
+          });
+          const origin = new URL(context.req.url).origin;
+          return yield* Schema.encodeUnknownEffect(
+            RotatePluginTriggerResponseSchema,
+          )({
+            status: "success",
+            data: {
+              trigger: {
+                ...current,
+                updatedAt: rotated.trigger.updatedAt,
+                rotatedAt: rotated.trigger.rotatedAt,
+              },
+              capability: {
+                capabilityUrl: `${origin}/api/triggers/${rotated.trigger.id}/${rotated.capability}`,
+                token: rotated.capability,
+              },
             },
-            capability: {
-              capabilityUrl: `${origin}/api/triggers/${rotated.trigger.id}/${rotated.capability}`,
-              token: rotated.capability,
-            },
-          },
-        });
-      }),
+          });
+        }),
+      ),
     ),
-  ),
-);
+  );
 
-personalPluginTriggerRoutes.delete("/:triggerId", (context) =>
-  run(
-    context,
-    operation(context, (_db) =>
-      Effect.gen(function* () {
-        const triggerId = yield* parseTriggerId(context);
-        const service = yield* PluginTriggerService;
-        yield* service.revoke(context.get("principal").userId, triggerId, {
-          userId: context.get("principal").userId,
-          requestId: context.get("requestId"),
-        });
-        yield* control(context, triggerId, "revoke").pipe(
-          Effect.catchTag("TriggerDeliveryUnavailable", () => Effect.void),
-        );
-        return yield* Schema.encodeUnknownEffect(
-          RevokePluginTriggerResponseSchema,
-        )({ status: "success", data: { revokedTriggerId: triggerId } });
-      }),
-    ),
-  ),
-);
-
-personalPluginTriggerRoutes.post(
-  "/:triggerId/deliveries/:deliveryId/retry",
-  (context) =>
+  router.delete("/:triggerId", (context) =>
     run(
       context,
-      operation(context, () =>
+      operation(context, mode, (target) =>
+        Effect.gen(function* () {
+          const triggerId = yield* parseTriggerId(context);
+          const service = yield* PluginTriggerService;
+          yield* service.revoke(target, triggerId, {
+            userId: context.get("principal").userId,
+            requestId: context.get("requestId"),
+          });
+          yield* control(context, triggerId, "revoke").pipe(
+            Effect.catchTag("TriggerDeliveryUnavailable", () => Effect.void),
+          );
+          return yield* Schema.encodeUnknownEffect(
+            RevokePluginTriggerResponseSchema,
+          )({ status: "success", data: { revokedTriggerId: triggerId } });
+        }),
+      ),
+    ),
+  );
+
+  router.post("/:triggerId/deliveries/:deliveryId/retry", (context) =>
+    run(
+      context,
+      operation(context, mode, (target) =>
         Effect.gen(function* () {
           const params = yield* decodeRequestInput(
             PluginTriggerDeliveryParamsSchema,
@@ -572,10 +627,7 @@ personalPluginTriggerRoutes.post(
             () => invalid("deliveryId", "Use a valid delivery identifier."),
           );
           const repository = yield* PluginTriggerRepository;
-          const trigger = yield* repository.find(
-            context.get("principal").userId,
-            params.triggerId,
-          );
+          const trigger = yield* repository.find(target, params.triggerId);
           const { response } = yield* durableFetch(
             context,
             params.triggerId,
@@ -603,12 +655,17 @@ personalPluginTriggerRoutes.post(
             RetryPluginTriggerDeliveryResponseSchema,
           )({
             status: "success",
-            data: yield* currentData(context, trigger),
+            data: yield* currentData(context, target, trigger),
           });
         }),
       ),
     ),
-);
+  );
+  return router;
+};
+
+export const personalPluginTriggerRoutes = pluginTriggerRoutes("personal");
+export const workspacePluginTriggerRoutes = pluginTriggerRoutes("workspace");
 
 const forbiddenIngress = (context: Context<AppEnv>) =>
   context.json(
@@ -659,7 +716,12 @@ const verifyHmac = async (
 
 export const pluginTriggerIngressRoutes = new Hono<AppEnv>();
 
-pluginTriggerIngressRoutes.post("/:triggerId/:capability", async (context) => {
+/**
+ * One request to a trigger's URL. A queued trigger takes only a POST to the
+ * URL itself, exactly as before; a direct trigger also takes a GET and a
+ * sub-path, and its plugin answers (direct-ingress.ts).
+ */
+const ingress = async (context: Context<AppEnv>): Promise<Response> => {
   const dbResult = await Effect.runPromise(
     Effect.result(decodeD1Binding(context.env.DB)),
   );
@@ -693,6 +755,15 @@ pluginTriggerIngressRoutes.post("/:triggerId/:capability", async (context) => {
   ) {
     return forbiddenIngress(context);
   }
+  // What follows the capability, from the raw path's segments: the params
+  // are decoded, so a percent-encoded capability must not move the split.
+  // The mount is fixed, `/api/triggers/<id>/<capability>`, so take the
+  // segments by position: the route's own segment may be encoded too.
+  const segments = new URL(context.req.url).pathname.split("/");
+  const rest = segments.length > 5 ? `/${segments.slice(5).join("/")}` : "";
+  if (trigger.deliveryMode === "direct")
+    return answerDirectTrigger(context, trigger, rest === "" ? "/" : rest);
+  if (context.req.method !== "POST" || rest !== "") return context.notFound();
   const contentType = context.req.header("content-type");
   if (!/^application\/json(?:\s*;.*)?$/i.test(contentType ?? "")) {
     return invalidIngress(context, 415);
@@ -746,7 +817,13 @@ pluginTriggerIngressRoutes.post("/:triggerId/:capability", async (context) => {
         Effect.gen(function* () {
           const repository = yield* EnvironmentVariableRepository;
           const variable = yield* repository.find(
-            { scope: "personal", id: trigger.ownerUserId },
+            // A workspace's trigger signs with the workspace's secret.
+            trigger.workspaceId === undefined
+              ? { scope: "personal", id: trigger.ownerUserId }
+              : {
+                  scope: "workspace",
+                  id: trigger.workspaceId as WorkspaceId,
+                },
             hmacSecretReference.id,
           );
           if (variable.kind !== "secret" || !variable.enabled) {
@@ -855,4 +932,49 @@ pluginTriggerIngressRoutes.post("/:triggerId/:capability", async (context) => {
     },
     accepted.duplicate ? 200 : 202,
   );
-});
+};
+
+/**
+ * Every response on a trigger's URL, queued or direct, refusals included, is
+ * sandboxed and sets no cookie: the URL opens in a browser on dx's origin.
+ * An unexpected failure is a sandboxed 500, never the app's bare one.
+ */
+const guarded = async (context: Context<AppEnv>) => {
+  context.set("cookieless", true);
+  try {
+    return sandboxed(await ingress(context));
+  } catch (error) {
+    // The path holds the capability: log the route's pattern instead, and
+    // the error with any capability masked.
+    triggerIngressLogger.error("Trigger ingress failed.", {
+      event: "plugin_trigger_ingress_failed",
+      requestId: context.get("requestId"),
+      route: routePath(context, -1),
+      error: redactTriggerCapabilities(
+        error instanceof Error ? error.message : String(error),
+      ).slice(0, 500),
+    });
+    return sandboxed(
+      context.json(
+        {
+          status: "error",
+          data: {
+            code: "TRIGGER_UNAVAILABLE",
+            message: "The trigger is temporarily unavailable.",
+            requestId: context.get("requestId"),
+          },
+        },
+        500,
+      ),
+    );
+  }
+};
+
+pluginTriggerIngressRoutes.post("/:triggerId/:capability", guarded);
+// A direct trigger's GET and sub-paths; a queued one answers them 404.
+pluginTriggerIngressRoutes.get("/:triggerId/:capability", guarded);
+pluginTriggerIngressRoutes.on(
+  ["GET", "POST"],
+  "/:triggerId/:capability/*",
+  guarded,
+);

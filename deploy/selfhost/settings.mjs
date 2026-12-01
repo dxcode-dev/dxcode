@@ -71,6 +71,7 @@ export const SETTING_GROUPS = Object.freeze([
   "Orb providers",
   "Source control",
   "Plugins",
+  "Notifications",
   "Bug reports",
   "Observability",
   "Network",
@@ -194,6 +195,17 @@ export const SELFHOST_SETTINGS = Object.freeze([
     example: "https://models.example.com",
     binding: "DX_MODEL_ENDPOINT_ALLOWLIST",
     ...field("modelEndpointAllowlist"),
+  },
+  {
+    id: "notificationLimits",
+    group: "Notifications",
+    kind: "text",
+    label: "Notification limits",
+    description:
+      "JSON defaults for urgent calls, plugin alerts, and test calls; a workspace's admins can set their own. Empty keeps dx's.",
+    example: '{"urgentPerHour":5}',
+    binding: "DX_NOTIFICATION_LIMITS",
+    ...field("notificationLimits"),
   },
   {
     id: "e2b",

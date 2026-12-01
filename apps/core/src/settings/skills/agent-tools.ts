@@ -17,6 +17,7 @@ import {
   proposePlugin,
   threadPluginProposals,
 } from "../plugins/bundles/proposals.js";
+import { directTriggerSecret } from "../triggers/direct.js";
 import { skillLayers } from "./layers.js";
 import {
   type ProposalScopes,
@@ -236,7 +237,11 @@ export const createSkillTools = (
             const proposals = yield* threadPluginProposals(db, callingThreadId);
             return { installed: [...personal, ...workspace], proposals };
           }).pipe(
-            Effect.provide(pluginBundleLayers(db, context.bindings.DX_STORAGE)),
+            Effect.provide(
+              pluginBundleLayers(db, context.bindings.DX_STORAGE, {
+                triggerSecret: directTriggerSecret(context.bindings),
+              }),
+            ),
           ),
         );
         const skills = [...listing.personal, ...listing.workspace].map(
@@ -344,7 +349,11 @@ export const createSkillTools = (
                 : { type: "url", url: data.url },
             note: data.note ?? "",
           }).pipe(
-            Effect.provide(pluginBundleLayers(db, context.bindings.DX_STORAGE)),
+            Effect.provide(
+              pluginBundleLayers(db, context.bindings.DX_STORAGE, {
+                triggerSecret: directTriggerSecret(context.bindings),
+              }),
+            ),
           ),
         );
         await Promise.all(

@@ -89,6 +89,14 @@ export class PluginTriggerDeliveryObject extends DurableObject<Bindings> {
       );
       CREATE INDEX IF NOT EXISTS trigger_delivery_schedule_idx
         ON trigger_delivery (status, available_at, lease_expires_at, created_at, id);
+      -- A direct trigger's requests: never a body or the capability.
+      CREATE TABLE IF NOT EXISTS direct_request (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        method TEXT NOT NULL,
+        path TEXT NOT NULL,
+        status INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      );
     `);
   }
 
@@ -205,7 +213,26 @@ export class PluginTriggerDeliveryObject extends DurableObject<Bindings> {
       )
       .toArray()
       .map((row) => this.#view(row));
+    const requests = this.#sql
+      .exec<{
+        method: string;
+        path: string;
+        status: number;
+        created_at: number;
+      }>(
+        `SELECT method, path, status, created_at FROM direct_request
+          ORDER BY id DESC LIMIT ?`,
+        TRIGGER_HISTORY_LIMIT,
+      )
+      .toArray()
+      .map((row) => ({
+        method: row.method,
+        path: row.path,
+        status: row.status,
+        createdAt: timestamp(row.created_at),
+      }));
     return {
+      ...(requests.length === 0 ? {} : { requests }),
       deliverySummary: {
         pending: counts.get("pending") ?? 0,
         inFlight: counts.get("in-flight") ?? 0,
@@ -370,6 +397,40 @@ export class PluginTriggerDeliveryObject extends DurableObject<Bindings> {
     return json(this.#status());
   }
 
+  /** Keeps one direct request in the trigger's history, the latest 50. */
+  async #record(request: Request): Promise<Response> {
+    const body = (await request.json().catch(() => undefined)) as
+      | {
+          readonly triggerId?: unknown;
+          readonly method?: unknown;
+          readonly path?: unknown;
+          readonly status?: unknown;
+        }
+      | undefined;
+    if (
+      typeof body?.triggerId !== "string" ||
+      typeof body.method !== "string" ||
+      typeof body.path !== "string" ||
+      typeof body.status !== "number"
+    )
+      return json({ code: "invalid" }, 400);
+    if ((await this.#triggerId(body.triggerId)) === undefined)
+      return json({ code: "invalid" }, 400);
+    this.#sql.exec(
+      "INSERT INTO direct_request (method, path, status, created_at) VALUES (?, ?, ?, ?)",
+      body.method.slice(0, 16),
+      body.path.slice(0, 512),
+      Math.trunc(body.status),
+      Date.now(),
+    );
+    this.#sql.exec(
+      `DELETE FROM direct_request WHERE id <= (
+         SELECT id FROM direct_request ORDER BY id DESC LIMIT 1 OFFSET ?)`,
+      TRIGGER_HISTORY_LIMIT,
+    );
+    return json({ recorded: true });
+  }
+
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
     if (request.method === "POST" && path === "/enqueue")
@@ -380,6 +441,8 @@ export class PluginTriggerDeliveryObject extends DurableObject<Bindings> {
       return this.#control(request);
     if (request.method === "POST" && path === "/retry")
       return this.#retry(request);
+    if (request.method === "POST" && path === "/record")
+      return this.#record(request);
     return json({ code: "not-found" }, 404);
   }
 

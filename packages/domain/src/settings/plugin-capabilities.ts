@@ -10,6 +10,7 @@ import {
   pluginThreadGrants,
   RETIRED_PLUGIN_UI_GRANT,
 } from "./plugin-bundle.js";
+import type { PluginChannelKind } from "./plugin-channel.js";
 import { isCommandListener } from "./plugin-service.js";
 
 /**
@@ -61,6 +62,9 @@ const EVENT_TEXT = {
   "thread.unarchived": "Runs when a Thread is restored",
   "job.run": "Runs on its schedules",
   "listener.event": "Hears each message its listeners receive",
+  "trigger.request": "Answers requests to its URLs on the internet",
+  "notification.deliver":
+    "Delivers dx's notifications on the channels it provides",
 } as const satisfies Record<PluginCodeEvent, string>;
 
 const UI_TEXT = {
@@ -171,6 +175,25 @@ export const pluginCapabilities = (
     for (const tool of code.service.tools ?? [])
       add(`service-tool:${tool.name}`, `Gives the agent the ${tool.name} tool`);
   }
+  // Direct triggers: a URL on dx's origin that anyone holding it may call,
+  // answered by the plugin's code.
+  for (const trigger of code.triggers ?? [])
+    add(
+      `trigger:${trigger.name}`,
+      `Has a URL on the internet that answers callers (${trigger.name})${
+        trigger.headers.length === 0
+          ? ""
+          : `, and reads the request ${trigger.headers.length === 1 ? "header" : "headers"} ${listInWords(trigger.headers)}`
+      }`,
+    );
+  // Channels: dx hands it people's addresses, one delivery at a time.
+  for (const channel of code.channels ?? [])
+    add(`channel:${channel.kind}`, CHANNEL_TEXT[channel.kind]);
+  if (permissions.notifications === true)
+    add(
+      "notifications",
+      "Notifies people about Threads: your workspace's members for a workspace install, you for your own",
+    );
   // Schedules and listeners: on the program when there is one, else inside
   // dx with no Orb, so no Orb cost.
   const where = code.service === undefined ? " inside dx, with no Orb" : "";
@@ -212,6 +235,12 @@ export const pluginCapabilities = (
     );
   return out;
 };
+
+/** A channel a plugin provides, as the install review says it. */
+const CHANNEL_TEXT = {
+  phone:
+    "Places dx's urgent calls: it receives the phone numbers people confirmed",
+} as const satisfies Record<PluginChannelKind, string>;
 
 /** The internal names of where plugin code runs, as a person reads them. */
 const HOST_CHANGE_TEXT: Readonly<Record<string, string>> = {
@@ -272,6 +301,10 @@ export const pluginPermissionChangeText = (
       return HOST_CHANGE_TEXT[value] ?? "Runs in a new place";
     case "service":
       return value.charAt(0).toUpperCase() + value.slice(1);
+    case "notifications":
+      return value in CHANNEL_TEXT
+        ? CHANNEL_TEXT[value as PluginChannelKind]
+        : "Notifies people about Threads";
   }
 };
 

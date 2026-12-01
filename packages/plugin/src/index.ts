@@ -203,6 +203,140 @@ export interface TriggerReceivedEvent {
 }
 
 /**
+ * One notification for a channel the plugin provides. dx decided who gets
+ * it, from their choices and the urgency, and hands over one address. The
+ * address is personal data: never log it. Accept once the medium took it
+ * (a call was placed), and report how it ended with
+ * `ctx.notifications.outcome({ deliveryId, outcome })`.
+ */
+export interface NotificationDeliverEvent {
+  readonly deliveryId: string;
+  /** The kind of address the channel delivers to. */
+  readonly kind: "phone";
+  /** An E.164 number for `phone`, such as `+15550100`. */
+  readonly to: string;
+  /** Only urgent notifications reach a channel a plugin provides. */
+  readonly urgent: true;
+  /** A test the person asked for in Settings: no outcome to report. */
+  readonly test?: true;
+  readonly message: {
+    /** "Database timeouts jumped". */
+    readonly headline: string;
+    /** The Thread's title. */
+    readonly title: string;
+    /** What happened, as plain text: what a call speaks. */
+    readonly body: string;
+  };
+  /** Opens the Thread. */
+  readonly link: string;
+}
+
+/**
+ * Whether the medium took the delivery. `error` is a short code such as
+ * `invalid_number`, letters, digits, and underscores.
+ */
+export type NotificationDeliverResult =
+  | { readonly accepted: true }
+  | { readonly accepted: false; readonly error?: string };
+
+/** How one person was reached by `ctx.notifications.send`. */
+export interface NotificationReach {
+  readonly userId: string;
+  /** They already had this `key`: nothing new was sent. */
+  readonly duplicate?: true;
+  readonly attempted: ReadonlyArray<{
+    readonly channel: "email" | "push" | "phone";
+    readonly status: "sent" | "failed";
+  }>;
+  /** Channels that could not try, and why: "no phone number", "turned off". */
+  readonly notReached: ReadonlyArray<{
+    readonly channel: "email" | "push" | "phone";
+    readonly reason: string;
+  }>;
+}
+
+/**
+ * `ctx.notifications`: `send` with `permissions.notifications`; `outcome`
+ * for an install that provides a channel.
+ */
+export interface PluginNotifications {
+  /**
+   * Alerts people about a Thread through dx, as each of them chose: a
+   * workspace install reaches its workspace's members about its
+   * workspace's Threads, a personal install only its person. `urgent` may
+   * ring a confirmed phone. The same `key` again notifies nobody twice.
+   */
+  send?(options: {
+    readonly threadId: string;
+    /** User ids or `@handles`; a personal install may leave it out. */
+    readonly to?: ReadonlyArray<string>;
+    /** At most 100 characters. */
+    readonly subject: string;
+    /** At most 300 characters. */
+    readonly message: string;
+    readonly urgent?: boolean;
+    readonly key?: string;
+  }): Promise<{
+    readonly recipients: ReadonlyArray<NotificationReach>;
+    /** Whom it could not notify at all: not a member, cannot open it. */
+    readonly refused: ReadonlyArray<{
+      readonly to: string;
+      readonly reason: string;
+    }>;
+  }>;
+  /** What happened to a delivery this install accepted; once each. */
+  outcome?(options: {
+    readonly deliveryId: string;
+    readonly outcome: "answered" | "not_answered" | "failed";
+  }): Promise<{ readonly recorded: boolean }>;
+}
+
+/**
+ * A request to one of the plugin's direct triggers (the manifest's
+ * `triggers`), as the caller sent it. dx made the trigger with the install;
+ * the code reads its URL with `ctx.triggers.url(name)`. No Thread exists:
+ * the handler runs as the person who installed the plugin, within 25
+ * seconds. The first handler that returns a reply answers the caller; none
+ * is a 404. Bodies are text.
+ */
+export interface TriggerRequestEvent {
+  /** The trigger's ID and its name in the manifest. */
+  readonly trigger: { readonly id: string; readonly name: string };
+  readonly method: "GET" | "POST";
+  /**
+   * The public URL the caller used, without the query string: what a
+   * sender's signature usually covers. For a sender that signs the whole
+   * URL, rebuild it as `${url}?${query}` when `query` is not empty.
+   */
+  readonly url: string;
+  /** What follows the trigger's URL, such as `/answer/c_1`; `/` for none. */
+  readonly path: string;
+  /** The query string, without its `?`; empty when there is none. */
+  readonly query: string;
+  /**
+   * `accept`, `content-type`, `user-agent`, and the headers the manifest
+   * lists for this trigger, lowercase. Never `authorization` or cookies.
+   */
+  readonly headers: Readonly<Record<string, string>>;
+  /** The body as text, at most 64 KiB; empty for a GET. */
+  readonly body: string;
+}
+
+/**
+ * The answer to a direct trigger's caller. dx keeps `allow`, `cache-control`,
+ * `content-type`, and `retry-after` from `headers`, and adds its own sandbox,
+ * `nosniff`, and `no-referrer` headers to every reply. A `body` that is not
+ * a string is sent as JSON. `status` defaults to 200.
+ */
+export type TriggerRequestResult =
+  | undefined
+  | {
+      readonly status?: number;
+      readonly headers?: Readonly<Record<string, string>>;
+      readonly body?: unknown;
+    };
+
+/**
  * The Changes pane asks for its main action's prompt: the project's Ship
  * Behavior (`action`) and its prompt. A rewritten prompt is shown to the
  * person, with the plugins that changed it, before they send it as their own
@@ -256,6 +390,21 @@ export interface PluginEvents {
   readonly "trigger.received": {
     readonly event: TriggerReceivedEvent;
     readonly result: undefined;
+    readonly context: TriggerPluginContext;
+  };
+  readonly "trigger.request": {
+    readonly event: TriggerRequestEvent;
+    readonly result: TriggerRequestResult;
+    readonly context: TriggerPluginContext;
+  };
+  /**
+   * One notification to deliver on the channel the plugin provides (the
+   * manifest's `channels`). No Thread runs it: it runs as the install's
+   * person within 25 seconds.
+   */
+  readonly "notification.deliver": {
+    readonly event: NotificationDeliverEvent;
+    readonly result: NotificationDeliverResult;
     readonly context: TriggerPluginContext;
   };
   readonly "changes.prompt": {
@@ -977,6 +1126,18 @@ export interface PluginContext {
       readonly expiresAt: number;
     }>;
   };
+  /**
+   * The URLs of the direct triggers dx made with the install, by their name
+   * in the manifest's `triggers`. The URL holds its own credential: keep it
+   * out of logs. It changes when someone presses New URL in Settings →
+   * Triggers, so read it when it is needed. Present for a personal or
+   * workspace install that declares triggers; a draft has none.
+   */
+  readonly triggers?: {
+    url(name: string): Promise<string>;
+  };
+  /** Notifying people, and a channel's delivery outcomes. */
+  readonly notifications?: PluginNotifications;
 }
 
 /** Where a plugin's code runs; see the manifest's `host`. */

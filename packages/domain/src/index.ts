@@ -750,6 +750,22 @@ export {
 } from "./settings/plugin-catalog.js";
 export { PluginCatalogReference } from "./settings/plugin-catalog-id.js";
 export {
+  CHANNEL_DELIVER_EVENT,
+  MAX_PLUGIN_CHANNELS,
+  PluginChannel,
+  PluginChannelKind,
+} from "./settings/plugin-channel.js";
+export {
+  DIRECT_TRIGGER_EVENT,
+  DIRECT_TRIGGER_HEADER,
+  directTriggerHeaderRefusal,
+  MAX_DIRECT_TRIGGER_HEADERS,
+  MAX_PLUGIN_DIRECT_TRIGGERS,
+  PluginDirectTrigger,
+  PluginTriggerDeliveryMode,
+  pluginDirectTriggers,
+} from "./settings/plugin-direct-trigger.js";
+export {
   PLUGIN_HOST_KINDS,
   PluginCodeHosts,
   PluginHostKind,
@@ -807,6 +823,7 @@ export {
   PluginTriggerDeliveryId,
   PluginTriggerDeliveryStatus,
   PluginTriggerDeliverySummary,
+  PluginTriggerDirectRequest,
   PluginTriggerEventId,
   PluginTriggerFailureCode,
   PluginTriggerId,

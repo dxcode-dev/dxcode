@@ -1,7 +1,9 @@
 import type { TriggerPluginCapabilityData } from "@dx/api";
 import {
+  DIRECT_TRIGGER_EVENT,
   EnvironmentVariableRepository,
   MAX_PLUGIN_TRIGGERS_PER_USER,
+  type PluginTarget,
   PluginTriggerCapability,
   PluginTriggerCapabilityForbidden,
   PluginTriggerCapabilityHash,
@@ -21,6 +23,7 @@ import {
 } from "../../plugins/worker-host/triggers.js";
 import { SettingsAudit } from "../audit.js";
 import { WorkspacePolicyService } from "../workspace-policy/service.js";
+import { directTriggerCapability } from "./direct.js";
 
 interface TriggerAuditContext {
   readonly requestId: string;
@@ -36,15 +39,20 @@ interface CreateTriggerInput {
     | undefined;
 }
 
+/**
+ * Triggers belong to a person or a workspace (`target`). Either way a
+ * trigger runs as one person: whoever made it (`audit.userId`), or for a
+ * direct trigger the installer.
+ */
 interface PluginTriggerServiceShape {
   readonly list: (
-    ownerUserId: UserId,
+    target: PluginTarget,
   ) => ReturnType<typeof PluginTriggerRepository.Service.list>;
   readonly availableCapabilities: (
-    ownerUserId: UserId,
+    target: PluginTarget,
   ) => Effect.Effect<ReadonlyArray<TriggerPluginCapabilityData>, unknown>;
   readonly create: (
-    ownerUserId: UserId,
+    target: PluginTarget,
     input: CreateTriggerInput,
     audit: TriggerAuditContext,
   ) => Effect.Effect<
@@ -55,13 +63,13 @@ interface PluginTriggerServiceShape {
     unknown
   >;
   readonly changeStatus: (
-    ownerUserId: UserId,
+    target: PluginTarget,
     id: typeof PluginTriggerId.Type,
     status: Extract<PluginTriggerStatus, "active" | "paused">,
     audit: TriggerAuditContext,
   ) => Effect.Effect<typeof StoredPluginTrigger.Type, unknown>;
   readonly rotate: (
-    ownerUserId: UserId,
+    target: PluginTarget,
     id: typeof PluginTriggerId.Type,
     audit: TriggerAuditContext,
   ) => Effect.Effect<
@@ -72,7 +80,7 @@ interface PluginTriggerServiceShape {
     unknown
   >;
   readonly revoke: (
-    ownerUserId: UserId,
+    target: PluginTarget,
     id: typeof PluginTriggerId.Type,
     audit: TriggerAuditContext,
   ) => Effect.Effect<void, unknown>;
@@ -124,8 +132,18 @@ export const capabilityMatchesTrigger = (
   candidate.pluginId === trigger.pluginId &&
   candidate.capabilityName === trigger.capabilityName &&
   (candidate.version === trigger.pluginVersion ||
-    (trigger.event === CODE_TRIGGER_EVENT &&
-      candidate.event === CODE_TRIGGER_EVENT));
+    ((trigger.event === CODE_TRIGGER_EVENT ||
+      trigger.event === DIRECT_TRIGGER_EVENT) &&
+      candidate.event === trigger.event));
+
+/**
+ * The deployment secret direct triggers derive their capability from
+ * (direct.ts); undefined on a deployment without one, where none exist.
+ */
+export class DirectTriggerSecret extends Context.Service<
+  DirectTriggerSecret,
+  { readonly value: string | undefined }
+>()("@dx/core/settings/triggers/DirectTriggerSecret") {}
 
 export class PluginTriggerService extends Context.Service<
   PluginTriggerService,
@@ -139,19 +157,19 @@ export class PluginTriggerService extends Context.Service<
       const settingsAudit = yield* SettingsAudit;
       const workspacePolicies = yield* WorkspacePolicyService;
       const codeCapabilities = yield* CodePluginTriggerCapabilities;
+      const directSecret = yield* DirectTriggerSecret;
 
       const availableCapabilities = Effect.fn(
         "PluginTriggerService.availableCapabilities",
-      )(function* (ownerUserId: UserId) {
-        const capabilities: Array<TriggerPluginCapabilityData> = [];
-        // Plugins whose code runs on the worker host handle trigger.received.
-        capabilities.push(...(yield* codeCapabilities.list(ownerUserId)));
-        return capabilities;
+      )(function* (target: PluginTarget) {
+        // A person's reachable installs, or a workspace's own.
+        return yield* codeCapabilities.list(target);
       });
 
       const recordAudit = Effect.fn("PluginTriggerService.recordAudit")(
         function* (
           action: string,
+          target: PluginTarget,
           triggerId: typeof PluginTriggerId.Type,
           context: TriggerAuditContext,
         ) {
@@ -167,7 +185,8 @@ export class PluginTriggerService extends Context.Service<
           });
           yield* settingsAudit.record({
             action,
-            scope: "personal",
+            scope: target.scope,
+            ...(target.scope === "workspace" ? { workspaceId: target.id } : {}),
             outcome: "success",
             requestId: context.requestId,
             userId: context.userId,
@@ -180,33 +199,39 @@ export class PluginTriggerService extends Context.Service<
         list: triggers.list,
         availableCapabilities,
         create: Effect.fn("PluginTriggerService.create")(
-          function* (ownerUserId, input, audit) {
-            const existing = yield* triggers.list(ownerUserId);
+          function* (target, input, audit) {
+            // It runs as the person who makes it.
+            const ownerUserId = audit.userId;
+            const existing = yield* triggers.list(target);
+            // Direct triggers come with installs, not people: they do not count.
             if (
-              existing.filter(({ status }) => status !== "revoked").length >=
-              MAX_PLUGIN_TRIGGERS_PER_USER
+              existing.filter(
+                ({ status, deliveryMode }) =>
+                  status !== "revoked" && deliveryMode !== "direct",
+              ).length >= MAX_PLUGIN_TRIGGERS_PER_USER
             ) {
               return yield* new PluginTriggerLimitExceeded();
             }
-            const capabilities = yield* availableCapabilities(ownerUserId);
+            const capabilities = yield* availableCapabilities(target);
             const capability = capabilities.find(
               (candidate) =>
                 candidate.pluginId === input.pluginId &&
                 candidate.version === input.pluginVersion &&
-                candidate.capabilityName === input.capabilityName,
+                candidate.capabilityName === input.capabilityName &&
+                candidate.deliveryMode !== "direct",
             );
             if (capability === undefined) {
               return yield* new PluginTriggerCapabilityForbidden();
             }
             if (input.hmacSecretReference !== undefined) {
-              yield* workspacePolicies.evaluateForUser(ownerUserId, {
-                kind: "secret.use-personal-override",
-              });
+              // A person's trigger signs with their secret, which their
+              // workspace must allow; a workspace's with the workspace's.
+              if (target.scope === "personal")
+                yield* workspacePolicies.evaluateForUser(ownerUserId, {
+                  kind: "secret.use-personal-override",
+                });
               const variable = yield* environment
-                .find(
-                  { scope: "personal", id: ownerUserId },
-                  input.hmacSecretReference.id,
-                )
+                .find(target, input.hmacSecretReference.id)
                 .pipe(
                   Effect.catch(() =>
                     Effect.fail(new PluginTriggerCapabilityForbidden()),
@@ -225,6 +250,9 @@ export class PluginTriggerService extends Context.Service<
             )({
               id: `trg_${crypto.randomUUID()}`,
               ownerUserId,
+              ...(target.scope === "workspace"
+                ? { workspaceId: target.id }
+                : {}),
               pluginId: capability.pluginId,
               pluginVersion: capability.version,
               capabilityName: capability.capabilityName,
@@ -248,24 +276,32 @@ export class PluginTriggerService extends Context.Service<
                   Effect.fail(new PluginTriggerConflict()),
                 ),
               );
-            yield* recordAudit("plugin_trigger.create", trigger.id, audit);
+            yield* recordAudit(
+              "plugin_trigger.create",
+              target,
+              trigger.id,
+              audit,
+            );
             return { trigger, capability: plaintext };
           },
         ),
         changeStatus: Effect.fn("PluginTriggerService.changeStatus")(
-          function* (ownerUserId, id, status, audit) {
-            const current = yield* triggers.find(ownerUserId, id);
+          function* (target, id, status, audit) {
+            const current = yield* triggers.find(target, id);
             if (current.status === "revoked") {
               return yield* new PluginTriggerConflict();
             }
             if (current.status === status) return current;
             if (status === "active") {
-              if (current.hmacSecretReference !== undefined) {
-                yield* workspacePolicies.evaluateForUser(ownerUserId, {
+              if (
+                current.hmacSecretReference !== undefined &&
+                target.scope === "personal"
+              ) {
+                yield* workspacePolicies.evaluateForUser(current.ownerUserId, {
                   kind: "secret.use-personal-override",
                 });
               }
-              const capabilities = yield* availableCapabilities(ownerUserId);
+              const capabilities = yield* availableCapabilities(target);
               if (
                 !capabilities.some((candidate) =>
                   capabilityMatchesTrigger(candidate, current),
@@ -275,35 +311,55 @@ export class PluginTriggerService extends Context.Service<
               }
             }
             const now = yield* DateTime.now;
-            yield* triggers.updateStatus(ownerUserId, id, status, now);
-            yield* recordAudit(`plugin_trigger.${status}`, id, audit);
-            return yield* triggers.find(ownerUserId, id);
+            yield* triggers.updateStatus(target, id, status, now);
+            yield* recordAudit(`plugin_trigger.${status}`, target, id, audit);
+            return yield* triggers.find(target, id);
           },
         ),
         rotate: Effect.fn("PluginTriggerService.rotate")(
-          function* (ownerUserId, id, audit) {
-            const current = yield* triggers.find(ownerUserId, id);
+          function* (target, id, audit) {
+            const current = yield* triggers.find(target, id);
             if (current.status === "revoked")
               return yield* new PluginTriggerConflict();
-            const capability = generatePluginTriggerCapability();
-            const hash = yield* hashPluginTriggerCapability(capability);
             const now = yield* DateTime.now;
-            yield* triggers.rotateCapability(ownerUserId, id, hash, now);
-            yield* recordAudit("plugin_trigger.rotate", id, audit);
+            // A direct trigger's capability follows from its rotation time,
+            // so its plugin reads the new URL at once.
+            const secret = directSecret.value;
+            if (current.deliveryMode === "direct" && secret === undefined)
+              return yield* new PluginTriggerConflict();
+            const capability =
+              current.deliveryMode === "direct" && secret !== undefined
+                ? Schema.decodeUnknownSync(PluginTriggerCapability)(
+                    yield* Effect.promise(() =>
+                      directTriggerCapability(
+                        secret,
+                        id,
+                        DateTime.formatIso(now),
+                      ),
+                    ),
+                  )
+                : generatePluginTriggerCapability();
+            const hash = yield* hashPluginTriggerCapability(capability);
+            yield* triggers.rotateCapability(target, id, hash, now);
+            yield* recordAudit("plugin_trigger.rotate", target, id, audit);
             return {
-              trigger: yield* triggers.find(ownerUserId, id),
+              trigger: yield* triggers.find(target, id),
               capability,
             };
           },
         ),
         revoke: Effect.fn("PluginTriggerService.revoke")(
-          function* (ownerUserId, id, audit) {
-            const current = yield* triggers.find(ownerUserId, id);
-            if (current.status === "revoked")
+          function* (target, id, audit) {
+            const current = yield* triggers.find(target, id);
+            // A direct trigger goes with its install; pause it instead.
+            if (
+              current.status === "revoked" ||
+              current.deliveryMode === "direct"
+            )
               return yield* new PluginTriggerConflict();
             const now = yield* DateTime.now;
-            yield* triggers.updateStatus(ownerUserId, id, "revoked", now);
-            yield* recordAudit("plugin_trigger.revoke", id, audit);
+            yield* triggers.updateStatus(target, id, "revoked", now);
+            yield* recordAudit("plugin_trigger.revoke", target, id, audit);
           },
         ),
       });

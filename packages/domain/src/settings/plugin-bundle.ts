@@ -16,6 +16,11 @@ import {
   PluginVersion,
 } from "./plugin.js";
 import { PluginCatalogReference } from "./plugin-catalog-id.js";
+import { MAX_PLUGIN_CHANNELS, PluginChannel } from "./plugin-channel.js";
+import {
+  MAX_PLUGIN_DIRECT_TRIGGERS,
+  PluginDirectTrigger,
+} from "./plugin-direct-trigger.js";
 import { PluginCodeHosts } from "./plugin-host-kind.js";
 import type {
   PluginIntegrityConflict,
@@ -237,6 +242,11 @@ export const PLUGIN_CODE_EVENTS = [
   "job.run",
   // A message on a manifest listener's URL: { name, data }.
   "listener.event",
+  // A request to one of its direct triggers; the handler's reply answers it.
+  "trigger.request",
+  // One notification to deliver on a channel it provides; it answers
+  // { accepted: true } or { accepted: false, error }.
+  "notification.deliver",
 ] as const;
 
 export const PluginCodeEvent = Schema.Literals(PLUGIN_CODE_EVENTS);
@@ -443,6 +453,12 @@ export const PluginCodePermissions = Schema.Struct({
    * checkout, as the Thread's own commands run.
    */
   shell: Schema.optional(Schema.Boolean),
+  /**
+   * `ctx.notifications.send`: notify people about a Thread, as dx does:
+   * the members of its workspace for a workspace install, its person for a
+   * personal one.
+   */
+  notifications: Schema.optional(Schema.Boolean),
   /** Plugins whose `exports` `ctx.plugins.call` may call, by name. */
   plugins: Schema.optional(
     Schema.Array(PluginName).check(Schema.isMaxLength(MAX_PLUGIN_CALL_TARGETS)),
@@ -479,6 +495,8 @@ export const PLUGIN_PERMISSIONS = [
   "hosts",
   // Its schedules, its listeners, and a program on a plugin Orb.
   "service",
+  // Notifying people, and the channels it delivers dx's notifications on.
+  "notifications",
 ] as const;
 
 export type PluginPermission = (typeof PLUGIN_PERMISSIONS)[number];
@@ -613,6 +631,22 @@ export const PluginBundleCode = Schema.Struct({
   /** Functions other plugins may call; its code `expose`s each. */
   exports: Schema.optional(
     Schema.Array(PluginExport).check(Schema.isMaxLength(MAX_PLUGIN_EXPORTS)),
+  ),
+  /**
+   * Direct triggers: URLs dx creates with the install whose requests reach
+   * the code as `trigger.request` and whose reply answers the caller.
+   */
+  triggers: Schema.optional(
+    Schema.Array(PluginDirectTrigger).check(
+      Schema.isMaxLength(MAX_PLUGIN_DIRECT_TRIGGERS),
+    ),
+  ),
+  /**
+   * Channels it provides: dx's notifications to one kind of address reach
+   * the code as `notification.deliver`.
+   */
+  channels: Schema.optional(
+    Schema.Array(PluginChannel).check(Schema.isMaxLength(MAX_PLUGIN_CHANNELS)),
   ),
   // ─── Schedules, listeners, and service ───
   /** A program dxd keeps running on a plugin Orb; see `PluginService`. */

@@ -86,12 +86,19 @@ import {
   MarkNotificationsReadEndpoint,
 } from "./notifications/notification-endpoints.js";
 import {
+  ConfirmPhoneNumberEndpoint,
   GetNotificationPreferencesEndpoint,
+  GetPhoneStateEndpoint,
   GetPushStateEndpoint,
+  GetWorkspaceNotificationLimitsEndpoint,
   RegisterPushDeviceEndpoint,
+  RemovePhoneNumberEndpoint,
   RemovePushDeviceEndpoint,
   SendTestPushEndpoint,
+  SetPhoneNumberEndpoint,
+  TestPhoneCallEndpoint,
   UpdateNotificationPreferenceEndpoint,
+  UpdateWorkspaceNotificationLimitsEndpoint,
 } from "./notifications/notification-settings-endpoints.js";
 import {
   GetOnboardingEndpoint,
@@ -355,11 +362,17 @@ import {
 } from "./settings/plugin-orb-endpoints.js";
 import {
   CreatePluginTriggerEndpoint,
+  CreateWorkspacePluginTriggerEndpoint,
   ListPluginTriggersEndpoint,
+  ListWorkspacePluginTriggersEndpoint,
   RetryPluginTriggerDeliveryEndpoint,
+  RetryWorkspacePluginTriggerDeliveryEndpoint,
   RevokePluginTriggerEndpoint,
+  RevokeWorkspacePluginTriggerEndpoint,
   RotatePluginTriggerEndpoint,
+  RotateWorkspacePluginTriggerEndpoint,
   UpdatePluginTriggerStateEndpoint,
+  UpdateWorkspacePluginTriggerStateEndpoint,
 } from "./settings/plugin-triggers-endpoints.js";
 import { GetPluginViewsCatalogEndpoint } from "./settings/plugin-view-endpoints.js";
 import {
@@ -786,6 +799,7 @@ export const dxEndpoints: ReadonlyArray<Endpoint> = [
   PollPersonalModelSubscriptionAuthorizationEndpoint,
   RefreshPersonalModelSubscriptionEndpoint,
   GetNotificationPreferencesEndpoint,
+  GetPhoneStateEndpoint,
   GetPushStateEndpoint,
   ListNotificationsEndpoint,
   MarkAllNotificationsReadEndpoint,
@@ -794,6 +808,12 @@ export const dxEndpoints: ReadonlyArray<Endpoint> = [
   RemovePushDeviceEndpoint,
   SendTestPushEndpoint,
   UpdateNotificationPreferenceEndpoint,
+  SetPhoneNumberEndpoint,
+  RemovePhoneNumberEndpoint,
+  TestPhoneCallEndpoint,
+  ConfirmPhoneNumberEndpoint,
+  GetWorkspaceNotificationLimitsEndpoint,
+  UpdateWorkspaceNotificationLimitsEndpoint,
   GetOnboardingEndpoint,
   UpdateOnboardingEndpoint,
   DeletePersonalOrbProviderConnectionEndpoint,
@@ -880,6 +900,12 @@ export const dxEndpoints: ReadonlyArray<Endpoint> = [
   RevokePluginTriggerEndpoint,
   RotatePluginTriggerEndpoint,
   UpdatePluginTriggerStateEndpoint,
+  ListWorkspacePluginTriggersEndpoint,
+  CreateWorkspacePluginTriggerEndpoint,
+  UpdateWorkspacePluginTriggerStateEndpoint,
+  RotateWorkspacePluginTriggerEndpoint,
+  RevokeWorkspacePluginTriggerEndpoint,
+  RetryWorkspacePluginTriggerDeliveryEndpoint,
   CallPluginDataViewEndpoint,
   GetPluginViewsCatalogEndpoint,
   GetPluginDataViewDefinitionEndpoint,

@@ -124,7 +124,12 @@ const run = <A>(
 ) =>
   Effect.runPromiseExit(
     effect.pipe(
-      Effect.provide(pluginBundleLayers(db, env.DX_STORAGE, { deferWrites })),
+      Effect.provide(
+        pluginBundleLayers(db, env.DX_STORAGE, {
+          deferWrites,
+          triggerSecret: undefined,
+        }),
+      ),
     ),
   );
 

@@ -189,7 +189,7 @@ export const d1Session: MiddlewareHandler<AppEnv> = async (context, next) => {
     clearsSession(context.res)
   )
     return setBookmarkCookie(context, "", 0);
-  if (read) return;
+  if (read || context.get("cookieless") === true) return;
   const latest = session.getBookmark();
   if (latest === null || latest === bookmark || !BOOKMARK.test(latest)) return;
   setBookmarkCookie(context, latest, BOOKMARK_MAX_AGE_SECONDS);

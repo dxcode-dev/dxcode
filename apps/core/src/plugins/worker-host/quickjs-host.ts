@@ -61,6 +61,11 @@ const HOST_METHODS = new Set([
   "hostCall",
   // Another plugin's exports, through dx.
   "pluginCall",
+  // A direct trigger's URL.
+  "triggerUrl",
+  // Notifying people, and a channel delivery's outcome.
+  "notificationsSend",
+  "notificationsOutcome",
   // Durable host.
   "sqlExec",
   "blobPut",

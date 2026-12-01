@@ -422,6 +422,11 @@ export default Alchemy.Stack(
       modelEndpointAllowlist: Config.option(
         Config.NonEmptyString("DX_MODEL_ENDPOINT_ALLOWLIST"),
       ),
+      // The deployment's notification limits, JSON; Core's defaults fill
+      // what it leaves out (apps/core/src/notifications/limits.ts).
+      notificationLimits: Config.option(
+        Config.NonEmptyString("DX_NOTIFICATION_LIMITS"),
+      ),
       workersAiEnabled: Config.withDefault(
         Config.Boolean("DX_MODEL_WORKERS_AI_ENABLED"),
         true,
@@ -1136,6 +1141,9 @@ export default Alchemy.Stack(
               DX_MODEL_ENDPOINT_ALLOWLIST:
                 configuration.modelEndpointAllowlist.value,
             }
+          : {}),
+        ...(Option.isSome(configuration.notificationLimits)
+          ? { DX_NOTIFICATION_LIMITS: configuration.notificationLimits.value }
           : {}),
         ...(configuration.workersAiEnabled
           ? {}

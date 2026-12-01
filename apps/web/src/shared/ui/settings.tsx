@@ -158,6 +158,7 @@ export function SettingsSelect({
 
 export function SettingsFormActions({
   dirty,
+  invalid = false,
   saving,
   message,
   error,
@@ -170,6 +171,8 @@ export function SettingsFormActions({
   onReset,
 }: {
   readonly dirty: boolean;
+  /** A field is invalid: Save stays off; Reset still discards. */
+  readonly invalid?: boolean;
   readonly saving: boolean;
   readonly message?: string;
   readonly error?: string;
@@ -202,7 +205,7 @@ export function SettingsFormActions({
       ) : null}
       <Button
         size="xs"
-        disabled={!dirty || saving}
+        disabled={!dirty || invalid || saving}
         type={form === undefined ? "button" : "submit"}
         form={form}
         onClick={form === undefined ? onSave : undefined}

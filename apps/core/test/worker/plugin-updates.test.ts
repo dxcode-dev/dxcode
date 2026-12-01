@@ -515,7 +515,11 @@ describe("a workspace plugin update", () => {
           record(id, target, admin, first),
           first.codeModules,
         );
-      }).pipe(Effect.provide(PluginBundleRepositoryD1(env.DB))),
+      }).pipe(
+        Effect.provide(
+          PluginBundleRepositoryD1(env.DB, { triggerSecret: undefined }),
+        ),
+      ),
     );
 
     const running = await runtimeFor(thread(member, 1), member);
@@ -531,7 +535,11 @@ describe("a workspace plugin update", () => {
           record(id, target, admin, second),
           second.codeModules,
         );
-      }).pipe(Effect.provide(PluginBundleRepositoryD1(env.DB))),
+      }).pipe(
+        Effect.provide(
+          PluginBundleRepositoryD1(env.DB, { triggerSecret: undefined }),
+        ),
+      ),
     );
 
     // The member's running submission still calls the version it resolved.

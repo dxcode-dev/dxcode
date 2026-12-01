@@ -11,6 +11,10 @@ import {
 } from "@dx/domain";
 import { Effect, Layer, Schema } from "effect";
 import { pluginIconStatements } from "../../../plugins/icons/store.js";
+import {
+  directTriggerStatements,
+  revokeDirectTriggers,
+} from "../../triggers/direct.js";
 import { workspaceCopiesFor } from "./overlap.js";
 
 const BundleRow = Schema.Struct({
@@ -58,7 +62,50 @@ const bundleSelect = `
      AND trusted_plugin.scope = ?
      AND trusted_plugin.target_id = ?`;
 
-export const PluginBundleRepositoryD1 = (db: D1Database) =>
+/**
+ * The statements that keep a version's direct triggers (settings/triggers/
+ * direct.ts) in the batch that writes it. Without the deployment secret dx
+ * creates none: it cannot derive their URLs.
+ */
+const triggerStatements = (
+  db: D1Database,
+  triggerSecret: string | undefined,
+  bundle: StoredPluginBundle,
+  at: typeof Timestamp.Type,
+) =>
+  Effect.promise(async () => {
+    const triggers = bundle.manifest.code?.triggers ?? [];
+    const now = encodedTimestamp(at);
+    if (triggerSecret === undefined)
+      return triggers.length === 0
+        ? []
+        : [revokeDirectTriggers(db, bundle.id, now)];
+    return directTriggerStatements(db, triggerSecret, {
+      pluginId: bundle.id,
+      version: bundle.version,
+      // The person the install acts as: its owner, or the workspace
+      // member who installed this version (services/installs.ts actingUserOf).
+      ownerUserId:
+        bundle.target.scope === "personal"
+          ? bundle.target.id
+          : bundle.installedByUserId,
+      ...(bundle.target.scope === "workspace"
+        ? { workspaceId: bundle.target.id }
+        : {}),
+      triggers,
+      now,
+    });
+  });
+
+export const PluginBundleRepositoryD1 = (
+  db: D1Database,
+  /**
+   * Required on every path that writes a version, so none can drop an
+   * install's direct triggers by leaving it out: undefined says this
+   * deployment has no secret to derive their URLs from.
+   */
+  options: { readonly triggerSecret: string | undefined },
+) =>
   Layer.succeed(
     PluginBundleRepository,
     PluginBundleRepository.of({
@@ -125,6 +172,12 @@ export const PluginBundleRepositoryD1 = (db: D1Database) =>
           ...(yield* codeFileStatements(db, bundle, codeModules)),
           ...pluginIconStatements(db, iconFiles),
         ];
+        const triggers = yield* triggerStatements(
+          db,
+          options.triggerSecret,
+          bundle,
+          bundle.installedAt,
+        );
         yield* Effect.tryPromise({
           try: () =>
             db.batch([
@@ -171,6 +224,7 @@ export const PluginBundleRepositoryD1 = (db: D1Database) =>
                   bundle.installedByUserId,
                 ),
               ...files,
+              ...triggers,
             ]),
           catch: (cause) =>
             String(cause).includes("UNIQUE")
@@ -184,6 +238,12 @@ export const PluginBundleRepositoryD1 = (db: D1Database) =>
             ...(yield* codeFileStatements(db, bundle, codeModules)),
             ...pluginIconStatements(db, iconFiles),
           ];
+          const triggers = yield* triggerStatements(
+            db,
+            options.triggerSecret,
+            bundle,
+            bundle.updatedAt,
+          );
           const results = yield* Effect.tryPromise({
             try: () =>
               db.batch([
@@ -219,6 +279,8 @@ export const PluginBundleRepositoryD1 = (db: D1Database) =>
                     bundle.target.id,
                   ),
                 ...files,
+                // After the version row: a trigger names its version.
+                ...triggers,
               ]),
             catch: (cause) =>
               String(cause).includes("UNIQUE") ||
@@ -252,15 +314,35 @@ export const PluginBundleRepositoryD1 = (db: D1Database) =>
       remove: Effect.fn("PluginBundleRepository.remove")(
         function* (target, id, removedAt) {
           const at = encodedTimestamp(removedAt);
-          yield* change(
-            db,
-            `UPDATE trusted_plugin
-                SET enabled = 0, updated_at = ?, removed_at = ?
-              WHERE id = ? AND scope = ? AND target_id = ? AND kind = 'bundle'
-                AND removed_at IS NULL`,
-            [at, at, id, target.scope, target.id],
-            "settings.pluginBundles.remove",
-          );
+          // Its direct triggers go with it, in the same batch.
+          const results = yield* Effect.tryPromise({
+            try: () =>
+              db.batch([
+                db
+                  .prepare(
+                    `UPDATE trusted_plugin
+                        SET enabled = 0, updated_at = ?, removed_at = ?
+                      WHERE id = ? AND scope = ? AND target_id = ? AND kind = 'bundle'
+                        AND removed_at IS NULL`,
+                  )
+                  .bind(at, at, id, target.scope, target.id),
+                db
+                  .prepare(
+                    `UPDATE plugin_trigger
+                        SET status = 'revoked', revoked_at = ?1, updated_at = ?1
+                      WHERE plugin_id = ?2 AND delivery = 'direct'
+                        AND status != 'revoked'
+                        AND EXISTS (
+                          SELECT 1 FROM trusted_plugin
+                           WHERE id = ?2 AND scope = ?3 AND target_id = ?4
+                             AND removed_at = ?1)`,
+                  )
+                  .bind(at, id, target.scope, target.id),
+              ]),
+            catch: unavailable("settings.pluginBundles.remove"),
+          });
+          if (results[0]?.meta.changes !== 1)
+            return yield* new PluginNotFound();
         },
       ),
     }),

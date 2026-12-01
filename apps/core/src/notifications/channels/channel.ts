@@ -7,6 +7,8 @@ import type { NotificationContent } from "../topics.js";
 
 /** Everything a channel needs to deliver one notification to one person. */
 export interface ChannelDelivery {
+  /** The recipient's notification: a plugin's channel reports by it. */
+  readonly notificationId: string;
   readonly recipient: {
     readonly userId: UserId;
     readonly name: string;
@@ -28,9 +30,10 @@ export interface ChannelDelivery {
 }
 
 /**
- * One way to reach a person outside the app: email and push today; WhatsApp
- * or Telegram later. Adding a channel means writing one of these, listing it
- * in `channels/index.ts`, and adding its id to `NotificationChannelSchema`.
+ * One way to reach a person outside the app: email and push built in, and a
+ * phone call through a plugin (`plugin-channel.ts`). A channel is a kind of
+ * address, so adding one means writing one of these, listing it in
+ * `channels/index.ts`, and adding its id to `NotificationChannelSchema`.
  * The publisher owns inbox rows, preferences, deduplication, delivery
  * records, and realtime updates; a channel only delivers.
  */
@@ -42,6 +45,21 @@ export interface NotificationChannel {
   readonly subscriptionDescription: (trigger: string) => string;
   /** False when this deployment lacks what the channel needs. */
   readonly available: boolean;
+  /**
+   * A channel that interrupts or costs money, such as a phone call, carries
+   * urgent notifications only. The publisher never considers it for any
+   * other, so it costs them nothing.
+   */
+  readonly urgentOnly?: boolean;
+  /**
+   * Reads what this publish's deliveries need, once, before any of them:
+   * a plugin's channel finds each recipient's address and the install that
+   * delivers to it. It runs alongside the publisher's own reads.
+   */
+  readonly prepare?: (input: {
+    readonly recipients: ReadonlyArray<UserId>;
+    readonly threadId: ThreadId;
+  }) => Promise<void>;
   /**
    * Delivers, or throws a `ChannelDeliveryError`; throws
    * `ChannelNotReachable` when this recipient has no address on the channel.

@@ -1,12 +1,18 @@
+import { WorkspaceSlug } from "@dx/domain";
+import { Schema } from "effect";
 import { defineEndpoint } from "../http/endpoint.js";
 import {
   NotificationErrorResponseSchema,
   NotificationPreferencesResponseSchema,
+  PhoneStateResponseSchema,
   PushStateResponseSchema,
   RegisterPushDeviceRequestSchema,
   RemovePushDeviceRequestSchema,
   SendTestPushResponseSchema,
+  SetPhoneNumberRequestSchema,
   UpdateNotificationPreferenceRequestSchema,
+  UpdateWorkspaceNotificationLimitsRequestSchema,
+  WorkspaceNotificationLimitsResponseSchema,
 } from "./notifications.js";
 
 /**
@@ -20,6 +26,12 @@ import {
 const notificationRefusals = [
   { status: 400, schema: NotificationErrorResponseSchema },
   { status: 503, schema: NotificationErrorResponseSchema },
+];
+
+/** A phone change also refuses a test call too soon after the last (429). */
+const phoneRefusals = [
+  ...notificationRefusals,
+  { status: 429, schema: NotificationErrorResponseSchema },
 ];
 
 export const GetNotificationPreferencesEndpoint = defineEndpoint({
@@ -77,4 +89,82 @@ export const SendTestPushEndpoint = defineEndpoint({
   path: "/v1/notifications/push/test",
   success: SendTestPushResponseSchema,
   refusals: notificationRefusals,
+});
+
+export const GetPhoneStateEndpoint = defineEndpoint({
+  id: "notifications.getPhone",
+  summary: "Read the person's phone number for urgent notifications",
+  method: "GET",
+  path: "/v1/notifications/phone",
+  success: PhoneStateResponseSchema,
+  refusals: phoneRefusals,
+});
+
+export const SetPhoneNumberEndpoint = defineEndpoint({
+  id: "notifications.setPhone",
+  summary: "Set the person's phone number; it starts unconfirmed",
+  method: "PUT",
+  path: "/v1/notifications/phone",
+  body: SetPhoneNumberRequestSchema,
+  success: PhoneStateResponseSchema,
+  refusals: phoneRefusals,
+});
+
+export const RemovePhoneNumberEndpoint = defineEndpoint({
+  id: "notifications.removePhone",
+  summary: "Remove the person's phone number",
+  method: "DELETE",
+  path: "/v1/notifications/phone",
+  success: PhoneStateResponseSchema,
+  refusals: phoneRefusals,
+});
+
+export const TestPhoneCallEndpoint = defineEndpoint({
+  id: "notifications.testPhone",
+  summary: "Place a test call to the person's phone number",
+  method: "POST",
+  path: "/v1/notifications/phone/test",
+  success: PhoneStateResponseSchema,
+  refusals: phoneRefusals,
+});
+
+export const ConfirmPhoneNumberEndpoint = defineEndpoint({
+  id: "notifications.confirmPhone",
+  summary: "Confirm the test call reached the person",
+  method: "POST",
+  path: "/v1/notifications/phone/confirm",
+  success: PhoneStateResponseSchema,
+  refusals: phoneRefusals,
+});
+
+// ─── A workspace's notification limits: its admins set them ───
+
+const limitsRefusals = [
+  ...notificationRefusals,
+  { status: 403, schema: NotificationErrorResponseSchema },
+];
+
+export const WorkspaceNotificationLimitsParamsSchema = Schema.Struct({
+  workspaceSlug: WorkspaceSlug,
+});
+
+export const GetWorkspaceNotificationLimitsEndpoint = defineEndpoint({
+  id: "notifications.workspace.getLimits",
+  summary: "Read a workspace's notification limits",
+  method: "GET",
+  path: "/v1/settings/workspaces/:workspaceSlug/notification-limits",
+  params: WorkspaceNotificationLimitsParamsSchema,
+  success: WorkspaceNotificationLimitsResponseSchema,
+  refusals: limitsRefusals,
+});
+
+export const UpdateWorkspaceNotificationLimitsEndpoint = defineEndpoint({
+  id: "notifications.workspace.updateLimits",
+  summary: "Set a workspace's notification limits",
+  method: "PUT",
+  path: "/v1/settings/workspaces/:workspaceSlug/notification-limits",
+  params: WorkspaceNotificationLimitsParamsSchema,
+  body: UpdateWorkspaceNotificationLimitsRequestSchema,
+  success: WorkspaceNotificationLimitsResponseSchema,
+  refusals: limitsRefusals,
 });

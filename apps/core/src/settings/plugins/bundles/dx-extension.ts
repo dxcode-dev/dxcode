@@ -1,10 +1,16 @@
 import {
+  CHANNEL_DELIVER_EVENT,
+  DIRECT_TRIGGER_EVENT,
+  directTriggerHeaderRefusal,
+  MAX_DIRECT_TRIGGER_HEADERS,
   MAX_PLUGIN_AGENT_MODES,
   MAX_PLUGIN_BINARIES,
+  MAX_PLUGIN_CHANNELS,
   MAX_PLUGIN_CODE_MODELS,
   MAX_PLUGIN_CODE_MODULE_BYTES,
   MAX_PLUGIN_CODE_MODULES,
   MAX_PLUGIN_CODE_TOTAL_BYTES,
+  MAX_PLUGIN_DIRECT_TRIGGERS,
   MAX_PLUGIN_MCP_PRESETS,
   MAX_PLUGIN_SERVICE_LISTENERS,
   MAX_PLUGIN_SERVICE_SCHEDULES,
@@ -17,12 +23,14 @@ import {
   PLUGIN_SERVICE_APP_PATH,
   PluginAgentMode,
   type PluginArchivedMode,
+  PluginChannel,
   PluginCodeBinary,
   type PluginCodeHosts,
   PluginCodeModel,
   PluginCodePermissions,
   PluginCodeSetting,
   type PluginDataViewEntry,
+  PluginDirectTrigger,
   type PluginExport,
   type PluginHostKind,
   PluginMcpPreset,
@@ -80,6 +88,8 @@ const blockFields = new Set([
   "service",
   "schedules",
   "listeners",
+  "triggers",
+  "channels",
   // Bundled plugins' places; an installed plugin's are skipped.
   "contributes",
 ]);
@@ -103,6 +113,7 @@ const permissionFields = new Set([
   "models",
   "agents",
   "shell",
+  "notifications",
   "plugins",
 ]);
 
@@ -177,6 +188,10 @@ export interface ReadPluginCode {
   readonly viewFiles?: ReadonlyArray<PluginCodeModule>;
   /** Functions other plugins may call. */
   readonly exports?: ReadonlyArray<PluginExport>;
+  /** Direct triggers dx makes with the install. */
+  readonly triggers?: ReadonlyArray<PluginDirectTrigger>;
+  /** Channels it delivers dx's notifications on. */
+  readonly channels?: ReadonlyArray<PluginChannel>;
   /** Every JavaScript module under `dev.dxcode/`, entry first. */
   readonly modules: ReadonlyArray<PluginCodeModule>;
   readonly archivedThreads?: PluginArchivedMode;
@@ -447,6 +462,11 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
     typeof rawPermissions.shell !== "boolean"
   )
     return off("permissions.shell must be true or false.");
+  if (
+    rawPermissions.notifications !== undefined &&
+    typeof rawPermissions.notifications !== "boolean"
+  )
+    return off("permissions.notifications must be true or false.");
   // The plugins ctx.plugins.call may reach.
   const callTargets = readDxCallTargets(rawPermissions.plugins, pluginName);
   if (!callTargets.ok) return off(callTargets.reason);
@@ -461,6 +481,14 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
     ...(service?.ok === true &&
     (service.value.listeners ?? []).some((listener) => "url" in listener)
       ? ["listener.event"]
+      : []),
+    // A direct trigger's requests reach the code as this event.
+    ...(Array.isArray(block.triggers) && block.triggers.length > 0
+      ? [DIRECT_TRIGGER_EVENT]
+      : []),
+    // So do the deliveries on a channel it provides.
+    ...(Array.isArray(block.channels) && block.channels.length > 0
+      ? [CHANNEL_DELIVER_EVENT]
       : []),
   ];
   const permissions = Schema.decodeUnknownOption(PluginCodePermissions)({
@@ -482,6 +510,7 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
     ...(models.length === 0 ? {} : { models: [...new Set(models)] }),
     ...(rawPermissions.agents === true ? { agents: true } : {}),
     ...(rawPermissions.shell === true ? { shell: true } : {}),
+    ...(rawPermissions.notifications === true ? { notifications: true } : {}),
     ...(callTargets.value === undefined ? {} : { plugins: callTargets.value }),
   });
   if (Option.isNone(permissions))
@@ -697,6 +726,25 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
     folder.skip(`${label}.${path}`, reason),
   );
   if (!exported.ok) return off(exported.reason);
+  // ─── Direct triggers ───
+  const triggers = readDirectTriggers(
+    block.triggers,
+    `${label}.triggers`,
+    skipField,
+  );
+  if (!triggers.ok) return off(triggers.reason);
+  if (triggers.value.length > 0 && entry === undefined)
+    return off("triggers are answered by the code's entry module; name one.");
+  if (draft && triggers.value.length > 0)
+    folder.skip(
+      `${label}.triggers`,
+      "A draft has no trigger URL: dx makes one when the plugin is kept.",
+    );
+  // ─── Channels ───
+  const channels = readChannels(block.channels, `${label}.channels`, skipField);
+  if (!channels.ok) return off(channels.reason);
+  if (channels.value.length > 0 && entry === undefined)
+    return off("channels are delivered by the code's entry module; name one.");
 
   // A draft's code runs from its folder: nothing is read or kept here.
   if (draft && binaries.length > 0)
@@ -776,6 +824,8 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
       ? {}
       : { dataViews, viewFiles: dataViewsRead?.files ?? [] }),
     ...(exported.value === undefined ? {} : { exports: exported.value }),
+    ...(triggers.value.length === 0 ? {} : { triggers: triggers.value }),
+    ...(channels.value.length === 0 ? {} : { channels: channels.value }),
     modules,
     ...(archivedThreads === undefined ? {} : { archivedThreads }),
     ...(iconAssets.files.length === 0
@@ -783,6 +833,113 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
       : { iconAssets: iconAssets.byPath, iconFiles: iconAssets.files }),
   } satisfies ReadPluginCode;
 });
+
+/**
+ * `channels`: the kinds of address it delivers dx's notifications to, one
+ * entry per kind.
+ */
+const readChannels = (
+  raw: unknown,
+  label: string,
+  skipField: (path: string, reason: string) => void,
+):
+  | { readonly ok: true; readonly value: ReadonlyArray<PluginChannel> }
+  | { readonly ok: false; readonly reason: string } => {
+  if (raw === undefined) return { ok: true, value: [] };
+  if (!Array.isArray(raw))
+    return { ok: false, reason: "channels must be a list." };
+  if (raw.length > MAX_PLUGIN_CHANNELS)
+    return {
+      ok: false,
+      reason: `A plugin provides at most ${MAX_PLUGIN_CHANNELS} channel.`,
+    };
+  const value: Array<PluginChannel> = [];
+  for (const [index, item] of raw.entries()) {
+    skipUnknownFields(skipField, item, ["kind"], `${label}[${index}]`);
+    const channel = Schema.decodeUnknownOption(PluginChannel)(
+      isRecord(item) ? { kind: item.kind } : item,
+    );
+    if (Option.isNone(channel))
+      return {
+        ok: false,
+        reason: `channels[${index}].kind must be "phone": the kinds of address dx keeps for people.`,
+      };
+    value.push(channel.value);
+  }
+  return { ok: true, value };
+};
+
+/**
+ * `triggers`: the direct triggers dx makes with the install. Each names
+ * itself and the request headers its code reads; credentials and dx's own
+ * headers are refused.
+ */
+const readDirectTriggers = (
+  raw: unknown,
+  label: string,
+  skipField: (path: string, reason: string) => void,
+):
+  | { readonly ok: true; readonly value: ReadonlyArray<PluginDirectTrigger> }
+  | { readonly ok: false; readonly reason: string } => {
+  if (raw === undefined) return { ok: true, value: [] };
+  if (!Array.isArray(raw))
+    return { ok: false, reason: "triggers must be a list." };
+  if (raw.length > MAX_PLUGIN_DIRECT_TRIGGERS)
+    return {
+      ok: false,
+      reason: `A plugin declares at most ${MAX_PLUGIN_DIRECT_TRIGGERS} triggers.`,
+    };
+  const value: Array<PluginDirectTrigger> = [];
+  for (const [index, item] of raw.entries()) {
+    skipUnknownFields(
+      skipField,
+      item,
+      ["name", "delivery", "headers"],
+      `${label}[${index}]`,
+    );
+    if (!isRecord(item))
+      return { ok: false, reason: `triggers[${index}] is not an object.` };
+    if (item.delivery !== "direct")
+      return {
+        ok: false,
+        reason: `triggers[${index}].delivery must be "direct": a queued trigger is one a person makes in Settings → Triggers for code that handles trigger.received.`,
+      };
+    const headers = item.headers ?? [];
+    if (
+      !Array.isArray(headers) ||
+      headers.some((name) => typeof name !== "string")
+    )
+      return {
+        ok: false,
+        reason: `triggers[${index}].headers must be a list of header names.`,
+      };
+    for (const name of headers as ReadonlyArray<string>) {
+      const refused = directTriggerHeaderRefusal(name);
+      if (refused !== undefined)
+        return { ok: false, reason: `triggers[${index}].headers: ${refused}` };
+    }
+    const decoded = Schema.decodeUnknownOption(PluginDirectTrigger)({
+      name: item.name,
+      delivery: "direct",
+      headers: [...new Set(headers as ReadonlyArray<string>)],
+    });
+    if (Option.isNone(decoded))
+      return {
+        ok: false,
+        reason: `triggers[${index}] needs a name of lowercase letters, digits, and hyphens (at most 48), and at most ${MAX_DIRECT_TRIGGER_HEADERS} headers.`,
+      };
+    // "webhook" is the queued trigger a person makes for trigger.received.
+    if (decoded.value.name === "webhook")
+      return { ok: false, reason: "A trigger may not be named webhook." };
+    if (value.some(({ name }) => name === decoded.value.name))
+      return {
+        ok: false,
+        reason: `Two triggers share the name ${decoded.value.name}.`,
+      };
+    value.push(decoded.value);
+  }
+  return { ok: true, value };
+};
 
 const serviceFields = [
   "run",

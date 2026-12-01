@@ -53,6 +53,10 @@ import {
  * call hands it a {@link PluginHost} for what the install was granted.
  */
 
+import {
+  receivesAddresses,
+  withoutNumbersIn,
+} from "../../notifications/redact-numbers.js";
 import { callPluginService, isServiceTool } from "../services/call.js";
 
 const logger = getLogger(["dx", "plugins", "worker-host"]);
@@ -577,6 +581,12 @@ export const withHost = async <A>(
       retryOnDynamicWorkerLimit(() => run(pluginCallInfo(dependencies), host)),
       timedOut,
     ]);
+  } catch (error) {
+    // A channel's code is handed people's numbers: what it throws leaves
+    // with any number masked, before anything logs or stores it.
+    throw receivesAddresses(dependencies.install.code)
+      ? withoutNumbersIn(error)
+      : error;
   } finally {
     clearTimeout(timer);
     clearTimeout(ceiling);

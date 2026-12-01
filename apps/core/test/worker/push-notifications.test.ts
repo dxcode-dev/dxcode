@@ -1216,7 +1216,38 @@ describe("Push notifications, in workerd with real D1 and WebCrypto", () => {
         title: "Agent notification push",
         enabled: true,
       },
+      // A call only for an urgent one, and only once a plugin places calls.
+      {
+        topic: "agent_notification",
+        channel: "phone",
+        title: "Urgent agent notification calls",
+        enabled: true,
+      },
+      {
+        topic: "alert",
+        channel: "email",
+        title: "Alert emails",
+        enabled: false,
+      },
+      {
+        topic: "alert",
+        channel: "push",
+        title: "Alert push",
+        enabled: true,
+      },
+      {
+        topic: "alert",
+        channel: "phone",
+        title: "Urgent alert calls",
+        enabled: true,
+      },
     ]);
+    // No plugin places calls here, so the call rows cannot be turned on.
+    expect(
+      (await subscriptions(member))
+        .filter(({ channel }) => channel === "phone")
+        .map(({ available }) => available),
+    ).toEqual([false, false]);
 
     // A choice nobody is offered cannot be stored either.
     const refused = await send(member, "/v1/settings/personal/notifications", {

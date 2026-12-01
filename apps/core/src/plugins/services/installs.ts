@@ -24,7 +24,7 @@ export interface ServiceInstall {
     | undefined;
 }
 
-interface InstallRow {
+export interface InstallRow {
   readonly id: string;
   readonly scope: string;
   readonly target_id: string;
@@ -35,11 +35,12 @@ interface InstallRow {
   readonly trusted_by_user_id: string | null;
 }
 
-const installColumns = `plugin.id, plugin.scope, plugin.target_id, plugin.name,
+/** The columns `installFromRow` reads, from `plugin` and its `version`. */
+export const installColumns = `plugin.id, plugin.scope, plugin.target_id, plugin.name,
   version.version, version.integrity, version.manifest_json,
   version.trusted_by_user_id`;
 
-const fromRow = (
+export const installFromRow = (
   row: InstallRow,
   needsService = true,
 ): ServiceInstall | undefined => {
@@ -106,7 +107,7 @@ export const loadServiceInstall = async (
     )
     .bind(pluginId)
     .first<InstallRow>();
-  return row === null ? undefined : fromRow(row);
+  return row === null ? undefined : installFromRow(row);
 };
 
 /**
@@ -130,7 +131,7 @@ export const loadRunningInstall = async (
     )
     .bind(pluginId)
     .first<InstallRow>();
-  return row === null ? undefined : fromRow(row, false);
+  return row === null ? undefined : installFromRow(row, false);
 };
 
 /** The person an install acts as: its owner, or a workspace's installer. */
@@ -157,7 +158,7 @@ export const loadOrbServiceInstalls = async (
     .bind(orbId)
     .all<InstallRow>();
   return results.flatMap((row) => {
-    const install = fromRow(row);
+    const install = installFromRow(row);
     return install === undefined ? [] : [install];
   });
 };

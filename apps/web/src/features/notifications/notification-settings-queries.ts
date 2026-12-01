@@ -1,11 +1,17 @@
 import {
+  ConfirmPhoneNumberEndpoint,
   GetNotificationPreferencesEndpoint,
+  GetPhoneStateEndpoint,
   GetPushStateEndpoint,
   type NotificationPreferencesData,
+  type PhoneStateData,
   type PushStateData,
   RegisterPushDeviceEndpoint,
+  RemovePhoneNumberEndpoint,
   RemovePushDeviceEndpoint,
   SendTestPushEndpoint,
+  SetPhoneNumberEndpoint,
+  TestPhoneCallEndpoint,
   UpdateNotificationPreferenceEndpoint,
   type UpdateNotificationPreferenceRequest,
 } from "@dx/api";
@@ -15,7 +21,7 @@ import {
   type QueryClient,
   queryOptions,
 } from "@tanstack/react-query";
-import { dxClient } from "../../shared/api/client.js";
+import { ApiError, dxClient } from "../../shared/api/client.js";
 import { notificationKeys } from "./notifications-queries.js";
 import {
   readBrowserPushState,
@@ -178,3 +184,83 @@ export const testPushMutationOptions = (userId: UserId) =>
     mutationKey: [...notificationKeys.push(userId), "test"] as const,
     mutationFn: async () => (await dxClient.call(SendTestPushEndpoint)).data,
   });
+
+/**
+ * The person's phone number for urgent alerts and the plugins that can call
+ * it. Every phone change answers with this state, so the cache settles from
+ * the response. The preferences reread too: their call rows are available
+ * only once a plugin can place the call.
+ */
+export const phoneStateQueryOptions = (userId: UserId) =>
+  queryOptions({
+    queryKey: notificationKeys.phone(userId),
+    queryFn: async ({ signal }) =>
+      (await dxClient.call(GetPhoneStateEndpoint, {}, { signal })).data,
+    staleTime: 30_000,
+    gcTime: 5 * 60_000,
+  });
+
+const phoneMutation = <Input>(
+  client: QueryClient,
+  userId: UserId,
+  name: string,
+  run: (input: Input) => Promise<PhoneStateData>,
+) =>
+  mutationOptions({
+    mutationKey: [...notificationKeys.phone(userId), name] as const,
+    mutationFn: run,
+    onSuccess: (state: PhoneStateData) => {
+      client.setQueryData(notificationKeys.phone(userId), state);
+    },
+  });
+
+/** Saves a number; a new one starts unconfirmed. */
+export const setPhoneMutationOptions = (client: QueryClient, userId: UserId) =>
+  phoneMutation(
+    client,
+    userId,
+    "set",
+    async (number: string) =>
+      (await dxClient.call(SetPhoneNumberEndpoint, { body: { number } })).data,
+  );
+
+export const removePhoneMutationOptions = (
+  client: QueryClient,
+  userId: UserId,
+) =>
+  phoneMutation(
+    client,
+    userId,
+    "remove",
+    async () => (await dxClient.call(RemovePhoneNumberEndpoint)).data,
+  );
+
+/** Places a test call to the number, once a minute. */
+export const testPhoneMutationOptions = (client: QueryClient, userId: UserId) =>
+  phoneMutation(
+    client,
+    userId,
+    "test",
+    async () => (await dxClient.call(TestPhoneCallEndpoint)).data,
+  );
+
+/** The person says the test call reached them. */
+export const confirmPhoneMutationOptions = (
+  client: QueryClient,
+  userId: UserId,
+) =>
+  phoneMutation(
+    client,
+    userId,
+    "confirm",
+    async () => (await dxClient.call(ConfirmPhoneNumberEndpoint)).data,
+  );
+
+/**
+ * What a refused phone change says ("One test call a minute, and 5 a
+ * day…"), else `fallback`.
+ */
+export const phoneRefusal = (error: unknown, fallback: string) =>
+  error instanceof ApiError && error.hasValidatedPayload
+    ? error.message
+    : fallback;

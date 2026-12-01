@@ -23,6 +23,7 @@ import {
   loadConfigEncryptionKeyring,
 } from "../../settings/environment-variables/encryption.js";
 import { EnvironmentVariableRepositoryD1 } from "../../settings/environment-variables/repository-d1.js";
+import { redactTriggerCapabilities } from "../../settings/triggers/direct.js";
 import { readCallingThread } from "../../threads/calling-thread.js";
 import { ownerRequest } from "../../threads/owner-request.js";
 import {
@@ -189,6 +190,12 @@ export interface PluginCallInfo {
     readonly threadPostOwn?: boolean;
     /** `ctx.identity.token`: a personal or workspace install. */
     readonly identity?: boolean;
+    /** `ctx.triggers.url`: an install that declares direct triggers. */
+    readonly directTriggers?: boolean;
+    /** `ctx.notifications.send`: `permissions.notifications`. */
+    readonly notificationsSend?: boolean;
+    /** `ctx.notifications.outcome`: an install that provides a channel. */
+    readonly notificationsOutcome?: boolean;
   };
   // ─── Hosts ───
   /**
@@ -347,6 +354,19 @@ export const pluginCallInfo = (
         (threads.has("create") || threads.has("post")) &&
         dependencies.archivedLive !== true,
       identity: dependencies.install.scope !== "repository",
+      directTriggers:
+        dependencies.install.scope !== "repository" &&
+        dependencies.install.draft === undefined &&
+        (dependencies.install.code.triggers?.length ?? 0) > 0,
+      // People are notified by an install someone made: never a
+      // repository's plugin, which nobody installed.
+      notificationsSend:
+        dependencies.install.scope !== "repository" &&
+        permissions.notifications === true,
+      notificationsOutcome:
+        dependencies.install.scope !== "repository" &&
+        dependencies.install.draft === undefined &&
+        (dependencies.install.code.channels?.length ?? 0) > 0,
     },
     // ─── Hosts ───
     ...(dependencies.install.code.hosts === undefined
@@ -436,6 +456,14 @@ export class PluginHost extends RpcTarget {
   async log(level: string, message: string, data: unknown) {
     const dependencies = this.#check();
     const { install, threadId } = dependencies;
+    // A plugin that provides a channel is handed people's phone numbers;
+    // none reaches a log, whatever it writes.
+    const { receivesAddresses, redactNumbers } = await import(
+      "../../notifications/redact-numbers.js"
+    );
+    const personal = receivesAddresses(install.code)
+      ? redactNumbers
+      : <A>(value: A) => value;
     const properties = {
       event: "plugin_log",
       pluginId: install.pluginId,
@@ -443,9 +471,11 @@ export class PluginHost extends RpcTarget {
       version: install.version,
       requestId: dependencies.requestId,
       threadId,
-      data,
+      // A direct trigger hands the code its own URL; its capability never
+      // reaches a log, whatever the plugin writes.
+      data: personal(redactTriggerCapabilities(data)),
     };
-    const text = `Plugin ${install.name}: ${message.slice(0, 2_000)}`;
+    const text = `Plugin ${install.name}: ${personal(redactTriggerCapabilities(message)).slice(0, 2_000)}`;
     if (level === "error") logger.error(text, properties);
     else if (level === "warn") logger.warn(text, properties);
     else logger.info(text, properties);
@@ -1752,6 +1782,108 @@ export class PluginHost extends RpcTarget {
         }),
       () => undefined,
     );
+  }
+
+  /**
+   * `ctx.triggers.url(name)`: the URL of a direct trigger dx made with the
+   * install, derived from its row (settings/triggers/direct.ts).
+   */
+  async triggerUrl(name: unknown) {
+    const dependencies = this.#check();
+    const { install } = dependencies;
+    if (pluginCallInfo(dependencies).grants.directTriggers !== true)
+      throw new Error(
+        "ctx.triggers runs for a personal or workspace install that declares triggers.",
+      );
+    const declared = (install.code.triggers ?? []).some(
+      (trigger) => trigger.name === name,
+    );
+    if (!declared)
+      throw new Error(
+        `${install.name} declares no trigger named ${JSON.stringify(name)}; its manifest's triggers list ${(install.code.triggers ?? []).map((trigger) => trigger.name).join(", ")}.`,
+      );
+    const { directTriggerUrl } = await import(
+      "../../settings/triggers/direct.js"
+    );
+    const url = await directTriggerUrl(
+      dependencies.bindings,
+      dependencies.db,
+      install.pluginId,
+      String(name),
+    );
+    if (url === undefined)
+      throw new Error(
+        `dx has no URL for ${install.name}'s ${String(name)} trigger: this deployment has no public address, or the trigger was not made. Update the plugin to make it.`,
+      );
+    return url;
+  }
+
+  /**
+   * `ctx.notifications.send({ threadId, to, subject, message, urgent, key })`:
+   * an alert about a Thread to people this install may reach
+   * (notifications/plugin-send.ts). Returns how each was reached.
+   */
+  async notificationsSend(options: unknown) {
+    const dependencies = this.#check();
+    const { install } = dependencies;
+    if (
+      pluginCallInfo(dependencies).grants.notificationsSend !== true ||
+      install.scope === "repository"
+    )
+      throw new Error(
+        "ctx.notifications.send runs for a personal or workspace install whose manifest sets permissions.notifications.",
+      );
+    const { readPluginSendInput, sendPluginNotification } = await import(
+      "../../notifications/plugin-send.js"
+    );
+    return sendPluginNotification(
+      dependencies.bindings,
+      dependencies.db,
+      {
+        pluginId: install.pluginId,
+        displayName: install.displayName,
+        scope: install.scope,
+        targetId: install.targetId,
+      },
+      readPluginSendInput(options),
+    );
+  }
+
+  /**
+   * `ctx.notifications.outcome({ deliveryId, outcome })`: what happened to a
+   * delivery this install accepted on its channel. Only that install may
+   * say, and only once; a test delivery records nothing.
+   */
+  async notificationsOutcome(options: unknown) {
+    const dependencies = this.#check();
+    if (pluginCallInfo(dependencies).grants.notificationsOutcome !== true)
+      throw new Error(
+        "ctx.notifications.outcome runs for an install that provides a channel.",
+      );
+    const input = (options ?? {}) as Record<string, unknown>;
+    const outcome = input.outcome;
+    if (
+      outcome !== "answered" &&
+      outcome !== "not_answered" &&
+      outcome !== "failed"
+    )
+      throw new Error('outcome is "answered", "not_answered", or "failed".');
+    const deliveryId = input.deliveryId;
+    if (
+      typeof deliveryId !== "string" ||
+      !/^ntf_[0-9a-f]{32}$/.test(deliveryId)
+    )
+      return { recorded: false };
+    const { recordDeliveryOutcome } = await import(
+      "../../notifications/channels/plugin-channel.js"
+    );
+    return {
+      recorded: await recordDeliveryOutcome(dependencies.db, {
+        pluginId: dependencies.install.pluginId,
+        deliveryId,
+        outcome,
+      }),
+    };
   }
 
   /** `ctx.identity.token(audience, ttlSeconds)`: the install's OIDC token. */

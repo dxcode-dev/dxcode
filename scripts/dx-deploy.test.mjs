@@ -318,6 +318,32 @@ describe("common deployment installer", () => {
     );
   });
 
+  it("sets the deployment's notification limits from a settings file", async () => {
+    const before = validateSelfhostConfig({
+      name: "selfhost",
+      adminEmail: "owner@example.com",
+      cloudflareAuth: "api-token",
+      orbProviders: [],
+      configuredSettings: [...INSTALLER_SETTING_IDS],
+    });
+    const fromFile = await configureSettings({
+      config: before,
+      validate: validateSelfhostConfig,
+      environment: {},
+      values: { notificationLimits: '{"urgentPerHour":5}' },
+    });
+    expect(fromFile.config.notificationLimits).toBe('{"urgentPerHour":5}');
+    // A mistake shows when it is configured.
+    await expect(
+      configureSettings({
+        config: before,
+        validate: validateSelfhostConfig,
+        environment: {},
+        values: { notificationLimits: '{"urgentPerHour":"five"}' },
+      }),
+    ).rejects.toThrow("notificationLimits must be a JSON object");
+  });
+
   it("rejects unknown plugins and a provider key without its plugin", () => {
     const base = { name: "selfhost", adminEmail: "owner@example.com" };
     expect(validateSelfhostConfig(base)).not.toHaveProperty("plugins");

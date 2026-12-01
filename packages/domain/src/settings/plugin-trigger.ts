@@ -8,6 +8,7 @@ import {
   PluginTriggerEvent,
   PluginVersion,
 } from "./plugin.js";
+import { PluginTriggerDeliveryMode } from "./plugin-direct-trigger.js";
 
 export const MAX_PLUGIN_TRIGGERS_PER_USER = 20;
 export const MAX_TRIGGER_PAYLOAD_BYTES = 65_536;
@@ -98,6 +99,13 @@ export const StoredPluginTrigger = Schema.Struct({
   status: PluginTriggerStatus,
   capabilityHash: PluginTriggerCapabilityHash,
   hmacSecretReference: Schema.optional(EnvironmentVariableConfigReference),
+  /**
+   * The workspace that owns it, whose admins manage it; absent for a
+   * person's own trigger. Either way it runs as `ownerUserId`.
+   */
+  workspaceId: Schema.optional(Schema.String),
+  /** Absent for a queued trigger, the kind a person creates. */
+  deliveryMode: Schema.optional(PluginTriggerDeliveryMode),
   createdAt: Timestamp,
   updatedAt: Timestamp,
   rotatedAt: Timestamp,
@@ -130,3 +138,14 @@ export const PluginTriggerDeliverySummary = Schema.Struct({
 
 export type PluginTriggerDeliverySummary =
   typeof PluginTriggerDeliverySummary.Type;
+
+/** One request a direct trigger answered: never its body or capability. */
+export const PluginTriggerDirectRequest = Schema.Struct({
+  method: Schema.String.check(Schema.isMaxLength(16)),
+  /** The sub-path after the trigger's URL, without the query. */
+  path: Schema.String.check(Schema.isMaxLength(512)),
+  status: Schema.Int,
+  createdAt: Timestamp,
+});
+
+export type PluginTriggerDirectRequest = typeof PluginTriggerDirectRequest.Type;

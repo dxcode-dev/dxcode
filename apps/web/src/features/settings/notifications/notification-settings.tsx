@@ -1,17 +1,24 @@
 import type { NotificationSubscriptionData } from "@dx/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useId } from "react";
+import { useId, useState } from "react";
 import { useAuthenticatedIdentity } from "../../../shared/auth/auth-context.js";
 import { DxLoading } from "../../../shared/brand/dx-loading.js";
 import { Button } from "../../../shared/ui/button.js";
+import { Input } from "../../../shared/ui/input.js";
 import {
   browserPushStateQueryOptions,
+  confirmPhoneMutationOptions,
   disablePushMutationOptions,
   enablePushMutationOptions,
   notificationPreferencesQueryOptions,
   PushPermissionDenied,
+  phoneRefusal,
+  phoneStateQueryOptions,
   pushStateQueryOptions,
+  removePhoneMutationOptions,
   removePushDeviceMutationOptions,
+  setPhoneMutationOptions,
+  testPhoneMutationOptions,
   testPushMutationOptions,
   updateNotificationPreferenceMutationOptions,
 } from "../../notifications/notification-settings-queries.js";
@@ -28,7 +35,9 @@ const unavailableHint = (subscription: NotificationSubscriptionData) =>
     ? "Email not set up"
     : subscription.channel === "push"
       ? "Push not set up"
-      : "Unavailable";
+      : subscription.channel === "phone"
+        ? "No phone plugin"
+        : "Unavailable";
 
 const sameRow = (
   a: Pick<NotificationSubscriptionData, "topic" | "channel">,
@@ -171,6 +180,164 @@ function PushDeviceCard() {
 }
 
 /**
+ * The person's phone number for urgent alerts. A plugin installed for them
+ * or their workspace places the calls; dx keeps the number and shows it
+ * only to them. Nothing rings it until a test call reached it and they
+ * confirmed that here, so a mistyped number never rings a stranger again.
+ */
+function PhoneCard() {
+  const { identity } = useAuthenticatedIdentity();
+  const queryClient = useQueryClient();
+  const inputId = useId();
+  const phone = useQuery(phoneStateQueryOptions(identity.id));
+  const save = useMutation(setPhoneMutationOptions(queryClient, identity.id));
+  const remove = useMutation(
+    removePhoneMutationOptions(queryClient, identity.id),
+  );
+  const test = useMutation(testPhoneMutationOptions(queryClient, identity.id));
+  const confirm = useMutation(
+    confirmPhoneMutationOptions(queryClient, identity.id),
+  );
+  // The number being typed; undefined while not editing.
+  const [draft, setDraft] = useState<string | undefined>(undefined);
+  const state = phone.data;
+  if (state === undefined) return null;
+  const provider = state.providers[0];
+  const editing = draft !== undefined || state.number === undefined;
+  const failed = [save, remove, test, confirm].find(
+    (mutation) => mutation.isError,
+  );
+  const status =
+    state.number === undefined
+      ? "Urgent alerts can call this number once you confirm it."
+      : state.confirmedAt !== undefined
+        ? `${state.number} · Confirmed: urgent alerts can call it.`
+        : state.testedAt !== undefined
+          ? `${state.number} · Confirm below once the test call reached you.`
+          : `${state.number} · Not confirmed: place a test call.`;
+  return (
+    <SettingsCard
+      title="Phone calls"
+      description={
+        provider === undefined
+          ? "No plugin installed for you or your workspace places calls yet."
+          : `Urgent alerts can call you through ${provider.name}${provider.workspaceName === undefined ? "" : ` (${provider.workspaceName})`}.`
+      }
+    >
+      {failed?.isError ? (
+        <SettingsBackgroundError onRetry={() => failed.reset()}>
+          {phoneRefusal(failed.error, "That did not work. Try again.")}
+        </SettingsBackgroundError>
+      ) : null}
+      <SettingsRow
+        title="Phone number"
+        description={status}
+        control={
+          editing ? (
+            <form
+              className="notification-settings-phone-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const number = (draft ?? "").replace(/[\s().-]/g, "");
+                save.mutate(number, {
+                  onSuccess: () => setDraft(undefined),
+                });
+              }}
+            >
+              <Input
+                id={inputId}
+                size="sm"
+                type="tel"
+                autoComplete="tel"
+                inputMode="tel"
+                placeholder="+15550100"
+                aria-label="Phone number, with its country code"
+                value={draft ?? ""}
+                onChange={(event) => setDraft(event.target.value)}
+              />
+              <Button
+                size="xs"
+                type="submit"
+                disabled={save.isPending || (draft ?? "").trim() === ""}
+              >
+                {save.isPending ? "Saving…" : "Save"}
+              </Button>
+              {state.number === undefined ? null : (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  type="button"
+                  onClick={() => setDraft(undefined)}
+                >
+                  Cancel
+                </Button>
+              )}
+            </form>
+          ) : (
+            <div className="notification-settings-phone-actions">
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() => setDraft(state.number ?? "")}
+              >
+                Change
+              </Button>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={remove.isPending}
+                onClick={() => remove.mutate(undefined)}
+              >
+                Remove
+              </Button>
+            </div>
+          )
+        }
+      />
+      {state.number === undefined ||
+      state.confirmedAt !== undefined ||
+      editing ? null : (
+        <SettingsRow
+          title="Test call"
+          description={
+            provider === undefined
+              ? "A plugin that places calls is needed first."
+              : `Calls ${state.number} now. One a minute.`
+          }
+          control={
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={provider === undefined || test.isPending}
+              onClick={() => test.mutate(undefined)}
+            >
+              {test.isPending ? "Calling…" : "Call me"}
+            </Button>
+          }
+        />
+      )}
+      {state.testedAt === undefined ||
+      state.confirmedAt !== undefined ||
+      editing ? null : (
+        <SettingsRow
+          title="Did the test call reach you?"
+          description="Confirm only if your phone rang. Until then, nothing calls this number."
+          control={
+            <Button
+              size="xs"
+              disabled={confirm.isPending}
+              onClick={() => confirm.mutate(undefined)}
+            >
+              Confirm
+            </Button>
+          }
+        />
+      )}
+    </SettingsCard>
+  );
+}
+
+/**
  * Which notifications reach the person outside the app; every mention also
  * lands in the in-app Mentions inbox. A toggle saves at once: the switch
  * shows the pending choice and falls back to the saved one if the save fails.
@@ -187,7 +354,12 @@ export function NotificationSettings() {
   // preferences card, makes the screen jump.
   const push = useQuery(pushStateQueryOptions(identity.id));
   const browser = useQuery(browserPushStateQueryOptions(identity.id));
-  const loading = preferences.isPending || push.isPending || browser.isPending;
+  const phone = useQuery(phoneStateQueryOptions(identity.id));
+  const loading =
+    preferences.isPending ||
+    push.isPending ||
+    browser.isPending ||
+    phone.isPending;
   const update = useMutation(
     updateNotificationPreferenceMutationOptions(queryClient, identity.id),
   );
@@ -269,6 +441,7 @@ export function NotificationSettings() {
         </SettingsCard>
       )}
       <PushDeviceCard />
+      <PhoneCard />
     </div>
   );
 }

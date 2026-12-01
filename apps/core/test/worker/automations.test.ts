@@ -2404,6 +2404,27 @@ describe("notify_user", () => {
     expect(sent.results).toEqual([{ message_id: "call:toolu_deploy" }]);
   });
 
+  it("says why an urgent one could not call, and says nothing of calls otherwise", async () => {
+    // The owner has no phone number: the agent learns that, to say so.
+    expect(
+      await call(main.id, "notify_user", {
+        title: "Production is down",
+        body: "checkout returns 500s.",
+        urgent: true,
+      }),
+    ).toMatchObject({
+      delivered: false,
+      notReached: expect.arrayContaining([
+        { channel: "phone", reason: "no phone number" },
+      ]),
+    });
+    const normal = await call(main.id, "notify_user", {
+      title: "Deploy finished",
+      body: "v2 is live.",
+    });
+    expect(normal).not.toHaveProperty("notReached");
+  });
+
   it("sends a retried call once", async () => {
     await call(main.id, "notify_user", { title: "A", body: "B" }, "toolu_1");
     await call(main.id, "notify_user", { title: "A", body: "B" }, "toolu_1");

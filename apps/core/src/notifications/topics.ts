@@ -137,7 +137,8 @@ const agentNotification: NotificationTopicDefinition = {
   noun: "agent notification",
   trigger: "an agent asks for you, mentions you, or sends you an update",
   inbox: false,
-  defaults: { email: false, push: true },
+  // A call only for an urgent one (`notify_user` with `urgent`).
+  defaults: { email: false, push: true, phone: true },
   content: ({ threadTitle, excerpt, subject }) => ({
     subject: subject ?? `Update from ${threadTitle}`,
     headline: subject ?? "An agent sent you an update",
@@ -154,6 +155,34 @@ const agentNotification: NotificationTopicDefinition = {
   }),
 };
 
+/**
+ * A plugin installed for the person, or for the workspace a Thread belongs
+ * to, alerts them about that Thread: Log Watch reporting an incident. The
+ * plugin names it (the subject) and says what happened. Push by default,
+ * email on request, and a call only when the plugin marks it urgent and
+ * the person confirmed a number. Urgency belongs to each alert, not to the
+ * topic.
+ */
+const alert: NotificationTopicDefinition = {
+  id: "alert",
+  noun: "alert",
+  trigger: "a plugin installed for you or your workspace alerts you",
+  inbox: false,
+  defaults: { email: false, push: true, phone: true },
+  content: ({ actorName, threadTitle, excerpt, subject }) => ({
+    subject: subject ?? `Alert from ${actorName}`,
+    headline: subject ?? `${actorName} sent an alert`,
+    title: threadTitle,
+    body: excerpt,
+    preview:
+      subject === undefined
+        ? plainPreview(excerpt) || excerpt
+        : `${subject}: ${plainPreview(excerpt) || excerpt}`,
+    actorName,
+    reason: `${actorName}, a plugin installed for you or your workspace, sent an alert`,
+  }),
+};
+
 /** Every topic, in the order settings list them. */
 export const NOTIFICATION_TOPICS: Readonly<
   Record<NotificationTopic, NotificationTopicDefinition>
@@ -162,6 +191,7 @@ export const NOTIFICATION_TOPICS: Readonly<
   turn_completed: turnCompleted,
   snooze_woke: snoozeWoke,
   agent_notification: agentNotification,
+  alert,
 };
 
 /** The channels a topic is offered on, in channel order. */

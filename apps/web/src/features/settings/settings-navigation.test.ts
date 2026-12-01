@@ -42,10 +42,16 @@ describe("settings navigation", () => {
       ["Agent", ["Instructions", "Models & Routing"]],
       [
         "Library",
-        ["Secrets & Env Vars", "Skills", "Plugins", "External API Apps"],
+        [
+          "Secrets & Env Vars",
+          "Skills",
+          "Plugins",
+          "Triggers",
+          "External API Apps",
+        ],
       ],
       ["Projects & Orbs", ["Project Defaults", "Orb Providers"]],
-      ["Interface", ["Composer"]],
+      ["Interface", ["Composer", "Notifications"]],
     ]);
 
     // Members see shared configuration read-only; admin-only sections hide,

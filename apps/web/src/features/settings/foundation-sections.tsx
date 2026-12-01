@@ -27,6 +27,7 @@ import {
   personalModelRoutingSettingsSection,
   workspaceModelRoutingSettingsSection,
 } from "./model-routing/registration.js";
+import { workspaceNotificationsSettingsSection } from "./notification-limits/registration.js";
 import { personalNotificationsSettingsSection } from "./notifications/registration.js";
 import {
   personalOrbProvidersSettingsSection,
@@ -49,7 +50,10 @@ import {
   personalSkillsSettingsSection,
   workspaceSkillsSettingsSection,
 } from "./skills/registration.js";
-import { personalPluginTriggersSettingsSection } from "./triggers/registration.js";
+import {
+  personalPluginTriggersSettingsSection,
+  workspacePluginTriggersSettingsSection,
+} from "./triggers/registration.js";
 import {
   personalOrbUsageSettingsSection,
   personalPluginUsageSettingsSection,
@@ -98,10 +102,12 @@ export const foundationSettingsSections: ReadonlyArray<SettingsSectionRegistrati
     workspaceEnvironmentVariablesSettingsSection,
     workspaceSkillsSettingsSection,
     workspacePluginsSettingsSection,
+    workspacePluginTriggersSettingsSection,
     workspaceApplicationsSettingsSection,
     workspaceProjectDefaultsSettingsSection,
     workspaceOrbProvidersSettingsSection,
     workspaceComposerSettingsSection,
+    workspaceNotificationsSettingsSection,
     ...registeredDeploymentSettingsSections.filter(
       ({ group }) => group !== "top-level",
     ),

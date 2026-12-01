@@ -12,15 +12,25 @@ export const NotificationTopicSchema = Schema.Literals([
   "turn_completed",
   "snooze_woke",
   "agent_notification",
+  // A plugin installed for the person or their workspace alerts them about
+  // a Thread: Log Watch reporting a new incident.
+  "alert",
 ]);
 
 export type NotificationTopic = typeof NotificationTopicSchema.Type;
 
 /**
- * Where a notification is delivered besides the in-app inbox. Each channel is
- * one adapter in Core; a deployment offers only the channels it can deliver.
+ * Where a notification is delivered besides the in-app inbox. A channel is a
+ * kind of address, dx's vocabulary: its format, its settings row, and how a
+ * person opts in. Email and push are built into Core; a plugin provides
+ * `phone`, so the provider behind it can change without anyone's choices
+ * changing. A deployment offers only the channels it can deliver.
  */
-export const NotificationChannelSchema = Schema.Literals(["email", "push"]);
+export const NotificationChannelSchema = Schema.Literals([
+  "email",
+  "push",
+  "phone",
+]);
 
 export type NotificationChannel = typeof NotificationChannelSchema.Type;
 
@@ -228,10 +238,114 @@ export const PushPayloadSchema = Schema.Struct({
 
 export type PushPayload = typeof PushPayloadSchema.Type;
 
+/** A phone number in E.164: `+`, a country code, and up to 15 digits. */
+export const PhoneNumberSchema = Schema.String.check(
+  Schema.isPattern(/^\+[1-9][0-9]{6,14}$/),
+);
+
+/** A plugin that can place a phone call to this person. */
+export const PhoneProviderDataSchema = Schema.Struct({
+  pluginId: Schema.String,
+  /** The plugin's display name. */
+  name: Schema.String.check(Schema.isMaxLength(128)),
+  scope: Schema.Literals(["personal", "workspace"]),
+  /** The workspace that installed it, for a workspace install. */
+  workspaceName: Schema.optional(Schema.String.check(Schema.isMaxLength(256))),
+});
+
+/**
+ * `GET /v1/notifications/phone`, and the answer to every change: the
+ * person's own number, shown only to them; whether a test call reached it;
+ * and the plugins that can call it. Urgent notifications ring it only once
+ * it is confirmed.
+ */
+export const PhoneStateResponseSchema = successResponse(
+  Schema.Struct({
+    /** True when at least one plugin can place the call. */
+    available: Schema.Boolean,
+    providers: Schema.Array(PhoneProviderDataSchema),
+    number: Schema.optional(PhoneNumberSchema),
+    /** When a test call to this number was placed. */
+    testedAt: Schema.optional(Schema.String),
+    /** When the person said the test call reached them. */
+    confirmedAt: Schema.optional(Schema.String),
+  }),
+);
+
+export type PhoneStateData = (typeof PhoneStateResponseSchema.Type)["data"];
+
+/** `PUT /v1/notifications/phone`: a new number starts unconfirmed. */
+export const SetPhoneNumberRequestSchema = Schema.Struct({
+  number: PhoneNumberSchema,
+});
+
+export type SetPhoneNumberRequest = typeof SetPhoneNumberRequestSchema.Type;
+
+const Limit = (minimum: number, maximum: number) =>
+  Schema.Int.check(Schema.isBetween({ minimum, maximum }));
+
+/**
+ * How much a plugin's channel may call and alert. dx has defaults; a
+ * deployment sets its own (`DX_NOTIFICATION_LIMITS`), and a workspace's
+ * admins theirs, for what the workspace's installs deliver.
+ */
+export const NotificationLimitsSchema = Schema.Struct({
+  /** Urgent deliveries on a plugin's channel, per person, per hour. */
+  urgentPerHour: Limit(1, 100),
+  /** Alerts one plugin sends one person, per hour. */
+  pluginAlertsPerHour: Limit(1, 1_000),
+  /** Test calls one person asks for, per UTC day. */
+  phoneTestsPerDay: Limit(1, 50),
+  /** Seconds between one person's test calls. */
+  phoneTestIntervalSeconds: Limit(10, 3_600),
+});
+
+export type NotificationLimitsData = typeof NotificationLimitsSchema.Type;
+
+/** A workspace's own limits; null keeps the deployment's. */
+export const WorkspaceNotificationLimitOverridesSchema = Schema.Struct({
+  urgentPerHour: Schema.NullOr(Limit(1, 100)),
+  pluginAlertsPerHour: Schema.NullOr(Limit(1, 1_000)),
+  phoneTestsPerDay: Schema.NullOr(Limit(1, 50)),
+  phoneTestIntervalSeconds: Schema.NullOr(Limit(10, 3_600)),
+});
+
+/**
+ * `GET` and `PUT /v1/settings/workspaces/:workspaceSlug/notification-limits`:
+ * the deployment's limits, the workspace's own, and what applies.
+ */
+export const WorkspaceNotificationLimitsResponseSchema = successResponse(
+  Schema.Struct({
+    deployment: NotificationLimitsSchema,
+    overrides: WorkspaceNotificationLimitOverridesSchema,
+    effective: NotificationLimitsSchema,
+  }),
+);
+
+export type WorkspaceNotificationLimitsData =
+  (typeof WorkspaceNotificationLimitsResponseSchema.Type)["data"];
+
+export const UpdateWorkspaceNotificationLimitsRequestSchema = Schema.Struct({
+  overrides: WorkspaceNotificationLimitOverridesSchema,
+});
+
+export type UpdateWorkspaceNotificationLimitsRequest =
+  typeof UpdateWorkspaceNotificationLimitsRequestSchema.Type;
+
 export const NotificationErrorCode = Schema.Literals([
   "INVALID_REQUEST",
   "PERSISTENCE_UNAVAILABLE",
   "PUSH_UNAVAILABLE",
+  /** No plugin can place a call to this person. */
+  "PHONE_UNAVAILABLE",
+  /** The person has no number, or confirms one no test call reached. */
+  "PHONE_NOT_TESTED",
+  /** A test call under a minute ago, or the day's five were placed. */
+  "PHONE_TEST_TOO_SOON",
+  /** The plugin could not place the test call. */
+  "PHONE_TEST_FAILED",
+  /** Only the workspace's admins set its limits. */
+  "NOTIFICATION_LIMITS_FORBIDDEN",
 ]);
 
 export type NotificationErrorCode = typeof NotificationErrorCode.Type;

@@ -39,11 +39,11 @@ import {
 import {
   createSubscription,
   DEFAULT_LIFETIME_MS,
-  MAX_LIFETIME_MS,
-  NEW_THREADS_PER_HOUR,
   deleteSubscription,
   filterOf,
   listOwnerSubscriptions,
+  MAX_LIFETIME_MS,
+  NEW_THREADS_PER_HOUR,
   readSubscription,
   recentEvents,
   replaceSubscription,
@@ -964,6 +964,14 @@ export const createAutomationTools = (
           'Short headline, at most 100 characters, such as "Deploy finished".',
         ),
         body: text(300, "What happened, at most 300 characters."),
+        urgent: v.optional(
+          v.pipe(
+            v.boolean(),
+            v.description(
+              'True only when the owner asked to be interrupted for it, such as "call me if production goes down": it may also ring the phone number they confirmed. The result says, for each channel, whether it was tried or why not.',
+            ),
+          ),
+        ),
       }),
       run: async ({ data, toolCallId }) =>
         withOwner(async (context, owner) => {
@@ -988,7 +996,8 @@ export const createAutomationTools = (
                 : `${submissionId ?? ""}:${toolCallId}`,
             )
           ).slice(0, 32)}`;
-          await publishNotification(context.bindings, {
+          const published = await publishNotification(context.bindings, {
+            ...(data.urgent === true ? { urgent: true } : {}),
             topic: "agent_notification",
             sourceKey,
             recipients: [owner.ownerUserId as UserId],
@@ -1011,10 +1020,16 @@ export const createAutomationTools = (
               .all<{ channel: string; status: string; error: string | null }>()
           ).results;
           const delivered = deliveries.some(({ status }) => status === "sent");
+          const reach = published.recipients[0];
           return {
             output: {
               delivered,
               deliveries,
+              // An urgent one says what could not be tried, and why, so
+              // the agent can say so or try another way.
+              ...(data.urgent === true && reach !== undefined
+                ? { notReached: reach.notReached }
+                : {}),
               ...(delivered
                 ? {}
                 : {

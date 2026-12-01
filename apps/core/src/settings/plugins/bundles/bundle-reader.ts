@@ -479,6 +479,12 @@ export const finishBundle = Effect.fn("finishBundle")(function* (
           ...(input.code.exports === undefined
             ? {}
             : { exports: input.code.exports }),
+          ...(input.code.triggers === undefined
+            ? {}
+            : { triggers: input.code.triggers }),
+          ...(input.code.channels === undefined
+            ? {}
+            : { channels: input.code.channels }),
         };
   const bundleManifest = yield* Schema.decodeUnknownEffect(
     PluginBundleManifest,

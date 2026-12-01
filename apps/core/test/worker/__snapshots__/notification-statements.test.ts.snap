@@ -1,0 +1,155 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`Email and push deliveries, statement by statement > a finished turn for the Thread's owner 1`] = `
+{
+  "deliveries": [
+    {
+      "channel": "push",
+      "error": null,
+      "recipient": "stmt-owner",
+      "status": "sent",
+    },
+  ],
+  "emails": [],
+  "pushes": [
+    "https://push.test/owner",
+  ],
+  "roundTrips": 7,
+  "statements": [
+    "all: SELECT "user".id, COALESCE(NULLIF(trim(account.display_name), ''), "user".name) AS name, "user".email FROM "user" LEFT JOIN personal_account AS account ON account.user_id = "user".id WHERE "user".id IN (SELECT value FROM json_each(?1))",
+    "all: SELECT endpoint, p256dh, auth FROM push_subscription WHERE user_id = ?1 ORDER BY created_at DESC, rowid DESC",
+    "all: SELECT user_id, topic, channel, enabled FROM notification_preference WHERE user_id IN (SELECT value FROM json_each(?1))",
+    "batch: INSERT INTO notification (id, recipient_user_id, topic, source_key, thread_id, message_id, actor_user_id, excerpt, created_at, actor_kind) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT (recipient_user_id, source_key) DO NOTHING RETURNING id, recipient_user_id",
+    "first: SELECT title FROM threads WHERE id = ?1",
+    "run: INSERT INTO notification_delivery (notification_id, channel, status, error, attempted_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (notification_id, channel) DO UPDATE SET status = excluded.status, error = excluded.error, attempted_at = excluded.attempted_at",
+    "run: UPDATE push_subscription SET last_delivered_at = ?1 WHERE endpoint IN (SELECT value FROM json_each(?2))",
+  ],
+}
+`;
+
+exports[`Email and push deliveries, statement by statement > a person's mention of two members 1`] = `
+{
+  "deliveries": [
+    {
+      "channel": "email",
+      "error": null,
+      "recipient": "stmt-member",
+      "status": "sent",
+    },
+    {
+      "channel": "push",
+      "error": null,
+      "recipient": "stmt-member",
+      "status": "sent",
+    },
+  ],
+  "emails": [
+    "stmt-member@example.com: Ada Owner mentioned you in Test thread",
+  ],
+  "pushes": [
+    "https://push.test/member",
+  ],
+  "roundTrips": 10,
+  "statements": [
+    "all: SELECT "user".id, COALESCE(NULLIF(trim(account.display_name), ''), "user".name) AS name, "user".email FROM "user" LEFT JOIN personal_account AS account ON account.user_id = "user".id WHERE "user".id IN (SELECT value FROM json_each(?1))",
+    "all: SELECT endpoint, p256dh, auth FROM push_subscription WHERE user_id = ?1 ORDER BY created_at DESC, rowid DESC",
+    "all: SELECT endpoint, p256dh, auth FROM push_subscription WHERE user_id = ?1 ORDER BY created_at DESC, rowid DESC",
+    "all: SELECT user_id, topic, channel, enabled FROM notification_preference WHERE user_id IN (SELECT value FROM json_each(?1))",
+    "batch: INSERT INTO notification (id, recipient_user_id, topic, source_key, thread_id, message_id, actor_user_id, excerpt, created_at, actor_kind) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT (recipient_user_id, source_key) DO NOTHING RETURNING id, recipient_user_id ; INSERT INTO notification (id, recipient_user_id, topic, source_key, thread_id, message_id, actor_user_id, excerpt, created_at, actor_kind) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT (recipient_user_id, source_key) DO NOTHING RETURNING id, recipient_user_id",
+    "first: SELECT COALESCE(NULLIF(trim(account.display_name), ''), "user".name) AS name, account.username AS handle FROM "user" LEFT JOIN personal_account AS account ON account.user_id = "user".id WHERE "user".id = ?",
+    "first: SELECT title FROM threads WHERE id = ?1",
+    "run: INSERT INTO notification_delivery (notification_id, channel, status, error, attempted_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (notification_id, channel) DO UPDATE SET status = excluded.status, error = excluded.error, attempted_at = excluded.attempted_at",
+    "run: INSERT INTO notification_delivery (notification_id, channel, status, error, attempted_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (notification_id, channel) DO UPDATE SET status = excluded.status, error = excluded.error, attempted_at = excluded.attempted_at",
+    "run: UPDATE push_subscription SET last_delivered_at = ?1 WHERE endpoint IN (SELECT value FROM json_each(?2))",
+  ],
+}
+`;
+
+exports[`Email and push deliveries, statement by statement > a snoozed Thread waking 1`] = `
+{
+  "deliveries": [
+    {
+      "channel": "push",
+      "error": null,
+      "recipient": "stmt-owner",
+      "status": "sent",
+    },
+  ],
+  "emails": [],
+  "pushes": [
+    "https://push.test/owner",
+  ],
+  "roundTrips": 7,
+  "statements": [
+    "all: SELECT "user".id, COALESCE(NULLIF(trim(account.display_name), ''), "user".name) AS name, "user".email FROM "user" LEFT JOIN personal_account AS account ON account.user_id = "user".id WHERE "user".id IN (SELECT value FROM json_each(?1))",
+    "all: SELECT endpoint, p256dh, auth FROM push_subscription WHERE user_id = ?1 ORDER BY created_at DESC, rowid DESC",
+    "all: SELECT user_id, topic, channel, enabled FROM notification_preference WHERE user_id IN (SELECT value FROM json_each(?1))",
+    "batch: INSERT INTO notification (id, recipient_user_id, topic, source_key, thread_id, message_id, actor_user_id, excerpt, created_at, actor_kind) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT (recipient_user_id, source_key) DO NOTHING RETURNING id, recipient_user_id",
+    "first: SELECT title FROM threads WHERE id = ?1",
+    "run: INSERT INTO notification_delivery (notification_id, channel, status, error, attempted_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (notification_id, channel) DO UPDATE SET status = excluded.status, error = excluded.error, attempted_at = excluded.attempted_at",
+    "run: UPDATE push_subscription SET last_delivered_at = ?1 WHERE endpoint IN (SELECT value FROM json_each(?2))",
+  ],
+}
+`;
+
+exports[`Email and push deliveries, statement by statement > an agent's notification to three people 1`] = `
+{
+  "deliveries": [
+    {
+      "channel": "push",
+      "error": null,
+      "recipient": "stmt-member",
+      "status": "sent",
+    },
+    {
+      "channel": "push",
+      "error": null,
+      "recipient": "stmt-owner",
+      "status": "sent",
+    },
+  ],
+  "emails": [],
+  "pushes": [
+    "https://push.test/member",
+    "https://push.test/owner",
+  ],
+  "roundTrips": 10,
+  "statements": [
+    "all: SELECT "user".id, COALESCE(NULLIF(trim(account.display_name), ''), "user".name) AS name, "user".email FROM "user" LEFT JOIN personal_account AS account ON account.user_id = "user".id WHERE "user".id IN (SELECT value FROM json_each(?1))",
+    "all: SELECT endpoint, p256dh, auth FROM push_subscription WHERE user_id = ?1 ORDER BY created_at DESC, rowid DESC",
+    "all: SELECT endpoint, p256dh, auth FROM push_subscription WHERE user_id = ?1 ORDER BY created_at DESC, rowid DESC",
+    "all: SELECT user_id, topic, channel, enabled FROM notification_preference WHERE user_id IN (SELECT value FROM json_each(?1))",
+    "batch: INSERT INTO notification (id, recipient_user_id, topic, source_key, thread_id, message_id, actor_user_id, excerpt, created_at, actor_kind) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT (recipient_user_id, source_key) DO NOTHING RETURNING id, recipient_user_id ; INSERT INTO notification (id, recipient_user_id, topic, source_key, thread_id, message_id, actor_user_id, excerpt, created_at, actor_kind) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT (recipient_user_id, source_key) DO NOTHING RETURNING id, recipient_user_id ; INSERT INTO notification (id, recipient_user_id, topic, source_key, thread_id, message_id, actor_user_id, excerpt, created_at, actor_kind) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT (recipient_user_id, source_key) DO NOTHING RETURNING id, recipient_user_id",
+    "first: SELECT title FROM threads WHERE id = ?1",
+    "run: INSERT INTO notification_delivery (notification_id, channel, status, error, attempted_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (notification_id, channel) DO UPDATE SET status = excluded.status, error = excluded.error, attempted_at = excluded.attempted_at",
+    "run: INSERT INTO notification_delivery (notification_id, channel, status, error, attempted_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (notification_id, channel) DO UPDATE SET status = excluded.status, error = excluded.error, attempted_at = excluded.attempted_at",
+    "run: UPDATE push_subscription SET last_delivered_at = ?1 WHERE endpoint IN (SELECT value FROM json_each(?2))",
+    "run: UPDATE push_subscription SET last_delivered_at = ?1 WHERE endpoint IN (SELECT value FROM json_each(?2))",
+  ],
+}
+`;
+
+exports[`Email and push deliveries, statement by statement > the same mention again 1`] = `
+{
+  "deliveries": [
+    {
+      "channel": "email",
+      "error": null,
+      "recipient": "stmt-member",
+      "status": "sent",
+    },
+    {
+      "channel": "push",
+      "error": null,
+      "recipient": "stmt-member",
+      "status": "sent",
+    },
+  ],
+  "emails": [],
+  "pushes": [],
+  "roundTrips": 1,
+  "statements": [
+    "batch: INSERT INTO notification (id, recipient_user_id, topic, source_key, thread_id, message_id, actor_user_id, excerpt, created_at, actor_kind) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT (recipient_user_id, source_key) DO NOTHING RETURNING id, recipient_user_id",
+  ],
+}
+`;

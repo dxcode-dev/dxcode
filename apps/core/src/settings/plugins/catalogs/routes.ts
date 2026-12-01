@@ -24,6 +24,7 @@ import {
 import type { AppEnv } from "../../../http/types.js";
 import { decodeD1Binding } from "../../../persistence/d1-binding.js";
 import { SettingsAudit } from "../../audit.js";
+import { directTriggerSecret } from "../../triggers/direct.js";
 import { PluginBundleRejected } from "../bundles/errors.js";
 import { pluginBundleLayers } from "../bundles/layers.js";
 import {
@@ -36,8 +37,12 @@ import { PluginBundleService } from "../bundles/service.js";
 import { previewSignature } from "../bundles/signature.js";
 import { PluginCatalogService } from "./service.js";
 
-const layers = (db: D1Database, storage: R2Bucket | undefined) => {
-  const base = pluginBundleLayers(db, storage);
+const layers = (
+  db: D1Database,
+  storage: R2Bucket | undefined,
+  triggerSecret: string | undefined,
+) => {
+  const base = pluginBundleLayers(db, storage, { triggerSecret });
   return Layer.mergeAll(
     base,
     PluginCatalogService.layer.pipe(Layer.provide(base)),
@@ -106,7 +111,11 @@ const registerRoutes = (
           return yield* new SettingsScopeForbidden({ scope: "workspace" });
         }
         return yield* use(access);
-      }).pipe(Effect.provide(layers(db, context.env.DX_STORAGE)));
+      }).pipe(
+        Effect.provide(
+          layers(db, context.env.DX_STORAGE, directTriggerSecret(context.env)),
+        ),
+      );
     });
   const audit = (context: Context<AppEnv>) => ({
     userId: context.get("principal").userId,

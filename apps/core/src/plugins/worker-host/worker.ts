@@ -9,6 +9,10 @@ import {
 import { getLogger } from "@logtape/logtape";
 import { Option, Schema } from "effect";
 import type { Bindings } from "../../http/types.js";
+import {
+  receivesAddresses,
+  withoutNumbers,
+} from "../../notifications/redact-numbers.js";
 import type { PluginAgentDefinition } from "../agents/definition.js";
 import type { PluginHostDependencies, PluginInstallRecord } from "./host.js";
 
@@ -219,5 +223,8 @@ export const logPluginFailure = (
     pluginId: install.pluginId,
     version: install.version,
     what,
-    error: error instanceof Error ? error.message : String(error),
+    // A channel's code is handed people's numbers; none reaches a log.
+    error: (receivesAddresses(install.code) ? withoutNumbers : String)(
+      error instanceof Error ? error.message : String(error),
+    ),
   });

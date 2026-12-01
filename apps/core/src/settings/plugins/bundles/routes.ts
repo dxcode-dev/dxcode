@@ -78,6 +78,7 @@ import { McpModuleIdTaken } from "../../mcp-servers/service.js";
 import { wakeOnProposalDecided } from "../../proposal-decided.js";
 import { SettingsService } from "../../service.js";
 import { SkillImportRejected } from "../../skills/import.js";
+import { directTriggerSecret } from "../../triggers/direct.js";
 import {
   InvalidWorkspacePolicy,
   WorkspacePolicyService,
@@ -627,6 +628,7 @@ const registerRoutes = (
         Effect.provide(
           layers(db, context.env.DX_STORAGE, {
             deferWrites: options.deferWrites === true,
+            triggerSecret: directTriggerSecret(context.env),
           }),
         ),
       );

@@ -60,6 +60,7 @@ mcp.json                   # remote MCP servers: optional
   - `events`: the events the code handles with `dx.on`; dx sends no other. See [Events](#events).
   - `ui`: `prompt`, `notify`, `quick-action`.
   - `plugins`: other plugins' names `ctx.plugins.call(plugin, fn, args)` may call; see [plugin calls](#thread-types-and-plugin-calls).
+  - `notifications`: `true` for `ctx.notifications.send`, an alert about a Thread to people; see [Notifying people and phone channels](#notifying-people-and-phone-channels).
 - `schedules` and `listeners` (beside `permissions`): background runs of the code, with no Thread and no Orb; see [Schedules, listeners, state, and Threads](#schedules-listeners-state-and-threads).
 - `tier`, `jobs`, `durableScope`, `host.durable`, `host.container`, and `permissions.wake` are gone: a plugin that names one does not load and must be rebuilt.
 - In a shared Thread, anyone who can write in it uses its plugins as the owner does, personal and draft ones included: tools, hooks, commands, quick actions, and view buttons. `ctx.caller.userId` and the audit name the person who acted. View-only members cannot send messages or act.
@@ -217,6 +218,8 @@ Give every plugin an icon in `extensions["dev.dxcode"]`; dx shows it on the Plug
 | `tool.call` | Before a tool call runs | `{ threadId, tool, callId, input, plugin? }`; `plugin` is set for another plugin's `ctx.$` | see below |
 | `tool.result` | A tool call finished | `{ threadId, tool, callId, input, status: "done" \| "error", output?, error? }` | `{ action: "modify", output }` replaces the result |
 | `trigger.received` | A webhook delivery to one of the plugin's triggers | `{ trigger: { id }, data, eventId, deliveryId, idempotencyKey, attempt }` | nothing; throwing fails the delivery |
+| `trigger.request` | A request to one of the plugin's direct triggers (`triggers` in the manifest). No Thread, 25 seconds | `{ trigger: { id, name }, method, url, path, query, headers, body }` | `{ status, headers, body }`: the caller's response; nothing is a 404 |
+| `notification.deliver` | One urgent notification on the channel the plugin provides (`channels` in the manifest). No Thread, 25 seconds | `{ deliveryId, kind, to, urgent, test?, message: { headline, title, body }, link }` | `{ accepted: true }`, or `{ accepted: false, error }` |
 | `job.run` | A manifest schedule is due, for a plugin with no `service`. No Thread, 5 minutes | `{ name, scheduledAt }` | nothing |
 | `listener.event` | A message arrived on a manifest listener's `url`. No Thread, one at a time, 5 minutes | `{ name, data }` | nothing |
 | `changes.prompt` | The Changes pane builds its ship prompt | `{ threadId, action, baseBranch?, prompt }` | `{ prompt }` replaces it (at most 10,000 characters, 8 s for all plugins) |
@@ -331,6 +334,44 @@ curl -sS -X POST "$URL" -H 'content-type: application/json' \
 ```
 
 Each delivery and its status shows under the trigger in Settings → Triggers.
+
+## Direct triggers (`trigger.request`): a URL the plugin answers
+
+A webhook above is queued: dx takes the sender's event in its own format, answers 202, and delivers it later. A direct trigger is for a sender that dictates its own format or needs the answer in the response, such as a phone provider that fetches what to say when someone picks up. Declare it beside `permissions`; dx makes it when the plugin is installed (never for a draft), and it shows in Settings → Triggers with pause, resume, and New URL:
+
+```json
+"triggers": [{ "name": "calls", "delivery": "direct", "headers": ["x-vobiz-signature-v3", "x-vobiz-signature-v3-nonce"] }]
+```
+
+```js
+dx.on("trigger.request", async (event, ctx) => {
+  // event: { trigger: { id, name }, method, url, path, query, headers, body }
+  if (!(await validSignature(event, ctx))) return { status: 403, body: "bad signature" };
+  return { status: 200, headers: { "content-type": "text/xml" }, body: "<Response>…</Response>" };
+});
+// Where the code hands its URL to the sender:
+const base = await ctx.triggers.url("calls"); // add a sub-path: `${base}/answer/${id}`
+```
+
+- The first handler that returns `{ status, headers, body }` answers; none is a 404. 25 seconds, as the installer, with no Thread. GET and POST, bodies are text of at most 64 KiB, a burst of 60 requests then one a second (per dx isolate).
+- `url` is the public URL without the query: what a sender's signature usually covers (for one that signs the whole URL, use `` `${url}?${query}` `` when `query` is not empty). Check the sender's signature on every request, and never put secrets or personal data in the URL or sub-path; a random ID is enough.
+- `headers` holds `accept`, `content-type`, `user-agent`, and the ones declared; `authorization`, cookies, and `x-dx-*` can't be declared. Replies keep only `content-type`, `cache-control`, `allow`, and `retry-after`, and dx sandboxes every reply.
+- The URL is a credential and changes when someone presses New URL: read it with `ctx.triggers.url` when needed, keep it out of logs. Each request's method, path, and status shows under the trigger.
+- A workspace install's triggers belong to the workspace and show to its admins; they run as the installer and stop if that person leaves the workspace.
+
+## Notifying people and phone channels
+
+A plugin never reaches people on its own: it asks dx, which applies each person's choices, addresses, and limits.
+
+- `permissions.notifications: true` gives `ctx.notifications.send({ threadId, to, subject, message, urgent, key })`: an alert about a Thread. A workspace install reaches its workspace's members (user ids or `@handles`) about its workspace's Threads, a personal install only its person. `urgent: true` may ring a confirmed phone; the same `key` notifies nobody twice. The answer says per person which channels tried and which could not, and why: escalate on it.
+- `"channels": [{ "kind": "phone" }]` (beside `permissions`) makes the plugin dx's phone-call provider. Each call reaches the code as `notification.deliver`; place it with the provider and answer `{ accepted: true }`. Report how it ended with `ctx.notifications.outcome({ deliveryId, outcome })` (`answered`, `not_answered`, `failed`), usually from the provider's callback on a direct trigger. A `test: true` delivery is the person's test call from Settings. The number is personal data: never log it.
+
+```js
+dx.on("notification.deliver", async (event, ctx) => {
+  const placed = await placeCall(ctx, event.to, event.message.body, event.deliveryId);
+  return placed ? { accepted: true } : { accepted: false, error: "provider_refused" };
+});
+```
 
 ## Calling a model API with a key
 

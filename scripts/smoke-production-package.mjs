@@ -261,6 +261,7 @@ export const smokeProductionPackage = async (packageRoot) => {
     DX_MODEL_DEPLOYMENT_PROVIDERS: "",
     DX_MODEL_ENDPOINT_ALLOWLIST: "",
     DX_MODEL_WORKERS_AI_ENABLED: "",
+    DX_NOTIFICATION_LIMITS: "",
     DX_MIGRATION_MANIFEST_VERSION: String(manifest.migrations.manifestVersion),
     DX_RUNNER_PROFILE_CATALOG: JSON.stringify({
       version: 1,

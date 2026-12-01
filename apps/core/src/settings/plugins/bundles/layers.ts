@@ -32,7 +32,13 @@ export const pluginBundleLayers = (
      * its commit point (install and update). Off: writes go straight out.
      */
     readonly deferWrites?: boolean;
-  } = {},
+    /**
+     * The deployment secret direct triggers derive their URLs from; without
+     * it an install creates none (settings/triggers/direct.ts). Required,
+     * so no path that writes a version leaves it out by mistake.
+     */
+    readonly triggerSecret: string | undefined;
+  },
 ) => {
   const writes =
     options.deferWrites === true
@@ -50,7 +56,9 @@ export const pluginBundleLayers = (
   const environment = EnvironmentVariableRepositoryD1(db);
   const mcp = McpServerRepositoryD1(db);
   const skills = SkillRepositoryD1(db, storage);
-  const bundles = PluginBundleRepositoryD1(db);
+  const bundles = PluginBundleRepositoryD1(db, {
+    triggerSecret: options.triggerSecret,
+  });
   const catalogs = PluginCatalogRepositoryD1(db);
   const shares = PluginShareLinksD1(db);
   const signatures = PluginSignaturesD1(db);

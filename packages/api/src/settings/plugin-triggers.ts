@@ -5,7 +5,9 @@ import {
   PluginTriggerCapability,
   PluginTriggerDelivery,
   PluginTriggerDeliveryId,
+  PluginTriggerDeliveryMode,
   PluginTriggerDeliverySummary,
+  PluginTriggerDirectRequest,
   PluginTriggerEvent,
   PluginTriggerEventId,
   PluginTriggerId,
@@ -31,6 +33,11 @@ export const TriggerPluginCapabilityDataSchema = Schema.Struct({
   action: PluginCapabilityName,
   permission: Schema.Literal("trigger-delivery"),
   idempotent: Schema.Boolean,
+  /**
+   * `direct`: dx made this trigger with the install and the plugin reads its
+   * URL; a person cannot create one. Absent: queued.
+   */
+  deliveryMode: Schema.optional(PluginTriggerDeliveryMode),
 });
 
 export type TriggerPluginCapabilityData =
@@ -56,6 +63,10 @@ export const PluginTriggerDataSchema = Schema.Struct({
   rotatedAt: Timestamp,
   deliverySummary: PluginTriggerDeliverySummary,
   deliveries: Schema.Array(PluginTriggerDelivery),
+  /** `direct`: made by its plugin, answering each caller. Absent: queued. */
+  deliveryMode: Schema.optional(PluginTriggerDeliveryMode),
+  /** A direct trigger's latest requests, newest first. */
+  requests: Schema.optional(Schema.Array(PluginTriggerDirectRequest)),
 });
 
 export type PluginTriggerData = typeof PluginTriggerDataSchema.Type;
@@ -191,6 +202,10 @@ export const PluginTriggersBrowserSessionRequiredResponseSchema = errorResponse(
   "BROWSER_SESSION_REQUIRED",
   "A browser session is required to manage trigger credentials.",
 );
+export const PluginTriggersScopeForbiddenResponseSchema = errorResponse(
+  "SETTINGS_SCOPE_FORBIDDEN",
+  "The settings scope is unavailable for this user.",
+);
 export const PluginTriggersUnavailableResponseSchema = errorResponse(
   "PLUGIN_TRIGGERS_UNAVAILABLE",
   "Plugin triggers are temporarily unavailable.",
@@ -204,5 +219,6 @@ export const PluginTriggersErrorResponseSchema = Schema.Union([
   PluginTriggerLimitResponseSchema,
   PluginTriggerConflictResponseSchema,
   PluginTriggersBrowserSessionRequiredResponseSchema,
+  PluginTriggersScopeForbiddenResponseSchema,
   PluginTriggersUnavailableResponseSchema,
 ]);

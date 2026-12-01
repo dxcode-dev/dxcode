@@ -3,6 +3,7 @@ import { deploymentEmailSender } from "../../email/sender.js";
 import type { Bindings } from "../../http/types.js";
 import type { NotificationChannel } from "./channel.js";
 import { emailChannel } from "./email.js";
+import { pluginChannel } from "./plugin-channel.js";
 import { pushChannel } from "./push.js";
 import type { VapidKeys } from "./web-push.js";
 
@@ -50,10 +51,12 @@ export type NotificationChannelBindings = Pick<
 
 /**
  * The delivery channels this deployment composes, each reporting whether it
- * can deliver. Add a channel here; settings and delivery pick it up.
+ * can deliver. Add a channel here; settings and delivery pick it up. Email
+ * and push are built in; a phone call comes from whichever plugin delivers
+ * to the recipient, and carries urgent notifications only.
  */
 export const notificationChannels = (
-  bindings: NotificationChannelBindings,
+  bindings: Bindings,
 ): Readonly<Record<NotificationChannelId, NotificationChannel>> => {
   const links = linksConfigured(bindings);
   const keys = deploymentVapidKeys(bindings);
@@ -65,5 +68,10 @@ export const notificationChannels = (
         ? { db: bindings.DB, keys, subject: origin }
         : undefined,
     ),
+    phone: pluginChannel("phone", bindings, {
+      subscriptionTitle: (topicNoun) => `Urgent ${topicNoun} calls`,
+      subscriptionDescription: (trigger) =>
+        `Call your confirmed phone number when ${trigger} and it is urgent.`,
+    }),
   };
 };

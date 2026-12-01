@@ -108,7 +108,11 @@ const installFor = async (userId: UserId) => {
         }),
         bundle.codeModules,
       );
-    }).pipe(Effect.provide(PluginBundleRepositoryD1(env.DB))),
+    }).pipe(
+      Effect.provide(
+        PluginBundleRepositoryD1(env.DB, { triggerSecret: undefined }),
+      ),
+    ),
   );
 };
 

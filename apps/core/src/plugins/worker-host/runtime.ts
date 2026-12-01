@@ -45,12 +45,21 @@ export const TRIGGER_HANDLER_TIMEOUT_MS = 25_000;
  * handlers get the call's limit (`callMs`, `pluginCallLimitMs`).
  */
 const CALL_LIMIT_EVENTS: ReadonlyArray<string> = ["job.run", "listener.event"];
+/**
+ * A webhook delivery, a direct trigger's request, and a delivery on a
+ * channel the plugin provides get the trigger limit.
+ */
+const TRIGGER_EVENTS: ReadonlyArray<string> = [
+  "trigger.received",
+  "trigger.request",
+  "notification.deliver",
+];
 
 /** How long one handler of `event` has, in a call that gets `callMs`. */
 export const handlerTimeoutMs = (event: string, callMs: number | undefined) =>
   CALL_LIMIT_EVENTS.includes(event)
     ? (callMs ?? HANDLER_TIMEOUT_MS)
-    : event === "trigger.received"
+    : TRIGGER_EVENTS.includes(event)
       ? TRIGGER_HANDLER_TIMEOUT_MS
       : HANDLER_TIMEOUT_MS;
 /** Each registered tool call has this long. */
@@ -79,11 +88,11 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import { AsyncLocalStorage } from "node:async_hooks";
 import * as pluginModule from ${JSON.stringify(`./${entry}`)};
 
-const EVENTS = new Set(["session.start", "agent.start", "agent.end", "tool.call", "tool.result", "trigger.received", "changes.prompt", "thread.archived", "thread.unarchived", "job.run", "listener.event"]);
+const EVENTS = new Set(["session.start", "agent.start", "agent.end", "tool.call", "tool.result", "trigger.received", "trigger.request", "notification.deliver", "changes.prompt", "thread.archived", "thread.unarchived", "job.run", "listener.event"]);
 // handlerTimeoutMs, in the worker.
 const handlerMs = (event, callMs) =>
   ${JSON.stringify(CALL_LIMIT_EVENTS)}.includes(event) ? (callMs ?? ${HANDLER_TIMEOUT_MS})
-  : event === "trigger.received" ? ${TRIGGER_HANDLER_TIMEOUT_MS}
+  : ${JSON.stringify(TRIGGER_EVENTS)}.includes(event) ? ${TRIGGER_HANDLER_TIMEOUT_MS}
   : ${HANDLER_TIMEOUT_MS};
 const TOOL_NAME = /^[a-z][a-z0-9_]{0,47}$/;
 const COMMAND_ID = /^[a-z][a-z0-9-]{0,47}$/;
@@ -428,6 +437,16 @@ const context = (call, host, time) => {
       call: (fn, args) => time.waitOnPerson(() => host.hostCall(String(kind), String(fn), plain(args) ?? null)),
     });
   }
+  // Its direct triggers' URLs: dx made each with the install.
+  if (call.grants.directTriggers)
+    ctx.triggers = Object.freeze({ url: (name) => host.triggerUrl(String(name)) });
+  // Notifying people about a Thread, and reporting a delivery's outcome on
+  // a channel it provides.
+  if (call.grants.notificationsSend || call.grants.notificationsOutcome)
+    ctx.notifications = Object.freeze({
+      ...(call.grants.notificationsSend ? { send: (options) => host.notificationsSend(plain(options) ?? {}) } : {}),
+      ...(call.grants.notificationsOutcome ? { outcome: (options) => host.notificationsOutcome(plain(options) ?? {}) } : {}),
+    });
   // The install's cloud identity (POST /id-token for a service).
   if (call.grants.identity)
     ctx.identity = Object.freeze({
@@ -556,6 +575,15 @@ export default class extends WorkerEntrypoint {
         }
       }
       return changed ? { prompt: current.prompt } : undefined;
+    }
+    if (event === "trigger.request" || event === "notification.deliver") {
+      // The first handler that answers answers: the caller's reply, or
+      // whether the delivery was accepted.
+      for (const handler of list) {
+        const result = await run(handler, payload);
+        if (result !== undefined && result !== null) return result;
+      }
+      return undefined;
     }
     if (event === "agent.end") {
       for (const handler of list) {

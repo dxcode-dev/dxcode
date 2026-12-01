@@ -18,6 +18,7 @@ export const notificationKeys = {
   preferences: (userId: UserId) =>
     ["notifications", userId, "preferences"] as const,
   push: (userId: UserId) => ["notifications", userId, "push"] as const,
+  phone: (userId: UserId) => ["notifications", userId, "phone"] as const,
   pushBrowser: (userId: UserId) =>
     ["notifications", userId, "push", "browser"] as const,
 };

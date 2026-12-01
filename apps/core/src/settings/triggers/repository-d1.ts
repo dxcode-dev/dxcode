@@ -1,12 +1,12 @@
 import {
   PersistenceUnavailable,
+  type PluginTarget,
   PluginTriggerConflict,
   type PluginTriggerId,
   PluginTriggerNotFound,
   PluginTriggerRepository,
   StoredPluginTrigger,
   Timestamp,
-  type UserId,
 } from "@dx/domain";
 import { Effect, Layer, Schema } from "effect";
 
@@ -27,6 +27,8 @@ const TriggerRow = Schema.Struct({
   updated_at: Schema.String,
   rotated_at: Schema.String,
   revoked_at: Schema.NullOr(Schema.String),
+  delivery: Schema.Literals(["queued", "direct"]),
+  workspace_id: Schema.NullOr(Schema.String),
 });
 
 type TriggerRow = typeof TriggerRow.Type;
@@ -34,8 +36,18 @@ type TriggerRow = typeof TriggerRow.Type;
 const columns = `
   id, owner_user_id, plugin_id, plugin_version, capability_name, source,
   event_type, action_name, idempotent, status, capability_hash,
-  hmac_reference_json, created_at, updated_at, rotated_at, revoked_at
+  hmac_reference_json, created_at, updated_at, rotated_at, revoked_at,
+  delivery, workspace_id
 `;
+
+/**
+ * The rows a target owns: a person's own triggers (as before workspaces
+ * owned any), or a workspace's. Binds the target's ID.
+ */
+const owns = (target: PluginTarget) =>
+  target.scope === "workspace"
+    ? "scope = 'workspace' AND workspace_id = ?"
+    : "scope = 'personal' AND owner_user_id = ?";
 
 const unavailable = (operation: string) => (cause: unknown) =>
   PersistenceUnavailable.new({ operation }, cause);
@@ -70,6 +82,8 @@ const decode = Effect.fn("PluginTriggerRepository.decode")(function* (
     updatedAt: row.updated_at,
     rotatedAt: row.rotated_at,
     ...(row.revoked_at === null ? {} : { revokedAt: row.revoked_at }),
+    ...(row.delivery === "direct" ? { deliveryMode: "direct" } : {}),
+    ...(row.workspace_id === null ? {} : { workspaceId: row.workspace_id }),
   });
 });
 
@@ -102,12 +116,12 @@ export const PluginTriggerRepositoryD1 = (db: D1Database) =>
       });
 
       const find = Effect.fn("PluginTriggerRepository.find")(function* (
-        ownerUserId: UserId,
+        target: PluginTarget,
         id: PluginTriggerId,
       ) {
         const rows = yield* query(
-          "WHERE owner_user_id = ? AND id = ? LIMIT 1",
-          [ownerUserId, id],
+          `WHERE ${owns(target)} AND id = ? LIMIT 1`,
+          [target.id, id],
           "settings.triggers.find",
         );
         if (rows[0] === undefined) return yield* new PluginTriggerNotFound();
@@ -115,10 +129,10 @@ export const PluginTriggerRepositoryD1 = (db: D1Database) =>
       });
 
       return PluginTriggerRepository.of({
-        list: (ownerUserId) =>
+        list: (target) =>
           query(
-            "WHERE owner_user_id = ? ORDER BY created_at DESC, id DESC",
-            [ownerUserId],
+            `WHERE ${owns(target)} ORDER BY created_at DESC, id DESC`,
+            [target.id],
             "settings.triggers.list",
           ),
         find,
@@ -144,8 +158,8 @@ export const PluginTriggerRepositoryD1 = (db: D1Database) =>
                      id, owner_user_id, plugin_id, plugin_version,
                      capability_name, source, event_type, action_name,
                      idempotent, status, capability_hash, hmac_reference_json,
-                     created_at, updated_at, rotated_at
-                   ) VALUES (?, ?, ?, ?, ?, 'webhook', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                     created_at, updated_at, rotated_at, scope, workspace_id
+                   ) VALUES (?, ?, ?, ?, ?, 'webhook', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                   )
                   .bind(
                     trigger.id,
@@ -164,6 +178,10 @@ export const PluginTriggerRepositoryD1 = (db: D1Database) =>
                     timestamp(trigger.createdAt),
                     timestamp(trigger.updatedAt),
                     timestamp(trigger.rotatedAt),
+                    trigger.workspaceId === undefined
+                      ? "personal"
+                      : "workspace",
+                    trigger.workspaceId ?? null,
                   )
                   .run(),
               catch: conflictOrUnavailable("settings.triggers.insert"),
@@ -171,7 +189,7 @@ export const PluginTriggerRepositoryD1 = (db: D1Database) =>
           },
         ),
         updateStatus: Effect.fn("PluginTriggerRepository.updateStatus")(
-          function* (ownerUserId, id, status, updatedAt) {
+          function* (target, id, status, updatedAt) {
             const result = yield* Effect.tryPromise({
               try: () =>
                 db
@@ -179,7 +197,7 @@ export const PluginTriggerRepositoryD1 = (db: D1Database) =>
                     `UPDATE plugin_trigger
                         SET status = ?, updated_at = ?,
                             revoked_at = CASE WHEN ? = 'revoked' THEN ? ELSE revoked_at END
-                      WHERE owner_user_id = ? AND id = ?
+                      WHERE ${owns(target)} AND id = ?
                         AND status != 'revoked'`,
                   )
                   .bind(
@@ -187,7 +205,7 @@ export const PluginTriggerRepositoryD1 = (db: D1Database) =>
                     timestamp(updatedAt),
                     status,
                     timestamp(updatedAt),
-                    ownerUserId,
+                    target.id,
                     id,
                   )
                   .run(),
@@ -198,21 +216,21 @@ export const PluginTriggerRepositoryD1 = (db: D1Database) =>
           },
         ),
         rotateCapability: Effect.fn("PluginTriggerRepository.rotateCapability")(
-          function* (ownerUserId, id, hash, rotatedAt) {
+          function* (target, id, hash, rotatedAt) {
             const result = yield* Effect.tryPromise({
               try: () =>
                 db
                   .prepare(
                     `UPDATE plugin_trigger
                       SET capability_hash = ?, rotated_at = ?, updated_at = ?
-                    WHERE owner_user_id = ? AND id = ?
+                    WHERE ${owns(target)} AND id = ?
                       AND status != 'revoked'`,
                   )
                   .bind(
                     hash,
                     timestamp(rotatedAt),
                     timestamp(rotatedAt),
-                    ownerUserId,
+                    target.id,
                     id,
                   )
                   .run(),
