@@ -112,3 +112,46 @@ describe("readiness endpoint load", () => {
     expect(changed.status).toBe(503);
   });
 });
+
+describe("readiness off Cloudflare", () => {
+  const readyz = (bindings: Bindings) =>
+    createReadinessApp().request("/readyz", undefined, bindings);
+
+  it("answers exactly as before on Cloudflare", async () => {
+    const response = await readyz(createTestBindings());
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      status: "success",
+      data: { state: "ready" },
+    });
+  });
+
+  it("reports the platform and which protections are on", async () => {
+    const response = await readyz(
+      createTestBindings({ DX_PLATFORM: "openorange" }),
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      data: { platform: { name: string; protections: { name: string }[] } };
+    };
+    expect(body.data.platform.name).toBe("openorange");
+    expect(body.data.platform.protections).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: "per-address-limits", on: false }),
+        expect.objectContaining({ name: "private-network-egress", on: false }),
+      ]),
+    );
+  });
+
+  it("is not ready with an unknown platform and names the setting", async () => {
+    const warn = await expectNotReady(
+      createTestBindings({ DX_PLATFORM: "not-a-platform" }),
+      "off_cloudflare_configuration",
+    );
+    expect(warn).toHaveBeenCalledWith(
+      "Runtime readiness check failed.",
+      expect.objectContaining({ readinessCheck: "DX_PLATFORM" }),
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("not-a-platform");
+  });
+});

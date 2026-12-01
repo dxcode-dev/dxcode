@@ -15,6 +15,7 @@ import { organization } from "better-auth/plugins";
 import { Effect, Option, Schema } from "effect";
 import { deletePersonGrants } from "../feedback-widget/store.js";
 import type { Bindings } from "../http/types.js";
+import { clientAddressHeaders } from "../off-cloudflare/settings.js";
 import { primaryDatabase } from "../persistence/d1-session.js";
 import {
   admitNewIdentity,
@@ -460,7 +461,9 @@ export const createAuth = (
     },
     advanced: {
       cookiePrefix: localCookiePrefix(requirements),
-      ipAddress: { ipAddressHeaders: ["cf-connecting-ip"] },
+      // Better Auth limits per address read from these headers, and with
+      // none (an unknown caller off Cloudflare) one shared limit per path.
+      ipAddress: { ipAddressHeaders: clientAddressHeaders(bindings) },
       useSecureCookies: new URL(requirements.authUrl).protocol === "https:",
       database: {
         generateId: () => crypto.randomUUID(),

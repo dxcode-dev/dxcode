@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { getLogger } from "@logtape/logtape";
 import type { Bindings } from "../http/types.js";
+import { clientAddress } from "../off-cloudflare/settings.js";
 import {
   decodeStreamFrame,
   RUNNER_OFFLINE_MS,
@@ -147,7 +148,7 @@ export class RunnerSessionObject extends DurableObject<Bindings> {
       );
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server, [machineId]);
-    const ip = request.headers.get("cf-connecting-ip") ?? undefined;
+    const ip = clientAddress(request.headers, this.env);
     const state: SocketState = {
       machineId,
       origin,

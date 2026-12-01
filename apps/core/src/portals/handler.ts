@@ -12,6 +12,10 @@
 
 import { readBoundedText } from "../http/bounded-body.js";
 import { portalLogger } from "../logging.js";
+import {
+  clientAddress,
+  type OffCloudflareBindings,
+} from "../off-cloudflare/settings.js";
 import { pluginAppPortal } from "../plugins/services/app.js";
 import { recheckPortalSession } from "./access.js";
 import { redeemPortalCode } from "./codes.js";
@@ -73,7 +77,9 @@ import {
   portalSetCookie,
 } from "./session.js";
 
-export interface PortalWorkerBindings extends PortalBindings {
+export interface PortalWorkerBindings
+  extends PortalBindings,
+    OffCloudflareBindings {
   readonly DB?: D1Database;
   readonly THREAD_EXECUTION?: DurableObjectNamespace;
   readonly BETTER_AUTH_SECRET?: string;
@@ -786,6 +792,7 @@ const relay = async (
     !websocket &&
     wantsFeedbackWidget(request);
   const outgoing = withWidget ? unencoded(request) : request;
+  const client = clientAddress(request.headers, bindings);
   let response: Response;
   try {
     if (websocket && request.method !== "GET")
@@ -795,6 +802,7 @@ const relay = async (
           request,
           target,
           identity,
+          client,
           // The dx session's expiry is not on the Portal cookie, so the
           // first check reads it.
           session === undefined
@@ -806,7 +814,7 @@ const relay = async (
               },
           publicLink,
         )
-      : await relayHttp(outgoing, target, identity);
+      : await relayHttp(outgoing, target, identity, client);
   } catch {
     portalLogger.error("Portal relay failed.", {
       event: "portal_relay_failed",

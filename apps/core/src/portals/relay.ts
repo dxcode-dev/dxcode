@@ -146,6 +146,7 @@ export const guestRequestHeaders = (
   target: PortalRelayTarget,
   identity: PortalIdentity | undefined,
   websocket: boolean,
+  client: string | undefined,
 ) => {
   const headers = new Headers();
   for (const [name, value] of request.headers) {
@@ -158,8 +159,7 @@ export const guestRequestHeaders = (
   headers.set("host", target.host);
   headers.set("x-forwarded-host", target.host);
   headers.set("x-forwarded-proto", target.protocol.slice(0, -1));
-  const client = request.headers.get("cf-connecting-ip");
-  if (client !== null) headers.set("x-forwarded-for", client);
+  if (client !== undefined) headers.set("x-forwarded-for", client);
   if (identity === undefined) return headers;
   headers.set("x-portal-authenticated", "yes");
   headers.set("x-portal-user-id", identity.userId);
@@ -211,6 +211,7 @@ export const relayHttp = (
   request: Request,
   target: PortalRelayTarget,
   identity: PortalIdentity | undefined,
+  client: string | undefined,
 ) => {
   const url = new URL(request.url);
   const bodyless = request.method === "GET" || request.method === "HEAD";
@@ -218,7 +219,7 @@ export const relayHttp = (
     new Request("https://thread-execution/proxy/http", {
       method: request.method,
       headers: relayHeaders(
-        guestRequestHeaders(request, target, identity, false),
+        guestRequestHeaders(request, target, identity, false, client),
         target,
         pathAndQuery(url),
         true,
@@ -238,12 +239,13 @@ export const relayWebSocket = (
   request: Request,
   target: PortalRelayTarget,
   identity: PortalIdentity | undefined,
+  client: string | undefined,
   session: BrowserSessionBinding | undefined,
   publicLink?: { readonly id: string; readonly expiresAt: number },
 ) => {
   const headers = setBrowserSessionHeaders(
     relayHeaders(
-      guestRequestHeaders(request, target, identity, true),
+      guestRequestHeaders(request, target, identity, true, client),
       target,
       pathAndQuery(new URL(request.url)),
       false,

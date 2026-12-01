@@ -137,6 +137,7 @@ export class ReadinessError extends Schema.TaggedError<ReadinessError>()(
       "d1_binding",
       "r2_binding",
       "thread_execution_binding",
+      "off_cloudflare_configuration",
     ]),
     /** Which rule within the category failed; names a rule, never a value. */
     check: Schema.optional(Schema.String),

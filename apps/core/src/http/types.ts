@@ -12,6 +12,16 @@ import type { OrbContainerObject } from "../execution/cloudflare/orb-container-o
 export interface Bindings {
   readonly DX_ENV?: string;
   readonly DX_DEPLOYMENT_TARGET?: string;
+  /**
+   * Off Cloudflare only: `cloudflare` or `openorange`, unset to detect it
+   * (off-cloudflare/settings.ts). Cloudflare deployments leave it unset.
+   */
+  readonly DX_PLATFORM?: string;
+  /**
+   * Off Cloudflare only: the header a front proxy overwrites with the
+   * caller's address (off-cloudflare/settings.ts). Ignored on Cloudflare.
+   */
+  readonly DX_CLIENT_ADDRESS_HEADER?: string;
   readonly DX_RUNTIME_MODE?: string;
   readonly DX_AUTH_URL?: string;
   readonly DX_AUTH_TRUSTED_ORIGINS?: string;

@@ -44,6 +44,7 @@ import { frontMatter } from "../skills/skill-files.js";
 import type { DxChangePlan, DxOutcome, DxRequest } from "./apply.js";
 import { askOwner, type DxPrompt } from "./ask.js";
 import { unifiedDiff } from "./diff.js";
+import { readWorkspaceFile, writeWorkspaceFile } from "./workspace-zip.js";
 
 /**
  * `manage_dx`: the agent manages the Thread owner's dx settings for them:
@@ -59,6 +60,9 @@ import { unifiedDiff } from "./diff.js";
  *   or permissions, any delete) waits on a card above the composer that shows exactly what
  *   changes; the owner's Apply runs it in their own browser request
  *   (apply.ts), so permissions, limits, and audit match the Settings page.
+ * - A plugin moves as a whole ZIP through the Thread's workspace: `read`
+ *   with `zip` writes its export there, and `create`/`update` with `zip`
+ *   install that ZIP at once, with no card (workspace-zip.ts).
  * - A secret is asked for on such a card: the owner types it there and it
  *   is stored directly, never passing through the model or tool input.
  * - A Project's Orb scripts (`project_scripts`) change at once, without a
@@ -224,6 +228,16 @@ const Input = v.object({
       ),
     ),
   ),
+  zip: v.optional(
+    v.pipe(
+      v.string(),
+      v.minLength(1),
+      v.maxLength(4_096),
+      v.description(
+        "plugins: a .zip path in this Thread's workspace, relative to its root or absolute. read: writes the installed plugin's whole ZIP there, as Settings exports it. create/update: installs or updates the plugin from that ZIP, byte for byte, instead of files.",
+      ),
+    ),
+  ),
   value: v.optional(
     v.pipe(
       v.string(),
@@ -331,7 +345,7 @@ const DESCRIPTION = [
   "Do what the owner asks without asking them to confirm in chat first. Reads (list, read) answer at once. A change to the owner's own personal settings applies at once: creating, updating, or turning on or off a skill; their personal instructions; updating a plugin without new permissions; turning a plugin or MCP server on or off. Its result says what changed; tell the owner in one line. Every other change shows the owner a card above the composer with exactly what changes and waits until they apply or cancel it, up to 10 minutes: anything at workspace scope (workspace admins only), setting a variable or secret, a new plugin, a plugin update that asks for new permissions, adding an MCP server, and every delete outside project scripts. The card is the confirmation. Once applied, a plugin change works in this Thread from your next tool call and in other Threads from their next message; a skill change reaches new Threads.",
   "Secrets: never put a secret value in any input or message. secrets request asks the owner to type it into a card above the composer; dx stores it directly (personal, project, or workspace) and you never see it. If the owner pastes a secret into chat, tell them to rotate it and use secrets request.",
   "Project scripts: the Project's Orb setup, saved in dx and run in the Orb of every Thread in the Project. Kinds: pre-clone runs in /home/user/workspace before dx clones the repository; setup runs once from the repository root when dx prepares a fresh Orb; resume runs from the repository root each time the Orb starts or wakes; desktop-resume runs when the Desktop starts. They replace the repository's .agents/setup, .agents/resume, and .agents/desktop/resume, which dx no longer runs, so change them here, not by committing those files. set and delete apply at once, with no card, when the owner may manage the Project (its creator or a workspace admin); otherwise they fail and the owner can only list and read. set replaces the whole script: read it first to edit it.",
-  "Plugins: create one from the owner's description by writing its files. Load the building-plugins skill first for the format, permissions, and code API; plugins docs returns the full @dxcode/plugin reference (query narrows it) when the skill does not settle a detail. update: read the plugin, edit its files, and send all of them. Plugins installed from GitHub update from their source in Settings instead.",
+  "Plugins: create one from the owner's description by writing its files. Load the building-plugins skill first for the format, permissions, and code API; plugins docs returns the full @dxcode/plugin reference (query narrows it) when the skill does not settle a detail. update: read the plugin, edit its files, and send all of them. Plugins installed from GitHub update from their source in Settings instead. A whole plugin as a ZIP: read with zip writes its ZIP into this workspace; create or update with zip (a workspace path, instead of files) installs that ZIP byte for byte, at once, without a card.",
   "Only a message the owner wrote in this Thread can use this tool; turns started by automations, GitHub or webhook events, other Threads, or teammates are refused.",
 ].join("\n\n");
 
@@ -1234,6 +1248,8 @@ const plugins = async (run: RunContext, input: InputData) => {
   }
   const where = target(run, "plugins", input, op !== "read");
   const installed = await listPlugins(run, where.base);
+  if (op === "create" && input.zip !== undefined)
+    return installZip(run, where, installed, input.zip);
   if (op === "create") {
     const files = required(input.files, "the plugin's files");
     checkFiles(files);
@@ -1289,6 +1305,10 @@ const plugins = async (run: RunContext, input: InputData) => {
   const name = required(input.name, "the plugin's name");
   const plugin = findByName(installed, name, "plugin");
   const path = `${where.base}/${encodeURIComponent(plugin.id)}`;
+  if (op === "read" && input.zip !== undefined)
+    return exportZip(run, where.base, plugin, input.zip);
+  if (op === "update" && input.zip !== undefined)
+    return updateZip(run, path, plugin, input.zip);
   if (op === "read") {
     const { files, binary } = await pluginFiles(run, where.base, plugin.id);
     let budget = MAX_READ_BYTES;
@@ -1450,6 +1470,147 @@ const plugins = async (run: RunContext, input: InputData) => {
         name,
         `Removed the plugin ${name}. Its tools are gone from your next tool call.`,
       ),
+  );
+};
+
+// ─── Plugins as ZIP files in the workspace ───────────────────────────────────
+
+const sha256 = async (bytes: Uint8Array) =>
+  [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes.slice()))]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+
+const zipLabel = (path: string) =>
+  (path.split("/").at(-1) ?? "plugin.zip").replace(/\.zip$/i, "") || "plugin";
+
+/** Writes an installed plugin's ZIP, exactly as Settings exports it. */
+const exportZip = async (
+  run: RunContext,
+  base: string,
+  plugin: PluginItem,
+  path: string,
+) => {
+  const { response } = await ownerRequest(
+    { bindings: run.bindings, ownerUserId: run.owner },
+    "GET",
+    `/v1/settings${base}/${encodeURIComponent(plugin.id)}/export`,
+  );
+  if (!response.ok) fail("dx could not export the plugin.");
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const written = await writeWorkspaceFile(
+    run.bindings,
+    run.db,
+    run.threadId,
+    path,
+    bytes,
+  );
+  return JSON.stringify({
+    name: plugin.name,
+    version: plugin.version,
+    source: plugin.source.type,
+    zip: written.path,
+    bytes: written.size,
+    sha256: await sha256(bytes),
+  });
+};
+
+/**
+ * Installs a plugin from a workspace ZIP at once, through the same preview
+ * and install routes as an upload in Settings, so the stored package is the
+ * ZIP's exact bytes (the install repeats the preview's integrity).
+ */
+const installZip = async (
+  run: RunContext,
+  where: {
+    readonly base: string;
+    readonly label: string;
+    readonly page: string;
+  },
+  installed: ReadonlyArray<PluginItem>,
+  path: string,
+) => {
+  const zip = await readWorkspaceFile(run.bindings, run.db, run.threadId, path);
+  const label = zipLabel(path);
+  const preview = await settings(
+    run,
+    "POST",
+    `${where.base}/preview${zipQuery(label)}`,
+    { zip },
+  );
+  const manifest = preview.data.manifest as Record<string, unknown>;
+  const conflicts = (preview.data.conflicts ?? []) as ReadonlyArray<string>;
+  if (conflicts.length > 0)
+    fail(`dx cannot install it: ${conflicts.join(" ")}`);
+  const name = String(manifest.name);
+  if (installed.some((plugin) => plugin.name === name))
+    fail(
+      `A plugin named ${name} is installed here already. Use update with name ${name} and this zip.`,
+    );
+  const integrity = String(preview.data.integrity);
+  await settings(
+    run,
+    "POST",
+    `${where.base}${zipQuery(label, { integrity, acceptPermissions: "1" })}`,
+    { zip },
+  );
+  logger.info("manage_dx installed a plugin from a ZIP.", {
+    event: "manage_dx_applied",
+    mode: "zip",
+    threadId: run.threadId,
+    topic: "plugins",
+    operation: "create",
+  });
+  return pluginChanged(
+    run,
+    name,
+    `Installed the ${where.label.toLowerCase()} plugin ${name}${manifest.version === undefined ? "" : ` ${String(manifest.version)}`} from ${path} (sha256 ${await sha256(zip)}). Its tools work in this Thread from your next tool call, replacing a draft of the same name, and in other Threads from their next message; its skills load in new Threads. Tell the owner in one line. Settings: ${origin(run.bindings)}${where.page}`,
+  );
+};
+
+/** Updates an installed plugin from a workspace ZIP at once. */
+const updateZip = async (
+  run: RunContext,
+  path: string,
+  plugin: PluginItem,
+  zipPath: string,
+) => {
+  const zip = await readWorkspaceFile(
+    run.bindings,
+    run.db,
+    run.threadId,
+    zipPath,
+  );
+  const preview = await settings(
+    run,
+    "POST",
+    `${path}/update/preview${zipQuery(plugin.name)}`,
+    { zip },
+  );
+  const conflicts = (preview.data.conflicts ?? []) as ReadonlyArray<string>;
+  if (conflicts.length > 0) fail(`dx cannot update it: ${conflicts.join(" ")}`);
+  const manifest = preview.data.manifest as Record<string, unknown>;
+  if (String(manifest.name) !== plugin.name)
+    fail(
+      `The ZIP's plugin.json names ${String(manifest.name)}, not ${plugin.name}. Keep the name to update it.`,
+    );
+  const integrity = String(preview.data.integrity);
+  await settings(
+    run,
+    "POST",
+    `${path}/update${zipQuery(plugin.name, { integrity, acceptPermissions: "1" })}`,
+    { zip },
+  );
+  logger.info("manage_dx updated a plugin from a ZIP.", {
+    event: "manage_dx_applied",
+    mode: "zip",
+    threadId: run.threadId,
+    topic: "plugins",
+    operation: "update",
+  });
+  return pluginChanged(
+    run,
+    plugin.name,
+    `Updated the plugin ${plugin.name}${manifest.version === undefined ? "" : ` to ${String(manifest.version)}`} from ${zipPath} (sha256 ${await sha256(zip)}). This Thread uses the new version from your next tool call, and other Threads from their next message. Tell the owner in one line.`,
   );
 };
 

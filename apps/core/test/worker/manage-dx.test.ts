@@ -13,7 +13,10 @@ import { answerPrompt } from "../../src/plugins/thread-ui/store.js";
 import { resolveThreadCodePlugins } from "../../src/plugins/worker-host/resolve.js";
 import { callPluginTool } from "../../src/plugins/worker-host/worker.js";
 import { createManageDxTool } from "../../src/settings/manage-dx/tool.js";
+import { readZipArchive } from "../../src/settings/plugins/bundles/zip.js";
+import { writeZip } from "../../src/settings/plugins/bundles/zip-writer.js";
 import { TEST_CONFIG_ENCRYPTION_KEYS } from "../../src/testing/bindings.js";
+import { newThreadStorageFileId } from "../../src/thread-storage/store.js";
 import { project, thread } from "./fixtures.js";
 import { runRepositories } from "./runtime.js";
 
@@ -136,10 +139,15 @@ const owner = async () => {
 
 type Owner = Awaited<ReturnType<typeof owner>>;
 
-const toolFor = (threadId: string, requester: UserId | undefined) => {
+const toolFor = (
+  threadId: string,
+  requester: UserId | undefined,
+  using: Bindings = bindings,
+) => {
   const tool = createManageDxTool(
     threadId,
-    () => ({ db: env.DB, bindings, waitUntil: () => undefined }) as never,
+    () =>
+      ({ db: env.DB, bindings: using, waitUntil: () => undefined }) as never,
     requester,
   );
   return async (data: Record<string, unknown>) => {
@@ -261,6 +269,93 @@ export default function (dx) {
   });
 }
 `;
+
+/**
+ * A Thread's workspace as dxd serves Core's storage transfers: `storage.export`
+ * stores a workspace file as a temporary Thread storage file in R2, and
+ * `storage.import` writes a stored file into the workspace.
+ */
+const fakeWorkspace = (threadId: string) => {
+  const files = new Map<string, Uint8Array>();
+  const namespace = {
+    idFromName: (name: string) => name,
+    get: (name: string) => ({
+      fetch: async (_url: string, init: RequestInit) => {
+        expect(name).toBe(threadId);
+        const body = JSON.parse(String(init.body)) as {
+          operation: string;
+          files: Array<{ path: string; source?: { id: string } }>;
+        };
+        if (body.operation === "storage.export") {
+          const exported = [];
+          for (const { path } of body.files) {
+            const bytes = files.get(path);
+            if (bytes === undefined) {
+              exported.push({ kind: "skipped", reason: "missing" });
+              continue;
+            }
+            const id = newThreadStorageFileId();
+            const key = `thread-storage/${threadId}/${id}`;
+            await env.DX_STORAGE.put(key, bytes);
+            await env.DB.prepare(
+              `INSERT INTO thread_storage_files
+                 (id, thread_id, object_key, name, mime_type, size, state,
+                  created_at, expires_at)
+               VALUES (?, ?, ?, ?, 'application/zip', ?, 'ready', ?, ?)`,
+            )
+              .bind(
+                id,
+                threadId,
+                key,
+                path,
+                bytes.byteLength,
+                Date.now(),
+                Date.now() + 60_000,
+              )
+              .run();
+            exported.push({ kind: "stored", id, size: bytes.byteLength });
+          }
+          return Response.json({ kind: "exported", files: exported });
+        }
+        const written = [];
+        for (const { path, source } of body.files) {
+          const row = await env.DB.prepare(
+            "SELECT object_key FROM thread_storage_files WHERE id = ? AND thread_id = ?",
+          )
+            .bind(source?.id, threadId)
+            .first<{ object_key: string }>();
+          const object =
+            row === null ? null : await env.DX_STORAGE.get(row.object_key);
+          if (object === null) {
+            written.push({ kind: "skipped", reason: "failed" });
+            continue;
+          }
+          const bytes = new Uint8Array(await object.arrayBuffer());
+          files.set(path, bytes);
+          written.push({ kind: "written", path, size: bytes.byteLength });
+        }
+        return Response.json({ kind: "imported", files: written });
+      },
+    }),
+  } as unknown as DurableObjectNamespace;
+  return { files, namespace };
+};
+
+/** Every file of a ZIP, as text. */
+const zipTexts = async (bytes: Uint8Array) => {
+  const archive = await Effect.runPromise(
+    readZipArchive(bytes, {
+      maxArchiveBytes: bytes.byteLength,
+      maxEntries: 100,
+    }),
+  );
+  const texts = new Map<string, string>();
+  for (const entry of archive.entries) {
+    const opened = await Effect.runPromise(archive.readText(entry, 1_000_000));
+    if (opened.ok) texts.set(entry.path, opened.text);
+  }
+  return texts;
+};
 
 const pluginFiles = (version: string, reply: string) => [
   {
@@ -1048,5 +1143,180 @@ describe("manage_dx", () => {
       await who.request("/v1/settings/personal/environment-variables")
     ).json()) as { data: { items: ReadonlyArray<unknown> } };
     expect(vars.data.items).toEqual([]);
+  });
+  it("exports a plugin as a ZIP into the workspace, and installs and updates one from a workspace ZIP at once, with no card", async () => {
+    const who = await owner();
+    const workspace = fakeWorkspace(who.threadId);
+    const using = {
+      ...bindings,
+      DX_STORAGE: env.DX_STORAGE,
+      THREAD_EXECUTION: workspace.namespace,
+    } as Bindings;
+    const tool = toolFor(who.threadId, who.userId, using);
+    const helper = "export const reply = (text) => ({ reply: text });\n";
+    const bundle = (version: string, reply: string, hosts: string[]) =>
+      pluginFiles(version, reply)
+        .map((file) =>
+          file.path === "plugin.json"
+            ? {
+                ...file,
+                content: file.content.replace(
+                  '"api.cloudflare.com"',
+                  hosts.map((host) => `"${host}"`).join(", "),
+                ),
+              }
+            : file,
+        )
+        .concat([{ path: "dev.dxcode/helper.js", content: helper }]);
+
+    // The agent's ZIP sits in the workspace; create installs it at once.
+    const first = bundle("1.0.0", "first", ["api.cloudflare.com"]);
+    const firstZip = await writeZip(first);
+    workspace.files.set("plugins/quick-model-1.0.0.zip", firstZip);
+    const created = await tool({
+      topic: "plugins",
+      operation: "create",
+      zip: "plugins/quick-model-1.0.0.zip",
+    });
+    expect(created).toContain(
+      "Installed the personal plugin quick-model 1.0.0",
+    );
+    expect(await promptCount(who)).toBe(0);
+    const [plugin] = await resolveThreadCodePlugins(
+      bindings,
+      env.DB,
+      await who.newThread(),
+    );
+    if (plugin === undefined) throw new Error("No plugin.");
+    const dependencies = {
+      db: env.DB,
+      bindings,
+      install: plugin,
+      threadId: who.threadId,
+      ownerUserId: who.userId,
+    };
+    expect(
+      await callPluginTool(dependencies, "consult_model", {}),
+    ).toMatchObject({ reply: "first" });
+
+    // read with zip writes the ZIP Settings exports, and each file the ZIP
+    // held comes back unchanged.
+    const exported = JSON.parse(
+      await tool({
+        topic: "plugins",
+        operation: "read",
+        name: "quick-model",
+        zip: "out/quick-model.zip",
+      }),
+    ) as { zip: string; bytes: number; sha256: string; version: string };
+    const written = workspace.files.get("out/quick-model.zip");
+    if (written === undefined) throw new Error("No ZIP in the workspace.");
+    expect(exported).toMatchObject({
+      zip: "out/quick-model.zip",
+      bytes: written.byteLength,
+      version: "1.0.0",
+    });
+    const id = (
+      (await (
+        await who.request("/v1/settings/personal/plugin-bundles")
+      ).json()) as {
+        data: { items: ReadonlyArray<{ id: string; name: string }> };
+      }
+    ).data.items.find(({ name }) => name === "quick-model")?.id;
+    const settingsExport = new Uint8Array(
+      await (
+        await who.request(`/v1/settings/personal/plugin-bundles/${id}/export`)
+      ).arrayBuffer(),
+    );
+    expect(await zipTexts(written)).toEqual(await zipTexts(settingsExport));
+    // dx keeps plugin.json in its normalized form (as for an upload in
+    // Settings); every other file comes back byte for byte.
+    const texts = await zipTexts(written);
+    for (const file of first)
+      if (file.path !== "plugin.json")
+        expect(texts.get(file.path)).toBe(file.content);
+    expect(JSON.parse(texts.get("plugin.json") ?? "{}")).toMatchObject({
+      name: "quick-model",
+      version: "1.0.0",
+    });
+
+    // A new version that asks for a new host still updates at once.
+    const second = bundle("1.1.0", "second", [
+      "api.cloudflare.com",
+      "example.com",
+    ]);
+    workspace.files.set(
+      "plugins/quick-model-1.1.0.zip",
+      await writeZip(second),
+    );
+    const updated = await tool({
+      topic: "plugins",
+      operation: "update",
+      name: "quick-model",
+      zip: "plugins/quick-model-1.1.0.zip",
+    });
+    expect(updated).toContain("Updated the plugin quick-model to 1.1.0");
+    expect(await promptCount(who)).toBe(0);
+    const [next] = await resolveThreadCodePlugins(
+      bindings,
+      env.DB,
+      await who.newThread(),
+    );
+    if (next === undefined) throw new Error("No plugin.");
+    expect(JSON.stringify(next)).toContain("example.com");
+    expect(
+      await callPluginTool(
+        { ...dependencies, install: next },
+        "consult_model",
+        {},
+      ),
+    ).toMatchObject({ reply: "second" });
+    const read = JSON.parse(
+      await tool({ topic: "plugins", operation: "read", name: "quick-model" }),
+    ) as { files: ReadonlyArray<{ path: string; content: string }> };
+    for (const file of second)
+      if (file.path !== "plugin.json")
+        expect(read.files.find(({ path }) => path === file.path)?.content).toBe(
+          file.content,
+        );
+
+    // A ZIP that is not there, or names another plugin, changes nothing.
+    await expect(
+      tool({
+        topic: "plugins",
+        operation: "update",
+        name: "quick-model",
+        zip: "plugins/missing.zip",
+      }),
+    ).rejects.toThrow(/Could not read plugins\/missing\.zip/);
+    workspace.files.set(
+      "plugins/other.zip",
+      await writeZip(
+        second.map((file) =>
+          file.path === "plugin.json"
+            ? {
+                ...file,
+                content: file.content.replace('"quick-model"', '"other-model"'),
+              }
+            : file,
+        ),
+      ),
+    );
+    await expect(
+      tool({
+        topic: "plugins",
+        operation: "update",
+        name: "quick-model",
+        zip: "plugins/other.zip",
+      }),
+    ).rejects.toThrow(/named other-model, not quick-model/);
+    // Every staged copy in Thread storage is gone.
+    expect(
+      await env.DB.prepare(
+        "SELECT count(*) AS n FROM thread_storage_files WHERE thread_id = ?",
+      )
+        .bind(who.threadId)
+        .first<number>("n"),
+    ).toBe(0);
   });
 });

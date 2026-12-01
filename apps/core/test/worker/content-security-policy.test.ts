@@ -203,4 +203,31 @@ describe("Core's Content Security Policy", () => {
     expect(violationLines(warn).at(-1)?.policy).toBe("unknown");
     expect(violationLines(warn)).toHaveLength(32);
   });
+
+  // wiki/running-dx-off-cloudflare.md#per-address-limits
+  it("off Cloudflare without a front proxy, one limit holds for every caller", async () => {
+    const one = {
+      "csp-report": {
+        "effective-directive": "img-src",
+        "blocked-uri": "https://a.example/x.png",
+        disposition: "report",
+      },
+    };
+    const offCloudflare = (ip: string) =>
+      app.request(
+        "/api/csp-reports?policy=app",
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/csp-report",
+            "cf-connecting-ip": ip,
+          },
+          body: JSON.stringify(one),
+        },
+        { ...bindings, DX_PLATFORM: "openorange" },
+      );
+    for (let index = 0; index < 30; index += 1)
+      expect((await offCloudflare(`198.51.100.${index}`)).status).toBe(204);
+    expect((await offCloudflare("198.51.100.200")).status).toBe(429);
+  });
 });

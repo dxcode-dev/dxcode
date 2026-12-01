@@ -12,6 +12,7 @@ import { runnerArchiveKey } from "../execution/runner/provider.js";
 import { readBoundedBody } from "../http/bounded-body.js";
 import { expandIpv6 } from "../http/egress.js";
 import type { AppEnv } from "../http/types.js";
+import { clientAddress } from "../off-cloudflare/settings.js";
 import { primaryDatabase } from "../persistence/d1-session.js";
 import { takeRequestBudget } from "../security/request-budget.js";
 import { enabledExperimentalFeatures } from "../settings/experimental-features/routes.js";
@@ -254,8 +255,10 @@ export const runnerPublicRoutes = new Hono<AppEnv>()
         "INVALID_REQUEST",
         "Request validation failed.",
       );
+    // An unknown caller shares one budget with every other (off Cloudflare
+    // without a front proxy; wiki/running-dx-off-cloudflare.md).
     const address = pairingAddressKey(
-      context.req.header("cf-connecting-ip") ?? "unknown",
+      clientAddress(context.req.raw.headers, context.env) ?? "unknown",
     );
     if (
       !(await takeRequestBudget(db, `runner-pair:address:${address}`, {

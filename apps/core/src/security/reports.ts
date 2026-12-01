@@ -1,6 +1,7 @@
 import { getLogger } from "@logtape/logtape";
 import { Hono } from "hono";
 import type { AppEnv } from "../http/types.js";
+import { clientAddress } from "../off-cloudflare/settings.js";
 import { CSP_POLICIES } from "./content-security-policy.mjs";
 
 const logger = getLogger(["dx", "security", "csp"]);
@@ -134,7 +135,10 @@ export const violationsIn = (payload: unknown): Violation[] => {
  * directive, and the blocked URL; nothing about the person or the page.
  */
 export const cspReportRoutes = new Hono<AppEnv>().post("/", async (context) => {
-  const client = context.req.header("cf-connecting-ip") ?? "unknown";
+  // An unknown caller shares one limit with every other (off Cloudflare
+  // without a front proxy; wiki/running-dx-off-cloudflare.md).
+  const client =
+    clientAddress(context.req.raw.headers, context.env) ?? "unknown";
   if (!admit(client, Date.now())) return context.body(null, 429);
   const declared = Number(context.req.header("content-length") ?? "0");
   if (declared > MAX_BODY_BYTES) return context.body(null, 413);

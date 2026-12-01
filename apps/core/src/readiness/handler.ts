@@ -10,7 +10,10 @@ export const readinessHandler: Handler<AppEnv> = async (context) => {
   if (readiness.ready) {
     return context.json<ReadinessResponse>({
       status: "success",
-      data: { state: "ready" },
+      data:
+        readiness.platform === undefined
+          ? { state: "ready" }
+          : { state: "ready", platform: readiness.platform },
     });
   }
 

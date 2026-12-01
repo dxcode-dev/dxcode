@@ -638,6 +638,67 @@ describe("Runners", () => {
     expect((await pair(code, "192.0.2.1")).status).toBe(201);
   });
 
+  // Off Cloudflare, cf-connecting-ip is whatever the caller sent
+  // (wiki/running-dx-off-cloudflare.md#per-address-limits).
+  it("off Cloudflare, keys guesses only on the header a front proxy overwrites", async () => {
+    const pairing = await request("/v1/settings/personal/runners/pairings", {
+      method: "POST",
+    });
+    const { code } = (
+      (await pairing.json()) as { readonly data: { code: string } }
+    ).data;
+    const wrong =
+      code === "BBBB-BBBB-BBBB-BBBB"
+        ? "CCCC-CCCC-CCCC-CCCC"
+        : "BBBB-BBBB-BBBB-BBBB";
+    const pair = (
+      guess: string,
+      headers: Record<string, string>,
+      offCloudflare: Partial<Bindings>,
+    ) =>
+      app().request(
+        "/v1/runner/pair",
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            code: guess,
+            name: "guesser",
+            os: "linux",
+            arch: "x86_64",
+          }),
+        },
+        { ...bindings, DX_PLATFORM: "openorange", ...offCloudflare },
+      );
+    // No front proxy declared: a new forged address per guess gains nothing.
+    for (let guess = 0; guess < PAIR_GUESSES_PER_ADDRESS; guess += 1)
+      expect(
+        (await pair(wrong, { "cf-connecting-ip": `10.1.0.${guess}` }, {}))
+          .status,
+      ).toBe(403);
+    expect(
+      (await pair(code, { "cf-connecting-ip": "10.1.1.1" }, {})).status,
+    ).toBe(429);
+    // A declared header counts per address again; cf-connecting-ip is ignored.
+    const proxied = { DX_CLIENT_ADDRESS_HEADER: "x-real-ip" };
+    for (let guess = 0; guess < PAIR_GUESSES_PER_ADDRESS; guess += 1)
+      expect(
+        (
+          await pair(
+            wrong,
+            { "x-real-ip": "10.2.0.1", "cf-connecting-ip": `10.3.0.${guess}` },
+            proxied,
+          )
+        ).status,
+      ).toBe(403);
+    expect(
+      (await pair(code, { "x-real-ip": "10.2.0.1" }, proxied)).status,
+    ).toBe(429);
+    expect(
+      (await pair(code, { "x-real-ip": "192.0.2.77" }, proxied)).status,
+    ).toBe(201);
+  });
+
   // #2696: the route may read a lagging replica, or race the removal.
   it("closes a removed machine's connection even when its token check passed", async () => {
     const machine = await pairAndConnect();

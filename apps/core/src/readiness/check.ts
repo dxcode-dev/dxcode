@@ -1,12 +1,25 @@
 import { Cause, Effect, Exit, Option } from "effect";
 import type { Bindings } from "../http/types.js";
 import {
+  loadOffCloudflareSettings,
+  type Platform,
+  type Protection,
+  reportOffCloudflareSettingsOnce,
+} from "../off-cloudflare/settings.js";
+import {
   loadReadinessRequirements,
   type ReadinessError,
 } from "./requirements.js";
 
 export type ReadinessCheck =
-  | { readonly ready: true }
+  | {
+      readonly ready: true;
+      /** Off Cloudflare only: the platform and which protections are on. */
+      readonly platform?: {
+        readonly name: Exclude<Platform, "cloudflare">;
+        readonly protections: readonly Protection[];
+      };
+    }
   | {
       readonly ready: false;
       readonly category: ReadinessError["category"];
@@ -64,9 +77,27 @@ export function checkReadiness(bindings: Bindings): Promise<ReadinessCheck> {
 }
 
 async function runReadinessCheck(bindings: Bindings): Promise<ReadinessCheck> {
+  const offCloudflare = loadOffCloudflareSettings(bindings);
+  reportOffCloudflareSettingsOnce(offCloudflare);
+  if (!offCloudflare.valid)
+    return {
+      ready: false,
+      category: "off_cloudflare_configuration",
+      check: offCloudflare.setting,
+    };
+
   const exit = await Effect.runPromiseExit(loadReadinessRequirements(bindings));
 
-  if (Exit.isSuccess(exit)) return { ready: true };
+  if (Exit.isSuccess(exit))
+    return offCloudflare.platform === "cloudflare"
+      ? { ready: true }
+      : {
+          ready: true,
+          platform: {
+            name: offCloudflare.platform,
+            protections: offCloudflare.protections,
+          },
+        };
 
   const error = Cause.findErrorOption(exit.cause);
   if (Option.isSome(error)) {
