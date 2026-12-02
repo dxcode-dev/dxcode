@@ -1,4 +1,10 @@
-import { channelReceives, pluginThreadGrants, readStatePath } from "@dx/domain";
+import {
+  channelReceives,
+  pluginThreadGrants,
+  readStatePath,
+  type ThreadId,
+  type UserId,
+} from "@dx/domain";
 import {
   DISPATCHER_REFUSALS,
   PLUGIN_REFUSALS,
@@ -433,12 +439,15 @@ const BINDINGS: { readonly [Name in PluginOperationName]: Binding<Name> } = {
     const accounts = call.accounts;
     if (accounts === undefined)
       throw refused("unavailable", "This plugin call has no linked accounts.");
-    const [conversations, linked, threads, auth] = await Promise.all([
-      import("../../conversations/receive.js"),
-      import("../../notifications/accounts.js"),
-      import("../../threads/threads.js"),
-      import("../../auth/requirements.js"),
-    ]);
+    const [conversations, linked, threads, auth, access, sharing] =
+      await Promise.all([
+        import("../../conversations/receive.js"),
+        import("../../notifications/accounts.js"),
+        import("../../threads/threads.js"),
+        import("../../auth/requirements.js"),
+        import("../../thread-sharing/access.js"),
+        import("../../thread-sharing/service.js"),
+      ]);
     const origin = await Effect.runPromise(
       auth.loadAuthenticationRequirements(call.bindings),
     )
@@ -450,6 +459,19 @@ const BINDINGS: { readonly [Name in PluginOperationName]: Binding<Name> } = {
         threads: (question) => threads.withThreads(call.threads, question),
         actorOf: threads.ownerPrincipal,
         accounts: (question) => linked.askLinkedAccounts(accounts, question),
+        // A member's message from the channel passes the check a
+        // contributor's message in dx passes.
+        sharedAccess: async (threadId, userId) =>
+          (await access.findSharedThreadGrant(call.db, threadId, userId))
+            ?.access,
+        ownerWorkspace: (userId) =>
+          sharing.ownerWorkspaceId(call.db, userId as UserId),
+        shareWithWorkspace: (share) =>
+          sharing.shareChannelThread(call.db, {
+            threadId: share.threadId as ThreadId,
+            ownerUserId: share.ownerUserId as UserId,
+            workspaceId: share.workspaceId,
+          }),
         origin,
         ...(call.waitUntil === undefined ? {} : { waitUntil: call.waitUntil }),
       },

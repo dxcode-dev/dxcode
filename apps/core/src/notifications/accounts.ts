@@ -1,6 +1,7 @@
 import type { DeclaredChannelData, StartAccountLinkData } from "@dx/api";
 import type { UserId } from "@dx/domain";
 import { Context, Effect, Layer, Schema } from "effect";
+import { CHANNEL_THREAD_NOTICE } from "../conversations/sharing.js";
 import type { Bindings } from "../http/types.js";
 import { notificationLogger } from "../logging.js";
 import {
@@ -8,6 +9,7 @@ import {
   type ProviderRow,
   personalProviders,
   providerName,
+  providerReceives,
   runProviderEvent,
 } from "./channels/plugin-channel.js";
 
@@ -162,6 +164,12 @@ const channelsState = async (
       ...(provider.workspace_name === null
         ? {}
         : { workspaceName: provider.workspace_name.slice(0, 256) }),
+      // Told once, here: a channel's Thread is shared with the workspace.
+      ...(channel.address === "account" &&
+      provider.scope === "workspace" &&
+      providerReceives(provider, channel.kind)
+        ? { conversationNotice: CHANNEL_THREAD_NOTICE }
+        : {}),
     })),
     ...(channel.address === "account"
       ? { accounts: linkedOf(channel.kind) }

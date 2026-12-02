@@ -1,5 +1,5 @@
 import { env } from "cloudflare:test";
-import type { UserId } from "@dx/domain";
+import type { ThreadId, UserId } from "@dx/domain";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import app from "../../src/app.js";
 import {
@@ -12,6 +12,11 @@ import {
   TEST_CONFIG_ENCRYPTION_KEYS,
   TEST_RUNNER_PROFILE_CATALOG,
 } from "../../src/testing/bindings.js";
+import { CONTRIBUTE_WITHOUT_END } from "../../src/thread-sharing/access.js";
+import {
+  ownerWorkspaceId,
+  shareChannelThread,
+} from "../../src/thread-sharing/service.js";
 import { ownerPrincipal } from "../../src/threads/owner-principal.js";
 import { Threads, withThreads } from "../../src/threads/threads.js";
 
@@ -336,6 +341,18 @@ const handles = {
     ) => import("effect").Effect.Effect<A, E>,
   ) => withThreads(Threads.fromEnv(bindings), question),
   actorOf: ownerPrincipal,
+  ownerWorkspace: (userId: string) =>
+    ownerWorkspaceId(env.DB, userId as UserId),
+  shareWithWorkspace: (share: {
+    readonly threadId: string;
+    readonly ownerUserId: string;
+    readonly workspaceId: string;
+  }) =>
+    shareChannelThread(env.DB, {
+      threadId: share.threadId as ThreadId,
+      ownerUserId: share.ownerUserId as UserId,
+      workspaceId: share.workspaceId,
+    }),
 };
 
 const minuteAgo = () => new Date(Date.now() - 60_000).toISOString();
@@ -382,6 +399,7 @@ describe("conversations.receive", () => {
     const { ada, ben, pluginId } = await acme();
     const mention = await deliver(pluginId, {
       conversation: "T1:C9:100.1",
+      place: "direct",
       from: "T1:U42",
       key: "T1:C9:100.1",
       text: "@dx why did last night's deploy fail?",
@@ -416,6 +434,7 @@ describe("conversations.receive", () => {
     // Ada replies in the same conversation without a mention.
     const reply = await deliver(pluginId, {
       conversation: "T1:C9:100.1",
+      place: "direct",
       from: "T1:U42",
       key: "T1:C9:100.2",
       text: "check the migration step too",
@@ -456,10 +475,19 @@ describe("conversations.receive", () => {
       },
     ]);
 
-    // Ben, linked too, may not post into Ada's Thread yet; nothing is kept.
+    // A direct message's Thread is Ada's alone.
+    expect(
+      await env.DB.prepare(
+        "SELECT workspace_access, shared_workspace_id FROM threads WHERE id = ?",
+      )
+        .bind(threadId)
+        .first(),
+    ).toEqual({ workspace_access: "none", shared_workspace_id: null });
+    // Ben, linked too, may not post into it; nothing is kept.
     expect(
       await deliver(pluginId, {
         conversation: "T1:C9:100.1",
+        place: "direct",
         from: "T1:U43",
         key: "T1:C9:100.3",
         text: "and the cache",
@@ -475,6 +503,7 @@ describe("conversations.receive", () => {
     expect(
       await deliver(pluginId, {
         conversation: "T1:C9:100.1",
+        place: "direct",
         from: "T1:U43",
         key: "T1:C9:100.2",
         text: "check the migration step too",
@@ -483,6 +512,7 @@ describe("conversations.receive", () => {
     expect(
       await deliver(pluginId, {
         conversation: "T1:C9:100.1",
+        place: "direct",
         from: "T1:U99",
         key: "T1:C9:100.2",
         text: "check the migration step too",
@@ -784,6 +814,7 @@ describe("conversations.receive", () => {
     const { pluginId } = await acme();
     const opened = await deliver(pluginId, {
       conversation: "T1:C9:700.1",
+      place: "direct",
       from: "T1:U42",
       key: "T1:C9:700.1",
       text: "@dx start",
@@ -798,6 +829,7 @@ describe("conversations.receive", () => {
     expect(
       await deliver(pluginId, {
         conversation: "T1:C9:700.1",
+        place: "direct",
         from: "T1:U42",
         key: "T1:C9:700.2",
         text: "still there?",
@@ -813,6 +845,7 @@ describe("conversations.receive", () => {
     expect(
       await deliver(pluginId, {
         conversation: "T1:C9:700.1",
+        place: "direct",
         from: "T1:U43",
         key: "T1:C9:700.3",
         text: "me too",
@@ -989,5 +1022,387 @@ describe("conversations.receive", () => {
       delivered: 50,
     });
     expect(admittedIn(threadId)).toHaveLength(51);
+  });
+});
+
+/**
+ * Sharing for channel Threads (step 4, PR 3; decided 2026-12-02): a
+ * Thread started from a channel is shared with the install's workspace for
+ * Contribute, permanently, and a member's message from the channel passes
+ * the same check a contributor's message in dx passes.
+ *
+ * Ways it could fail, each covered below:
+ * - a channel Thread stays private, is shared for View only, or for
+ *   Contribute that ends after 7 days, so replies are refused later;
+ * - it is shared with a workspace other than the install's;
+ * - another linked member's reply is refused, or posted as the owner;
+ * - someone who left the workspace still posts through their old link;
+ * - a direct message's Thread is shared, or takes a second sender;
+ * - a personal install's channel Thread is shared with a workspace;
+ * - a Thread in chat mode records a channel message as chat, so the person
+ *   in the channel never gets an answer;
+ * - a channel Thread with no Project cannot be read by a member.
+ */
+describe("channel Threads", () => {
+  const sharingOf = (threadId: unknown) =>
+    env.DB.prepare(
+      `SELECT workspace_access, shared_workspace_id, contribute_until, visibility
+         FROM threads WHERE id = ?`,
+    )
+      .bind(threadId)
+      .first();
+
+  const openIn = async (pluginId: string, conversation: string) => {
+    const opened = await deliver(pluginId, {
+      conversation,
+      from: "T1:U42",
+      key: `${conversation}:1`,
+      text: "@dx why is the queue slow?",
+      start: true,
+    });
+    expect(opened).toMatchObject({ status: 200, body: { created: true } });
+    return opened.body.threadId as string;
+  };
+
+  it("share a channel mention's Thread with the install's workspace for Contribute, permanently, and post a member's reply as them", async () => {
+    const { ada, ben, team, pluginId } = await acme();
+    const threadId = await openIn(pluginId, "T1:C9:1000.1");
+    expect(await sharingOf(threadId)).toEqual({
+      workspace_access: "contribute",
+      shared_workspace_id: team.id,
+      contribute_until: CONTRIBUTE_WITHOUT_END,
+      visibility: "workspace",
+    });
+    await vi.waitFor(() => expect(admittedIn(threadId)).toHaveLength(1));
+    const reply = await deliver(pluginId, {
+      conversation: "T1:C9:1000.1",
+      from: "T1:U43",
+      key: "T1:C9:1000.1:2",
+      text: "check the migration step too",
+    });
+    expect(reply).toMatchObject({
+      status: 200,
+      body: { threadId, created: false, repeated: false },
+    });
+    expect(admittedIn(threadId)[1]).toMatch(
+      new RegExp(
+        ` user: <dx_message_author role="contributor" user_id="${ben.userId}"[^>]*/>\\s*check the migration step too$`,
+        "s",
+      ),
+    );
+    expect(await rows(pluginId)).toContainEqual({
+      key: "T1:C9:1000.1:2",
+      thread_id: threadId,
+      sender_user_id: ben.userId,
+      text: null,
+      state: "delivered",
+    });
+    // The Thread is still Ada's.
+    expect(
+      await env.DB.prepare("SELECT owner_user_id FROM threads WHERE id = ?")
+        .bind(threadId)
+        .first(),
+    ).toEqual({ owner_user_id: ada.userId });
+  });
+
+  it("refuse a linked person who left the workspace", async () => {
+    const { ben, pluginId } = await acme();
+    const threadId = await openIn(pluginId, "T1:C9:1100.1");
+    await env.DB.prepare("DELETE FROM member WHERE userId = ?")
+      .bind(ben.userId)
+      .run();
+    expect(
+      await deliver(pluginId, {
+        conversation: "T1:C9:1100.1",
+        from: "T1:U43",
+        key: "T1:C9:1100.1:2",
+        text: "still here",
+      }),
+    ).toMatchObject({ status: 200, body: { declined: "sender_not_linked" } });
+    await vi.waitFor(() => expect(admittedIn(threadId)).toHaveLength(1));
+    expect((await rows(pluginId)).map(({ key }) => key)).toEqual([
+      "T1:C9:1100.1:1",
+    ]);
+  });
+
+  it("refuse a member the owner stopped sharing with, by the same check as dx", async () => {
+    const { pluginId, ada } = await acme();
+    const threadId = await openIn(pluginId, "T1:C9:1150.1");
+    // Ada turns sharing to View in dx: Ben may read, not write.
+    const viewOnly = await app.request(
+      `/v1/threads/${threadId}/sharing`,
+      {
+        method: "PUT",
+        headers: {
+          cookie: ada.cookie,
+          origin,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ workspaceAccess: "view" }),
+      },
+      bindings,
+    );
+    expect(viewOnly.status).toBe(200);
+    expect(
+      await deliver(pluginId, {
+        conversation: "T1:C9:1150.1",
+        from: "T1:U43",
+        key: "T1:C9:1150.1:2",
+        text: "can I?",
+      }),
+    ).toEqual({ status: 200, body: { declined: "sender_not_allowed" } });
+  });
+
+  it("keep a direct message's Thread personal, and a personal install's channel Thread too", async () => {
+    const { ben, pluginId } = await acme();
+    const direct = await deliver(pluginId, {
+      place: "direct",
+      conversation: "D1:U42",
+      from: "T1:U42",
+      key: "D1:U42:1",
+      text: "@dx just me",
+      start: true,
+    });
+    expect(direct).toMatchObject({ body: { created: true } });
+    expect(await sharingOf(direct.body.threadId)).toMatchObject({
+      workspace_access: "none",
+      shared_workspace_id: null,
+    });
+    expect(
+      await deliver(pluginId, {
+        place: "direct",
+        conversation: "D1:U42",
+        from: "T1:U43",
+        key: "D1:U42:2",
+        text: "me too",
+      }),
+    ).toEqual({ status: 200, body: { declined: "sender_not_allowed" } });
+    // Ben's own install: it has no workspace, so a channel Thread is his.
+    const bensId = await installAt(
+      ben,
+      "/v1/settings/personal/plugin-bundles",
+      await chatZip(`com.example.chat-${crypto.randomUUID().slice(0, 8)}`),
+    );
+    await link(ben, bensId, "T1:U42");
+    const own = await openIn(bensId, "T1:C9:1200.1");
+    expect(await sharingOf(own)).toMatchObject({
+      workspace_access: "none",
+      shared_workspace_id: null,
+    });
+  });
+
+  it("wake the agent for a channel message in a Thread in chat mode", async () => {
+    const { pluginId } = await acme();
+    const threadId = await openIn(pluginId, "T1:C9:1300.1");
+    await vi.waitFor(() => expect(admittedIn(threadId)).toHaveLength(1));
+    await env.DB.prepare(
+      "UPDATE threads SET conversation_mode = 'chat' WHERE id = ?",
+    )
+      .bind(threadId)
+      .run();
+    for (const [from, key] of [
+      ["T1:U43", "T1:C9:1300.1:2"],
+      ["T1:U42", "T1:C9:1300.1:3"],
+    ] as const)
+      expect(
+        await deliver(pluginId, {
+          conversation: "T1:C9:1300.1",
+          from,
+          key,
+          text: `question ${key}`,
+        }),
+      ).toMatchObject({ status: 200, body: { repeated: false } });
+    expect(admittedIn(threadId).slice(1)).toEqual([
+      expect.stringMatching(/ user: .*question T1:C9:1300\.1:2$/s),
+      expect.stringMatching(/ user: .*question T1:C9:1300\.1:3$/s),
+    ]);
+  });
+
+  it("let a member read a channel Thread with no Project, in the install's workspace", async () => {
+    const { ben, team, pluginId } = await acme();
+    const threadId = await openIn(pluginId, "T1:C9:1400.1");
+    expect(
+      await env.DB.prepare(
+        `SELECT project.workspace_id FROM threads
+           JOIN projects AS project ON project.id = threads.project_id
+          WHERE threads.id = ?`,
+      )
+        .bind(threadId)
+        .first(),
+    ).toEqual({ workspace_id: team.id });
+    const read = await app.request(
+      `/v1/threads/${threadId}`,
+      { headers: { cookie: ben.cookie, origin } },
+      bindings,
+    );
+    expect(read.status, await read.clone().text()).toBe(200);
+  });
+  /**
+   * The isolate died after Ada's mention was accepted, or its open is still
+   * running or being retried: the binding and its opening message are
+   * written, the Thread is not open or not shared yet.
+   */
+  const pendingChannel = async (
+    pluginId: string,
+    ada: Person,
+    conversation: string,
+    sharedWorkspaceId: string,
+  ) => {
+    const threadId = await conversationThreadId(pluginId, "chat", conversation);
+    const at = new Date().toISOString();
+    const later = new Date(Date.now() + 600_000).toISOString();
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO channel_thread
+           (plugin_id, kind, conversation, thread_id, place, owner_user_id, first_key, project_id, shared_workspace_id, created_at)
+         VALUES (?, 'chat', ?, ?, 'channel', ?, ?, NULL, ?, ?)`,
+      ).bind(
+        pluginId,
+        conversation,
+        threadId,
+        ada.userId,
+        `${conversation}:1`,
+        sharedWorkspaceId,
+        at,
+      ),
+      env.DB.prepare(
+        `INSERT INTO channel_inbox
+           (plugin_id, key, thread_id, sender_user_id, text, state, received_at, next_attempt_at)
+         VALUES (?, ?, ?, ?, '@dx is it down?', 'accepted', ?, ?)`,
+      ).bind(pluginId, `${conversation}:1`, threadId, ada.userId, at, later),
+    ]);
+    return threadId;
+  };
+
+  const inboxState = async (pluginId: string, key: string) =>
+    (
+      await env.DB.prepare(
+        "SELECT state FROM channel_inbox WHERE plugin_id = ? AND key = ?",
+      )
+        .bind(pluginId, key)
+        .first<{ state: string }>()
+    )?.state;
+
+  it("keep a member's reply that arrives before the Thread is open, and post it as them once it is shared", async () => {
+    const { ada, ben, team, pluginId } = await acme();
+    const threadId = await pendingChannel(
+      pluginId,
+      ada,
+      "T1:C9:1500.1",
+      team.id,
+    );
+    const reply = await deliver(pluginId, {
+      conversation: "T1:C9:1500.1",
+      from: "T1:U43",
+      key: "T1:C9:1500.1:2",
+      text: "it is, since 9",
+    });
+    expect(reply).toMatchObject({
+      status: 200,
+      body: { threadId, created: false, repeated: false },
+    });
+    // Delivering Ben's reply opened and shared the Thread first.
+    expect(await sharingOf(threadId)).toMatchObject({
+      workspace_access: "contribute",
+      contribute_until: CONTRIBUTE_WITHOUT_END,
+    });
+    await vi.waitFor(() => expect(admittedIn(threadId)).toHaveLength(2));
+    expect(admittedIn(threadId)[1]).toMatch(
+      new RegExp(
+        ` user: <dx_message_author role="contributor" user_id="${ben.userId}"[^>]*/>\\s*it is, since 9$`,
+        "s",
+      ),
+    );
+    expect(await inboxState(pluginId, "T1:C9:1500.1:2")).toBe("delivered");
+  });
+
+  it("open a Thread its owner's alone when their workspace is no longer the install's", async () => {
+    const { ada, pluginId } = await acme();
+    // The open is retried after Ada moved: her workspace when it runs is
+    // not the one the binding names.
+    const elsewhere = await workspace([[await signUp("eve"), "owner"]]);
+    const threadId = await pendingChannel(
+      pluginId,
+      ada,
+      "T1:C9:1600.1",
+      elsewhere.id,
+    );
+    expect(
+      await sweepConversationMessages(handles, Date.now() + 700_000),
+    ).toMatchObject({ due: 1, delivered: 1 });
+    // Not shared with any workspace, not even for View.
+    expect(await sharingOf(threadId)).toMatchObject({
+      workspace_access: "none",
+      shared_workspace_id: null,
+      visibility: "private",
+    });
+    expect(
+      await env.DB.prepare(
+        "SELECT shared_workspace_id FROM channel_thread WHERE thread_id = ?",
+      )
+        .bind(threadId)
+        .first(),
+    ).toEqual({ shared_workspace_id: null });
+    // Ben hears at once that he may not post.
+    expect(
+      await deliver(pluginId, {
+        conversation: "T1:C9:1600.1",
+        from: "T1:U43",
+        key: "T1:C9:1600.1:2",
+        text: "anyone?",
+      }),
+    ).toEqual({ status: 200, body: { declined: "sender_not_allowed" } });
+  });
+
+  it("settle a channel's Thread its owner's when sharing refuses it, so members are refused, not retried", async () => {
+    const { ada, team, pluginId } = await acme();
+    const threadId = await pendingChannel(
+      pluginId,
+      ada,
+      "T1:C9:1700.1",
+      team.id,
+    );
+    // An earlier attempt opened it, still private, and its agent read mail
+    // the workspace may not see: Share refuses it until Ada says so.
+    await withThreads(Threads.fromEnv(bindings), (threads) =>
+      threads.open({
+        actor: ownerPrincipal(ada.userId),
+        threadId,
+        message: { text: "@dx is it down?" },
+      }),
+    );
+    const mailId = `mail_${crypto.randomUUID().replaceAll("-", "")}`;
+    const at = new Date().toISOString();
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO mail_item
+           (id, owner_user_id, direction, folder, received_at, rcpt_to, conversation_key, size, disposition)
+         VALUES (?, ?, 'in', 'inbox', ?, 'ada@example.test', 'k', 10, 'stored')`,
+      ).bind(mailId, ada.userId, at),
+      env.DB.prepare(
+        "INSERT INTO mail_read_log (mail_id, thread_id, read_at) VALUES (?, ?, ?)",
+      ).bind(mailId, threadId, at),
+    ]);
+    expect(
+      await deliver(pluginId, {
+        conversation: "T1:C9:1700.1",
+        from: "T1:U43",
+        key: "T1:C9:1700.1:2",
+        text: "me too",
+      }),
+    ).toMatchObject({ status: 200, body: { threadId } });
+    expect(await sharingOf(threadId)).toMatchObject({
+      workspace_access: "none",
+    });
+    expect(await inboxState(pluginId, "T1:C9:1700.1:1")).toBe("delivered");
+    expect(await inboxState(pluginId, "T1:C9:1700.1:2")).toBe("failed");
+    expect(
+      await deliver(pluginId, {
+        conversation: "T1:C9:1700.1",
+        from: "T1:U43",
+        key: "T1:C9:1700.1:3",
+        text: "me too, again",
+      }),
+    ).toEqual({ status: 200, body: { declined: "sender_not_allowed" } });
   });
 });

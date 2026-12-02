@@ -1,3 +1,4 @@
+import type { ThreadId, UserId } from "@dx/domain";
 import { moveHomeArtifacts } from "./artifact-library/moves.js";
 import { purgeUnsentAttachments } from "./attachments/store.js";
 import { attachmentTransfer } from "./attachments/transfer.js";
@@ -171,16 +172,31 @@ export const scheduled = (
   if (bindings.DB !== undefined) {
     const db = bindings.DB;
     context.waitUntil(
-      import("./conversations/receive.js")
-        .then(({ sweepConversationMessages }) =>
-          sweepConversationMessages(
-            {
-              db,
-              threads: (question) => withThreads(threads, question),
-              actorOf: ownerPrincipal,
-            },
-            controller.scheduledTime,
-          ),
+      Promise.all([
+        import("./conversations/receive.js"),
+        import("./thread-sharing/service.js"),
+      ])
+        .then(
+          ([
+            { sweepConversationMessages },
+            { ownerWorkspaceId, shareChannelThread },
+          ]) =>
+            sweepConversationMessages(
+              {
+                db,
+                threads: (question) => withThreads(threads, question),
+                actorOf: ownerPrincipal,
+                ownerWorkspace: (userId) =>
+                  ownerWorkspaceId(db, userId as UserId),
+                shareWithWorkspace: (share) =>
+                  shareChannelThread(db, {
+                    threadId: share.threadId as ThreadId,
+                    ownerUserId: share.ownerUserId as UserId,
+                    workspaceId: share.workspaceId,
+                  }),
+              },
+              controller.scheduledTime,
+            ),
         )
         .catch((cause) =>
           conversationLogger.error("Conversation message sweep failed.", {

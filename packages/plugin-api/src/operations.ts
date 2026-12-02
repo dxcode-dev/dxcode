@@ -1101,7 +1101,7 @@ export const PLUGIN_OPERATIONS = {
       ),
       place: described(
         Schema.Literals(["direct", "channel"]),
-        "Where the conversation is: `direct`, a message to the plugin's bot; `channel`, a conversation several people see.",
+        "Where the conversation is: `direct`, a message to the plugin's bot, whose Thread is its sender's alone; `channel`, a conversation several people see, whose Thread a workspace install shares with its workspace for Contribute, so other members who linked post into it as themselves.",
       ),
       projectId: optional(
         textOfAtMost(128),

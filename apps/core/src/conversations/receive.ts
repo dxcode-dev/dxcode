@@ -7,6 +7,7 @@ import type {
   LinkedAccountsUnavailable,
 } from "../notifications/accounts.js";
 import type { ThreadsShape } from "../threads/threads.js";
+import { channelThreadWorkspace } from "./sharing.js";
 
 /**
  * Conversations (wiki/plugin-api-design.md, "Channels: notify and
@@ -51,11 +52,32 @@ export interface DeliveryHandles {
   readonly threads: AskThreads;
   /** The person acting for themselves, as Thread authorization reads them. */
   readonly actorOf: (userId: string) => Principal;
+  /**
+   * Shares a channel's new Thread with the install's workspace for
+   * Contribute without end, through the sharing module; answers whether it
+   * is shared so (false: the owner's workspace is no longer that one).
+   */
+  readonly shareWithWorkspace: (input: {
+    readonly threadId: string;
+    readonly ownerUserId: string;
+    readonly workspaceId: string;
+  }) => Promise<boolean>;
+  /** The workspace a person belongs to now, which sharing shares with. */
+  readonly ownerWorkspace: (userId: string) => Promise<string | undefined>;
 }
 
 /** What receiving a message needs besides delivering it. */
 export interface ReceiveHandles extends DeliveryHandles {
   readonly accounts: AskLinkedAccounts;
+  /**
+   * A member's access to another person's shared Thread, as a
+   * contributor's message in dx is checked (thread-sharing/access.ts), or
+   * undefined when it is not shared with them.
+   */
+  readonly sharedAccess: (
+    threadId: string,
+    userId: string,
+  ) => Promise<"contribute" | "view" | undefined>;
   /** dx's origin, for the Thread's and the link page's URLs. */
   readonly origin: string;
   /**
@@ -103,18 +125,31 @@ export interface ConversationBinding {
   readonly owner_user_id: string;
   readonly first_key: string;
   readonly project_id: string | null;
+  /**
+   * The install's workspace a channel's Thread is shared with; null for a
+   * direct message's Thread and a personal install's.
+   */
+  readonly shared_workspace_id: string | null;
 }
 
 /**
- * Whether a sender may post into a bound Thread. For now only the Thread's
- * owner may; a later step lets the people the Thread is shared with in
- * (wiki/plugin-api-design.md, step 4). Every message into a bound Thread
- * passes here.
+ * Whether a sender may post into a bound Thread, the one rule for every
+ * message into one (wiki/plugin-api-design.md, "Decided: access follows the
+ * conversation"). Its owner may. In a channel's Thread, so may whoever a
+ * contributor's message in dx would be let in for: `sharedAccess` is the
+ * sharing module's own answer, so a member the owner shares with for View
+ * only, or who left the workspace, is refused here as in dx. A direct
+ * message's Thread is its owner's alone. A member's message that arrives
+ * before a channel's Thread is open and shared waits in the outbox instead,
+ * and Threads.post applies the same rule when it is posted.
  */
-export const conversationAccess = async (
-  binding: Pick<ConversationBinding, "owner_user_id">,
+export const conversationAccess = (
+  binding: Pick<ConversationBinding, "owner_user_id" | "place">,
   senderUserId: string,
-): Promise<boolean> => binding.owner_user_id === senderUserId;
+  sharedAccess: "contribute" | "view" | undefined,
+): boolean =>
+  binding.owner_user_id === senderUserId ||
+  (binding.place === "channel" && sharedAccess === "contribute");
 
 const LIMITS = PLUGIN_LIMITS["conversations.receive"];
 const decodeInput = Schema.decodeUnknownOption(
@@ -213,7 +248,8 @@ const bindingOf = (
 ) =>
   db
     .prepare(
-      `SELECT thread_id, place, owner_user_id, first_key, project_id
+      `SELECT thread_id, place, owner_user_id, first_key, project_id,
+              shared_workspace_id
          FROM channel_thread
         WHERE plugin_id = ?1 AND kind = ?2 AND conversation = ?3`,
     )
@@ -372,8 +408,8 @@ export const receiveConversationMessage = async (
         .prepare(
           `INSERT INTO channel_thread
              (plugin_id, kind, conversation, thread_id, place, owner_user_id,
-              first_key, project_id, created_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+              first_key, project_id, shared_workspace_id, created_at)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
            ON CONFLICT DO NOTHING`,
         )
         .bind(
@@ -385,6 +421,7 @@ export const receiveConversationMessage = async (
           sender,
           input.key,
           input.projectId ?? null,
+          channelThreadWorkspace(input.place, install),
           at,
         ),
       db
@@ -414,8 +451,24 @@ export const receiveConversationMessage = async (
       throw new Error("The conversation's binding was not written.");
   }
   // Whether the sender may post comes first: someone who may not learns
-  // nothing of the Thread, not even that it is closed.
-  if (!(await conversationAccess(binding, sender)))
+  // nothing of the Thread, not even that it is closed. A Thread still
+  // opening is shared with no one yet, so only its owner may post until it
+  // is open.
+  // A channel's Thread still opening, or not yet shared (its opening
+  // message is not delivered, by this call or the cron's retry): a
+  // member's message waits in the outbox, and Threads.post decides at
+  // delivery, once the share is done, as it does for a contributor in dx.
+  const pending =
+    sender !== binding.owner_user_id &&
+    binding.place === "channel" &&
+    binding.shared_workspace_id !== null &&
+    (await storedMessage(db, pluginId, binding.first_key))?.state ===
+      "accepted";
+  const shared =
+    sender === binding.owner_user_id || pending
+      ? undefined
+      : await handles.sharedAccess(binding.thread_id, sender);
+  if (!pending && !conversationAccess(binding, sender, shared))
     return { declined: "sender_not_allowed" };
   const url = threadUrl(origin, binding.thread_id);
   if (
@@ -462,6 +515,8 @@ interface PendingRow {
   readonly owner_user_id: string;
   readonly first_key: string;
   readonly project_id: string | null;
+  readonly kind: string;
+  readonly shared_workspace_id: string | null;
 }
 
 /** Refusals of a post that a later attempt cannot change. */
@@ -488,13 +543,66 @@ const FINAL_OPEN_REFUSALS: ReadonlySet<string> = new Set([
   "ProjectPolicyForbidden",
   "SettingsScopeForbidden",
   "SourceControlAccessDenied",
+  "CreationSharingUnavailable",
 ]);
 
 /** Opens the conversation's Thread as its owner, with its first message. */
 const openThread = async (
   handles: DeliveryHandles,
+  pluginId: string,
   row: PendingRow,
   text: string,
+): Promise<Delivery> => {
+  // Shared only with the install's workspace: when the owner's workspace is
+  // another now (they moved while an open was retried), the Thread opens
+  // theirs alone, never shared with the other workspace.
+  const workspaceId =
+    row.shared_workspace_id !== null &&
+    (await handles.ownerWorkspace(row.owner_user_id)) ===
+      row.shared_workspace_id
+      ? row.shared_workspace_id
+      : null;
+  const opened = await openOnce(handles, row, text, workspaceId);
+  if (opened !== "delivered" || row.shared_workspace_id === null) return opened;
+  // It opened shared with the workspace for View; now for Contribute without
+  // end. A retry finds the Thread open and shares it if a failure came
+  // between.
+  const shared =
+    workspaceId !== null &&
+    (await handles.shareWithWorkspace({
+      threadId: row.thread_id,
+      ownerUserId: row.owner_user_id,
+      workspaceId,
+    }));
+  if (!shared) {
+    // Settled as its owner's: members get `sender_not_allowed`, and their
+    // messages waiting on the share are refused, not retried.
+    await unshareBinding(handles.db, pluginId, row.thread_id);
+    conversationLogger.warn("A channel's Thread was not shared.", {
+      event: "conversation_share_skipped",
+      threadId: row.thread_id,
+      reason: workspaceId === null ? "other_workspace" : "sharing_refused",
+    });
+  }
+  return "delivered";
+};
+
+/** Records that a conversation's Thread is not shared with a workspace. */
+const unshareBinding = (db: D1Database, pluginId: string, threadId: string) =>
+  db
+    .prepare(
+      `UPDATE channel_thread SET shared_workspace_id = NULL
+        WHERE plugin_id = ?1 AND thread_id = ?2`,
+    )
+    .bind(pluginId, threadId)
+    .run();
+
+/** Opens the Thread unless an earlier attempt did. */
+const openOnce = async (
+  handles: DeliveryHandles,
+  row: PendingRow,
+  text: string,
+  workspaceId: string | null,
 ): Promise<Delivery> => {
   if ((await threadState(handles.db, row.thread_id)) !== null)
     return "delivered";
@@ -504,6 +612,10 @@ const openThread = async (
         actor: handles.actorOf(row.sender_user_id),
         threadId: row.thread_id,
         ...(row.project_id === null ? {} : { projectId: row.project_id }),
+        // Shared from its first moment, so its agent reads only what a
+        // shared Thread may. Opening shares with the owner's workspace,
+        // which was just checked to be the install's.
+        ...(workspaceId === null ? {} : { visibility: "workspace" as const }),
         message: { text },
       })
       .pipe(Effect.result),
@@ -541,6 +653,9 @@ const postMessage = async (
         threadId: row.thread_id,
         text,
         key: postKey,
+        // The person in the channel waits for an answer: chat mode never
+        // keeps it from the agent.
+        attribution: { channel: { kind: row.kind } },
       })
       .pipe(Effect.result),
   );
@@ -571,7 +686,8 @@ export const deliverConversationMessage = async (
   const row = await db
     .prepare(
       `SELECT m.thread_id, m.sender_user_id, m.text, m.state, m.attempts,
-              b.owner_user_id, b.first_key, b.project_id
+              b.owner_user_id, b.first_key, b.project_id, b.kind,
+              b.shared_workspace_id
          FROM channel_inbox AS m
          JOIN channel_thread AS b
            ON b.plugin_id = m.plugin_id AND b.thread_id = m.thread_id
@@ -585,10 +701,14 @@ export const deliverConversationMessage = async (
   // isolate dies waits its turn like one that could not deliver.
   await postpone(db, pluginId, key, now, row.attempts + 1);
   let outcome: Delivery;
-  if (key === row.first_key) outcome = await openThread(handles, row, row.text);
+  if (key === row.first_key)
+    outcome = await openThread(handles, pluginId, row, row.text);
   else {
-    // A later message waits for the one that opens the Thread.
-    if ((await threadState(db, row.thread_id)) === null && depth === 0)
+    // A later message waits for the one that opens and shares the Thread,
+    // so whoever the share lets in is let in when it posts.
+    const opener = async () =>
+      (await storedMessage(db, pluginId, row.first_key))?.state;
+    if ((await opener()) === "accepted" && depth === 0)
       await deliverConversationMessage(
         handles,
         pluginId,
@@ -597,14 +717,15 @@ export const deliverConversationMessage = async (
         1,
       );
     outcome =
-      (await threadState(db, row.thread_id)) !== null
-        ? await postMessage(handles, pluginId, key, row, row.text)
-        : // The opening message is done with and opened nothing: the
-          // Thread never will.
-          (await storedMessage(db, pluginId, row.first_key))?.state ===
-            "accepted"
-          ? "retry"
-          : "failed";
+      (await opener()) === "accepted"
+        ? "retry"
+        : (await threadState(db, row.thread_id)) !== null
+          ? // Threads.post authorizes the sender as dx does: a refusal now
+            // is final.
+            await postMessage(handles, pluginId, key, row, row.text)
+          : // The opening message is done with and opened nothing: the
+            // Thread never will.
+            "failed";
   }
   if (outcome !== "retry")
     await db

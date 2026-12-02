@@ -256,6 +256,14 @@ export const PhoneNumberSchema = Schema.String.check(
 );
 
 /** A plugin that can place a phone call to this person. */
+/**
+ * What Connect says, once, for a workspace install whose kind brings
+ * conversations in: Core sends it as a provider's `conversationNotice`, and
+ * every UI shows that text.
+ */
+export const CHANNEL_THREAD_NOTICE =
+  "A Thread you start from a channel is shared with your whole workspace, and members can contribute to it, including its Orb.";
+
 export const PhoneProviderDataSchema = Schema.Struct({
   pluginId: Schema.String,
   /** The plugin's display name. */
@@ -263,6 +271,15 @@ export const PhoneProviderDataSchema = Schema.Struct({
   scope: Schema.Literals(["personal", "workspace"]),
   /** The workspace that installed it, for a workspace install. */
   workspaceName: Schema.optional(Schema.String.check(Schema.isMaxLength(256))),
+  /**
+   * What linking through this install means for Threads started from the
+   * service, shown once with Connect: a workspace install that brings
+   * conversations in (`receive: true`) shares a Thread started from a
+   * channel with the workspace.
+   */
+  conversationNotice: Schema.optional(
+    Schema.String.check(Schema.isMaxLength(300)),
+  ),
 });
 
 /**

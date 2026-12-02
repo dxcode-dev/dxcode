@@ -1,8 +1,9 @@
-import type {
-  DeclaredChannelData,
-  NotificationSubscriptionData,
-  PhoneStateData,
-  PushStateData,
+import {
+  CHANNEL_THREAD_NOTICE,
+  type DeclaredChannelData,
+  type NotificationSubscriptionData,
+  type PhoneStateData,
+  type PushStateData,
 } from "@dx/api";
 
 /**
@@ -71,11 +72,15 @@ const row = (
   available,
 });
 
+/** What Core says, once, for a workspace's Slack that brings messages in. */
+export { CHANNEL_THREAD_NOTICE };
+
 const acmeSlack = {
   pluginId: "plg_00000000-0000-4000-8000-000000000004",
   name: "Slack",
   scope: "workspace",
   workspaceName: "Acme",
+  conversationNotice: CHANNEL_THREAD_NOTICE,
 } as const;
 
 const ownSlack = {

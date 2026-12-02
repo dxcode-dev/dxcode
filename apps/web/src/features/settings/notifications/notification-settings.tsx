@@ -441,7 +441,9 @@ function AccountChannelCard({
             title={title}
             description={
               account === undefined
-                ? `Connect your ${channel.title} account through ${title}.`
+                ? // Told once, before linking: what a Thread started from
+                  // the service's channels means (Core's words).
+                  `Connect your ${channel.title} account through ${title}.${provider.conversationNotice === undefined ? "" : ` ${provider.conversationNotice}`}`
                 : `${account.label ?? "Linked"} · Linked ${linkedDate(account.linkedAt)}.`
             }
             control={

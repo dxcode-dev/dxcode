@@ -8,6 +8,7 @@ import {
 import type { ThreadId, UserId } from "@dx/domain";
 import { DateTime } from "effect";
 import { userImageSql } from "../avatars/storage.js";
+import { threadSharingLogger } from "../logging.js";
 import { countMailReadsBeyondSharedScope } from "../mail/store.js";
 import { threadProjectReachableSql } from "../settings/members/membership-sql.js";
 import type { ThreadSelection } from "../thread-deletion/thread-selection.js";
@@ -495,6 +496,64 @@ export const updateThreadSharing = async (
     ),
     family,
   };
+};
+
+/**
+ * Shares a Thread a channel started with its owner's workspace for
+ * Contribute without end, as Share does with Permanent: the conversation's
+ * members write in it as long as it stays shared (plugin API step 4,
+ * decided 2026-12-02). Only when that workspace is `workspaceId`, the
+ * workspace of the install the channel's messages come through; answers
+ * whether the Thread is shared so. A Thread already shared so is left as
+ * it is, so the owner's later change in dx stands.
+ */
+export const shareChannelThread = async (
+  db: D1Database,
+  input: {
+    readonly threadId: ThreadId;
+    readonly ownerUserId: UserId;
+    readonly workspaceId: string;
+  },
+): Promise<boolean> => {
+  if ((await ownerWorkspaceId(db, input.ownerUserId)) !== input.workspaceId)
+    return false;
+  const current = await db
+    .prepare(
+      `SELECT workspace_access, shared_workspace_id, contribute_until
+         FROM threads WHERE id = ?1 AND owner_user_id = ?2`,
+    )
+    .bind(input.threadId, input.ownerUserId)
+    .first<{
+      workspace_access: string;
+      shared_workspace_id: string | null;
+      contribute_until: string | null;
+    }>();
+  if (current === null) return false;
+  if (
+    current.workspace_access === "contribute" &&
+    current.shared_workspace_id === input.workspaceId &&
+    current.contribute_until === CONTRIBUTE_WITHOUT_END
+  )
+    return true;
+  try {
+    await updateThreadSharing(db, {
+      threadId: input.threadId,
+      ownerUserId: input.ownerUserId,
+      request: { workspaceAccess: "contribute", contributeFor: "permanent" },
+    });
+  } catch (cause) {
+    // Sharing refused it, as it would refuse the owner's Share: the agent
+    // read mail the workspace may not see, or the owner no longer reaches
+    // its Project. The Thread stays as it is.
+    if (!(cause instanceof ThreadSharingError)) throw cause;
+    threadSharingLogger.warn("A channel's Thread was not shared.", {
+      event: "channel_thread_share_refused",
+      threadId: input.threadId,
+      code: cause.code,
+    });
+    return false;
+  }
+  return true;
 };
 
 /**

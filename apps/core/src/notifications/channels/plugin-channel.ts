@@ -4,6 +4,7 @@ import type {
 } from "@dx/api";
 import {
   channelAddress,
+  channelReceives,
   channelTitle,
   PluginChannel,
   type PluginChannelAddress,
@@ -169,6 +170,25 @@ export const personalProviders = async (
       .bind(JSON.stringify([userId]), kind)
       .all<ProviderRow>()
   ).results;
+
+/** Whether a provider declares `kind` with `receive: true`. */
+export const providerReceives = (provider: ProviderRow, kind: string) => {
+  try {
+    const manifest = JSON.parse(provider.manifest_json) as {
+      readonly code?: { readonly channels?: ReadonlyArray<unknown> };
+    };
+    return (manifest.code?.channels ?? []).some((declared) => {
+      const decoded = Schema.decodeUnknownOption(PluginChannel)(declared);
+      return (
+        Option.isSome(decoded) &&
+        decoded.value.kind === kind &&
+        channelReceives(decoded.value)
+      );
+    });
+  } catch {
+    return false;
+  }
+};
 
 /** A provider's name, as its manifest displays it. */
 export const providerName = (provider: ProviderRow) => {

@@ -379,7 +379,10 @@ person's choices, addresses, and limits apply.
   retried event or a second event for the same message repeats nothing.
   `start` (an @dx mention) opens a Thread that person owns; later messages
   in the same `conversation` go into it as their sender. `place` is
-  `"direct"` or `"channel"`. The answer is `{ threadId, url, created,
+  `"direct"` (a message to the bot: the Thread is that person's alone) or
+  `"channel"` (a workspace install shares the Thread with its workspace for
+  Contribute, so other members who linked write into it as themselves; a
+  personal install's stays its person's). The answer is `{ threadId, url, created,
   repeated }`, `{ ignored: "not_bound" }` (no `start` and no Thread yet),
   or `{ declined }`: `"sender_not_linked"` with a `linkUrl` to show the
   sender, `"thread_closed"` with the Thread's `url`,

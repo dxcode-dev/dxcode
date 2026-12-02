@@ -76,6 +76,13 @@ export interface MessageAttribution {
   readonly spaceSetup?: true;
   /** The message replaces one the person sent earlier. */
   readonly edit?: true;
+  /**
+   * The message came from an outside conversation a plugin mirrors, such
+   * as a Slack thread (`conversations.receive`): the person there waits
+   * for the agent's answer, so it always goes to the agent, also in chat
+   * mode.
+   */
+  readonly channel?: { readonly kind: string };
 }
 
 /** What keeps work running after the answer, as an ExecutionContext does. */
@@ -192,6 +199,7 @@ export const admitThreadMessage = async (
     automation,
     plugin: posted,
     commentOn,
+    channel,
   } = input.attribution;
   const edit = input.attribution.edit === true;
   // Only a user message (and a resume, which carries no text) reaches Flue
@@ -270,7 +278,8 @@ export const admitThreadMessage = async (
     const conversation =
       sourceThreadId !== undefined ||
       automation !== undefined ||
-      posted !== undefined
+      posted !== undefined ||
+      channel !== undefined
         ? undefined
         : shared.conversation;
     space = conversation?.space === true;
