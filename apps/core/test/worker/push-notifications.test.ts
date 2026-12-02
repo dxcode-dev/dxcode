@@ -36,6 +36,7 @@ import {
 import { artifactSaved } from "../../src/thread-artifacts/ask-effects.js";
 import { attributeSubmission } from "../../src/thread-sharing/middleware.js";
 import { threadSharingRoutes } from "../../src/thread-sharing/routes.js";
+import { Threads } from "../../src/threads/threads.js";
 import { project, thread } from "./fixtures.js";
 import { runRepositories } from "./runtime.js";
 
@@ -75,38 +76,33 @@ const flue = vi.hoisted(() => ({
   keys: new Set<string>(),
 }));
 
-vi.mock("../../src/agents/routes.js", async () => {
+vi.mock("@flue/runtime/routing", async () => {
   const { Hono } = await import("hono");
-  return {
-    dxAgentRoutes: new Hono<{
-      Variables: { messageSourceThreadId?: string };
-    }>()
-      .get("/:threadId", (context) => {
-        flue.reads.push(new URL(context.req.url).search);
-        const { history } = flue;
-        if (history === undefined || typeof history === "number")
-          return new Response(null, { status: history ?? 404 });
-        return Response.json(history);
-      })
-      .post("/:threadId", async (context) => {
-        const body = await context.req.json<{
-          body: string;
-          idempotencyKey: string;
-        }>();
-        if (!flue.keys.has(body.idempotencyKey)) {
-          flue.keys.add(body.idempotencyKey);
-          flue.delivered.push({
-            threadId: context.req.param("threadId"),
-            body: body.body,
-            sourceThreadId: context.get("messageSourceThreadId"),
-          });
-        }
-        return Response.json(
-          { submissionId: "sub-delivered" },
-          { status: 202 },
-        );
-      }),
-  };
+  const { parseMessageAuthor } = await import("@dx/api");
+  const routes = new Hono()
+    .get("/:threadId", (context) => {
+      flue.reads.push(new URL(context.req.url).search);
+      const { history } = flue;
+      if (history === undefined || typeof history === "number")
+        return new Response(null, { status: history ?? 404 });
+      return Response.json(history);
+    })
+    .post("/:threadId", async (context) => {
+      const body = await context.req.json<{
+        body: string;
+        idempotencyKey: string;
+      }>();
+      if (!flue.keys.has(body.idempotencyKey)) {
+        flue.keys.add(body.idempotencyKey);
+        flue.delivered.push({
+          threadId: context.req.param("threadId"),
+          body: body.body,
+          sourceThreadId: parseMessageAuthor(body.body).sourceThreadId,
+        });
+      }
+      return Response.json({ submissionId: "sub-delivered" }, { status: 202 });
+    });
+  return { createAgentRouter: () => routes };
 });
 
 /** A one-prompt history page whose response is `parts`, after an older turn. */
@@ -712,7 +708,7 @@ describe("Push notifications, in workerd with real D1 and WebCrypto", () => {
       },
     ]);
 
-    await notifyTurnCompleted(bindings, {
+    await notifyTurnCompleted(bindings, Threads.fromEnv(bindings), {
       threadId: sharedThread.id as ThreadId,
       submissionId: "sub-finished",
       outcome: "completed",
@@ -738,7 +734,7 @@ describe("Push notifications, in workerd with real D1 and WebCrypto", () => {
     expect(await inbox(owner)).toEqual({ unreadCount: 0, items: [] });
 
     // Flue can report the same settlement again; the person is told once.
-    await notifyTurnCompleted(bindings, {
+    await notifyTurnCompleted(bindings, Threads.fromEnv(bindings), {
       threadId: sharedThread.id as ThreadId,
       submissionId: "sub-finished",
       outcome: "completed",
@@ -754,7 +750,7 @@ describe("Push notifications, in workerd with real D1 and WebCrypto", () => {
       { type: "text", text: `${sentence}\n\n`.repeat(40) },
     ]);
 
-    await notifyTurnCompleted(bindings, {
+    await notifyTurnCompleted(bindings, Threads.fromEnv(bindings), {
       threadId: sharedThread.id as ThreadId,
       submissionId: "sub-long",
       outcome: "completed",
@@ -774,7 +770,7 @@ describe("Push notifications, in workerd with real D1 and WebCrypto", () => {
     await registerDevice(owner, device);
     // Flue is still indexing the history.
     flue.history = 503;
-    await notifyTurnCompleted(bindings, {
+    await notifyTurnCompleted(bindings, Threads.fromEnv(bindings), {
       threadId: sharedThread.id as ThreadId,
       submissionId: "sub-busy",
       outcome: "completed",
@@ -784,7 +780,7 @@ describe("Push notifications, in workerd with real D1 and WebCrypto", () => {
       { type: "text", text: "Running the suite now." },
       { type: "dynamic-tool", toolName: "Bash" },
     ]);
-    await notifyTurnCompleted(bindings, {
+    await notifyTurnCompleted(bindings, Threads.fromEnv(bindings), {
       threadId: sharedThread.id as ThreadId,
       submissionId: "sub-tool-last",
       outcome: "completed",
@@ -807,7 +803,7 @@ describe("Push notifications, in workerd with real D1 and WebCrypto", () => {
       { type: "text", text: "Half an answ" },
     ]);
 
-    await notifyTurnCompleted(bindings, {
+    await notifyTurnCompleted(bindings, Threads.fromEnv(bindings), {
       threadId: sharedThread.id as ThreadId,
       submissionId: "sub-failed",
       outcome: "failed",
@@ -900,7 +896,7 @@ describe("Push notifications, in workerd with real D1 and WebCrypto", () => {
     flue.history = historyWithReply("sub-next", [
       { type: "text", text: "Next one done." },
     ]);
-    await notifyTurnCompleted(bindings, {
+    await notifyTurnCompleted(bindings, Threads.fromEnv(bindings), {
       threadId: sharedThread.id as ThreadId,
       submissionId: "sub-next",
       outcome: "completed",
@@ -913,7 +909,7 @@ describe("Push notifications, in workerd with real D1 and WebCrypto", () => {
     await registerDevice(owner, device);
     watching = [owner];
 
-    await notifyTurnCompleted(bindings, {
+    await notifyTurnCompleted(bindings, Threads.fromEnv(bindings), {
       threadId: sharedThread.id as ThreadId,
       submissionId: "sub-watched",
       outcome: "completed",
@@ -922,7 +918,7 @@ describe("Push notifications, in workerd with real D1 and WebCrypto", () => {
 
     // The same turn reaching someone who looked away is pushed.
     watching = [];
-    await notifyTurnCompleted(bindings, {
+    await notifyTurnCompleted(bindings, Threads.fromEnv(bindings), {
       threadId: sharedThread.id as ThreadId,
       submissionId: "sub-watched-later",
       outcome: "completed",
@@ -1055,12 +1051,12 @@ describe("Push notifications, in workerd with real D1 and WebCrypto", () => {
     const device = await newDevice("https://push.test/owner-device");
     await registerDevice(owner, device);
 
-    await notifyTurnCompleted(bindings, {
+    await notifyTurnCompleted(bindings, Threads.fromEnv(bindings), {
       threadId: sharedThread.id as ThreadId,
       submissionId: "sub-aborted",
       outcome: "aborted",
     });
-    await notifyTurnCompleted(bindings, {
+    await notifyTurnCompleted(bindings, Threads.fromEnv(bindings), {
       threadId: childThread.id as ThreadId,
       submissionId: "sub-child",
       outcome: "completed",
@@ -1078,7 +1074,7 @@ describe("Push notifications, in workerd with real D1 and WebCrypto", () => {
         "Workspace disk is full (20 GB limit). Delete files you don't need, then retry. (dx_failure:internal:WORKSPACE_DISK_FULL)",
     };
 
-    await notifyTurnCompleted(bindings, {
+    await notifyTurnCompleted(bindings, Threads.fromEnv(bindings), {
       threadId: childThread.id as ThreadId,
       submissionId: "sub-child-failed",
       outcome: "failed",
@@ -1100,7 +1096,7 @@ describe("Push notifications, in workerd with real D1 and WebCrypto", () => {
     expect(pushes).toEqual([]);
 
     // A child failing again and again does not flood its parent.
-    await notifyTurnCompleted(bindings, {
+    await notifyTurnCompleted(bindings, Threads.fromEnv(bindings), {
       threadId: childThread.id as ThreadId,
       submissionId: "sub-child-failed-again",
       outcome: "failed",
@@ -1114,7 +1110,7 @@ describe("Push notifications, in workerd with real D1 and WebCrypto", () => {
     await registerDevice(owner, device);
     flue.history = 404;
 
-    await notifyTurnCompleted(bindings, {
+    await notifyTurnCompleted(bindings, Threads.fromEnv(bindings), {
       threadId: sharedThread.id as ThreadId,
       submissionId: "sub-root-failed",
       outcome: "failed",
@@ -1216,13 +1212,6 @@ describe("Push notifications, in workerd with real D1 and WebCrypto", () => {
         title: "Agent notification push",
         enabled: true,
       },
-      // A call only for an urgent one, and only once a plugin places calls.
-      {
-        topic: "agent_notification",
-        channel: "phone",
-        title: "Urgent agent notification calls",
-        enabled: true,
-      },
       {
         topic: "alert",
         channel: "email",
@@ -1235,19 +1224,14 @@ describe("Push notifications, in workerd with real D1 and WebCrypto", () => {
         title: "Alert push",
         enabled: true,
       },
-      {
-        topic: "alert",
-        channel: "phone",
-        title: "Urgent alert calls",
-        enabled: true,
-      },
     ]);
-    // No plugin places calls here, so the call rows cannot be turned on.
-    expect(
-      (await subscriptions(member))
-        .filter(({ channel }) => channel === "phone")
-        .map(({ available }) => available),
-    ).toEqual([false, false]);
+    // A call is a kind a plugin declares: no plugin places calls here, so
+    // there are no call rows, and none can be turned on.
+    const call = await send(member, "/v1/settings/personal/notifications", {
+      method: "PUT",
+      body: { topic: "alert", channel: "phone", enabled: false },
+    });
+    expect(call.status).toBe(400);
 
     // A choice nobody is offered cannot be stored either.
     const refused = await send(member, "/v1/settings/personal/notifications", {

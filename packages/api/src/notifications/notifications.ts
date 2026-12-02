@@ -21,16 +21,15 @@ export type NotificationTopic = typeof NotificationTopicSchema.Type;
 
 /**
  * Where a notification is delivered besides the in-app inbox. A channel is a
- * kind of address, dx's vocabulary: its format, its settings row, and how a
- * person opts in. Email and push are built into Core; a plugin provides
- * `phone`, so the provider behind it can change without anyone's choices
- * changing. A deployment offers only the channels it can deliver.
+ * kind of address, dx's vocabulary: its settings row and how a person opts
+ * in. Email and push are built into Core. Every other kind is declared by
+ * the plugins that provide it, such as `phone` or `slack`, so the provider
+ * behind a kind can change without anyone's choices changing. A deployment
+ * offers only the channels it can deliver.
  */
-export const NotificationChannelSchema = Schema.Literals([
-  "email",
-  "push",
-  "phone",
-]);
+export const NotificationChannelSchema = Schema.String.check(
+  Schema.isPattern(/^[a-z][a-z0-9-]{1,31}$/),
+);
 
 export type NotificationChannel = typeof NotificationChannelSchema.Type;
 
@@ -294,6 +293,73 @@ export const SetPhoneNumberRequestSchema = Schema.Struct({
 
 export type SetPhoneNumberRequest = typeof SetPhoneNumberRequestSchema.Type;
 
+/** The path of a route about one channel kind. */
+export const NotificationChannelParamsSchema = Schema.Struct({
+  kind: NotificationChannelSchema,
+});
+
+/**
+ * One channel kind a plugin that runs for the person declares, as the
+ * Notifications page draws it: a row per kind, a number for `phone`, a
+ * Connect button for a kind on `account`.
+ */
+export const DeclaredChannelDataSchema = Schema.Struct({
+  kind: NotificationChannelSchema,
+  /** "Slack". */
+  title: Schema.String.check(Schema.isMaxLength(48)),
+  address: Schema.Literals(["phone", "account"]),
+  /** The plugins that provide it for them, the one that delivers first. */
+  providers: Schema.Array(PhoneProviderDataSchema),
+  /**
+   * The account they linked, for a kind on `account`. `active` is false
+   * once the install that linked it no longer runs for them: nothing is
+   * delivered to it, and they remove it or connect again.
+   */
+  account: Schema.optional(
+    Schema.Struct({
+      /** "@arjun in Acme", as the plugin named it. */
+      label: Schema.optional(Schema.String.check(Schema.isMaxLength(128))),
+      linkedAt: Schema.String,
+      active: Schema.Boolean,
+    }),
+  ),
+});
+
+export type DeclaredChannelData = typeof DeclaredChannelDataSchema.Type;
+
+/**
+ * `GET /v1/notifications/channels`, and the answer to removing a link:
+ * every kind declared for the person, in the order their installs give,
+ * then each account they linked through an install that no longer
+ * declares its kind for them (no providers, its kind as title).
+ */
+export const NotificationChannelsResponseSchema = successResponse(
+  Schema.Struct({ channels: Schema.Array(DeclaredChannelDataSchema) }),
+);
+
+export type NotificationChannelsData =
+  (typeof NotificationChannelsResponseSchema.Type)["data"];
+
+/**
+ * `POST /v1/notifications/channels/:kind/link`: how to finish linking. Open
+ * `redirect` to sign in to the service, which returns to Settings; or send
+ * `code` as `instructions` say, such as a message to the service's bot.
+ * Either way the link must finish before `expiresAt`.
+ */
+export const StartAccountLinkResponseSchema = successResponse(
+  Schema.Union([
+    Schema.Struct({ redirect: Schema.String, expiresAt: Schema.String }),
+    Schema.Struct({
+      code: Schema.String.check(Schema.isMaxLength(64)),
+      instructions: Schema.String.check(Schema.isMaxLength(300)),
+      expiresAt: Schema.String,
+    }),
+  ]),
+);
+
+export type StartAccountLinkData =
+  (typeof StartAccountLinkResponseSchema.Type)["data"];
+
 const Limit = (minimum: number, maximum: number) =>
   Schema.Int.check(Schema.isBetween({ minimum, maximum }));
 
@@ -359,6 +425,12 @@ export const NotificationErrorCode = Schema.Literals([
   "PHONE_TEST_FAILED",
   /** Only the workspace's admins set its limits. */
   "NOTIFICATION_LIMITS_FORBIDDEN",
+  /** No plugin that runs for the person declares that kind on accounts. */
+  "CHANNEL_UNAVAILABLE",
+  /** Five links started in the last 15 minutes are still open. */
+  "ACCOUNT_LINK_TOO_MANY",
+  /** The plugin did not answer how to link the account. */
+  "ACCOUNT_LINK_FAILED",
 ]);
 
 export type NotificationErrorCode = typeof NotificationErrorCode.Type;

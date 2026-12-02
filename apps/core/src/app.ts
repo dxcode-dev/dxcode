@@ -135,6 +135,7 @@ import {
   threadDraftRoutes,
   workspaceDraftRoutes,
 } from "./threads/thread-draft-route.js";
+import { provideThreads } from "./threads/threads.js";
 import {
   createTranscriptRoutes,
   serverTranscriptOn,
@@ -148,6 +149,8 @@ const app = new Hono<AppEnv>();
 
 app.use("*", portalHostRouting);
 app.use("*", requestId);
+// The Threads service, built once per request (threads/threads.ts).
+app.use("*", provideThreads);
 app.use("*", requestLogging);
 app.use("*", d1Session);
 app.use("*", contentSecurityPolicy);

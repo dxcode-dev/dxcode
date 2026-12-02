@@ -2,8 +2,12 @@ import type { ThreadId, UserId } from "@dx/domain";
 import { defineTool, type ToolDefinition } from "@flue/runtime";
 import * as v from "valibot";
 import { publishNotification } from "../notifications/publish.js";
-import type { ThreadToolsContext } from "../threads/agent-tools.js";
-import { agentModeSelection, sha256Hex } from "../threads/agent-tools.js";
+import {
+  agentModeSelection,
+  sha256Hex,
+  type ThreadToolsContext,
+  toolThreads,
+} from "../threads/agent-tools.js";
 import {
   type CallingThread,
   readCallingThread,
@@ -727,7 +731,7 @@ export const createAutomationTools = (
           if (row.filter_kind !== "ci")
             return { output: { ...subscriptionView(row), existed } };
           // Catching up may already finish it.
-          await catchUpCi(context.bindings, row);
+          await catchUpCi(context.bindings, toolThreads(context), row);
           const current = (await readSubscription(context.db, row.id)) ?? row;
           return { output: { ...subscriptionView(current), existed } };
         }),
@@ -870,7 +874,11 @@ export const createAutomationTools = (
             new Date(),
             creator(owner),
           );
-          await catchUpCi(context.bindings, row as SubscriptionRow);
+          await catchUpCi(
+            context.bindings,
+            toolThreads(context),
+            row as SubscriptionRow,
+          );
           return { output: subscriptionView(row as SubscriptionRow) };
         }),
     }),

@@ -1,6 +1,7 @@
 import { deliverMessage } from "../automations/wake.js";
 import type { Bindings } from "../http/types.js";
 import { settingsPersistenceLogger } from "../logging.js";
+import type { ThreadsLayer } from "../threads/threads.js";
 
 /**
  * Wakes the Thread whose agent proposed a skill or plugin once a person
@@ -15,7 +16,8 @@ export const wakeOnProposalDecided = async (
     readonly what: "skill" | "plugin";
     readonly outcome: string;
   },
-  waitUntil?: (promise: Promise<unknown>) => void,
+  /** The Threads service where the decision entered Core. */
+  threads: ThreadsLayer,
 ) => {
   const db = bindings.DB;
   if (db === undefined) return;
@@ -29,10 +31,9 @@ export const wakeOnProposalDecided = async (
     if (owner === null) return;
     await deliverMessage(
       {
-        bindings,
+        threads,
         ownerUserId: owner.owner_user_id,
         automation: "settings",
-        ...(waitUntil === undefined ? {} : { waitUntil }),
       },
       input.threadId,
       `The owner decided your ${input.what} proposal ${input.proposalId} in Settings: ${input.outcome} Carry on with what the decision unblocks.`,

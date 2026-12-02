@@ -4,11 +4,11 @@ import {
   type SourceOperationRequestType,
 } from "@dx/domain";
 import { Context, Effect, Layer } from "effect";
+import { sourceAccessDenied } from "./authority.js";
 import {
   readLiveGrantAuthority,
-  sourceAccessDenied,
   validateLiveGrantAuthority,
-} from "./authority.js";
+} from "./github/grants.js";
 import { healThreadSourceAuthority, withHealedSource } from "./heal.js";
 
 export interface RuntimeSourceAuthority {

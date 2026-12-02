@@ -5,6 +5,7 @@ import { publishRealtimeInvalidation } from "../realtime/publication.js";
 import { spacesEnabled } from "../spaces/availability.js";
 import { shipFromPullRequestWebhook } from "../spaces/progress/shipped.js";
 import { reportShippedToSpace } from "../spaces/report-back.js";
+import type { ThreadsLayer } from "../threads/threads.js";
 import { loseRepositoryAccess, ownerReadsRepository } from "./access.js";
 import { creatorAccessEnded } from "./creator.js";
 import {
@@ -134,11 +135,11 @@ const eventFor = async (
 
 const deliverTo = async (
   bindings: Bindings,
+  threads: ThreadsLayer,
   db: D1Database,
   row: SubscriptionRow,
   happening: GitHubHappening,
   now: Date,
-  waitUntil?: (promise: Promise<unknown>) => void,
 ) => {
   const thread = await threadState(db, row.thread_id, spacesEnabled(bindings));
   // Deleted: the subscription ends with its Thread.
@@ -200,10 +201,9 @@ const deliverTo = async (
         ? `${happening.pull ? "PR" : "Issue"} #${happening.number} was ${happening.ends}.`
         : undefined;
   const target: WakeTarget = {
-    bindings,
+    threads,
     ownerUserId: row.owner_user_id,
     automation: "github",
-    ...(waitUntil === undefined ? {} : { waitUntil }),
   };
   const send = sendFor(db, row, target, thread.projectId);
   try {
@@ -277,24 +277,22 @@ const sendFor =
 
 const deliverSafely = (
   bindings: Bindings,
+  threads: ThreadsLayer,
   db: D1Database,
   row: SubscriptionRow,
   happening: GitHubHappening,
   now: Date,
-  waitUntil?: (promise: Promise<unknown>) => void,
 ) =>
-  deliverTo(bindings, db, row, happening, now, waitUntil).catch(
-    async (cause) => {
-      automationLogger.warn("GitHub subscription delivery failed.", {
-        event: "github_subscription_delivery_failed",
-        subscriptionId: row.id,
-        cause,
-      });
-      await noteDeliveryFailure(db, row.id, message(cause), now).catch(
-        () => undefined,
-      );
-    },
-  );
+  deliverTo(bindings, threads, db, row, happening, now).catch(async (cause) => {
+    automationLogger.warn("GitHub subscription delivery failed.", {
+      event: "github_subscription_delivery_failed",
+      subscriptionId: row.id,
+      cause,
+    });
+    await noteDeliveryFailure(db, row.id, message(cause), now).catch(
+      () => undefined,
+    );
+  });
 
 /**
  * Reads a CI subscription's commit once when it starts watching: its checks
@@ -302,8 +300,9 @@ const deliverSafely = (
  */
 export const catchUpCi = async (
   bindings: Bindings,
+  /** The Threads service where the subscription's work entered Core. */
+  threads: ThreadsLayer,
   row: SubscriptionRow,
-  waitUntil?: (promise: Promise<unknown>) => void,
 ) => {
   const sha = filterOf(row).commitSha;
   const db = bindings.DB;
@@ -318,11 +317,11 @@ export const catchUpCi = async (
   // A webhook delivers it later if this read fails; nothing to note.
   await deliverTo(
     bindings,
+    threads,
     db,
     row,
     { kind: "ci", repository: row.repository, sha },
     new Date(),
-    waitUntil,
   ).catch((cause) =>
     automationLogger.info("Reading a new CI subscription's checks failed.", {
       event: "github_subscription_catch_up_failed",
@@ -403,11 +402,11 @@ const openingThread = async (
  */
 const followPullRequest = async (
   bindings: Bindings,
+  threads: ThreadsLayer,
   db: D1Database,
   action: string,
   payload: Record<string, unknown>,
   now: Date,
-  waitUntil?: (promise: Promise<unknown>) => void,
 ) => {
   const pull = (payload.pull_request ?? {}) as {
     number?: number;
@@ -469,7 +468,7 @@ const followPullRequest = async (
         threadId: row.thread_id,
         ownerUserId: row.owner_user_id,
       });
-      await catchUpCi(bindings, moved, waitUntil);
+      await catchUpCi(bindings, threads, moved);
     }
     return;
   }
@@ -503,7 +502,7 @@ const followPullRequest = async (
   });
   if (!sameRepository) return;
   const { row: ci } = await ciFrom(undefined, owner);
-  await catchUpCi(bindings, ci, waitUntil);
+  await catchUpCi(bindings, threads, ci);
 };
 
 /**
@@ -633,6 +632,7 @@ const savePullFromWebhook = async (
  */
 const shipMergedPullRequest = async (
   bindings: Bindings,
+  threads: ThreadsLayer,
   db: D1Database,
   action: string,
   payload: Record<string, unknown>,
@@ -664,7 +664,7 @@ const shipMergedPullRequest = async (
     const publication = Promise.all([
       publishRealtimeInvalidation(bindings, threadId, "thread.invalidated"),
       // A Space's coordinator hears it, unless the merge wakes the thread.
-      reportShippedToSpace(bindings, threadId, {
+      reportShippedToSpace(bindings, threads, threadId, {
         reason: "pull_request_merged",
         pullRequest: `${String(repository)}#${String(number)}`,
       }),
@@ -727,6 +727,8 @@ const saveIssueFromWebhook = async (
  */
 export const deliverGitHubWebhook = async (
   bindings: Bindings,
+  /** The Threads service of the request that brought the webhook. */
+  threads: ThreadsLayer,
   event: string,
   action: string,
   payload: Record<string, unknown>,
@@ -736,21 +738,23 @@ export const deliverGitHubWebhook = async (
   const db = bindings.DB;
   if (db === undefined) return 0;
   if (event === "pull_request") {
-    await followPullRequest(
+    await followPullRequest(bindings, threads, db, action, payload, now).catch(
+      (cause) =>
+        automationLogger.warn("Following a new PR failed.", {
+          event: "github_pull_request_follow_failed",
+          cause,
+        }),
+    );
+    await savePullFromWebhook(bindings, db, action, payload, now);
+    await shipMergedPullRequest(
       bindings,
+      threads,
       db,
       action,
       payload,
       now,
       waitUntil,
-    ).catch((cause) =>
-      automationLogger.warn("Following a new PR failed.", {
-        event: "github_pull_request_follow_failed",
-        cause,
-      }),
     );
-    await savePullFromWebhook(bindings, db, action, payload, now);
-    await shipMergedPullRequest(bindings, db, action, payload, now, waitUntil);
   }
   await saveIssueFromWebhook(bindings, db, event, action, payload, now);
   const happening = fromWebhook(event, action, payload);
@@ -765,7 +769,7 @@ export const deliverGitHubWebhook = async (
   ).filter((row) => matches(row, happening));
   await Promise.all(
     rows.map((row) =>
-      deliverSafely(bindings, db, row, happening, now, waitUntil),
+      deliverSafely(bindings, threads, db, row, happening, now),
     ),
   );
   return rows.length;

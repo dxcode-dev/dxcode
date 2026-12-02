@@ -12,9 +12,13 @@ import {
   RETIRED_PLUGIN_UI_GRANT,
 } from "./plugin-bundle.js";
 import {
+  ACCOUNT_LINK_EVENT,
+  ACCOUNT_UNLINKED_EVENT,
   ASK_SENDER_EVENTS,
   CHANNEL_WITHDRAW_EVENT,
-  type PluginChannelKind,
+  channelAddress,
+  channelTitle,
+  type PluginChannel,
 } from "./plugin-channel.js";
 import { isCommandListener } from "./plugin-service.js";
 
@@ -68,6 +72,8 @@ const EVENT_TEXT = {
     "Delivers dx's notifications on the channels it provides",
   "notification.withdraw":
     "Stops a delivery on its channel once nobody needs an answer from it",
+  "account.link": "Signs people in to link their account on its channel",
+  "account.unlinked": "Hears when someone removes the account they linked",
   "ask.answered": "Hears when someone acknowledges one of its alerts",
   "ask.deadline": "Hears when nobody acknowledged one of its alerts in time",
   "ask.expired": "Hears when one of its alerts was never acknowledged",
@@ -78,6 +84,8 @@ const EVENT_TEXT = {
 const SAID_ELSEWHERE: ReadonlySet<string> = new Set([
   ...ASK_SENDER_EVENTS,
   CHANNEL_WITHDRAW_EVENT,
+  ACCOUNT_LINK_EVENT,
+  ACCOUNT_UNLINKED_EVENT,
 ]);
 
 // What the operations under a permission do, from the operation table.
@@ -181,7 +189,7 @@ export const pluginCapabilities = (
     );
   // Channels: dx hands it people's addresses, one delivery at a time.
   for (const channel of code.channels ?? [])
-    add(`channel:${channel.kind}`, CHANNEL_TEXT[channel.kind]);
+    add(`channel:${channel.kind}`, channelText(channel));
   if (permissions.notifications === true)
     add("notifications", review.notifications.install());
   // Schedules and listeners: on the program when there is one, else inside
@@ -226,10 +234,10 @@ export const pluginCapabilities = (
 };
 
 /** A channel a plugin provides, as the install review says it. */
-const CHANNEL_TEXT = {
-  phone:
-    "Places dx's urgent calls: it receives the phone numbers people confirmed",
-} as const satisfies Record<PluginChannelKind, string>;
+const channelText = (channel: PluginChannel) =>
+  channelAddress(channel) === "phone"
+    ? "Places dx's urgent calls: it receives the phone numbers people confirmed"
+    : `Delivers dx's notifications on ${channelTitle(channel)}: it receives the ${channelTitle(channel)} account each person linked`;
 
 /** The internal names of where plugin code runs, as a person reads them. */
 const HOST_CHANGE_TEXT: Readonly<Record<string, string>> = {
@@ -291,9 +299,13 @@ export const pluginPermissionChangeText = (
     case "service":
       return value.charAt(0).toUpperCase() + value.slice(1);
     case "notifications":
-      return value in CHANNEL_TEXT
-        ? CHANNEL_TEXT[value as PluginChannelKind]
-        : "Notifies people about Threads";
+      return value === "send"
+        ? "Notifies people about Threads"
+        : channelText(
+            value === "phone"
+              ? { kind: value }
+              : { kind: value, address: "account" },
+          );
   }
 };
 

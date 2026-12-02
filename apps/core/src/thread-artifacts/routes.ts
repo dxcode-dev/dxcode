@@ -34,6 +34,7 @@ import {
   putThreadStorageFile,
   threadStorageFileData,
 } from "../thread-storage/store.js";
+import { threadsOf } from "../threads/threads.js";
 import { ARTIFACT_IMAGE_TYPES, imageName } from "./artifact-images.js";
 import {
   artifactCommented,
@@ -527,7 +528,7 @@ const addCommentRoute = handle("add-comment", async (context) => {
           body: added.comment.body,
           writer: common.writer,
         },
-        { waitUntil: (promise) => afterResponse(context, promise) },
+        { threads: threadsOf(context) },
       ),
     );
   return answerComment(context, added, 201);
@@ -545,7 +546,7 @@ const notifyRoute = handle("notify", async (context) => {
       artifactId: param(context, "artifactId"),
       userId: principal.userId,
     },
-    { waitUntil: (promise) => afterResponse(context, promise) },
+    { threads: threadsOf(context) },
   );
   if (notified === undefined) return refuse(context, "ARTIFACT_NOT_FOUND");
   if (notified === "no-agent")

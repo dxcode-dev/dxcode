@@ -32,7 +32,7 @@ import {
   SourceControlProviderFailure,
   type Thread,
   type ThreadExecutionPin,
-  ThreadId,
+  type ThreadId,
   UNTITLED_THREAD_TITLE,
   type UserId,
   type WorkspacePolicyDenied,
@@ -270,16 +270,6 @@ export interface ThreadOpenInput {
     /** The schedule, subscription, or outside source starting it. */
     readonly automation?: MessageAutomation;
   };
-  /**
-   * Returns the Thread this actor (the person, and the External API App when
-   * there is one) already opened with this key, with `created: false` and no
-   * new message; otherwise opens it. The key names the Thread's id, so a
-   * deleted keyed Thread is refused (`ThreadIdUnavailable`), and so is a
-   * request naming another `threadId` (`InvalidThreadRequest`). Ids are
-   * derived, not secret: another person who takes one first makes this
-   * actor's open fail, without reaching their Thread.
-   */
-  readonly key?: string;
   /** A Space's child: the person whose message made the Space start it. */
   readonly requestedBy?: UserId;
   readonly creation?: ThreadCreation;
@@ -331,7 +321,7 @@ type CreateThreadResponse = typeof CreateThreadResponseSchema.Encoded;
 export interface ThreadOpened {
   /** The Thread's detail, as `POST /v1/threads` answers with it. */
   readonly thread: CreateThreadResponse["data"];
-  /** False when the Thread already existed, as for a retry or a key. */
+  /** False when the Thread already existed, as for a retry. */
   readonly created: boolean;
   /** Flue's receipt for the first message, when there was one. */
   readonly initialSubmission?: CreateThreadResponse["initialSubmission"];
@@ -595,69 +585,12 @@ const threadOpenRuntime: ThreadOpenRuntime = {
   warmThreadObjects: warmInitialThreadObjects,
 };
 
-/**
- * The Thread id an actor's key names, shaped as a random one: SHA-256 of the
- * actor and the key, as a version 4 UUID.
- */
-const keyedThreadId = async (actor: Principal, key: string) => {
-  const digest = new Uint8Array(
-    await crypto.subtle.digest(
-      "SHA-256",
-      new TextEncoder().encode(
-        `thread-open-key:${actor.userId}:${actor.application?.id ?? ""}:${key}`,
-      ),
-    ),
-  ).slice(0, 16);
-  digest[6] = ((digest[6] ?? 0) & 0x0f) | 0x40;
-  digest[8] = ((digest[8] ?? 0) & 0x3f) | 0x80;
-  const hex = [...digest].map((byte) => byte.toString(16).padStart(2, "0"));
-  return Schema.decodeUnknownSync(ThreadId)(
-    `thr_${hex.slice(0, 4).join("")}-${hex.slice(4, 6).join("")}-${hex
-      .slice(6, 8)
-      .join("")}-${hex.slice(8, 10).join("")}-${hex.slice(10).join("")}`,
-  );
-};
-
 /** Opens a Thread; see `ThreadOpenInput` and the header. */
-const openThread = async (
+export const openThread = async (
   input: ThreadOpenInput,
   run: ThreadOpenRun,
-): Promise<Result.Result<ThreadOpened, ThreadOpenRefusal>> => {
-  if (input.key === undefined)
-    return Result.map(await startThread(input, run), threadOpened);
-  const threadId = await keyedThreadId(input.actor, input.key);
-  if (
-    input.request.threadId !== undefined &&
-    input.request.threadId !== threadId
-  )
-    return Result.fail(new InvalidThreadRequest());
-  // The Thread already open for the key answers as it is: a retry with no
-  // first message reads it and sends nothing. A failed read opens as usual,
-  // which reads it again and refuses on its own terms.
-  const open = await Effect.runPromise(
-    Effect.gen(function* () {
-      const db = yield* decodeD1Binding(run.env.DB);
-      return yield* Effect.gen(function* () {
-        const service = yield* ThreadService;
-        return yield* service.get(input.actor, threadId);
-      }).pipe(Effect.provide(threadServiceLayer(db)));
-    }).pipe(
-      Effect.as(true),
-      Effect.catchCause(() => Effect.succeed(false)),
-    ),
-  );
-  const { initialMessage: _sent, ...withoutMessage } = input.request;
-  return Result.map(
-    await startThread(
-      {
-        ...input,
-        request: { ...(open ? withoutMessage : input.request), threadId },
-      },
-      run,
-    ),
-    threadOpened,
-  );
-};
+): Promise<Result.Result<ThreadOpened, ThreadOpenRefusal>> =>
+  Result.map(await startThread(input, run), threadOpened);
 
 const threadOpened = ({ body, created }: ThreadStarted): ThreadOpened => ({
   thread: body.data,
@@ -666,9 +599,6 @@ const threadOpened = ({ body, created }: ThreadStarted): ThreadOpened => ({
     ? {}
     : { initialSubmission: body.initialSubmission }),
 });
-
-/** The Threads module's functions. */
-export const Threads = { open: openThread } as const;
 
 /** Starts a Thread for `openThread`. */
 const startThread = async (

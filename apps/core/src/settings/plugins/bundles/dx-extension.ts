@@ -1,4 +1,6 @@
 import {
+  ACCOUNT_LINK_EVENT,
+  ACCOUNT_UNLINKED_EVENT,
   ASK_SENDER_EVENTS,
   CHANNEL_DELIVER_EVENT,
   CHANNEL_WITHDRAW_EVENT,
@@ -25,7 +27,8 @@ import {
   PLUGIN_SERVICE_APP_PATH,
   PluginAgentMode,
   type PluginArchivedMode,
-  PluginChannel,
+  type PluginChannel,
+  PluginChannelKind,
   PluginCodeBinary,
   type PluginCodeHosts,
   PluginCodeModel,
@@ -41,6 +44,7 @@ import {
   type PluginServiceMcp,
   PluginServiceSchedule,
   pluginRebuildMessage,
+  RESERVED_CHANNEL_KINDS,
   RETIRED_PLUGIN_UI_GRANT,
 } from "@dx/domain";
 import { Effect, Option, Schema } from "effect";
@@ -488,9 +492,16 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
     ...(Array.isArray(block.triggers) && block.triggers.length > 0
       ? [DIRECT_TRIGGER_EVENT]
       : []),
-    // So do the deliveries on a channel it provides, and their withdrawal.
+    // So do the deliveries on a channel it provides, and their withdrawal,
+    // and for a kind on `account`, people linking and removing accounts.
     ...(Array.isArray(block.channels) && block.channels.length > 0
       ? [CHANNEL_DELIVER_EVENT, CHANNEL_WITHDRAW_EVENT]
+      : []),
+    ...(Array.isArray(block.channels) &&
+    block.channels.some(
+      (channel: unknown) => isRecord(channel) && channel.address === "account",
+    )
+      ? [ACCOUNT_LINK_EVENT, ACCOUNT_UNLINKED_EVENT]
       : []),
     // A plugin that notifies people hears about the asks it opens.
     ...(rawPermissions.notifications === true ? ASK_SENDER_EVENTS : []),
@@ -839,8 +850,10 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
 });
 
 /**
- * `channels`: the kinds of address it delivers dx's notifications to, one
- * entry per kind.
+ * `channels`: the kinds it delivers dx's notifications on, each once. A
+ * kind names its title and its kind of address:
+ * `{ "kind": "slack", "title": "Slack", "address": "account" }`. `phone`
+ * is the one kind on a phone number, so it needs neither.
  */
 const readChannels = (
   raw: unknown,
@@ -855,20 +868,64 @@ const readChannels = (
   if (raw.length > MAX_PLUGIN_CHANNELS)
     return {
       ok: false,
-      reason: `A plugin provides at most ${MAX_PLUGIN_CHANNELS} channel.`,
+      reason: `A plugin provides at most ${MAX_PLUGIN_CHANNELS} channels.`,
     };
   const value: Array<PluginChannel> = [];
   for (const [index, item] of raw.entries()) {
-    skipUnknownFields(skipField, item, ["kind"], `${label}[${index}]`);
-    const channel = Schema.decodeUnknownOption(PluginChannel)(
-      isRecord(item) ? { kind: item.kind } : item,
+    const at = `channels[${index}]`;
+    skipUnknownFields(
+      skipField,
+      item,
+      ["kind", "title", "address"],
+      `${label}[${index}]`,
     );
-    if (Option.isNone(channel))
+    if (!isRecord(item))
+      return { ok: false, reason: `${at} must be an object.` };
+    const kind = Schema.decodeUnknownOption(PluginChannelKind)(item.kind);
+    if (Option.isNone(kind))
       return {
         ok: false,
-        reason: `channels[${index}].kind must be "phone": the kinds of address dx keeps for people.`,
+        reason: `${at}.kind must be 2 to 32 lowercase letters, digits, or hyphens, starting with a letter, such as "slack".`,
       };
-    value.push(channel.value);
+    if (RESERVED_CHANNEL_KINDS.has(kind.value))
+      return {
+        ok: false,
+        reason: `${at}.kind "${kind.value}" is dx's own; name another.`,
+      };
+    if (value.some((channel) => channel.kind === kind.value))
+      return {
+        ok: false,
+        reason: `${at}.kind "${kind.value}" is listed twice.`,
+      };
+    const address =
+      item.address === undefined && kind.value === "phone"
+        ? "phone"
+        : item.address;
+    if (address !== "phone" && address !== "account")
+      return {
+        ok: false,
+        reason: `${at}.address must be "account" (an identity on an outside service that people link) or "phone".`,
+      };
+    if ((address === "phone") !== (kind.value === "phone"))
+      return {
+        ok: false,
+        reason:
+          address === "phone"
+            ? `${at}: only the kind "phone" uses a phone number; a person keeps one.`
+            : `${at}: the kind "phone" uses a phone number; set address to "phone".`,
+      };
+    const title =
+      item.title === undefined && kind.value === "phone"
+        ? "Phone"
+        : typeof item.title === "string"
+          ? item.title.trim()
+          : "";
+    if (title.length === 0 || title.length > 48)
+      return {
+        ok: false,
+        reason: `${at}.title is required: up to 48 characters, as Settings names the kind, such as "Slack".`,
+      };
+    value.push({ kind: kind.value, title, address });
   }
   return { ok: true, value };
 };

@@ -2,14 +2,13 @@ import { IssueWorkloadIdentityRequestSchema } from "@dx/api";
 import {
   generateThreadTitle,
   pluginThreadGrants,
-  type UserId,
   WorkloadIdentityUnauthorized,
 } from "@dx/domain";
 import { PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Option, Result, Schema } from "effect";
 import { loadAuthenticationRequirements } from "../../auth/requirements.js";
 import type { Bindings } from "../../http/types.js";
-import { ownerRequest } from "../../threads/owner-request.js";
+import { ownerPrincipal } from "../../threads/owner-principal.js";
 import { workloadIdentityBroker } from "../../workload-identity/broker.js";
 import type { PluginInstallRecord } from "../worker-host/host.js";
 import { postPluginThreadMessage } from "../worker-host/thread-access.js";
@@ -527,50 +526,47 @@ export const openInstallThread = async (
     .first<{ owner_user_id: string }>();
   let created = false;
   if (existing === null) {
-    const { response, payload } = await ownerRequest(
-      {
-        bindings,
-        ownerUserId: owner as UserId,
-        // A program's text, not the person's own word.
-        automation: "external",
-        ...(waitUntil === undefined ? {} : { waitUntil }),
-      },
-      "POST",
-      "/v1/threads",
-      {
-        threadId,
-        ...(projectId === undefined ? {} : { projectId }),
-        ...(typeof title === "string"
-          ? { title: generateThreadTitle(title), generateTitle: false }
-          : {}),
-        initialMessage: {
-          body: `${prompt}\n\n(Opened by the ${install.displayName} plugin.)`,
-          attachments: [],
-        },
-      },
+    const { askThreads, openRefusalText } = await import(
+      "../../threads/threads.js"
     );
-    const data = payload?.data as { readonly id?: string } | undefined;
-    if (!response.ok || data?.id !== threadId) {
+    const failure = await askThreads(
+      bindings,
+      (threads) =>
+        threads
+          .open({
+            actor: ownerPrincipal(owner),
+            // A program's text, not the person's own word.
+            attribution: { automation: "external" },
+            threadId,
+            ...(projectId === undefined ? {} : { projectId }),
+            ...(typeof title === "string"
+              ? { title: generateThreadTitle(title), keepTitle: true }
+              : {}),
+            message: {
+              text: `${prompt}\n\n(Opened by the ${install.displayName} plugin.)`,
+            },
+          })
+          .pipe(Effect.result),
+      waitUntil === undefined ? {} : { waitUntil },
+    ).then((opened) =>
+      Result.isFailure(opened)
+        ? openRefusalText(opened.failure)
+        : opened.success.thread.id === threadId
+          ? undefined
+          : "HTTP 201",
+    );
+    if (failure !== undefined) {
       // Another open made it first.
       const raced = await db
         .prepare("SELECT owner_user_id FROM threads WHERE id = ?")
         .bind(threadId)
         .first<{ owner_user_id: string }>();
-      if (raced?.owner_user_id !== owner) {
-        // dx's error replies carry the message under `data`.
-        const failure = (
-          (payload?.error ?? payload?.data) as
-            | { readonly message?: unknown }
-            | undefined
-        )?.message;
+      if (raced?.owner_user_id !== owner)
         return refuse(
           502,
           "failed",
-          `dx could not open the Thread (HTTP ${response.status}${
-            typeof failure === "string" ? `: ${failure}` : ""
-          }).`,
+          `dx could not open the Thread (${failure}).`,
         );
-      }
     } else created = true;
   } else if (existing.owner_user_id !== owner)
     return refuse(409, "conflict", "dx could not open the Thread.");
@@ -655,9 +651,12 @@ export const postInstallThread = async (
       idempotencyKey: `service:${crypto.randomUUID()}`,
     });
   } catch (cause) {
+    // Threads.post's refusal names why: thread_not_found, read_only,
+    // thread_archived, rejected, first_message_failed, or unavailable.
+    const code = (cause as { readonly code?: unknown } | undefined)?.code;
     return refuse(
       502,
-      "failed",
+      typeof code === "string" ? code : "failed",
       cause instanceof Error ? cause.message : "dx could not post.",
     );
   }

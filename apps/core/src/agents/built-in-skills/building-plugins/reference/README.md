@@ -346,6 +346,30 @@ person's choices, addresses, and limits apply.
   whether it answers the ask. `notification.withdraw { deliveryId, reason }`
   means the ask ended: stop asking, such as hanging up a call still
   ringing. The number is personal data: never log it.
+- **Provide a channel on people's accounts.** A kind on `account` reaches
+  people at an identity they link on an outside service, such as Slack:
+  `"channels": [{ "kind": "slack", "title": "Slack", "address": "account" }]`.
+  The kind is dx's noun: people's choices belong to it, and another plugin
+  can provide it later without anyone choosing again. A person presses
+  Connect in Settings → Notifications; the code hears `account.link`
+  `{ linkId, kind, person: { name }, returnUrl, expiresAt }` and answers
+  `{ redirect }` (an https sign-in page) or `{ code, instructions }` ("Send
+  4821 to @dx in Slack"). Once the service says who they are, usually on a
+  direct trigger it calls back, call
+  `ctx.accounts.complete({ linkId, externalId, label })`: `externalId` is
+  their identity, unique per kind (`"T1:U42"`), and becomes the `to` of
+  each delivery; send the browser to `returnUrl`. dx made `linkId` in that
+  person's signed-in session for this install only, so the plugin cannot
+  link anyone who did not ask, and never learns their dx id. The answer is
+  `{ linked: true, kind }` or `{ linked: false, refused }` (`link_not_found`,
+  `link_expired` after 15 minutes, `account_taken` by another person). Such
+  a kind carries any topic a person turns on for it, each off by default,
+  so `notification.deliver` comes with `urgent` true or false. When the
+  person removes the link, the install that made it hears
+  `account.unlinked { kind, externalId }`. Bind the sign-in to the browser
+  that pressed Connect, such as a cookie your trigger sets before sending
+  it on to the service and checks on the callback: otherwise someone who
+  forwards their sign-in URL links whoever opens it.
 
 ## Manifest
 

@@ -17,7 +17,7 @@ import {
 import { PLUGIN_OPERATIONS, type PluginCallGrants } from "@dxcode/plugin-api";
 import { D1Client } from "@effect/sql-d1";
 import { getLogger } from "@logtape/logtape";
-import { Effect, Layer, Option, Schema } from "effect";
+import { Effect, Layer, Option, Result, Schema } from "effect";
 import type { Bindings } from "../../http/types.js";
 import { egressFetch } from "../../off-cloudflare/egress.js";
 import {
@@ -27,7 +27,7 @@ import {
 import { EnvironmentVariableRepositoryD1 } from "../../settings/environment-variables/repository-d1.js";
 import { redactTriggerCapabilities } from "../../settings/triggers/direct.js";
 import { readCallingThread } from "../../threads/calling-thread.js";
-import { ownerRequest } from "../../threads/owner-request.js";
+import { ownerPrincipal } from "../../threads/owner-principal.js";
 import {
   modelGranted,
   pluginAgentDefinitionOf,
@@ -344,6 +344,12 @@ export const pluginCallInfo = (
         dependencies.install.scope !== "repository" &&
         dependencies.install.draft === undefined &&
         (dependencies.install.code.channels?.length ?? 0) > 0,
+      accounts:
+        dependencies.install.scope !== "repository" &&
+        dependencies.install.draft === undefined &&
+        (dependencies.install.code.channels ?? []).some(
+          (channel) => channel.address === "account",
+        ),
     },
     // ─── Hosts ───
     ...(dependencies.install.code.hosts === undefined
@@ -1282,42 +1288,49 @@ export class PluginHost extends RpcTarget {
         throw new Error("dx could not start the Thread (HTTP 409).");
     }
     const outliving: Array<Promise<unknown>> = [];
-    const { response, payload } = await ownerRequest(
-      // A webhook's text, not the owner's: tools that act only on the
-      // owner's own word (manage_dx) refuse it.
+    const { askThreads, openRefusalText } = await import(
+      "../../threads/threads.js"
+    );
+    // A webhook's text, not the owner's: tools that act only on the
+    // owner's own word (manage_dx) refuse it.
+    const opened = await askThreads(
+      bindings,
+      (threads) =>
+        threads
+          .open({
+            actor: ownerPrincipal(ownerUserId),
+            attribution: { automation: "external" },
+            threadId,
+            ...(options.projectId === undefined
+              ? {}
+              : { projectId: options.projectId as string }),
+            // Shortened as a Thread title is, so a long one never fails creation.
+            ...(options.title === undefined
+              ? {}
+              : {
+                  title: generateThreadTitle(options.title as string),
+                  keepTitle: true,
+                }),
+            ...(typeof options.type === "string"
+              ? { pluginThreadType: `${install.name}/${options.type}` }
+              : {}),
+            message: {
+              text: `${options.prompt}\n\n(Started by the ${install.displayName} plugin.)`,
+            },
+          })
+          .pipe(Effect.result),
       {
-        bindings,
-        ownerUserId: ownerUserId as UserId,
-        automation: "external",
         waitUntil:
           this.#dependencies.waitUntil ??
           ((promise) => {
             outliving.push(promise);
           }),
       },
-      "POST",
-      "/v1/threads",
-      {
-        threadId,
-        ...(options.projectId === undefined
-          ? {}
-          : { projectId: options.projectId }),
-        // Shortened as a Thread title is, so a long one never fails creation.
-        ...(options.title === undefined
-          ? {}
-          : {
-              title: generateThreadTitle(options.title),
-              generateTitle: false,
-            }),
-        ...(typeof options.type === "string"
-          ? { pluginThreadType: `${install.name}/${options.type}` }
-          : {}),
-        initialMessage: {
-          body: `${options.prompt}\n\n(Started by the ${install.displayName} plugin.)`,
-          attachments: [],
-        },
-      },
     );
+    if (Result.isFailure(opened))
+      throw new Error(
+        `dx could not start the Thread (${openRefusalText(opened.failure)}).`,
+      );
     // The first message's delivery runs after the response; with no request
     // to keep it alive, wait for it here, at most as long as a delivery takes.
     if (outliving.length > 0)
@@ -1325,16 +1338,7 @@ export class PluginHost extends RpcTarget {
         Promise.allSettled(outliving),
         new Promise((resolve) => setTimeout(resolve, CREATE_THREAD_SETTLE_MS)),
       ]);
-    const created = payload?.data as { readonly id?: string } | undefined;
-    const failure = (
-      payload?.error as { readonly message?: unknown } | undefined
-    )?.message;
-    if (!response.ok || typeof created?.id !== "string")
-      throw new Error(
-        `dx could not start the Thread (HTTP ${response.status}${
-          typeof failure === "string" ? `: ${failure}` : ""
-        }).`,
-      );
+    const created = { id: opened.success.thread.id };
     return { threadId: created.id };
   }
 
@@ -1883,6 +1887,37 @@ export class PluginHost extends RpcTarget {
       );
     }
     return { recorded };
+  }
+
+  /**
+   * `ctx.accounts.complete({ linkId, externalId, label })`: the outside
+   * service confirmed who the person is who pressed Connect. Only the
+   * install dx asked may complete the link.
+   */
+  async accountsComplete(options: unknown) {
+    const dependencies = this.#check();
+    if (pluginCallInfo(dependencies).grants.accounts !== true)
+      throw new Error(
+        "ctx.accounts.complete runs for an install that provides a channel on accounts.",
+      );
+    const input = Schema.decodeUnknownOption(
+      PLUGIN_OPERATIONS["accounts.complete"].input,
+    )(options);
+    if (Option.isNone(input))
+      throw new Error(
+        "ctx.accounts.complete takes { linkId, externalId, label? } as strings.",
+      );
+    const { askLinkedAccounts, LinkedAccounts } = await import(
+      "../../notifications/accounts.js"
+    );
+    return askLinkedAccounts(
+      LinkedAccounts.fromEnv(dependencies.bindings),
+      (accounts) =>
+        accounts.complete({
+          pluginId: dependencies.install.pluginId,
+          ...input.value,
+        }),
+    );
   }
 
   /**

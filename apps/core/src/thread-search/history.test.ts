@@ -1,14 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
 
-const ownerRequest = vi.hoisted(() => vi.fn());
-vi.mock("../threads/owner-request.js", () => ({ ownerRequest }));
+// Threads.read's answer: Flue's history page as it read it.
+const threadRead = vi.hoisted(() => vi.fn());
+vi.mock("../threads/threads.js", () => ({
+  askThreads: () => threadRead(),
+}));
 
 const { readHistory } = await import("./history.js");
 
 describe("readHistory", () => {
   it("keeps why each failed submission failed, as Flue settled it", async () => {
-    ownerRequest.mockResolvedValueOnce({
-      response: new Response(null, { status: 200 }),
+    threadRead.mockResolvedValueOnce({
+      kind: "history",
       payload: {
         messages: [],
         settlements: [

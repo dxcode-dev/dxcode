@@ -75,6 +75,11 @@ export const request = ownerRequest;`,
   db.prepare("DELETE FROM threads WHERE project_id = ?").bind(id).run();`,
     "threads",
   ],
+  "bindings-parameter": [
+    "orb-metrics/sweep.ts",
+    `import type { Bindings as Env } from "../http/types.js";
+export const sweep = async ({ DB }: Readonly<Env>) => DB;`,
+  ],
 };
 const named = (path, entry) => entry ?? `apps/core/src/${path}`;
 
@@ -136,6 +141,14 @@ export const clear = (db) => db.prepare("DELETE FROM space_draft").run();`,
 export const spaceNote = note;`,
   );
   write(
+    "execution/read.ts",
+    `import type { Bindings } from "../http/types.js";
+// A type, a record field, and a Pick are not a function taking Bindings.
+export type Sweep = (env: Bindings) => void;
+export interface Host { readonly env: Bindings }
+export const read = (env: Pick<Bindings, "DB">) => env.DB;`,
+  );
+  write(
     "threads/agent-tools.test.ts",
     `import { ownerRequest } from "./owner-request.js"; ownerRequest({}, "GET", "/v1/github");`,
   );
@@ -153,8 +166,9 @@ export const spaceNote = note;`,
       "entry-bypass": {},
       "import-cycle": {},
       "table-writes-outside-owner": {},
+      "bindings-parameter": {},
     },
-    "A mounted Hono app's fetch and a wrapper's callers count; its forwarding call, comments, owners, tests, Copilot, logger names, type-only cycles, one folder's writes, and SQL-like prose do not",
+    "A mounted Hono app's fetch and a wrapper's callers count; its forwarding call, comments, owners, tests, Copilot, logger names, type-only cycles, one folder's writes, SQL-like prose, and Bindings in types or a Pick do not",
   );
   assert.equal(check().status, 0, "An unchanged tree passes");
 
@@ -194,6 +208,7 @@ export const spaceNote = note;`,
         "apps/core/src/threads": 1,
       },
       "table-writes-outside-owner": { threads: 1 },
+      "bindings-parameter": { "apps/core/src/orb-metrics/sweep.ts": 1 },
     }),
   );
   assert.equal(check().status, 0, "The baseline allows today's violations");
@@ -241,19 +256,196 @@ export const spaceNote = note;`,
   assert.equal(check("--update").status, 0, "--update lowers the writers");
   assert.equal(counts()["table-writes-outside-owner"].threads, undefined);
 
-  // The same total in another file is a stale baseline, not a rise.
+  // The same total moved to another file fails: that file rose.
   write(...violations["provider-names"]);
   rmSync(baseline);
   assert.equal(check("--update").status, 0, "A first --update records");
   remove(violations["provider-names"][0]);
   write("projects/routes.ts", `export const repositoryHost = "bitbucket";`);
   const moved = check();
-  assert.equal(moved.status, 1, "A moved violation asks for --update");
-  assert.doesNotMatch(moved.output, /baseline allows/);
-  assert.match(moved.output, /--update/);
+  assert.equal(moved.status, 1, "A moved violation fails");
+  assert.match(
+    moved.output,
+    /- provider-names: 1 \(baseline 1\), but an entry rose/,
+  );
+  assert.match(moved.output, /projects\/routes\.ts: 1 \(baseline 0\)/);
+  assert.equal(check("--update").status, 1, "--update refuses a moved one");
+  remove("projects/routes.ts");
+  assert.equal(check().status, 1, "Only the drop is left");
+  assert.equal(check("--update").status, 0, "--update lowers it");
+
+  // For folders and tables, one entry rising fails even when the total holds.
+  const [cyclePath, cycleSource] = violations["import-cycle"];
+  write(cyclePath, cycleSource);
+  write(writerPath, writerSource);
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0, "A cycle and a writer recorded");
+  const recorded = counts();
+  assert.deepEqual(recorded["import-cycle"], {
+    "apps/core/src/email": 1,
+    "apps/core/src/threads": 1,
+  });
+  assert.deepEqual(recorded["table-writes-outside-owner"], { threads: 1 });
+
+  // thread_draft gains a writer as threads loses one: total 1 both times.
+  remove(writerPath);
+  write(
+    "projects/drafts.ts",
+    `export const clear = (db) => db.prepare("DELETE FROM thread_draft").run();`,
+  );
+  const tableMoved = check();
+  assert.equal(tableMoved.status, 1, "A table gaining a writer fails");
+  assert.match(
+    tableMoved.output,
+    /- table-writes-outside-owner: 1 \(baseline 1\), but an entry rose/,
+  );
+  assert.match(tableMoved.output, /thread_draft: 1 \(baseline 0\)/);
+  assert.equal(check("--update").status, 1, "--update refuses it");
+  remove("projects/drafts.ts");
+  write(writerPath, writerSource);
+
+  // mail joins the cycle as email leaves it: 2 folders both times.
+  remove(cyclePath);
+  write(
+    "mail/thread-link.ts",
+    `import { ownerRequest } from "../threads/owner-request.js";
+export const request = ownerRequest;`,
+  );
+  write(
+    "threads/mail-link.ts",
+    `import { request } from "../mail/thread-link.js";
+export const mailRequest = request;`,
+  );
+  const folderMoved = check();
+  assert.equal(folderMoved.status, 1, "A folder joining the cycle fails");
+  assert.match(
+    folderMoved.output,
+    /- import-cycle: 2 \(baseline 2\), but an entry rose/,
+  );
+  assert.match(folderMoved.output, /apps\/core\/src\/mail: 1 \(baseline 0\)/);
+  assert.equal(check("--update").status, 1, "--update refuses it");
+  remove("mail/thread-link.ts");
+  remove("threads/mail-link.ts");
+  const left = check();
+  assert.equal(left.status, 1, "A folder leaving the cycle asks for --update");
+  assert.match(left.output, /Lower the baseline/);
+  assert.equal(check("--update").status, 0, "--update lowers it");
+
+  // A plugin binding, and the Threads functions it calls, never call a
+  // route: not even a baseline or --update lets them (plugin-api-design.md).
+  for (const [path, from] of [
+    ["plugins/services/requests.ts", "../../threads/owner-request.js"],
+    ["threads/post.ts", "./owner-request.js"],
+  ]) {
+    write(
+      path,
+      `import { ownerRequest } from "${from}";
+export const open = (context) => ownerRequest(context, "POST", "/v1/threads");`,
+    );
+    rmSync(baseline);
+    const refused = check("--update");
+    assert.equal(refused.status, 1, `--update refuses a route call in ${path}`);
+    assert.match(
+      refused.output,
+      new RegExp(`apps/core/src/${path} calls a route`),
+      `${path} is named`,
+    );
+    writeFileSync(
+      baseline,
+      JSON.stringify({ "route-calls": { [`apps/core/src/${path}`]: 1 } }),
+    );
+    assert.equal(
+      check().status,
+      1,
+      `A baseline does not allow a route call in ${path}`,
+    );
+    remove(path);
+  }
+
+  // ownerRequest reached through import() or a namespace is a route call.
+  const lazyCalls = {
+    "mail/lazy.ts": `export const open = async (context) => {
+  const { ownerRequest } = await import("../threads/owner-request.js");
+  return ownerRequest(context, "POST", "/v1/threads");
+};`,
+    "mail/renamed.ts": `export const open = async (context) => {
+  const { ownerRequest: request } = await import("../threads/owner-request.js");
+  return request(context, "POST", "/v1/threads");
+};`,
+    "mail/inline.ts": `export const open = async (context) =>
+  (await import("../threads/owner-request.js")).ownerRequest(context, "POST", "/v1/threads");`,
+    "mail/module.ts": `export const open = async (context) => {
+  const routes = await import("../threads/owner-request.js");
+  return routes.ownerRequest(context, "POST", "/v1/threads");
+};`,
+    "mail/namespace.ts": `import * as routes from "../threads/owner-request.js";
+export const open = (context) => routes.ownerRequest(context, "POST", "/v1/threads");`,
+  };
+  for (const [path, source] of Object.entries(lazyCalls)) {
+    write(path, source);
+    const risen = check();
+    assert.equal(risen.status, 1, `${path}'s route call fails`);
+    assert.match(
+      risen.output,
+      new RegExp(`apps/core/src/${path}: 1 \\(baseline 0\\)`),
+      `${path} is named`,
+    );
+    remove(path);
+  }
+  write(
+    "plugins/agents/threads.ts",
+    lazyCalls["mail/lazy.ts"].replace("../threads/", "../../threads/"),
+  );
+  rmSync(baseline);
+  const lazyBinding = check("--update");
+  assert.equal(lazyBinding.status, 1, "A binding's lazy route call fails");
+  assert.match(
+    lazyBinding.output,
+    /plugins\/agents\/threads\.ts calls a route/,
+  );
+  remove("plugins/agents/threads.ts");
+  assert.equal(check("--update").status, 0, "The tree is clean again");
+
+  // Only the Threads module and the file that defines them use the agent
+  // route helpers, whatever the baseline.
+  write(
+    "agents/routes.ts",
+    `export const sendThreadAgent = () => {};
+export const readThreadAgent = () => {};`,
+  );
+  write(
+    "threads/post.ts",
+    `export const post = async () => {
+  const { sendThreadAgent } = await import("../agents/routes.js");
+  return sendThreadAgent();
+};`,
+  );
+  assert.equal(check("--update").status, 0, "threads/ may use them");
+  for (const [path, source] of [
+    [
+      "spaces/deliver.ts",
+      `import { sendThreadAgent } from "../agents/routes.js";
+export const deliver = () => sendThreadAgent();`,
+    ],
+    [
+      "mail/history.ts",
+      `export const history = async () =>
+  (await import("../agents/routes.js"))["readThreadAgent"]();`,
+    ],
+  ]) {
+    write(path, source);
+    const refused = check("--update");
+    assert.equal(refused.status, 1, `${path} may not use them`);
+    assert.match(
+      refused.output,
+      new RegExp(`apps/core/src/${path} uses an agent route helper`),
+    );
+    remove(path);
+  }
+  assert.equal(check().status, 0, "Without them the tree passes");
 
   console.log(
-    "Core architecture fixtures prove each count fails on a rise and asks for a lower baseline on a drop.",
+    "Core architecture fixtures prove each count fails on a rise, any one file, folder, or table fails on its own rise, a drop asks for a lower baseline, and a lazy route call or an agent route helper outside threads/ fails.",
   );
 } finally {
   rmSync(root, { recursive: true, force: true });

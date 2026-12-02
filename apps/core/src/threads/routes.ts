@@ -7,25 +7,7 @@ import {
   ArchiveThreadProjectDeletedResponseSchema,
   ArchiveThreadRequestSchema,
   ArchiveThreadResponseSchema,
-  CreateThreadAlreadyStartedResponseSchema,
-  CreateThreadClaudePlanRefusedResponseSchema,
-  CreateThreadInitialAdmissionUnavailableResponseSchema,
-  CreateThreadInitialMessageRejectedResponseSchema,
-  CreateThreadInitialMessageTooLargeResponseSchema,
-  CreateThreadInitialSubmissionConflictResponseSchema,
-  CreateThreadInvalidRequestResponseSchema,
-  CreateThreadModelRouteUnavailableResponseSchema,
-  CreateThreadOrbUnavailableResponseSchema,
-  CreateThreadPersistenceUnavailableResponseSchema,
-  CreateThreadPluginAgentModeUnavailableResponseSchema,
-  CreateThreadPluginThreadTypeUnavailableResponseSchema,
-  CreateThreadPolicyDeniedResponseSchema,
-  CreateThreadProjectlessForbiddenResponseSchema,
-  CreateThreadProjectNotFoundResponseSchema,
   CreateThreadRequestSchema,
-  CreateThreadRunnerUnavailableResponseSchema,
-  CreateThreadSharingForbiddenResponseSchema,
-  CreateThreadSharingUnavailableResponseSchema,
   FLUE_MAX_IMAGE_DATA_LENGTH,
   GetThreadInvalidRequestResponseSchema,
   GetThreadListItemInvalidRequestResponseSchema,
@@ -67,11 +49,8 @@ import {
   SnoozeThreadRequestSchema,
   SnoozeThreadResponseSchema,
   SnoozeThreadUnavailableResponseSchema,
-  SourceControlDeniedResponseSchema,
-  SourceControlProviderFailureResponseSchema,
   ThreadDeletedResponseSchema,
   type ThreadDetailData,
-  ThreadIdUnavailableResponseSchema,
   UpdateThreadInvalidRequestResponseSchema,
   UpdateThreadModelLockedResponseSchema,
   UpdateThreadModelNotServedResponseSchema,
@@ -82,8 +61,6 @@ import {
   UpdateThreadResponseSchema,
 } from "@dx/api";
 import {
-  type ClaudePlanRefused,
-  type ModelNotServed,
   type PageCursor,
   PersistenceUnavailable,
   THREAD_SNOOZE_MAX_MS,
@@ -92,7 +69,6 @@ import {
   ThreadId,
   ThreadNotFound,
   type UserId,
-  type WorkspacePolicyDenied,
 } from "@dx/domain";
 import { DateTime, Effect, Match, Option, Result, Schema } from "effect";
 import { Hono } from "hono";
@@ -115,10 +91,6 @@ import {
   startupServerTiming,
 } from "../observability/startup-runtime.js";
 import { decodeD1Binding } from "../persistence/d1-binding.js";
-import {
-  betaProviderOffDetail,
-  type OrbUnavailable,
-} from "../plugins/execution/orb-providers.js";
 import { notifyPluginsOfArchive } from "../plugins/thread-ui/archive.js";
 import {
   publishRealtimeInvalidation,
@@ -158,6 +130,7 @@ import {
   readThreadListProjection,
   threadListItem,
 } from "./list-projection-d1.js";
+import { threadOpenRefusalReply } from "./open-reply.js";
 import { ThreadService } from "./service.js";
 import {
   dispatchInitialThreadMessage,
@@ -168,13 +141,12 @@ import {
   InvalidThreadRequest,
   initialThreadOrb,
   noInitialThreadOrb,
-  type PluginAgentModeUnavailable,
-  type PluginThreadTypeUnavailable,
+  openThread,
   type ThreadOpenInput,
   type ThreadOpenMarks,
-  Threads,
   warmInitialThreadAgent,
 } from "./start.js";
+import { threadsOf } from "./threads.js";
 
 // Thread creation may carry up to ten inline images of up to 14 MB of base64
 // each, beside the message text; the cap admits that and no more.
@@ -324,7 +296,7 @@ export const createThreadRoutes = (
     const requestAdmittedAt = Date.now();
     const result = Result.isFailure(decoded)
       ? Result.fail(decoded.failure)
-      : await Threads.open(
+      : await openThread(
           {
             request: decoded.success,
             actor: context.get("principal"),
@@ -421,342 +393,8 @@ export const createThreadRoutes = (
       return context.json(body, 201);
     }
 
-    return Match.value(result.failure).pipe(
-      Match.tags({
-        InvalidThreadRequest: () =>
-          context.json(
-            Schema.encodeUnknownSync(CreateThreadInvalidRequestResponseSchema)({
-              status: "error",
-              data: {
-                code: "INVALID_REQUEST",
-                message: "Request validation failed.",
-                requestId,
-              },
-            }),
-            400,
-          ),
-        PluginThreadTypeUnavailable: (failure: PluginThreadTypeUnavailable) =>
-          context.json(
-            Schema.encodeUnknownSync(
-              CreateThreadPluginThreadTypeUnavailableResponseSchema,
-            )({
-              status: "error",
-              data: {
-                code: "PLUGIN_THREAD_TYPE_UNAVAILABLE",
-                message: failure.message,
-                requestId,
-              },
-            }),
-            422,
-          ),
-        PluginAgentModeUnavailable: (failure: PluginAgentModeUnavailable) =>
-          context.json(
-            Schema.encodeUnknownSync(
-              CreateThreadPluginAgentModeUnavailableResponseSchema,
-            )({
-              status: "error",
-              data: {
-                code: "PLUGIN_AGENT_MODE_UNAVAILABLE",
-                message: failure.message,
-                requestId,
-              },
-            }),
-            422,
-          ),
-        ProjectNotFound: () =>
-          context.json(
-            Schema.encodeUnknownSync(CreateThreadProjectNotFoundResponseSchema)(
-              {
-                status: "error",
-                data: {
-                  code: "PROJECT_NOT_FOUND",
-                  message: "Project not found.",
-                  requestId,
-                },
-              },
-            ),
-            404,
-          ),
-        ModelNotServed: (failure: ModelNotServed) =>
-          context.json(
-            Schema.encodeUnknownSync(
-              CreateThreadModelRouteUnavailableResponseSchema,
-            )({
-              status: "error",
-              data: {
-                code: "MODEL_NOT_SERVED",
-                message: "The selected model is not currently served.",
-                requestId,
-                model: failure.model,
-                reason: failure.reason,
-              },
-            }),
-            422,
-          ),
-        ClaudePlanRefused: (failure: ClaudePlanRefused) =>
-          context.json(
-            Schema.encodeUnknownSync(
-              CreateThreadClaudePlanRefusedResponseSchema,
-            )({
-              status: "error",
-              data: {
-                code:
-                  failure.reason === "used-up"
-                    ? "CLAUDE_PLAN_USED_UP"
-                    : "CLAUDE_PLAN_UNAVAILABLE",
-                message: failure.message,
-                requestId,
-                ...(failure.resetsAt === undefined
-                  ? {}
-                  : {
-                      resetsAt: new Date(failure.resetsAt * 1000).toISOString(),
-                    }),
-              },
-            }),
-            failure.reason === "used-up" ? 409 : 400,
-          ),
-        ThreadIdUnavailable: () =>
-          context.json(
-            Schema.encodeUnknownSync(ThreadIdUnavailableResponseSchema)({
-              status: "error",
-              data: {
-                code: "THREAD_ID_UNAVAILABLE",
-                message:
-                  "This Thread ID belonged to a deleted Thread and cannot be reused.",
-                requestId,
-              },
-            }),
-            409,
-          ),
-        ThreadInitialAdmissionUnavailable: () =>
-          context.json(
-            Schema.encodeUnknownSync(
-              CreateThreadInitialAdmissionUnavailableResponseSchema,
-            )({
-              status: "error",
-              data: {
-                code: "INITIAL_ADMISSION_UNAVAILABLE",
-                message:
-                  "The initial prompt could not be accepted. Please retry.",
-                requestId,
-              },
-            }),
-            503,
-          ),
-        InitialMessageRejected: () =>
-          context.json(
-            Schema.encodeUnknownSync(
-              CreateThreadInitialMessageRejectedResponseSchema,
-            )({
-              status: "error",
-              data: {
-                code: "INITIAL_MESSAGE_REJECTED",
-                message: "The first message could not be accepted.",
-                requestId,
-              },
-            }),
-            422,
-          ),
-        InitialMessageTooLarge: () =>
-          context.json(
-            Schema.encodeUnknownSync(
-              CreateThreadInitialMessageTooLargeResponseSchema,
-            )({
-              status: "error",
-              data: {
-                code: "INITIAL_MESSAGE_TOO_LARGE",
-                message: "The first message is too large.",
-                requestId,
-              },
-            }),
-            413,
-          ),
-        InitialSubmissionConflict: () =>
-          context.json(
-            Schema.encodeUnknownSync(
-              CreateThreadInitialSubmissionConflictResponseSchema,
-            )({
-              status: "error",
-              data: {
-                code: "INITIAL_SUBMISSION_CONFLICT",
-                message: "This Thread already has a different first message.",
-                requestId,
-              },
-            }),
-            409,
-          ),
-        ThreadAlreadyStarted: () =>
-          context.json(
-            Schema.encodeUnknownSync(CreateThreadAlreadyStartedResponseSchema)({
-              status: "error",
-              data: {
-                code: "THREAD_ALREADY_STARTED",
-                message: "This Thread has already started.",
-                requestId,
-              },
-            }),
-            409,
-          ),
-        WorkspacePolicyDenied: (denial: WorkspacePolicyDenied) =>
-          context.json(
-            Schema.encodeUnknownSync(CreateThreadPolicyDeniedResponseSchema)({
-              status: "error",
-              data: {
-                code: "WORKSPACE_POLICY_DENIED",
-                message: "Workspace policy does not allow this Thread.",
-                requestId,
-                reason: denial.reason,
-              },
-            }),
-            403,
-          ),
-        ProjectPolicyForbidden: () =>
-          context.json(
-            Schema.encodeUnknownSync(
-              CreateThreadProjectlessForbiddenResponseSchema,
-            )({
-              status: "error",
-              data: {
-                code: "PROJECT_CREATION_FORBIDDEN",
-                message: "Workspace policy does not allow this project.",
-                requestId,
-              },
-            }),
-            403,
-          ),
-        SettingsScopeForbidden: () =>
-          context.json(
-            Schema.encodeUnknownSync(
-              CreateThreadProjectlessForbiddenResponseSchema,
-            )({
-              status: "error",
-              data: {
-                code: "PROJECT_CREATION_FORBIDDEN",
-                message: "Workspace policy does not allow this project.",
-                requestId,
-              },
-            }),
-            403,
-          ),
-        OrbUnavailable: (failure: OrbUnavailable) =>
-          context.json(
-            Schema.encodeUnknownSync(CreateThreadOrbUnavailableResponseSchema)({
-              status: "error",
-              data: {
-                code: "ORB_UNAVAILABLE",
-                message: "The selected Orb is not available.",
-                requestId,
-                reason: failure.reason,
-                ...(failure.reason === "beta-provider-off"
-                  ? { detail: betaProviderOffDetail(failure.provider) }
-                  : {}),
-              },
-            }),
-            409,
-          ),
-        CreationSharingUnavailable: () =>
-          context.json(
-            Schema.encodeUnknownSync(
-              CreateThreadSharingUnavailableResponseSchema,
-            )({
-              status: "error",
-              data: {
-                code: "THREAD_SHARING_UNAVAILABLE",
-                message: "Join or create a workspace to share Threads.",
-                requestId,
-              },
-            }),
-            409,
-          ),
-        CreationSharingForbidden: () =>
-          context.json(
-            Schema.encodeUnknownSync(
-              CreateThreadSharingForbiddenResponseSchema,
-            )({
-              status: "error",
-              data: {
-                code: "THREAD_SHARING_FORBIDDEN",
-                message: "Only a signed-in person can share a Thread.",
-                requestId,
-              },
-            }),
-            403,
-          ),
-        RunnerProfileUnavailable: () =>
-          context.json(
-            Schema.encodeUnknownSync(
-              CreateThreadRunnerUnavailableResponseSchema,
-            )({
-              status: "error",
-              data: {
-                code: "RUNNER_PROFILE_UNAVAILABLE",
-                message: "The selected runner profile is unavailable.",
-                requestId,
-              },
-            }),
-            409,
-          ),
-        RunnerProfileConfigurationUnavailable: () =>
-          context.json(
-            Schema.encodeUnknownSync(
-              CreateThreadPersistenceUnavailableResponseSchema,
-            )({
-              status: "error",
-              data: {
-                code: "PERSISTENCE_UNAVAILABLE",
-                message: "Persistence is temporarily unavailable.",
-                requestId,
-              },
-            }),
-            503,
-          ),
-        PersistenceUnavailable: () =>
-          context.json(
-            Schema.encodeUnknownSync(
-              CreateThreadPersistenceUnavailableResponseSchema,
-            )({
-              status: "error",
-              data: {
-                code: "PERSISTENCE_UNAVAILABLE",
-                message: "Persistence is temporarily unavailable.",
-                requestId,
-              },
-            }),
-            503,
-          ),
-        SourceControlAccessDenied: (failure) =>
-          context.json(
-            Schema.encodeUnknownSync(SourceControlDeniedResponseSchema)({
-              status: "error",
-              data: {
-                code: "SOURCE_AUTHORIZATION_DENIED",
-                message:
-                  "Source access requires action before this operation can continue.",
-                requestId,
-                reason: failure.reason,
-                action: failure.action,
-              },
-            }),
-            409,
-          ),
-        SourceControlProviderFailure: (failure) =>
-          context.json(
-            Schema.encodeUnknownSync(
-              SourceControlProviderFailureResponseSchema,
-            )({
-              status: "error",
-              data: {
-                code: "SOURCE_PROVIDER_UNAVAILABLE",
-                message: "Source authorization could not be confirmed.",
-                requestId,
-                retryable: failure.retryable,
-              },
-            }),
-            503,
-          ),
-      }),
-      Match.exhaustive,
-    );
+    const refusal = threadOpenRefusalReply(result.failure, requestId);
+    return context.json(refusal.body, refusal.status);
   });
 
   threadRoutes.get("/", async (context) => {
@@ -1508,7 +1146,7 @@ export const createThreadRoutes = (
         });
         // A Space's coordinator hears it; this never rejects.
         yield* Effect.promise(() =>
-          reportShippedToSpace(context.env, thread.id, {
+          reportShippedToSpace(context.env, threadsOf(context), thread.id, {
             reason: "ship_archived",
           }),
         );

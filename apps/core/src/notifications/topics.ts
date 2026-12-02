@@ -39,11 +39,15 @@ export interface NotificationTopicDefinition {
    */
   readonly inbox: boolean;
   /**
-   * The channels this topic is offered on, and whether each delivers for
-   * someone who never chose. A channel the topic omits is not offered at
-   * all: only a mention is worth an email, so the others are push only.
+   * The built-in channels and `phone` this topic is offered on, and whether
+   * each delivers for someone who never chose. A channel the topic omits is
+   * not offered at all: only a mention is worth an email, so the others are
+   * push only. A kind on `account`, such as Slack, is offered on every
+   * topic and off until the person turns it on (`topicDefault`).
    */
-  readonly defaults: Readonly<Partial<Record<NotificationChannel, boolean>>>;
+  readonly defaults: Readonly<
+    Partial<Record<"email" | "push" | "phone", boolean>>
+  >;
   readonly content: (input: {
     readonly actorName: string;
     readonly threadTitle: string;
@@ -194,11 +198,30 @@ export const NOTIFICATION_TOPICS: Readonly<
   alert,
 };
 
-/** The channels a topic is offered on, in channel order. */
+/**
+ * A channel that is neither built in (email, push) nor `phone`: a kind a
+ * plugin declares on people's linked accounts, such as Slack.
+ */
+export const isAccountKind = (channel: NotificationChannel) =>
+  channel !== "email" && channel !== "push" && channel !== "phone";
+
+/**
+ * Whether a topic delivers on a channel for someone who never chose, or
+ * undefined when the topic does not offer it.
+ */
+export const topicDefault = (
+  topic: NotificationTopicDefinition,
+  channel: NotificationChannel,
+): boolean | undefined =>
+  isAccountKind(channel)
+    ? false
+    : topic.defaults[channel as "email" | "push" | "phone"];
+
+/** The channels a topic is offered on. */
 export const topicOffersChannel = (
   topic: NotificationTopicDefinition,
   channel: NotificationChannel,
-) => topic.defaults[channel] !== undefined;
+) => topicDefault(topic, channel) !== undefined;
 
 /** Topics whose rows the in-app inbox lists, as a SQL literal list. */
 export const INBOX_TOPICS_SQL = Object.values(NOTIFICATION_TOPICS)

@@ -750,12 +750,18 @@ export {
 } from "./settings/plugin-catalog.js";
 export { PluginCatalogReference } from "./settings/plugin-catalog-id.js";
 export {
+  ACCOUNT_LINK_EVENT,
+  ACCOUNT_UNLINKED_EVENT,
   ASK_SENDER_EVENTS,
   CHANNEL_DELIVER_EVENT,
   CHANNEL_WITHDRAW_EVENT,
+  channelAddress,
+  channelTitle,
   MAX_PLUGIN_CHANNELS,
   PluginChannel,
+  PluginChannelAddress,
   PluginChannelKind,
+  RESERVED_CHANNEL_KINDS,
 } from "./settings/plugin-channel.js";
 export {
   DIRECT_TRIGGER_EVENT,

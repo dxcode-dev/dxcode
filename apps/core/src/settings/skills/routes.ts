@@ -62,6 +62,7 @@ import type { AppEnv } from "../../http/types.js";
 import { authorizationLogger } from "../../logging.js";
 import { decodeD1Binding } from "../../persistence/d1-binding.js";
 import { settleOwnerAsk } from "../../thread-artifacts/owner-ask.js";
+import { threadsOf } from "../../threads/threads.js";
 import {
   PluginBundleRejected,
   PluginBundleSourceUnavailable,
@@ -724,17 +725,24 @@ const registerRoutes = (
               what: "skill",
               outcome,
             },
-            (promise) => context.executionCtx.waitUntil(promise),
+            threadsOf(context),
           ),
         )
       : Effect.promise(() =>
-          settleOwnerAsk(context.env, {
-            threadId: row.thread_id,
-            artifactId: row.ask_artifact_id ?? "",
-            marker: row.id,
-            outcome,
-            writer: { kind: "user", userId: context.get("principal").userId },
-          }).catch(() => false),
+          settleOwnerAsk(
+            context.env,
+            {
+              threadId: row.thread_id,
+              artifactId: row.ask_artifact_id ?? "",
+              marker: row.id,
+              outcome,
+              writer: {
+                kind: "user",
+                userId: context.get("principal").userId,
+              },
+            },
+            threadsOf(context),
+          ).catch(() => false),
         );
 
   router.post("/proposals/:proposalId/approve", (context) =>

@@ -9,6 +9,7 @@ import {
   type HistoryRead,
   readHistory,
 } from "../thread-search/history.js";
+import type { ThreadsLayer } from "../threads/threads.js";
 import { spacesEnabled } from "./availability.js";
 import { reportTurnToSpace } from "./report-back.js";
 import { runSpaceModel } from "./space-model.js";
@@ -663,6 +664,8 @@ export const turnReply = (page: HistoryPage, submissionId: string) => {
  */
 export const recordSpaceStatusLine = async (
   bindings: Bindings,
+  /** The Threads service where the observation entered Core. */
+  threads: ThreadsLayer,
   event: FlueObservation,
   writeFinished: FinishedLineWriter = workersAiFinishedLine,
   readTurnHistory: typeof readHistory = readHistory,
@@ -746,7 +749,7 @@ export const recordSpaceStatusLine = async (
     // The Space hears how the turn ended even when the child did not say,
     // and even when its history could not be read.
     if (owner !== null)
-      await reportTurnToSpace(bindings, {
+      await reportTurnToSpace(bindings, threads, {
         spaceThreadId: space,
         threadId,
         ownerUserId: owner.owner_user_id,

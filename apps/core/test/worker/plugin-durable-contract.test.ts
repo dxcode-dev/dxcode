@@ -21,7 +21,6 @@ import { sweepServiceSchedules } from "../../src/plugins/services/schedules.js";
 import { resolveThreadCodePlugins } from "../../src/plugins/worker-host/resolve.js";
 import { postPluginThreadMessage } from "../../src/plugins/worker-host/thread-access.js";
 import { callPluginTool } from "../../src/plugins/worker-host/worker.js";
-import { deliveryRequester } from "../../src/spaces/agent-prompt.js";
 import { readPluginBundle } from "../../src/settings/plugins/bundles/read-bundle.js";
 import { PluginBundleRepositoryD1 } from "../../src/settings/plugins/bundles/repository-d1.js";
 import { readZipArchive } from "../../src/settings/plugins/bundles/zip.js";
@@ -29,6 +28,7 @@ import {
   buildZip,
   type FixtureEntry,
 } from "../../src/settings/plugins/bundles/zip-fixture.js";
+import { deliveryRequester } from "../../src/spaces/agent-prompt.js";
 import {
   createTestBindings,
   TEST_CONFIG_ENCRYPTION_KEYS,
@@ -80,16 +80,35 @@ import { runRepositories } from "./runtime.js";
 /** What the agent route received: dx's own Thread posts, without Flue. */
 const flue = vi.hoisted(() => ({
   delivered: [] as Array<{ threadId: string; body: Record<string, unknown> }>,
+  /** New Threads' first messages, as Flue's dispatch admitted them. */
+  first: [] as Array<string>,
 }));
+
+// Flue's dispatch admits a new Thread's first message.
+vi.mock("@flue/runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@flue/runtime")>();
+  return {
+    ...actual,
+    dispatch: async (_agent: unknown, request: { id: string }) => {
+      flue.first.push(request.id);
+      const { initialSubmissionId } = await import(
+        "../../src/threads/initial-dispatch.js"
+      );
+      return { submissionId: await initialSubmissionId(request.id as never) };
+    },
+  };
+});
 
 vi.mock("../../src/agents/routes.js", async () => {
   const { Hono } = await import("hono");
   const { useAgentAdmission } = await import("../../src/agents/admission.js");
-  const routes = useAgentAdmission(new Hono());
-  routes.get("/:threadId", () =>
+  // Flue: the agent routes serve it behind admission; Threads.post and
+  // Threads.read reach it directly.
+  const fake = new Hono();
+  fake.get("/:threadId", () =>
     Response.json({ messages: [], settlements: [] }),
   );
-  routes.post("/:threadId", async (context) => {
+  fake.post("/:threadId", async (context) => {
     flue.delivered.push({
       threadId: context.req.param("threadId"),
       body: await context.req.json(),
@@ -99,7 +118,23 @@ vi.mock("../../src/agents/routes.js", async () => {
       { status: 202 },
     );
   });
-  return { dxAgentRoutes: routes };
+  const routes = useAgentAdmission(new Hono());
+  routes.route("/", fake);
+  return {
+    dxAgentRoutes: routes,
+    sendThreadAgent: (threadId: string, delivery: unknown, env: unknown) =>
+      fake.request(
+        `/${threadId}`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(delivery),
+        },
+        env as never,
+      ),
+    readThreadAgent: (threadId: string, search: string, env: unknown) =>
+      fake.request(`/${threadId}${search}`, {}, env as never),
+  };
 });
 
 const origin = "http://dx.test";

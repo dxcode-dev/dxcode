@@ -1,4 +1,4 @@
-// Ratchet on Core's structure (wiki/code-ownership.md). It measures six
+// Ratchet on Core's structure (wiki/code-ownership.md). It measures seven
 // counts in apps/core/src production files and compares each with
 // scripts/core-architecture-baseline.json:
 //
@@ -10,10 +10,16 @@
 // - import-cycle: top-level folders that import each other in a cycle.
 // - table-writes-outside-owner: folders that write a table beyond its first
 //   writer.
+// - bindings-parameter: functions that take the whole Bindings record as a
+//   parameter.
 //
-// A count above its baseline fails and names the files that rose. A count
-// below it, or the same total spread over other files, fails until the
-// baseline is rewritten with --update, so the baseline only goes down.
+// A count above its baseline fails, and so does any one file, folder, or
+// table above its own baseline entry, even when the total holds. A count
+// below its baseline, or the same total spread over other entries, fails
+// until the baseline is rewritten with --update, so the baseline only goes
+// down. Two rules fail whatever the baseline: a route call from a plugin
+// binding or a Threads function, and sendThreadAgent or readThreadAgent used
+// outside threads/.
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -28,7 +34,7 @@ const EXPORT_CONFIG = "internal/release/public-release/export.json";
 /** What each count means, printed with every failure. */
 export const COUNTS = {
   "route-calls":
-    "In-process calls to Core's own HTTP routes: calls to ownerRequest (through any local wrapper) and .request/.fetch on a Hono app that mounts route modules. Call the owning module's function instead.",
+    "In-process calls to Core's own HTTP routes: calls to ownerRequest (imported statically, as a namespace, or with import(), and through any local wrapper) and .request/.fetch on a Hono app that mounts route modules. Call the owning module's function instead.",
   "harness-by-model-id":
     'Files outside claude-code/ that pick the agent harness from a model or provider id: they use isClaudeCodeModel or CLAUDE_CODE_PROVIDER_ID, or compare a value with "claude-code" or "claude-code/…". Ask the owning module instead.',
   "provider-names":
@@ -39,6 +45,8 @@ export const COUNTS = {
     "Top-level folders of apps/core/src (each root file on its own) that import each other in a cycle, on runtime imports (type-only imports do not count). Listed by folder. Break the import that closes the cycle: move the shared code to the module that owns it, or pass what is needed in.",
   "table-writes-outside-owner":
     "Writers of a table beyond its first: one for every top-level folder that writes (INSERT, REPLACE, UPDATE, DELETE) a table another folder also writes. Listed by table, with its writer folders less one. Call the owning module's function instead of writing its table.",
+  "bindings-parameter":
+    'Functions that take the whole Bindings record as a parameter (typed Bindings, Readonly<Bindings>, or a union or intersection with it). Take only what the function reads, such as Pick<Bindings, "DB"> or the one binding.',
 };
 
 /**
@@ -381,25 +389,67 @@ const forwardingWrapper = (call) => {
   return undefined;
 };
 
+const isOwnerRequestModule = (absolutePath, specifier) =>
+  normalized(resolveImport(absolutePath, specifier) ?? "").endsWith(
+    "/threads/owner-request.ts",
+  );
+
+/** Whether an expression is `import()` or `await import()` of owner-request. */
+const importsOwnerRequest = (absolutePath, expression) => {
+  const node =
+    expression?.type === "AwaitExpression" ? expression.argument : expression;
+  const source =
+    node?.type === "ImportExpression"
+      ? node.source
+      : node?.type === "CallExpression" && node.callee.type === "Import"
+        ? node.arguments[0]
+        : undefined;
+  return (
+    source?.type === "StringLiteral" &&
+    isOwnerRequestModule(absolutePath, source.value)
+  );
+};
+
+const propertyName = (node) =>
+  node.type === "Identifier" ? node.name : node.value;
+
 const routeCalls = (ast, absolutePath) => {
+  // Local names that call ownerRequest, and names of its module namespace.
   const ownerRequest = new Set();
+  const namespaces = new Set();
   const honoApps = new Set();
   const mounted = new Set();
   traverse(ast, {
     ImportDeclaration(node) {
-      const target = resolveImport(absolutePath, node.node.source.value);
-      if (!normalized(target ?? "").endsWith("/threads/owner-request.ts"))
-        return;
-      for (const specifier of node.node.specifiers)
+      if (!isOwnerRequestModule(absolutePath, node.node.source.value)) return;
+      for (const specifier of node.node.specifiers) {
         if (
           specifier.type === "ImportSpecifier" &&
-          (specifier.imported.name ?? specifier.imported.value) ===
-            "ownerRequest"
+          propertyName(specifier.imported) === "ownerRequest"
         )
           ownerRequest.add(specifier.local.name);
+        if (specifier.type === "ImportNamespaceSpecifier")
+          namespaces.add(specifier.local.name);
+      }
     },
     VariableDeclarator(node) {
-      const init = node.node.init;
+      const { id, init } = node.node;
+      // const { ownerRequest } = await import("…/owner-request.js"), or
+      // const routes = await import("…/owner-request.js").
+      if (importsOwnerRequest(absolutePath, init)) {
+        if (id.type === "Identifier") namespaces.add(id.name);
+        if (id.type === "ObjectPattern")
+          for (const property of id.properties)
+            if (
+              property.type === "ObjectProperty" &&
+              propertyName(property.key) === "ownerRequest"
+            )
+              ownerRequest.add(
+                property.value.type === "AssignmentPattern"
+                  ? property.value.left.name
+                  : property.value.name,
+              );
+      }
       if (
         node.node.id.type === "Identifier" &&
         init?.type === "NewExpression" &&
@@ -414,6 +464,25 @@ const routeCalls = (ast, absolutePath) => {
     CallExpression(node) {
       const callee = node.node.callee;
       if (callee.type === "Identifier") calls.push({ node, name: callee.name });
+      // routes.ownerRequest(…) or (await import("…")).ownerRequest(…).
+      if (
+        callee.type === "MemberExpression" &&
+        !callee.computed &&
+        callee.property.type === "Identifier" &&
+        callee.property.name === "ownerRequest"
+      ) {
+        if (
+          callee.object.type === "Identifier" &&
+          namespaces.has(callee.object.name)
+        ) {
+          const name = `${callee.object.name}.ownerRequest`;
+          ownerRequest.add(name);
+          calls.push({ node, name });
+        } else if (importsOwnerRequest(absolutePath, callee.object)) {
+          ownerRequest.add("import().ownerRequest");
+          calls.push({ node, name: "import().ownerRequest" });
+        }
+      }
       if (
         callee.type === "MemberExpression" &&
         callee.object.type === "Identifier" &&
@@ -452,6 +521,77 @@ const routeCalls = (ast, absolutePath) => {
       wrappers.has(call.name) && !wrappers.has(forwardingWrapper(call.node))
     );
   }).length;
+};
+
+/** Whether a type annotation is the whole Bindings record. */
+const wholeBindings = (type, names) => {
+  if (type == null) return false;
+  if (type.type === "TSTypeAnnotation")
+    return wholeBindings(type.typeAnnotation, names);
+  if (type.type === "TSParenthesizedType")
+    return wholeBindings(type.typeAnnotation, names);
+  if (type.type === "TSUnionType" || type.type === "TSIntersectionType")
+    return type.types.some((member) => wholeBindings(member, names));
+  if (type.type !== "TSTypeReference" || type.typeName.type !== "Identifier")
+    return false;
+  if (names.has(type.typeName.name)) return true;
+  return (
+    type.typeName.name === "Readonly" &&
+    wholeBindings(
+      (type.typeArguments ?? type.typeParameters)?.params?.[0],
+      names,
+    )
+  );
+};
+
+/** Functions in a file with a parameter typed as the whole Bindings record. */
+const bindingsParameters = (ast) => {
+  const names = new Set(["Bindings"]);
+  traverse(ast, {
+    ImportSpecifier(node) {
+      if (propertyName(node.node.imported) === "Bindings")
+        names.add(node.node.local.name);
+    },
+  });
+  const parameterType = (parameter) => {
+    if (parameter.type === "TSParameterProperty")
+      return parameterType(parameter.parameter);
+    if (parameter.type === "AssignmentPattern")
+      return parameter.left.typeAnnotation;
+    return parameter.typeAnnotation;
+  };
+  let count = 0;
+  traverse(ast, {
+    Function(node) {
+      if (
+        node.node.params.some((parameter) =>
+          wholeBindings(parameterType(parameter), names),
+        )
+      )
+        count += 1;
+    },
+  });
+  return count;
+};
+
+/**
+ * The agent route helpers only the Threads module may call: everything else
+ * calls Threads.post or Threads.read (wiki/plugin-api-design.md).
+ */
+const THREAD_AGENT_HELPERS = new Set(["sendThreadAgent", "readThreadAgent"]);
+const THREAD_AGENT_ALLOWED = ["threads/", "agents/routes.ts"];
+
+const usesThreadAgentHelpers = (ast) => {
+  let uses = false;
+  traverse(ast, {
+    Identifier(node) {
+      if (THREAD_AGENT_HELPERS.has(node.node.name)) uses = true;
+    },
+    StringLiteral(node) {
+      if (THREAD_AGENT_HELPERS.has(node.node.value)) uses = true;
+    },
+  });
+  return uses;
 };
 
 const readsHarness = (ast) => {
@@ -549,13 +689,11 @@ const entryBypasses = (specifiers, absolutePath, sourceRoot, entries) => {
 };
 
 /**
- * Measures every count for a repository root: `{ count: { path: n } }`,
- * paths relative to the root, files with zero left out.
+ * Measures a repository root: every count, `{ count: { path: n } }` with
+ * paths relative to the root and files with zero left out, and the files
+ * that use the Threads module's agent route helpers from outside it.
  */
-export const measureCoreArchitecture = ({
-  root = repositoryRoot,
-  entries = MODULE_ENTRIES,
-} = {}) => {
+const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
   const sourceRoot = join(root, CORE_SOURCE);
   // Measured as the release exports it: a file the export renders from a
   // template counts as that template. A public registration imports its own
@@ -568,6 +706,7 @@ export const measureCoreArchitecture = ({
     Object.keys(COUNTS).map((key) => [key, {}]),
   );
   const tables = migrationTables(root);
+  const threadAgentUses = [];
   // Folder import graph and the folders that write each table.
   const imports = new Map();
   const writers = new Map();
@@ -600,6 +739,12 @@ export const measureCoreArchitecture = ({
       "entry-bypass",
       entryBypasses(importSpecifiers(ast), absolutePath, sourceRoot, entries),
     );
+    record("bindings-parameter", bindingsParameters(ast));
+    if (
+      !THREAD_AGENT_ALLOWED.some((prefix) => sourcePath.startsWith(prefix)) &&
+      usesThreadAgentHelpers(ast)
+    )
+      threadAgentUses.push(path);
     const targets = imports.get(module) ?? new Set();
     imports.set(module, targets);
     for (const specifier of runtimeImportSpecifiers(ast)) {
@@ -624,16 +769,26 @@ export const measureCoreArchitecture = ({
   ))
     if (folders.size > 1)
       counts["table-writes-outside-owner"][table] = folders.size - 1;
-  return counts;
+  return { counts, threadAgentUses };
 };
+
+/**
+ * Measures every count for a repository root: `{ count: { path: n } }`,
+ * paths relative to the root, files with zero left out.
+ */
+export const measureCoreArchitecture = (options) => measure(options).counts;
+
+/** Files outside threads/ that use sendThreadAgent or readThreadAgent. */
+export const forbiddenThreadAgentUses = (options) =>
+  measure(options).threadAgentUses;
 
 const total = (entries) =>
   Object.values(entries).reduce((sum, value) => sum + value, 0);
 
 /**
  * Compares measured counts with a baseline. `risen` lists counts above their
- * baseline with the files that rose; `stale` lists counts whose baseline no
- * longer matches but did not rise, which --update rewrites.
+ * baseline, or with any entry above its own, with the entries that rose; `stale` lists counts whose baseline no longer
+ * matches but did not rise, which --update rewrites.
  */
 export const compareWithBaseline = (counts, baseline) => {
   const risen = [];
@@ -650,15 +805,35 @@ export const compareWithBaseline = (counts, baseline) => {
         allowed: allowed[path] ?? 0,
       }));
     const entry = { key, count: total(now), allowed: total(allowed), files };
-    if (entry.count > entry.allowed)
-      risen.push({
-        ...entry,
-        files: files.filter(({ count, allowed }) => count > allowed),
-      });
+    const rose = files.filter(({ count, allowed }) => count > allowed);
+    // Any one entry rising fails, even when another fell and the total
+    // holds: a route call moved to a new file, or a folder joining the cycle
+    // as another leaves it.
+    if (entry.count > entry.allowed || rose.length > 0)
+      risen.push({ ...entry, files: rose });
     else if (files.length > 0) stale.push(entry);
   }
   return { risen, stale };
 };
+
+/**
+ * Files that must never call a route, whatever the baseline: each plugin
+ * operation's binding (everything under plugins/), and the Threads functions
+ * they call (wiki/plugin-api-design.md: "A check fails when ... its binding
+ * calls an HTTP route").
+ */
+const ROUTE_FREE = [
+  `${CORE_SOURCE}/plugins/`,
+  `${CORE_SOURCE}/threads/threads.ts`,
+  `${CORE_SOURCE}/threads/post.ts`,
+  `${CORE_SOURCE}/threads/start.ts`,
+];
+
+/** Route calls in files that may make none. */
+export const forbiddenRouteCalls = (counts) =>
+  Object.keys(counts["route-calls"] ?? {})
+    .filter((path) => ROUTE_FREE.some((prefix) => path.startsWith(prefix)))
+    .sort();
 
 const option = (name) => {
   const index = process.argv.indexOf(name);
@@ -669,16 +844,34 @@ const main = () => {
   // --root and --baseline let the test run the check on a fixture tree.
   const root = resolve(option("--root") ?? repositoryRoot);
   const baselinePath = resolve(root, option("--baseline") ?? BASELINE);
-  const counts = measureCoreArchitecture({ root });
+  const { counts, threadAgentUses } = measure({ root });
   const baseline = existsSync(baselinePath)
     ? JSON.parse(readFileSync(baselinePath, "utf8"))
     : {};
   const { risen, stale } = compareWithBaseline(counts, baseline);
   const command = "node scripts/check-core-architecture.mjs --update";
+  const forbidden = forbiddenRouteCalls(counts);
+  if (forbidden.length > 0) {
+    console.error(
+      "A plugin binding or a Threads function calls a route; call the module's function instead (wiki/plugin-api-design.md):",
+    );
+    for (const path of forbidden) console.error(`- ${path} calls a route.`);
+    process.exit(1);
+  }
+  if (threadAgentUses.length > 0) {
+    console.error(
+      "sendThreadAgent and readThreadAgent belong to the Threads module; call Threads.post or Threads.read instead (wiki/plugin-api-design.md):",
+    );
+    for (const path of threadAgentUses)
+      console.error(`- ${path} uses an agent route helper.`);
+    process.exit(1);
+  }
   const printRisen = () => {
     for (const { key, count, allowed, files } of risen) {
       console.error(
-        `- ${key}: ${count}, baseline allows ${allowed}. ${COUNTS[key]}`,
+        count > allowed
+          ? `- ${key}: ${count}, baseline allows ${allowed}. ${COUNTS[key]}`
+          : `- ${key}: ${count} (baseline ${allowed}), but an entry rose above its own baseline. ${COUNTS[key]}`,
       );
       for (const file of files)
         console.error(

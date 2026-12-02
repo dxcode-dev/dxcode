@@ -1,6 +1,7 @@
 import type { ThreadId } from "@dx/domain";
 import { publishRealtimeInvalidation } from "../realtime/publication.js";
 import type { ThreadToolsContext } from "../threads/agent-tools.js";
+import type { ThreadsLayer } from "../threads/threads.js";
 import { artifactSaved, askDecidedElsewhere } from "./ask-effects.js";
 import { type ArtifactWriter, readArtifact, saveArtifact } from "./store.js";
 
@@ -39,6 +40,8 @@ export const settleOwnerAsk = async (
     /** A person's decision wakes the Thread; the agent's own does not. */
     readonly writer: ArtifactWriter;
   },
+  /** The Threads service where the decision entered Core. */
+  threads: ThreadsLayer,
 ): Promise<boolean> => {
   const { writer } = input;
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
@@ -80,14 +83,18 @@ export const settleOwnerAsk = async (
     });
     // A person's decision reaches the agent now; the agent's own does not.
     if (writer.kind === "user")
-      await askDecidedElsewhere(bindings, {
-        threadId: input.threadId,
-        artifactId: result.value.artifact.id,
-        title: result.value.artifact.title,
-        revision: result.value.artifact.revision,
-        userId: writer.userId,
-        item: decided.trim(),
-      });
+      await askDecidedElsewhere(
+        bindings,
+        {
+          threadId: input.threadId,
+          artifactId: result.value.artifact.id,
+          title: result.value.artifact.title,
+          revision: result.value.artifact.revision,
+          userId: writer.userId,
+          item: decided.trim(),
+        },
+        threads,
+      );
     return true;
   }
   return false;

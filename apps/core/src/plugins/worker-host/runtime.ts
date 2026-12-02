@@ -56,14 +56,16 @@ const CALL_LIMIT_EVENTS: ReadonlyArray<string> = [
   "notification.outcome",
 ];
 /**
- * A webhook delivery, a direct trigger's request, and a delivery on a
- * channel the plugin provides get the trigger limit.
+ * A webhook delivery, a direct trigger's request, and a delivery or an
+ * account link on a channel the plugin provides get the trigger limit.
  */
 const TRIGGER_EVENTS: ReadonlyArray<string> = [
   "trigger.received",
   "trigger.request",
   "notification.deliver",
   "notification.withdraw",
+  "account.link",
+  "account.unlinked",
 ];
 
 /** How long one handler of `event` has, in a call that gets `callMs`. */
@@ -80,19 +82,37 @@ export const COMMAND_TIMEOUT_MS = 60_000;
 /** Each exposed function called from another host has this long. */
 export const HOST_CALL_TIMEOUT_MS = 60_000;
 
-const { exec, "threads.append": append } = PLUGIN_OPERATIONS;
+/**
+ * Every operation's limits by name, as the SDK's generated
+ * `PLUGIN_OPERATION_LIMITS` holds them.
+ */
+const operationLimits: Readonly<
+  Record<string, Readonly<Record<string, number>>>
+> = Object.fromEntries(
+  Object.entries(PLUGIN_OPERATIONS).flatMap(([name, operation]) =>
+    "limits" in operation ? [[name, operation.limits]] : [],
+  ),
+);
+const limit = (operation: string, name: string) =>
+  operationLimits[operation]?.[name];
 
-/** What `import "@dxcode/plugin"` resolves to inside the worker. */
+/**
+ * What `import "@dxcode/plugin"` resolves to inside the worker: every value
+ * the SDK exports (plugin-worker-host.test.ts loads a plugin that checks
+ * that against the SDK), its
+ * limits from the operation table.
+ */
 export const apiModuleSource = `export const PLUGIN_API_VERSION = 1;
+export const PLUGIN_OPERATION_LIMITS = Object.freeze(${JSON.stringify(operationLimits)});
 export const MAX_AGENT_END_CONTINUATIONS = 5;
-export const MAX_QUICK_ACTIONS_PER_THREAD = ${PLUGIN_OPERATIONS["thread.createQuickAction"].limits.perThread};
-export const SHELL_DEFAULT_TIMEOUT_MS = ${exec.limits.defaultTimeoutMs};
-export const SHELL_MAX_TIMEOUT_MS = ${exec.limits.maxTimeoutMs};
-export const SHELL_OUTPUT_BYTES = ${exec.limits.outputBytes};
-export const MAX_THREAD_MESSAGES = ${PLUGIN_OPERATIONS["threads.messages"].limits.messages};
-export const MAX_THREAD_POSTS_PER_CALL = ${append.limits.perCall};
-export const MAX_THREAD_POSTS_PER_MINUTE = ${append.limits.perMinute};
-export const MAX_PLUGIN_CALL_DEPTH = ${PLUGIN_OPERATIONS["plugins.call"].limits.depth};
+export const MAX_QUICK_ACTIONS_PER_THREAD = ${limit("thread.createQuickAction", "perThread")};
+export const SHELL_DEFAULT_TIMEOUT_MS = ${limit("exec", "defaultTimeoutMs")};
+export const SHELL_MAX_TIMEOUT_MS = ${limit("exec", "maxTimeoutMs")};
+export const SHELL_OUTPUT_BYTES = ${limit("exec", "outputBytes")};
+export const MAX_THREAD_MESSAGES = ${limit("threads.messages", "messages")};
+export const MAX_THREAD_POSTS_PER_CALL = ${limit("threads.append", "perCall")};
+export const MAX_THREAD_POSTS_PER_MINUTE = ${limit("threads.append", "perMinute")};
+export const MAX_PLUGIN_CALL_DEPTH = ${limit("plugins.call", "depth")};
 export const definePlugin = (entry) => entry;
 `;
 
@@ -144,7 +164,7 @@ const inputOf = (name, values) => {
   });
   return { ...fields, ...input };
 };
-const EVENTS = new Set(["session.start", "agent.start", "agent.end", "tool.call", "tool.result", "trigger.received", "trigger.request", "notification.deliver", "notification.withdraw", "notification.outcome", "ask.answered", "ask.deadline", "ask.expired", "changes.prompt", "thread.archived", "thread.unarchived", "job.run", "listener.event"]);
+const EVENTS = new Set(["session.start", "agent.start", "agent.end", "tool.call", "tool.result", "trigger.received", "trigger.request", "notification.deliver", "notification.withdraw", "account.link", "account.unlinked", "notification.outcome", "ask.answered", "ask.deadline", "ask.expired", "changes.prompt", "thread.archived", "thread.unarchived", "job.run", "listener.event"]);
 // handlerTimeoutMs, in the worker.
 const handlerMs = (event, callMs) =>
   ${JSON.stringify(CALL_LIMIT_EVENTS)}.includes(event) ? (callMs ?? ${HANDLER_TIMEOUT_MS})
@@ -506,6 +526,8 @@ const context = (call, host, time) => {
   if (derived.asks !== undefined) ctx.asks = Object.freeze(derived.asks);
   // The install's cloud identity (POST /id-token for a program).
   if (derived.identity !== undefined) ctx.identity = Object.freeze(derived.identity);
+  // Completing a link a person started for a kind it provides on accounts.
+  if (derived.accounts !== undefined) ctx.accounts = Object.freeze(derived.accounts);
   if (call.grants.plugins) {
     ctx.plugins = Object.freeze({
       // dx checks the grant and both installs, and audits it.
@@ -633,9 +655,9 @@ export default class extends WorkerEntrypoint {
       }
       return changed ? { prompt: current.prompt } : undefined;
     }
-    if (event === "trigger.request" || event === "notification.deliver") {
-      // The first handler that answers answers: the caller's reply, or
-      // whether the delivery was accepted.
+    if (event === "trigger.request" || event === "notification.deliver" || event === "account.link") {
+      // The first handler that answers answers: the caller's reply,
+      // whether the delivery was accepted, or how a person links.
       for (const handler of list) {
         const result = await run(handler, payload);
         if (result !== undefined && result !== null) return result;

@@ -19,6 +19,7 @@ export const notificationKeys = {
     ["notifications", userId, "preferences"] as const,
   push: (userId: UserId) => ["notifications", userId, "push"] as const,
   phone: (userId: UserId) => ["notifications", userId, "phone"] as const,
+  channels: (userId: UserId) => ["notifications", userId, "channels"] as const,
   /** The open asks the person may answer, by Thread. */
   asks: (userId: UserId) => ["notifications", userId, "asks"] as const,
   pushBrowser: (userId: UserId) =>

@@ -52,10 +52,9 @@ const delivered = vi.hoisted(() => ({
   messages: [] as Array<{ threadId: string; body: string }>,
 }));
 
-vi.mock("../../src/agents/routes.js", async () => {
+vi.mock("@flue/runtime/routing", async () => {
   const { Hono } = await import("hono");
-  const { useAgentAdmission } = await import("../../src/agents/admission.js");
-  const routes = useAgentAdmission(new Hono());
+  const routes = new Hono();
   routes.post("/:threadId", async (context) => {
     const body = (await context.req.json()) as {
       body: string;
@@ -67,7 +66,7 @@ vi.mock("../../src/agents/routes.js", async () => {
     });
     return context.json({ submissionId: `sub_${body.idempotencyKey}` }, 202);
   });
-  return { dxAgentRoutes: routes };
+  return { createAgentRouter: () => routes };
 });
 
 const owner = Schema.decodeSync(UserId)("plugin-proposal-owner");

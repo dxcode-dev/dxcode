@@ -40,6 +40,38 @@ export const threadFlueClient = (threadId: string, env: Bindings): FlueClient =>
   });
 
 /**
+ * Sends one delivery to a Thread's agent through Flue's router, without
+ * dx's admission: `Threads.post` authorized and admitted it first.
+ */
+export const sendThreadAgent = (
+  threadId: string,
+  delivery: unknown,
+  env: Bindings,
+  executionContext?: ExecutionContext,
+) =>
+  flue.request(
+    `/${encodeURIComponent(threadId)}`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(delivery),
+    },
+    env,
+    executionContext,
+  );
+
+/**
+ * Reads a Thread's conversation (`search` is the query, such as
+ * `?view=history`) through Flue's router, without dx's admission:
+ * `Threads.read` authorized it first.
+ */
+export const readThreadAgent = (
+  threadId: string,
+  search: string,
+  env: Bindings,
+) => flue.request(`/${encodeURIComponent(threadId)}${search}`, {}, env);
+
+/**
  * Ends a Thread's running turn and every message queued behind it, as Stop
  * does. It bypasses admission: archiving calls it once the Thread is
  * archived, when admission refuses Stop, for the owner it already

@@ -6,10 +6,12 @@ import {
   StoredPluginBundle,
   type UserId,
 } from "@dx/domain";
+import { PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
 import type { ToolDefinition } from "@flue/runtime";
 import { Effect, Schema } from "effect";
 import { HttpResponse, http } from "msw";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import * as sdk from "../../../../packages/plugin/src/index.js";
 import type { Bindings } from "../../src/http/types.js";
 import { loadRunningInstall } from "../../src/plugins/services/installs.js";
 import {
@@ -523,7 +525,69 @@ export default (dx) => {
   expect(Date.now() - started).toBeGreaterThanOrEqual(11_000);
 };
 
+/**
+ * A plugin imports values from `@dxcode/plugin`, which dx serves as its own
+ * API module, not the SDK package. Ways it could fail, each checked here on
+ * both hosts:
+ * 1. The SDK exports a value the module lacks, so a plugin that imports it
+ *    does not load at all (as `PLUGIN_OPERATION_LIMITS` did).
+ * 2. The module holds another value than the SDK, such as a limit changed in
+ *    the table but not in the module.
+ * 3. The module exports a value the SDK does not, which plugin code then
+ *    uses without its type.
+ */
+const sdkValuesCase = async () => {
+  const { userId, threadId } = await person();
+  await install({ scope: "personal", id: userId } as PluginTarget, userId, [
+    {
+      name: "plugin.json",
+      content: manifest("com.acme.limits", {
+        apiVersion: 1,
+        entry: "dev.dxcode/index.js",
+      }),
+    },
+    {
+      name: "dev.dxcode/index.js",
+      content: `import * as api from "@dxcode/plugin";
+import { PLUGIN_OPERATION_LIMITS, definePlugin } from "@dxcode/plugin";
+export default definePlugin((dx) => {
+  dx.registerTool({ name: "sdk_values", description: "Reports what @dxcode/plugin exports.", execute: () =>
+    Object.fromEntries(Object.entries(api).map(([name, value]) => [name, typeof value === "function" ? "function" : value])),
+  });
+  dx.registerTool({ name: "limits", description: "Reads one limit.", execute: () => PLUGIN_OPERATION_LIMITS.exec.outputBytes });
+});`,
+    },
+  ]);
+  const tools = createPluginTools(
+    await runtimeFor(threadId, userId),
+    new Set(),
+    () => [],
+  );
+  const byName = (name: string) => {
+    const tool = tools.find((candidate) => candidate.name === name);
+    if (tool === undefined)
+      throw new Error(`The plugin's ${name} did not load.`);
+    return tool;
+  };
+  // 1, 2, and 3: exactly the SDK's values.
+  expect(JSON.parse(String(await call(byName("sdk_values"), {})))).toEqual(
+    Object.fromEntries(
+      Object.entries(sdk).map(([name, value]) => [
+        name,
+        typeof value === "function" ? "function" : value,
+      ]),
+    ),
+  );
+  expect(String(await call(byName("limits"), {}))).toBe(
+    String(PLUGIN_OPERATIONS.exec.limits.outputBytes),
+  );
+};
+
 describe("plugin code on Dynamic Workers", () => {
+  it(
+    "serves every value @dxcode/plugin exports, PLUGIN_OPERATION_LIMITS included",
+    sdkValuesCase,
+  );
   it("reads dev.dxcode, stores the modules, and keeps the portable layer when the block is bad", async () => {
     const good = await read(guardFiles());
     expect(good.manifest.code).toMatchObject({
@@ -968,6 +1032,10 @@ describe("plugin code on the QuickJS fallback (no Dynamic Worker loader)", () =>
   afterAll(() => {
     bindings = loaderBindings;
   });
+  it(
+    "serves every value @dxcode/plugin exports, PLUGIN_OPERATION_LIMITS included",
+    sdkValuesCase,
+  );
   it("gates tool calls: reject, modify, synthesize, and fail closed", gateCase);
   it(
     "runs registered tools with install storage, settings, granted network, and no other way out",

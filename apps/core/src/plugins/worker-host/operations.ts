@@ -91,6 +91,7 @@ const BINDINGS: Bindings = {
   "notifications.send": (host, input) => host.notificationsSend(input),
   "notifications.outcome": (host, input) => host.notificationsOutcome(input),
   "notifications.respond": (host, input) => host.notificationsRespond(input),
+  "accounts.complete": (host, input) => host.accountsComplete(input),
   "asks.get": (host, { id }) => host.asksGet(text(id)),
   "asks.update": (host, { id, ...options }) =>
     host.asksUpdate(text(id), options),

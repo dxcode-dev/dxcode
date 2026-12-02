@@ -31,6 +31,7 @@ import {
 import { artifactSaved } from "../../src/thread-artifacts/ask-effects.js";
 import { tombstoneThreads } from "../../src/thread-deletion/tombstone.js";
 import { searchThreads } from "../../src/thread-search/service.js";
+import { Threads } from "../../src/threads/threads.js";
 import { project, thread } from "./fixtures.js";
 import { runRepositories } from "./runtime.js";
 
@@ -45,14 +46,14 @@ import { runRepositories } from "./runtime.js";
 
 const delivered = vi.hoisted(() => ({
   messages: [] as Array<{ threadId: string; body: string; key: string }>,
-  created: [] as Array<Record<string, unknown>>,
 }));
 
-vi.mock("../../src/agents/routes.js", async () => {
+// Flue's router: a message reaches it through dx's real admission and
+// `Threads.post`, and is recorded once per key.
+vi.mock("@flue/runtime/routing", async () => {
   const { Hono } = await import("hono");
-  const { useAgentAdmission } = await import("../../src/agents/admission.js");
-  const routes = useAgentAdmission(new Hono());
-  routes.post("/:threadId", async (context) => {
+  const flue = new Hono();
+  flue.post("/:threadId", async (context) => {
     const body = (await context.req.json()) as {
       body: string;
       idempotencyKey: string;
@@ -68,36 +69,49 @@ vi.mock("../../src/agents/routes.js", async () => {
       });
     return context.json({ submissionId: `sub_${body.idempotencyKey}` }, 202);
   });
-  return { dxAgentRoutes: routes };
+  return { createAgentRouter: () => flue };
 });
 
-vi.mock("../../src/threads/routes.js", async () => {
-  const { Hono } = await import("hono");
-  const { Schema } = await import("effect");
-  const { CreateThreadRequestSchema } = await import("@dx/api");
-  const threadRoutes = new Hono().post("/", async (context) => {
-    const body = (await context.req.json()) as { threadId: string };
-    // The real route rejects what its schema does not accept.
-    if (!Schema.is(CreateThreadRequestSchema)(body))
-      return context.json(
-        {
-          status: "error",
-          code: "INVALID_REQUEST",
-          message: "Request validation failed.",
-        },
-        400,
-      );
-    if (
-      !delivered.created.some((created) => created.threadId === body.threadId)
-    )
-      delivered.created.push(body);
-    return context.json(
-      { status: "success", data: { id: body.threadId } },
-      201,
+/**
+ * The Threads automations opened, oldest first, as `Threads.open` stored
+ * them: each with its first message, which waits in
+ * `thread_initial_dispatch` because no Flue runtime admits it here.
+ */
+const createdThreads = async () =>
+  (
+    await env.DB.prepare(
+      `SELECT t.id, t.parent_thread_id, t.project_id, t.title,
+              t.model_selection, d.request_json
+         FROM threads t
+         JOIN thread_initial_dispatch d ON d.thread_id = t.id
+        ORDER BY t.created_at, t.id`,
+    ).all<{
+      id: string;
+      parent_thread_id: string | null;
+      project_id: string;
+      title: string;
+      model_selection: string | null;
+      request_json: string;
+    }>()
+  ).results.map((row) => {
+    const first = parseMessageAuthor(
+      (JSON.parse(row.request_json) as { message: { body: string } }).message
+        .body,
     );
+    return {
+      threadId: row.id,
+      ...(row.parent_thread_id === null
+        ? {}
+        : { parentThreadId: row.parent_thread_id }),
+      projectId: row.project_id,
+      title: row.title,
+      ...(row.model_selection === null
+        ? {}
+        : { selection: JSON.parse(row.model_selection) as unknown }),
+      initialMessage: { body: first.text },
+      automation: first.automation,
+    };
   });
-  return { threadRoutes };
-});
 
 const stranger = "usr_00000000-0000-4000-8000-00000000a502" as UserId;
 const strangerProject = project(
@@ -169,11 +183,19 @@ const signUpOwner = async () => {
     authBindings,
   );
   expect(created.status).toBe(201);
-  ownerProject = project(
+  // On an Orb size the test catalog offers, so its Threads open for real.
+  const base = project(
     "prj_00000000-0000-4000-8000-00000000a501",
     owner,
     "Automations",
   );
+  ownerProject = {
+    ...base,
+    configuration: {
+      ...base.configuration,
+      runnerProfileId: "a1.medium" as typeof base.configuration.runnerProfileId,
+    },
+  };
   main = thread(
     "thr_00000000-0000-4000-8000-00000000a501",
     ownerProject.id as ProjectId,
@@ -269,7 +291,6 @@ const at = (iso: string) => new Date(iso);
 beforeEach(async () => {
   await signUpOwner();
   delivered.messages = [];
-  delivered.created = [];
   github = {};
   githubRequests = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -425,16 +446,17 @@ describe("schedules", () => {
     await sweepAutomations(bindings, at("2099-01-02T00:00:00Z"));
     await sweepAutomations(bindings, at("2099-01-03T00:00:00Z"));
     expect(delivered.messages).toEqual([]);
-    expect(delivered.created).toHaveLength(2);
-    expect(delivered.created[0]).toMatchObject({
+    expect(await createdThreads()).toHaveLength(2);
+    const created = await createdThreads();
+    expect(created[0]).toMatchObject({
       parentThreadId: main.id,
       projectId: ownerProject.id,
       selection: { kind: "mode", mode: "low" },
       initialMessage: { body: "Audit dependencies." },
+      // Its first message says the schedule sent it.
+      automation: "schedule",
     });
-    expect(delivered.created[0]?.threadId).not.toBe(
-      delivered.created[1]?.threadId,
-    );
+    expect(created[0]?.threadId).not.toBe(created[1]?.threadId);
   });
 
   it("skips an archived Thread and records why", async () => {
@@ -1131,6 +1153,7 @@ describe("GitHub subscriptions", () => {
     const later = new Date(Date.now() + 10 * 60_000);
     await deliverGitHubWebhook(
       bindings,
+      Threads.fromEnv(bindings),
       "issues",
       "opened",
       {
@@ -1149,6 +1172,7 @@ describe("GitHub subscriptions", () => {
     );
     await deliverGitHubWebhook(
       bindings,
+      Threads.fromEnv(bindings),
       "issue_comment",
       "created",
       comment(2),
@@ -1157,6 +1181,7 @@ describe("GitHub subscriptions", () => {
     );
     await deliverGitHubWebhook(
       bindings,
+      Threads.fromEnv(bindings),
       "pull_request",
       "edited",
       {
@@ -1176,7 +1201,7 @@ describe("GitHub subscriptions", () => {
       later,
     );
     expect(delivered.messages).toHaveLength(1);
-    expect(delivered.created).toEqual([]);
+    expect(await createdThreads()).toEqual([]);
     for (const created of [intake, comments])
       expect(
         await call(main.id, "get_github_subscription", {
@@ -1240,6 +1265,7 @@ describe("GitHub subscriptions", () => {
     const edited = (title: string, at: Date) =>
       deliverGitHubWebhook(
         bindings,
+        Threads.fromEnv(bindings),
         "pull_request",
         "edited",
         {
@@ -1345,17 +1371,23 @@ describe("GitHub subscriptions", () => {
     let issue = 2000;
     const opened = (labels: ReadonlyArray<string>) => {
       issue += 1;
-      return deliverGitHubWebhook(bindings, "issues", "opened", {
-        repository: { full_name: REPO },
-        sender: { login: "mallory" },
-        issue: {
-          number: issue,
-          title: `Spam ${issue}`,
-          html_url: `https://github.com/${REPO}/issues/${issue}`,
-          user: { login: "mallory" },
-          labels: labels.map((name) => ({ name })),
+      return deliverGitHubWebhook(
+        bindings,
+        Threads.fromEnv(bindings),
+        "issues",
+        "opened",
+        {
+          repository: { full_name: REPO },
+          sender: { login: "mallory" },
+          issue: {
+            number: issue,
+            title: `Spam ${issue}`,
+            html_url: `https://github.com/${REPO}/issues/${issue}`,
+            user: { login: "mallory" },
+            labels: labels.map((name) => ({ name })),
+          },
         },
-      });
+      );
     };
     const detail = async (id: string) =>
       (await call(main.id, "get_github_subscription", {
@@ -1364,7 +1396,7 @@ describe("GitHub subscriptions", () => {
 
     // One subscription starts 10 an hour; the 11th issue starts none.
     for (let index = 0; index < 11; index += 1) await opened([]);
-    expect(delivered.created).toHaveLength(10);
+    expect(await createdThreads()).toHaveLength(10);
     const capped = await detail(all.subscriptionId);
     expect(capped.stateDetail).toMatch(/at most 10 Threads an hour each/);
     expect(
@@ -1373,9 +1405,9 @@ describe("GitHub subscriptions", () => {
 
     // The owner's start 20 an hour together.
     for (let index = 0; index < 10; index += 1) await opened(["ui"]);
-    expect(delivered.created).toHaveLength(20);
+    expect(await createdThreads()).toHaveLength(20);
     await opened(["docs"]);
-    expect(delivered.created).toHaveLength(20);
+    expect(await createdThreads()).toHaveLength(20);
     expect((await detail(docs.subscriptionId)).stateDetail).toMatch(
       /20 an hour for the owner/,
     );
@@ -1596,8 +1628,8 @@ describe("GitHub subscriptions", () => {
         labels: [],
       },
     });
-    expect(delivered.created).toHaveLength(1);
-    const created = delivered.created[0] as { title: string };
+    expect(await createdThreads()).toHaveLength(1);
+    const created = (await createdThreads())[0] as { title: string };
     expect(created.title.length).toBeLessThanOrEqual(80);
     expect(
       created.title.startsWith(

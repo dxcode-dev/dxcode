@@ -3,10 +3,11 @@ import {
   type ThreadModelSelection,
   type UserId,
 } from "@dx/domain";
+import { Effect, Result } from "effect";
 import type { Bindings } from "../../http/types.js";
 import { askModels } from "../../models/models.js";
 import { listenForThreadHints } from "../../realtime/thread-hints.js";
-import { ownerRequest } from "../../threads/owner-request.js";
+import { ownerPrincipal } from "../../threads/owner-principal.js";
 import { insertPluginAudit } from "../audit/audit.js";
 import type { PluginInstallRecord } from "../worker-host/host.js";
 import { agentSelection, type PluginAgentDefinition } from "./definition.js";
@@ -235,19 +236,6 @@ export interface StartedAgentThread {
   readonly selection?: ThreadModelSelection;
 }
 
-const failureText = (status: number, payload: unknown) => {
-  // dx's routes answer `{ status: "error", data: { code, message } }`.
-  const body = payload as
-    | {
-        readonly data?: { readonly code?: string; readonly message?: string };
-        readonly error?: { readonly code?: string; readonly message?: string };
-      }
-    | undefined;
-  const error = body?.data ?? body?.error;
-  const code = error?.code ?? `HTTP_${status}`;
-  return error?.message === undefined ? code : `${code}: ${error.message}`;
-};
-
 /**
  * Starts a Thread running the agent. Refused unless the install was granted
  * `permissions.agents`; the definition must already be validated against
@@ -333,41 +321,46 @@ export const startAgentThread = async (
       ? {}
       : { parentThreadId: input.parent.threadId }),
   });
-  const { response, payload } = await ownerRequest(
-    {
-      bindings,
-      ownerUserId: input.ownerUserId as UserId,
-      ...(input.parent === undefined
-        ? {}
-        : { sourceThreadId: input.parent.threadId }),
-      ...(input.waitUntil === undefined ? {} : { waitUntil: input.waitUntil }),
-    },
-    "POST",
-    "/v1/threads",
-    {
-      threadId,
-      ...(input.parent === undefined
-        ? {}
-        : { parentThreadId: input.parent.threadId }),
-      ...(input.parent?.projectId === undefined
-        ? {}
-        : { projectId: input.parent.projectId }),
-      // A Thread title is at most 80 characters; a longer one would refuse
-      // the whole request.
-      ...(input.title === undefined
-        ? {}
-        : { title: generateThreadTitle(input.title), generateTitle: false }),
-      ...(selection === undefined ? {} : { selection }),
-      ...(claudeConnectionId === undefined ? {} : { claudeConnectionId }),
-      initialMessage: { body: input.prompt, attachments: [] },
-    },
+  const { askThreads, openRefusalText } = await import(
+    "../../threads/threads.js"
   );
-  const created = payload?.data as { readonly id?: string } | undefined;
-  // The row stays when creation fails: should the route have kept the
+  const opened = await askThreads(
+    bindings,
+    (threads) =>
+      threads
+        .open({
+          actor: ownerPrincipal(input.ownerUserId),
+          ...(input.parent === undefined
+            ? {}
+            : { attribution: { sourceThreadId: input.parent.threadId } }),
+          threadId,
+          ...(input.parent === undefined
+            ? {}
+            : { parentThreadId: input.parent.threadId }),
+          ...(input.parent?.projectId === undefined
+            ? {}
+            : { projectId: input.parent.projectId }),
+          // A Thread title is at most 80 characters; a longer one would refuse
+          // the whole open.
+          ...(input.title === undefined
+            ? {}
+            : { title: generateThreadTitle(input.title), keepTitle: true }),
+          ...(selection === undefined ? {} : { selection }),
+          ...(claudeConnectionId === undefined ? {} : { claudeConnectionId }),
+          message: { text: input.prompt },
+        })
+        .pipe(Effect.result),
+    input.waitUntil === undefined ? {} : { waitUntil: input.waitUntil },
+  ).then((result) =>
+    Result.isFailure(result)
+      ? { ok: false as const, reason: openRefusalText(result.failure) }
+      : { ok: true as const, ...result.success },
+  );
+  // The row stays when creation fails: should the open have kept the
   // Thread after all, it still runs as the agent; an unused row reaches
   // nothing, since only the Thread's owner's Thread reads it.
-  if (!response.ok || created?.id !== threadId) {
-    const reason = failureText(response.status, payload);
+  if (!opened.ok || opened.thread.id !== threadId) {
+    const reason = opened.ok ? "HTTP 201" : opened.reason;
     await audit("failed", undefined, { reason: reason.slice(0, 300) });
     throw new Error(`dx could not start the agent's Thread (${reason}).`);
   }
@@ -377,9 +370,7 @@ export const startAgentThread = async (
       ? {}
       : { claudePlan: claudeConnectionId }),
   });
-  const submission = payload?.initialSubmission as
-    | { readonly submissionId?: string }
-    | undefined;
+  const submission = opened.initialSubmission;
   return {
     threadId,
     ...(submission?.submissionId === undefined
@@ -416,18 +407,22 @@ interface TurnRow {
   readonly dispatch_state: string | null;
 }
 
-/** The latest assistant text, read as the web client reads history. */
+/** The latest assistant text, read with `Threads.read`. */
 const lastAnswer = async (
   bindings: Bindings,
   ownerUserId: string,
   threadId: string,
 ) => {
-  const { response, payload } = await ownerRequest(
-    { bindings, ownerUserId: ownerUserId as UserId },
-    "GET",
-    `/v1/agents/dx/${encodeURIComponent(threadId)}?view=history&promptLimit=1`,
+  const { askThreads } = await import("../../threads/threads.js");
+  const read = await askThreads(bindings, (threads) =>
+    threads.read({
+      actor: ownerPrincipal(ownerUserId),
+      threadId,
+      promptLimit: 1,
+    }),
   );
-  if (!response.ok) return "";
+  if (read.kind !== "history") return "";
+  const payload = read.payload;
   const messages = (payload?.messages ?? []) as ReadonlyArray<{
     readonly role?: string;
     readonly purpose?: string;

@@ -14,7 +14,7 @@ import {
   sharedThreadAccessSql,
   sharedThreadVisibleSql,
 } from "../../thread-sharing/access.js";
-import { ownerRequest } from "../../threads/owner-request.js";
+import { ownerPrincipal } from "../../threads/owner-principal.js";
 import type { PluginInstallRecord } from "./host.js";
 
 /**
@@ -489,50 +489,45 @@ export const postPluginThreadMessage = async (
     readonly waitUntil?: (promise: Promise<unknown>) => void;
   },
 ) => {
-  const { response, payload } = await ownerRequest(
-    {
-      bindings,
-      ownerUserId: input.ownerUserId as UserId,
-      plugin: {
-        plugin: {
-          id: input.install.pluginId,
-          name: input.install.displayName,
-          scope: input.install.scope,
-          // The posting version's icon, kept with the message.
-          ...((input.install.iconSet?.src ??
-            input.install.iconSet?.monochrome) === undefined
-            ? {}
-            : {
-                iconHash: (input.install.iconSet?.src ??
-                  input.install.iconSet?.monochrome) as string,
-              }),
-        },
-        note: input.note,
-      },
-      ...(input.waitUntil === undefined ? {} : { waitUntil: input.waitUntil }),
-    },
-    "POST",
-    `/v1/agents/dx/${encodeURIComponent(input.threadId)}`,
-    { kind: "user", body: input.body, idempotencyKey: input.idempotencyKey },
+  const { askThreads, ThreadPostRefused } = await import(
+    "../../threads/threads.js"
   );
-  const submissionId = payload?.submissionId;
-  if (response.status !== 202 || typeof submissionId !== "string") {
-    // dx's refusals carry the message under `data`, Flue's under `error`,
-    // with the reason in `details` ("Request is malformed." alone names
-    // none).
-    const flue = payload?.error as
-      | { readonly message?: unknown; readonly details?: unknown }
-      | undefined;
-    const failure =
-      (payload?.data as { readonly message?: unknown } | undefined)?.message ??
-      [flue?.message, flue?.details]
-        .filter((part): part is string => typeof part === "string")
-        .join(" ");
-    throw new Error(
-      `dx could not post into the Thread (HTTP ${response.status}${
-        typeof failure === "string" && failure !== "" ? `: ${failure}` : ""
-      }).`,
+  const posted = await askThreads(
+    bindings,
+    (threads) =>
+      threads.post({
+        actor: ownerPrincipal(input.ownerUserId),
+        threadId: input.threadId,
+        text: input.body,
+        key: input.idempotencyKey,
+        attribution: {
+          plugin: {
+            plugin: {
+              id: input.install.pluginId,
+              name: input.install.displayName,
+              scope: input.install.scope,
+              // The posting version's icon, kept with the message.
+              ...((input.install.iconSet?.src ??
+                input.install.iconSet?.monochrome) === undefined
+                ? {}
+                : {
+                    iconHash: (input.install.iconSet?.src ??
+                      input.install.iconSet?.monochrome) as string,
+                  }),
+            },
+            note: input.note,
+          },
+        },
+      }),
+    input.waitUntil === undefined ? {} : { waitUntil: input.waitUntil },
+  ).catch((cause: unknown) => {
+    if (!(cause instanceof ThreadPostRefused)) throw cause;
+    const failure = new Error(
+      `dx could not post into the Thread (${cause.refusal}: ${cause.message})`,
     );
-  }
+    (failure as Error & { code?: string }).code = cause.refusal;
+    throw failure;
+  });
+  const { submissionId } = posted;
   return { submissionId };
 };

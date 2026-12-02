@@ -37,6 +37,7 @@ import { SettingsService } from "../../settings/service.js";
 import { WorkspaceRepositoryD1 } from "../../settings/workspace/repository-d1.js";
 import { WorkspacePolicyRepositoryD1 } from "../../settings/workspace-policy/repository-d1.js";
 import { WorkspacePolicyService } from "../../settings/workspace-policy/service.js";
+import { threadsOf } from "../../threads/threads.js";
 import { loadGitHubAppConfiguration } from "./configuration.js";
 import {
   createGitHubControlPlane,
@@ -550,6 +551,7 @@ githubWebhookRoutes.post("/webhooks", (context) =>
             waitUntil(
               deliverGitHubWebhook(
                 context.env,
+                threadsOf(context),
                 event,
                 action,
                 payload,

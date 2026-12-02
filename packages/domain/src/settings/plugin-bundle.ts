@@ -249,6 +249,10 @@ export const PLUGIN_CODE_EVENTS = [
   "notification.deliver",
   // That delivery's ask ended: stop asking on it.
   "notification.withdraw",
+  // For a channel on `account`: a person asked to link their account, and
+  // answers { redirect } or { code, instructions }; or removed it.
+  "account.link",
+  "account.unlinked",
   // For a plugin that notifies people, about the asks it opened.
   "ask.answered",
   "ask.deadline",

@@ -18,6 +18,7 @@ import { clearSpaceEyesOnSettle } from "../spaces/posts/eyes.js";
 import { recordSpaceStatusLine } from "../spaces/status-line.js";
 import { enqueueThreadSearchIndex } from "../thread-search/enqueue.js";
 import { recordFlueThreadActivity } from "../threads/activity.js";
+import { Threads } from "../threads/threads.js";
 import {
   recordActiveSubmissionPhase,
   settleSubmissionStartup,
@@ -83,6 +84,9 @@ export const observeFlueEvent = (
   context: FlueEventContext,
 ) => {
   const bindings = context.env as Bindings;
+  // The Threads service this event's reports and notices post with, built
+  // once where the observation enters Core.
+  const threads = Threads.fromEnv(bindings);
   const occurredAt = Date.parse(event.timestamp);
   const startupDelivery =
     event.instanceId === undefined || event.submissionId === undefined
@@ -165,7 +169,7 @@ export const observeFlueEvent = (
     event.type === "turn"
       ? activityDelivery.then(() =>
           Promise.all([
-            recordSpaceStatusLine(bindings, event),
+            recordSpaceStatusLine(bindings, threads, event),
             clearSpaceEyesOnSettle(bindings, event),
           ]),
         )
@@ -178,7 +182,7 @@ export const observeFlueEvent = (
   // owner here, beside the activity and index work the same event drives.
   const turnNotification =
     event.type === "submission_settled" && event.instanceId !== undefined
-      ? notifyTurnCompleted(bindings, {
+      ? notifyTurnCompleted(bindings, threads, {
           threadId: event.instanceId as ThreadId,
           submissionId: event.submissionId,
           outcome: event.outcome,

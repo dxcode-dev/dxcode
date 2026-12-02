@@ -369,3 +369,50 @@ export const answerSendsWhileFirstMessagePending =
       report("error", cause);
     }
   };
+
+/**
+ * Delivers the Thread's first message when it is still on its way, so a
+ * message sent next lands after it. `none` when there is nothing pending
+ * (delivered already, or the Thread had none); `failed` when the first
+ * message failed to start, now or before.
+ */
+export const deliverPendingFirstMessage = async (
+  bindings: Bindings,
+  threadId: ThreadId,
+): Promise<"none" | "admitted" | "pending" | "failed"> => {
+  const db = bindings.DB as D1Database;
+  const state = await firstMessageState(db, threadId);
+  if (state === undefined) return "none";
+  if (state === "failed") return "failed";
+  const pending = await readPendingInitialDispatch(db, threadId);
+  // Delivered since the state was read.
+  if (pending === undefined) return "none";
+  // One attempt: a sender retries its own message, and every attempt
+  // counts toward the few the first message gets before it fails.
+  const outcome = await deliverInitialDispatch(
+    initialDispatchDelivery(bindings),
+    pending,
+  );
+  return outcome.kind;
+};
+
+/**
+ * Whether a conversation read that found nothing should wait for the
+ * Thread's first message (#1626): it is still on its way, or its agent
+ * exists and the conversation is about to be readable. `failed` stops the
+ * wait; a lookup that fails is not a reason to wait. The agent route's reads
+ * and `Threads.read` both ask this.
+ */
+export const conversationOnItsWay = async (
+  db: D1Database,
+  threadId: ThreadId,
+  agentStarted: (threadId: ThreadId) => Promise<boolean> = agentExists,
+): Promise<boolean> => {
+  const state = await firstMessageState(db, threadId);
+  if (state !== undefined) return state === "pending";
+  return agentStarted(threadId).catch(() => false);
+};
+
+/** The Thread's first message failed to start. */
+export const firstMessageFailed = async (db: D1Database, threadId: ThreadId) =>
+  (await firstMessageState(db, threadId).catch(() => undefined)) === "failed";

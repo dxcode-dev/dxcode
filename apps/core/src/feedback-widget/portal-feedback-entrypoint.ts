@@ -4,6 +4,7 @@ import type {
   PortalFeedbackSend,
   PortalFeedbackService,
 } from "../portals/feedback.js";
+import { Threads, type ThreadsLayer } from "../threads/threads.js";
 import { portalFeedbackService } from "./portal-feedback.js";
 
 /**
@@ -15,10 +16,14 @@ export class PortalFeedback
   extends WorkerEntrypoint<Bindings>
   implements PortalFeedbackService
 {
+  #threads: ThreadsLayer | undefined;
+
   #service() {
-    return portalFeedbackService(this.env, (promise) =>
-      this.ctx.waitUntil(promise),
-    );
+    // The Threads service, built once where this call enters Core.
+    this.#threads ??= Threads.fromEnv(this.env, {
+      waitUntil: (promise) => this.ctx.waitUntil(promise),
+    });
+    return portalFeedbackService(this.env, this.#threads);
   }
 
   script(userId: string) {

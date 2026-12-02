@@ -1,6 +1,7 @@
 import type { MiddlewareHandler } from "hono";
 import { portalFeedbackService } from "../feedback-widget/portal-feedback.js";
 import type { AppEnv } from "../http/types.js";
+import { threadsOf } from "../threads/threads.js";
 import { handlePortalRequest } from "./handler.js";
 import { matchPortalHost, portalConfiguration } from "./host.js";
 
@@ -26,9 +27,7 @@ export const portalHostRouting: MiddlewareHandler<AppEnv> = async (
     context.req.raw,
     {
       ...bindings,
-      PORTAL_FEEDBACK: portalFeedbackService(bindings, (promise) =>
-        context.executionCtx.waitUntil(promise),
-      ),
+      PORTAL_FEEDBACK: portalFeedbackService(bindings, threadsOf(context)),
     },
     configuration,
     match,

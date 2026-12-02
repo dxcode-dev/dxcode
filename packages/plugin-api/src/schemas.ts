@@ -375,7 +375,10 @@ export const PluginAgentRunResult = named(
 );
 
 // ─── Notifying people, and asks ───
-const NotifyChannel = Schema.Literals(["email", "push", "phone"]);
+const NotifyChannel = described(
+  Schema.String,
+  "`email`, `push`, or a kind a plugin declares, such as `phone` or `slack`.",
+);
 
 export const DeliveryOutcome = named(
   "DeliveryOutcome",

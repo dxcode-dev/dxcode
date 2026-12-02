@@ -55,6 +55,11 @@ export interface PluginCallGrants {
   readonly notificationsSend?: boolean;
   /** `ctx.notifications.outcome`: an install that provides a channel. */
   readonly notificationsOutcome?: boolean;
+  /**
+   * `ctx.accounts.complete`: an install that provides a channel kind on
+   * `account`.
+   */
+  readonly accounts?: boolean;
 }
 
 export type PluginCallGrant = keyof PluginCallGrants;

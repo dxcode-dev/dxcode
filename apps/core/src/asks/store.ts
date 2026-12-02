@@ -169,22 +169,6 @@ export const addAskPeople = async (
     .run();
 };
 
-/** Ties the notifications that carry an ask to it. */
-export const linkAskNotifications = async (
-  db: D1Database,
-  askId: string,
-  notificationIds: ReadonlyArray<string>,
-) => {
-  if (notificationIds.length === 0) return;
-  await db
-    .prepare(
-      `UPDATE notification SET ask_id = ?1
-        WHERE id IN (SELECT value FROM json_each(?2))`,
-    )
-    .bind(askId, JSON.stringify(notificationIds))
-    .run();
-};
-
 /**
  * The first answer: the ask must be open and unexpired, offer the choice,
  * name the person, and the person must still open its Thread. Returns the

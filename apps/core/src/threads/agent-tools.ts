@@ -45,6 +45,7 @@ import { createThreadSearchTools } from "../thread-search/agent-tools.js";
 import { resolveOrbChoice } from "./agent-orbs.js";
 import { type CallingThread, readCallingThread } from "./calling-thread.js";
 import { ownerRequest as requestAsOwner } from "./owner-request.js";
+import { Threads, type ThreadsLayer } from "./threads.js";
 
 /** The Worker bindings the Thread tools resolve against at call time. */
 export interface ThreadToolsContext {
@@ -54,7 +55,20 @@ export interface ThreadToolsContext {
   readonly waitUntil?: (promise: Promise<unknown>) => void;
   /** The models entry; unset, the live one over `bindings`. */
   readonly models?: Layer.Layer<Models>;
+  /** The Threads service, built where the agent's Durable Object starts. */
+  readonly threads?: ThreadsLayer;
 }
+
+/**
+ * The Threads service a tool uses: the one the agent's Durable Object built,
+ * or, for a context a test made without one, one built for it.
+ */
+export const toolThreads = (context: ThreadToolsContext): ThreadsLayer =>
+  context.threads ??
+  Threads.fromEnv(
+    context.bindings,
+    context.waitUntil === undefined ? {} : { waitUntil: context.waitUntil },
+  );
 
 /** The longest `wait_for_threads` blocks. */
 const WAIT_MAX_SECONDS = 300;

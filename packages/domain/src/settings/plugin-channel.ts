@@ -2,10 +2,11 @@ import { Schema } from "effect";
 
 /**
  * A channel a plugin provides (`extensions["dev.dxcode"].channels`): the
- * plugin delivers dx's notifications to one kind of address, `phone` first.
- * The kind is dx's vocabulary (the address format, its settings row, how a
- * person opts in); the plugin is the provider behind it, swappable without
- * anyone's choices changing. dx keeps the address and decides who gets
+ * plugin declares a kind, such as `phone` or `slack`, and delivers dx's
+ * notifications to the addresses people keep for it. The kind is data: an
+ * id, a title, and the kind of address it uses. People's choices belong to
+ * the kind; the plugin is the provider behind it, swappable without anyone's
+ * choices changing. dx keeps the address and decides who gets
  * what; each delivery reaches the code as `notification.deliver`, and the
  * code reports what happened with `ctx.notifications.outcome`. See
  * wiki/plugin-platform-direction.md ("Channels").
@@ -20,6 +21,15 @@ export const CHANNEL_DELIVER_EVENT = "notification.deliver";
 export const CHANNEL_WITHDRAW_EVENT = "notification.withdraw";
 
 /**
+ * A person pressed Connect for a kind on `account` in Settings: the plugin
+ * answers where to send them to sign in, or a code to send its bot.
+ */
+export const ACCOUNT_LINK_EVENT = "account.link";
+
+/** A person removed the account they linked for a kind. */
+export const ACCOUNT_UNLINKED_EVENT = "account.unlinked";
+
+/**
  * What dx tells a plugin that notifies people (`permissions.notifications`)
  * about the asks it opened: answered, past its deadline, expired, and how
  * each delivery ended. Notifying grants them.
@@ -31,14 +41,69 @@ export const ASK_SENDER_EVENTS = [
   "notification.outcome",
 ] as const;
 
-/** The kinds of address a plugin may deliver to. */
-export const PluginChannelKind = Schema.Literals(["phone"]);
+/**
+ * The kinds of address Core keeps for a person, which a declared channel
+ * kind names (wiki/plugin-api-design.md, "Channels"):
+ * - `phone`: their confirmed number, which a call or a text reaches. Only
+ *   the kind `phone` uses it, so a person has one number.
+ * - `account`: their identity on an outside service, which they link in
+ *   Settings through the plugin, such as a Slack user.
+ */
+export const PluginChannelAddress = Schema.Literals(["phone", "account"]);
+
+export type PluginChannelAddress = typeof PluginChannelAddress.Type;
+
+/**
+ * Kinds dx itself delivers on, or names elsewhere: a plugin may not
+ * declare them.
+ */
+export const RESERVED_CHANNEL_KINDS: ReadonlySet<string> = new Set([
+  "email",
+  "push",
+  "web",
+  "sender",
+  "inbox",
+  "dx",
+]);
+
+/**
+ * A channel kind's id: dx's noun for one way to reach people, such as
+ * `phone` or `slack`. It names the settings rows and each person's choices,
+ * so another plugin can provide the same kind without anyone choosing again.
+ */
+export const PluginChannelKind = Schema.String.check(
+  Schema.isPattern(/^[a-z][a-z0-9-]{1,31}$/),
+);
 
 export type PluginChannelKind = typeof PluginChannelKind.Type;
 
-export const PluginChannel = Schema.Struct({ kind: PluginChannelKind });
+/**
+ * One channel kind a plugin declares, as the manifest says it:
+ * `{ "kind": "slack", "title": "Slack", "address": "account" }`. A version
+ * published before kinds were declared says only `{ "kind": "phone" }`; it
+ * reads as the phone kind (`channelAddress`, `channelTitle`).
+ */
+export const PluginChannel = Schema.Struct({
+  kind: PluginChannelKind,
+  /** The kind as Settings names it: "Slack". */
+  title: Schema.optional(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(48)),
+  ),
+  address: Schema.optional(PluginChannelAddress),
+});
 
 export type PluginChannel = typeof PluginChannel.Type;
 
-/** One per kind. */
-export const MAX_PLUGIN_CHANNELS = 1;
+/** The address a declared kind delivers to. */
+export const channelAddress = (
+  channel: Pick<PluginChannel, "address">,
+): PluginChannelAddress => channel.address ?? "phone";
+
+/** A declared kind's title, as Settings names it. */
+export const channelTitle = (
+  channel: Pick<PluginChannel, "kind" | "title">,
+): string =>
+  channel.title ?? (channel.kind === "phone" ? "Phone" : channel.kind);
+
+/** At most this many kinds per plugin, each once. */
+export const MAX_PLUGIN_CHANNELS = 4;

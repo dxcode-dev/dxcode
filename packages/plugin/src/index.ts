@@ -96,6 +96,7 @@ import type {
   FetchInput,
   HostCallInput,
   LogInput,
+  PluginAccounts,
   PluginAgentRunOptions,
   PluginAgentRunResult,
   PluginAi,
@@ -139,12 +140,15 @@ import type {
 import { PLUGIN_OPERATION_LIMITS } from "./operations.generated.js";
 
 export type {
+  AccountsCompleteInput,
+  AccountsCompleteOutput,
   AskAnswerChannel,
   AskChoice,
   AskInfo,
   AskState,
   DeliveryOutcome,
   NotificationReach,
+  PluginAccounts,
   PluginAgentRunOptions,
   PluginAgentRunResult,
   PluginAi,
@@ -324,12 +328,19 @@ export interface TriggerReceivedEvent {
  */
 export interface NotificationDeliverEvent {
   readonly deliveryId: string;
-  /** The kind of address the channel delivers to. */
-  readonly kind: "phone";
-  /** An E.164 number for `phone`, such as `+15550100`. */
+  /** The channel kind this plugin declared, such as `phone` or `slack`. */
+  readonly kind: string;
+  /**
+   * The address: an E.164 number for `phone`, such as `+15550100`; for a
+   * kind on `account`, the outside identity the person linked through this
+   * plugin.
+   */
   readonly to: string;
-  /** Only urgent notifications reach a channel a plugin provides. */
-  readonly urgent: true;
+  /**
+   * Only urgent notifications reach `phone`. A kind on `account` carries
+   * every topic the person turned on for it.
+   */
+  readonly urgent: boolean;
   /** A test the person asked for in Settings: no outcome to report. */
   readonly test?: true;
   /**
@@ -389,7 +400,8 @@ export interface NotificationOutcomeEvent {
   readonly ask: string;
   readonly notificationId: string;
   readonly userId: string;
-  readonly channel: "email" | "push" | "phone";
+  /** `email`, `push`, or a declared kind such as `phone`. */
+  readonly channel: string;
   readonly outcome: DeliveryOutcome;
   readonly at: string;
 }
@@ -401,8 +413,45 @@ export interface NotificationOutcomeEvent {
  */
 export interface NotificationWithdrawEvent {
   readonly deliveryId: string;
-  readonly kind: "phone";
+  /** The channel kind the delivery went out on. */
+  readonly kind: string;
   readonly reason: "answered" | "closed" | "expired";
+}
+
+// ─── Linked accounts ───
+
+/**
+ * `account.link`: a person asked to link their account on a kind this
+ * plugin provides on `account`, such as Slack. dx made `linkId` in their
+ * signed-in session for this install; complete it with
+ * `ctx.accounts.complete({ linkId, externalId, label })` before
+ * `expiresAt`, from the trigger the service calls back or when the bot gets
+ * the code. Never put the person's dx id anywhere: the plugin does not
+ * learn it.
+ */
+export interface AccountLinkEvent {
+  readonly linkId: string;
+  readonly kind: string;
+  /** Who pressed Connect, as dx shows them. */
+  readonly person: { readonly name: string };
+  /** Where to send the person when they are done: Settings. */
+  readonly returnUrl: string;
+  readonly expiresAt: string;
+}
+
+/**
+ * How the person links: open `redirect` (https) to sign in to the service,
+ * or send `code` as `instructions` say, such as "Send this code to @dx in
+ * Slack". Settings shows the code and the instructions.
+ */
+export type AccountLinkResult =
+  | { readonly redirect: string }
+  | { readonly code: string; readonly instructions: string };
+
+/** `account.unlinked`: the identity the person linked, now removed. */
+export interface AccountUnlinkedEvent {
+  readonly kind: string;
+  readonly externalId: string;
 }
 
 /**
@@ -548,6 +597,23 @@ export interface PluginEvents {
   /** For a channel it provides: stop asking on one delivery. */
   readonly "notification.withdraw": {
     readonly event: NotificationWithdrawEvent;
+    readonly result: undefined;
+    readonly context: TriggerPluginContext;
+  };
+  /**
+   * For a kind it provides on `account`: a person pressed Connect in
+   * Settings. Answer within 20 seconds where to send them to sign in, or a
+   * code to send the plugin's bot. Then call `ctx.accounts.complete` once
+   * the service says who they are.
+   */
+  readonly "account.link": {
+    readonly event: AccountLinkEvent;
+    readonly result: AccountLinkResult;
+    readonly context: TriggerPluginContext;
+  };
+  /** A person removed the account they linked: forget what it kept. */
+  readonly "account.unlinked": {
+    readonly event: AccountUnlinkedEvent;
     readonly result: undefined;
     readonly context: TriggerPluginContext;
   };
@@ -948,6 +1014,11 @@ export interface PluginContext {
   readonly notifications?: PluginNotifications;
   /** The asks it opened: with `permissions.notifications`. */
   readonly asks?: PluginAsks;
+  /**
+   * Linking people's accounts: present for an install that declares a
+   * channel kind on `account`.
+   */
+  readonly accounts?: PluginAccounts;
 }
 
 /** Where a plugin's code runs; see the manifest's `host`. */

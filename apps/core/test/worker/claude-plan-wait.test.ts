@@ -18,18 +18,19 @@ import { createThreadTools } from "../../src/threads/agent-tools.js";
 const agentRequests = vi.hoisted(
   () => [] as Array<{ threadId: string; body: unknown }>,
 );
-vi.mock("../../src/agents/routes.js", async () => {
+vi.mock("@flue/runtime/routing", async () => {
   const { Hono } = await import("hono");
   return {
-    dxAgentRoutes: new Hono()
-      .post("/:threadId", async (context) => {
-        agentRequests.push({
-          threadId: context.req.param("threadId"),
-          body: await context.req.json(),
-        });
-        return context.json({ submissionId: "sub-resumed" }, 202);
-      })
-      .all("*", (context) => context.notFound()),
+    createAgentRouter: () =>
+      new Hono()
+        .post("/:threadId", async (context) => {
+          agentRequests.push({
+            threadId: context.req.param("threadId"),
+            body: await context.req.json(),
+          });
+          return context.json({ submissionId: "sub-resumed" }, 202);
+        })
+        .all("*", (context) => context.notFound()),
   };
 });
 

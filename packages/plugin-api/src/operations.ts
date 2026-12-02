@@ -642,6 +642,35 @@ export const PLUGIN_OPERATIONS = {
     runtimes: WORKER,
   }),
 
+  // ─── Linked accounts ───
+  "accounts.complete": defineOperation({
+    ...experimental,
+    summary:
+      "Completes a link a person started in Settings with Connect, which reached the plugin as `account.link`: the outside service confirmed who they are. dx made `linkId` in that person's signed-in session for this install, so only they can be linked by it. `externalId` is their identity on the service, unique per kind, such as `T1:U42` for a Slack user; it is the `to` of each delivery. The same link again does nothing new.",
+    form: "derived",
+    input: Struct({
+      linkId: described(Str, "From `account.link`, as dx gave it."),
+      externalId: described(Str, "1 to 256 characters."),
+      label: optional(
+        Str,
+        "What Settings shows for the account, up to 128 characters: `@arjun in Acme`.",
+      ),
+    }),
+    output: Schema.Union([
+      Struct({ linked: Schema.Literal(true), kind: Str }),
+      Struct({
+        linked: Schema.Literal(false),
+        refused: described(
+          Schema.Literals(["link_not_found", "link_expired", "account_taken"]),
+          "`link_not_found`: no open link by that id for this install. `link_expired`: the person took longer than 15 minutes; they press Connect again. `account_taken`: another person already linked that identity for the kind.",
+        ),
+      }),
+    ]),
+    args: [{ name: "options", as: "fields" }],
+    grant: "accounts",
+    runtimes: WORKER,
+  }),
+
   // ─── Identity ───
   "identity.token": defineOperation({
     ...experimental,

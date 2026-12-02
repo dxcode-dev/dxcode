@@ -1,8 +1,10 @@
 import type { ThreadId, UserId } from "@dx/domain";
+import { Effect, Result } from "effect";
 import type { Bindings } from "../http/types.js";
 import { spaceLogger } from "../logging.js";
 import type { HistoryPage } from "../thread-search/history.js";
-import { ownerRequest } from "../threads/owner-request.js";
+import { ownerPrincipal } from "../threads/owner-principal.js";
+import { type ThreadsLayer, withThreads } from "../threads/threads.js";
 import { spacesEnabled } from "./availability.js";
 
 /**
@@ -104,6 +106,7 @@ interface SpaceReport {
  */
 const sendSpaceReport = async (
   bindings: Bindings,
+  threads: ThreadsLayer,
   input: SpaceReport,
 ): Promise<void> => {
   const db = bindings.DB;
@@ -122,22 +125,22 @@ const sendSpaceReport = async (
       .bind(input.spaceThreadId, input.ownerUserId, input.threadId)
       .first();
     if (space === null) return;
-    const { response } = await ownerRequest(
-      {
-        bindings,
-        ownerUserId: input.ownerUserId,
-        sourceThreadId: input.threadId,
-      },
-      "POST",
-      `/v1/agents/dx/${encodeURIComponent(input.spaceThreadId)}`,
-      {
-        kind: "user",
-        body: input.body,
-        idempotencyKey: await sha256Hex(input.key),
-      },
+    const key = await sha256Hex(input.key);
+    const posted = await withThreads(threads, (service) =>
+      service
+        .post({
+          actor: ownerPrincipal(input.ownerUserId),
+          threadId: input.spaceThreadId,
+          text: input.body,
+          key,
+          attribution: { sourceThreadId: input.threadId },
+        })
+        .pipe(Effect.result),
     );
-    if (response.status !== 202)
-      throw new Error(`The Space refused the report (${response.status}).`);
+    if (Result.isFailure(posted))
+      throw new Error(
+        `The Space refused the report (${posted.failure.refusal}: ${posted.failure.message}).`,
+      );
     spaceLogger.info("A Space thread's change was reported to its Space.", {
       event: "space_thread_reported",
       kind: input.kind,
@@ -174,6 +177,8 @@ export const UNREAD_TURN_REPORT =
  */
 export const reportTurnToSpace = async (
   bindings: Bindings,
+  /** The Threads service where the turn's observation entered Core. */
+  threads: ThreadsLayer,
   input: {
     readonly spaceThreadId: ThreadId;
     readonly threadId: string;
@@ -191,7 +196,7 @@ export const reportTurnToSpace = async (
   )
     return;
   const reply = input.reply?.trim() ?? "";
-  await sendSpaceReport(bindings, {
+  await sendSpaceReport(bindings, threads, {
     spaceThreadId: input.spaceThreadId,
     threadId: input.threadId,
     ownerUserId: input.ownerUserId,
@@ -220,6 +225,8 @@ export type ShipSignal =
  */
 export const reportShippedToSpace = async (
   bindings: Bindings,
+  /** The Threads service where the merge or archive entered Core. */
+  threads: ThreadsLayer,
   threadId: string,
   signal: ShipSignal,
 ): Promise<void> => {
@@ -248,7 +255,7 @@ export const reportShippedToSpace = async (
       )
       .first<{ ownerUserId: UserId; spaceThreadId: ThreadId; wakes: number }>();
     if (row === null || row.wakes === 1) return;
-    await sendSpaceReport(bindings, {
+    await sendSpaceReport(bindings, threads, {
       spaceThreadId: row.spaceThreadId,
       threadId,
       ownerUserId: row.ownerUserId,

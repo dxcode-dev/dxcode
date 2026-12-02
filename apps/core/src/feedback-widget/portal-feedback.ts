@@ -1,6 +1,5 @@
 import { FeedbackWidgetSendRequestSchema } from "@dx/api";
-import type { UserId } from "@dx/domain";
-import { Option, Schema } from "effect";
+import { Effect, Option, Result, Schema } from "effect";
 import type { Bindings } from "../http/types.js";
 import { feedbackWidgetLogger } from "../logging.js";
 import {
@@ -11,7 +10,8 @@ import {
   type PortalFeedbackService,
 } from "../portals/feedback.js";
 import { takeRequestBudget } from "../security/request-budget.js";
-import { ownerRequest } from "../threads/owner-request.js";
+import { ownerPrincipal } from "../threads/owner-principal.js";
+import { type ThreadsLayer, withThreads } from "../threads/threads.js";
 import { portalWidgetSource } from "./pages.js";
 import { sha256Hex } from "./store.js";
 import { portalFeedbackPrompt } from "./thread-prompt.js";
@@ -19,10 +19,17 @@ import { portalFeedbackPrompt } from "./thread-prompt.js";
 /**
  * Core's side of the Feedback Widget in a Thread's Portal (see
  * portals/feedback.ts): the widget's script, and
- * delivering comments to the Thread through the route the web client uses,
- * so it is admitted with the same access checks. The message is marked as
+ * delivering comments to the Thread with `Threads.post` as the person, so
+ * it is admitted with the same access checks as a message they send. The message is marked as
  * from outside dx: any script on the page can send it.
  */
+
+/** The code a refused send answers with, as the agent route's. */
+const REFUSAL_CODES: Readonly<Record<string, string>> = {
+  thread_not_found: "THREAD_NOT_FOUND",
+  read_only: "THREAD_READ_ONLY",
+  thread_archived: "THREAD_ARCHIVED",
+};
 
 /**
  * Sends one person may make to one Thread from its Portal (#2437). Any script
@@ -44,7 +51,8 @@ const failure = (
 
 export const portalFeedbackService = (
   bindings: Bindings,
-  waitUntil?: (promise: Promise<unknown>) => void,
+  /** The Threads service, built where the Portal's request entered Core. */
+  threads: ThreadsLayer,
 ): PortalFeedbackService => {
   return {
     async script() {
@@ -99,39 +107,33 @@ export const portalFeedbackService = (
             "Too many comments were sent to this Thread. Try again later.",
           );
         }
-      const { response, payload } = await ownerRequest(
-        {
-          bindings,
-          ownerUserId: input.userId as UserId,
-          // Any script on the Portal's page can post here, so the text is
-          // the page's, not the owner's word: tools that act only on the
-          // owner's own word (manage_dx) refuse it.
-          automation: "external",
-          ...(waitUntil === undefined ? {} : { waitUntil }),
-        },
-        "POST",
-        `/v1/agents/dx/${encodeURIComponent(input.threadId)}`,
-        {
-          kind: "user",
-          body: portalFeedbackPrompt(comments, input.port),
-          idempotencyKey: await sha256Hex(crypto.randomUUID()),
-        },
+      const key = await sha256Hex(crypto.randomUUID());
+      const posted = await withThreads(threads, (service) =>
+        service
+          .post({
+            actor: ownerPrincipal(input.userId),
+            threadId: input.threadId,
+            text: portalFeedbackPrompt(comments, input.port),
+            key,
+            // Any script on the Portal's page can post here, so the text
+            // is the page's, not the owner's word: tools that act only on
+            // the owner's own word (manage_dx) refuse it.
+            attribution: { automation: "external" },
+          })
+          .pipe(Effect.result),
       );
-      if (response.status !== 202) {
-        const refused = payload?.data as
-          | { code?: string; message?: string }
-          | undefined;
+      if (Result.isFailure(posted)) {
+        const { refusal, message } = posted.failure;
         feedbackWidgetLogger.warn("Portal feedback was not delivered.", {
           event: "portal_feedback_send_failed",
           threadId: input.threadId,
           userId: input.userId,
-          status: response.status,
-          code: refused?.code,
+          refusal,
         });
         return failure(
-          response.status === 503 ? 503 : 422,
-          refused?.code ?? "FEEDBACK_NOT_DELIVERED",
-          refused?.message ?? "dx could not send the comments to this Thread.",
+          refusal === "unavailable" ? 503 : 422,
+          REFUSAL_CODES[refusal] ?? "FEEDBACK_NOT_DELIVERED",
+          message,
         );
       }
       feedbackWidgetLogger.info("Portal feedback delivered.", {

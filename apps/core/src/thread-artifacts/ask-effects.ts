@@ -4,6 +4,7 @@ import type { Bindings } from "../http/types.js";
 import { mentionFrom, publishNotification } from "../notifications/publish.js";
 import { publishRealtimeInvalidation } from "../realtime/publication.js";
 import { threadMembers } from "../thread-sharing/members.js";
+import type { ThreadsLayer } from "../threads/threads.js";
 import {
   claimClosedAgentWindows,
   type JoinedAgentEvent,
@@ -65,6 +66,17 @@ export interface ArtifactSavedEvent {
   readonly writer: ArtifactWriter;
 }
 
+/**
+ * How an effect wakes a Thread: through the Threads service built where its
+ * work entered Core, or a test's own delivery.
+ */
+export type ArtifactWakeDelivery =
+  | { readonly threads: ThreadsLayer; readonly deliver?: undefined }
+  | { readonly deliver: DeliverArtifactWake; readonly threads?: undefined };
+
+const wakeDelivery = (delivery: ArtifactWakeDelivery) =>
+  delivery.deliver ?? deliverWake(delivery.threads);
+
 /** How a wake is delivered; tests pass their own. */
 export type DeliverArtifactWake = (input: {
   readonly ownerUserId: string;
@@ -74,18 +86,10 @@ export type DeliverArtifactWake = (input: {
 }) => Promise<unknown>;
 
 const deliverWake =
-  (
-    bindings: Bindings,
-    waitUntil?: (promise: Promise<unknown>) => void,
-  ): DeliverArtifactWake =>
+  (threads: ThreadsLayer): DeliverArtifactWake =>
   (input) =>
     deliverMessage(
-      {
-        bindings,
-        ownerUserId: input.ownerUserId,
-        automation: "artifact",
-        ...(waitUntil === undefined ? {} : { waitUntil }),
-      },
+      { threads, ownerUserId: input.ownerUserId, automation: "artifact" },
       input.threadId,
       input.body,
       input.key,
@@ -107,17 +111,15 @@ export const askDecidedElsewhere = async (
     readonly userId: string;
     readonly item: string;
   },
-  waitUntil?: (promise: Promise<unknown>) => void,
+  /** The Threads service where the decision entered Core. */
+  threads: ThreadsLayer,
 ) => {
   const db = bindings.DB;
   if (db === undefined) return;
   try {
     const { owner } = await threadReaders(db, input.threadId);
     if (owner === undefined) return;
-    await deliverWake(
-      bindings,
-      waitUntil,
-    )({
+    await deliverWake(threads)({
       ownerUserId: owner,
       threadId: input.threadId,
       key: `artifact-ask-decided:${input.artifactId}:${input.revision}`,
@@ -287,10 +289,8 @@ export const artifactCommented = async (
   bindings: Bindings,
   event: ArtifactCommentedEvent,
   options: {
-    readonly deliver?: DeliverArtifactWake;
-    readonly waitUntil?: (promise: Promise<unknown>) => void;
     readonly now?: number;
-  } = {},
+  } & ArtifactWakeDelivery,
 ) => {
   const db = bindings.DB;
   const threadId = event.threadId;
@@ -337,7 +337,7 @@ export const artifactCommented = async (
       ))
     )
       return;
-    const deliver = options.deliver ?? deliverWake(bindings, options.waitUntil);
+    const deliver = wakeDelivery(options);
     await deliver({
       ownerUserId: owner,
       threadId,
@@ -409,10 +409,8 @@ export const notifyArtifactAgent = async (
     readonly userId: string;
   },
   options: {
-    readonly deliver?: DeliverArtifactWake;
-    readonly waitUntil?: (promise: Promise<unknown>) => void;
     readonly now?: number;
-  } = {},
+  } & ArtifactWakeDelivery,
 ) => {
   const db = bindings.DB;
   if (db === undefined) return undefined;
@@ -434,7 +432,7 @@ export const notifyArtifactAgent = async (
     ))
   )
     return { revision: artifact.revision };
-  const deliver = options.deliver ?? deliverWake(bindings, options.waitUntil);
+  const deliver = wakeDelivery(options);
   await deliver({
     ownerUserId: owner,
     threadId,
@@ -513,14 +511,12 @@ const trailingWakeBody = async (
 export const sweepArtifactAgentWakes = async (
   bindings: Bindings,
   options: {
-    readonly deliver?: DeliverArtifactWake;
-    readonly waitUntil?: (promise: Promise<unknown>) => void;
     readonly now?: number;
-  } = {},
+  } & ArtifactWakeDelivery,
 ) => {
   const db = bindings.DB;
   if (db === undefined) return;
-  const deliver = options.deliver ?? deliverWake(bindings, options.waitUntil);
+  const deliver = wakeDelivery(options);
   for (const window of await claimClosedAgentWindows(
     db,
     options.now ?? Date.now(),

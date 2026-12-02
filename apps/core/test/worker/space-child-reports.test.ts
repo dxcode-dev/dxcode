@@ -1,4 +1,5 @@
 import { env } from "cloudflare:test";
+import { parseMessageAuthor } from "@dx/api";
 import {
   claudePlanLimitText,
   Principal,
@@ -21,6 +22,7 @@ import { TEST_RUNNER_PROFILE_CATALOG } from "../../src/testing/bindings.js";
 import { shareThreadReads } from "../../src/thread-sharing/middleware.js";
 import { createThreadTools } from "../../src/threads/agent-tools.js";
 import { threadRoutes } from "../../src/threads/routes.js";
+import { Threads } from "../../src/threads/threads.js";
 import { project } from "./fixtures.js";
 import { runRepositories } from "./runtime.js";
 import { seedSpaceUsers } from "./space-users.js";
@@ -74,11 +76,10 @@ const agentPosts = flue.posts;
 
 // No Flue agent runs here: a message posted to one is recorded, and each
 // Thread's history is what the test set.
-vi.mock("../../src/agents/routes.js", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("../../src/agents/routes.js")>();
+vi.mock("@flue/runtime/routing", async () => {
   const { Hono } = await import("hono");
-  const routes = new Hono<import("../../src/http/types.js").AppEnv>();
+  const { parseMessageAuthor } = await import("@dx/api");
+  const routes = new Hono();
   routes.get("/:threadId", (context) => {
     const queue = flue.history.get(context.req.param("threadId")) ?? [404];
     const answer = queue.length > 1 ? queue.shift() : queue[0];
@@ -87,10 +88,11 @@ vi.mock("../../src/agents/routes.js", async (importOriginal) => {
       : Response.json(answer);
   });
   routes.post("/:threadId", async (context) => {
+    const body = await context.req.json<{ body: string }>();
     flue.posts.push({
       threadId: context.req.param("threadId"),
-      sourceThreadId: context.get("messageSourceThreadId"),
-      body: await context.req.json(),
+      sourceThreadId: parseMessageAuthor(body.body).sourceThreadId,
+      body,
     });
     return context.json(
       { submissionId: `sub_report_${flue.posts.length}` },
@@ -98,7 +100,7 @@ vi.mock("../../src/agents/routes.js", async (importOriginal) => {
     );
   });
   routes.all("*", (context) => context.json({}, 200));
-  return { ...actual, dxAgentRoutes: routes };
+  return { createAgentRouter: () => routes };
 });
 
 // Thread creation runs for real; Flue's dispatch records nothing.
@@ -306,8 +308,18 @@ const reportsTo = (spaceId: ThreadId) => {
   });
 };
 
+/**
+ * A report's own words: what the coordinator reads after its author tag
+ * and the "Worker report from …" line admission adds.
+ */
+const reportText = (body: unknown) =>
+  parseMessageAuthor(String(body)).text.replace(
+    /^Worker report from [^\n]*\n\n/,
+    "",
+  );
+
 const bodies = (spaceId: ThreadId) =>
-  reportsTo(spaceId).map(({ body }) => String(body.body));
+  reportsTo(spaceId).map(({ body }) => reportText(body.body));
 
 const evidence = (label: string, spaceId: ThreadId) =>
   console.log(
@@ -579,6 +591,7 @@ describe("a Space's coordinator hears each change of its children", {
 
     await deliverGitHubWebhook(
       bindings,
+      Threads.fromEnv(bindings),
       "pull_request",
       "closed",
       mergedPull(41),
@@ -586,12 +599,14 @@ describe("a Space's coordinator hears each change of its children", {
     // GitHub redelivers the same webhook.
     await deliverGitHubWebhook(
       bindings,
+      Threads.fromEnv(bindings),
       "pull_request",
       "closed",
       mergedPull(41),
     );
     await deliverGitHubWebhook(
       bindings,
+      Threads.fromEnv(bindings),
       "pull_request",
       "closed",
       mergedPull(42),

@@ -1,8 +1,13 @@
-import type { NotificationSubscriptionData } from "@dx/api";
+import type {
+  DeclaredChannelData,
+  NotificationSubscriptionData,
+  StartAccountLinkData,
+} from "@dx/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { useAuthenticatedIdentity } from "../../../shared/auth/auth-context.js";
 import { DxLoading } from "../../../shared/brand/dx-loading.js";
+import { Badge } from "../../../shared/ui/badge.js";
 import { Button } from "../../../shared/ui/button.js";
 import { Input } from "../../../shared/ui/input.js";
 import {
@@ -10,14 +15,17 @@ import {
   confirmPhoneMutationOptions,
   disablePushMutationOptions,
   enablePushMutationOptions,
+  notificationChannelsQueryOptions,
   notificationPreferencesQueryOptions,
   PushPermissionDenied,
   phoneRefusal,
   phoneStateQueryOptions,
   pushStateQueryOptions,
+  removeAccountLinkMutationOptions,
   removePhoneMutationOptions,
   removePushDeviceMutationOptions,
   setPhoneMutationOptions,
+  startAccountLinkMutationOptions,
   testPhoneMutationOptions,
   testPushMutationOptions,
   updateNotificationPreferenceMutationOptions,
@@ -30,14 +38,18 @@ import {
   SettingsToggle,
 } from "../settings-primitives.js";
 
-const unavailableHint = (subscription: NotificationSubscriptionData) =>
-  subscription.channel === "email"
-    ? "Email not set up"
-    : subscription.channel === "push"
-      ? "Push not set up"
-      : subscription.channel === "phone"
-        ? "No phone plugin"
-        : "Unavailable";
+const unavailableHint = (
+  subscription: NotificationSubscriptionData,
+  channels: ReadonlyArray<DeclaredChannelData>,
+) => {
+  if (subscription.channel === "email") return "Email not set up";
+  if (subscription.channel === "push") return "Push not set up";
+  if (subscription.channel === "phone") return "No phone plugin";
+  const declared = channels.find(({ kind }) => kind === subscription.channel);
+  return declared?.address === "account"
+    ? `Connect ${declared.title} first`
+    : "Unavailable";
+};
 
 const sameRow = (
   a: Pick<NotificationSubscriptionData, "topic" | "channel">,
@@ -338,6 +350,99 @@ function PhoneCard() {
 }
 
 /**
+ * A kind a plugin declares on people's accounts, such as Slack: Connect
+ * asks the plugin how the person signs in there. A page to open goes
+ * there now and comes back to Settings; a code shows here with what to do
+ * with it, and the card rereads until the account appears.
+ */
+function AccountChannelCard({
+  channel,
+}: {
+  readonly channel: DeclaredChannelData;
+}) {
+  const { identity } = useAuthenticatedIdentity();
+  const queryClient = useQueryClient();
+  const [code, setCode] = useState<
+    Extract<StartAccountLinkData, { code: string }> | undefined
+  >(undefined);
+  const waiting = code !== undefined && channel.account === undefined;
+  // While the person sends the code elsewhere, the link lands on its own.
+  useQuery({
+    ...notificationChannelsQueryOptions(identity.id),
+    refetchInterval: waiting ? 3_000 : false,
+  });
+  const start = useMutation({
+    ...startAccountLinkMutationOptions(identity.id),
+    onSuccess: (how) => {
+      if ("redirect" in how) window.location.assign(how.redirect);
+      else setCode(how);
+    },
+  });
+  const remove = useMutation(
+    removeAccountLinkMutationOptions(queryClient, identity.id),
+  );
+  const provider = channel.providers[0];
+  const failed = [start, remove].find((mutation) => mutation.isError);
+  const account = channel.account;
+  return (
+    <SettingsCard
+      title={channel.title}
+      description={
+        provider === undefined
+          ? undefined
+          : `Notifications you turn on above reach your ${channel.title} account through ${provider.name}${provider.workspaceName === undefined ? "" : ` (${provider.workspaceName})`}.`
+      }
+    >
+      {failed?.isError ? (
+        <SettingsBackgroundError onRetry={() => failed.reset()}>
+          {phoneRefusal(failed.error, "That did not work. Try again.")}
+        </SettingsBackgroundError>
+      ) : null}
+      <SettingsRow
+        title={`${channel.title} account`}
+        description={
+          account === undefined
+            ? `Connect your ${channel.title} account to choose what reaches you there.`
+            : account.active
+              ? `${account.label ?? "Linked"} · Linked ${new Date(account.linkedAt).toLocaleDateString()}.`
+              : `${account.label ?? "Linked"} · The plugin that linked it no longer runs for you, so nothing reaches it. Remove it${provider === undefined ? "" : ", then connect again"}.`
+        }
+        control={
+          account === undefined ? (
+            <Button
+              size="xs"
+              disabled={start.isPending}
+              onClick={() => start.mutate(channel.kind)}
+            >
+              {start.isPending ? "Connecting…" : "Connect"}
+            </Button>
+          ) : (
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={remove.isPending}
+              onClick={() => {
+                setCode(undefined);
+                remove.mutate(channel.kind);
+              }}
+            >
+              Remove
+            </Button>
+          )
+        }
+      />
+      {waiting ? (
+        <SettingsRow
+          title="Your code"
+          description={`${code.instructions} It works until ${new Date(code.expiresAt).toLocaleTimeString()}.`}
+          control={<Badge tone="info">{code.code}</Badge>}
+        />
+      ) : null}
+    </SettingsCard>
+  );
+}
+
+/**
  * Which notifications reach the person outside the app; every mention also
  * lands in the in-app Mentions inbox. A toggle saves at once: the switch
  * shows the pending choice and falls back to the saved one if the save fails.
@@ -355,11 +460,19 @@ export function NotificationSettings() {
   const push = useQuery(pushStateQueryOptions(identity.id));
   const browser = useQuery(browserPushStateQueryOptions(identity.id));
   const phone = useQuery(phoneStateQueryOptions(identity.id));
+  const channels = useQuery(notificationChannelsQueryOptions(identity.id));
   const loading =
     preferences.isPending ||
     push.isPending ||
     browser.isPending ||
-    phone.isPending;
+    phone.isPending ||
+    channels.isPending;
+  const declared = channels.data?.channels ?? [];
+  // The phone card shows when a plugin places calls for them, or while they
+  // still keep a number to remove.
+  const showPhone =
+    declared.some(({ address }) => address === "phone") ||
+    phone.data?.number !== undefined;
   const update = useMutation(
     updateNotificationPreferenceMutationOptions(queryClient, identity.id),
   );
@@ -411,7 +524,9 @@ export function NotificationSettings() {
                 title={subscription.title}
                 badge={
                   hintId === undefined ? undefined : (
-                    <span id={hintId}>{unavailableHint(subscription)}</span>
+                    <span id={hintId}>
+                      {unavailableHint(subscription, declared)}
+                    </span>
                   )
                 }
                 description={subscription.description}
@@ -441,7 +556,12 @@ export function NotificationSettings() {
         </SettingsCard>
       )}
       <PushDeviceCard />
-      <PhoneCard />
+      {showPhone ? <PhoneCard /> : null}
+      {declared
+        .filter(({ address }) => address === "account")
+        .map((channel) => (
+          <AccountChannelCard key={channel.kind} channel={channel} />
+        ))}
     </div>
   );
 }

@@ -18,6 +18,8 @@ export interface ChannelDelivery {
   readonly content: NotificationContent;
   /** Which topic this is, for channels that group by it. */
   readonly topic: NotificationTopic;
+  /** The sender marked it urgent. */
+  readonly urgent: boolean;
   /** The Thread it happened in, for channels that group by it. */
   readonly threadId: ThreadId;
   /** Copy that names the topic: "Unsubscribe from mention emails". */
@@ -41,10 +43,10 @@ export interface ChannelDelivery {
 }
 
 /**
- * One way to reach a person outside the app: email and push built in, and a
- * phone call through a plugin (`plugin-channel.ts`). A channel is a kind of
- * address, so adding one means writing one of these, listing it in
- * `channels/index.ts`, and adding its id to `NotificationChannelSchema`.
+ * One way to reach a person outside the app: email and push built in, and
+ * every kind a plugin declares, such as a phone call or a Slack message
+ * (`plugin-channel.ts`). A built-in channel is written here and listed in
+ * `channels/index.ts`; a plugin's kind needs no change to Core.
  * The publisher owns inbox rows, preferences, deduplication, delivery
  * records, and realtime updates; a channel only delivers.
  */

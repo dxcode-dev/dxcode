@@ -1,6 +1,3 @@
 {
-  "apps/web/src/prototypes/sidebar-states/fixtures.ts": 1,
-  "apps/web/src/prototypes/workspace-demo/data.ts": 1,
-  "apps/web/src/prototypes/workspace-demo/scene-backend.ts": 3,
-  "apps/web/src/prototypes/workspace-demo/scene-data.ts": 1
+  "apps/web/src/prototypes/workspace-demo/scene-backend.ts": 3
 }

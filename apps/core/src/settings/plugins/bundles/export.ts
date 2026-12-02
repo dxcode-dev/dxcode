@@ -127,6 +127,29 @@ export const pluginExportFiles = (input: {
                   ...(manifest.code.binaries === undefined
                     ? {}
                     : { binaries: manifest.code.binaries }),
+                  // A view as the manifest writes it; its file is among
+                  // the code modules, where the reader stored it.
+                  ...(manifest.code.dataViews === undefined
+                    ? {}
+                    : {
+                        views: manifest.code.dataViews.map(
+                          ({ integrity: _i, bytes: _b, icon, ...view }) => ({
+                            ...view,
+                            ...(icon === undefined
+                              ? {}
+                              : { icon: icons.itemPath(icon) }),
+                          }),
+                        ),
+                      }),
+                  ...(manifest.code.exports === undefined
+                    ? {}
+                    : { exports: manifest.code.exports }),
+                  ...(manifest.code.triggers === undefined
+                    ? {}
+                    : { triggers: manifest.code.triggers }),
+                  ...(manifest.code.channels === undefined
+                    ? {}
+                    : { channels: manifest.code.channels }),
                   ...(icons.block === undefined ? {} : { icon: icons.block }),
                   ...(manifest.code.archivedThreads === undefined
                     ? {}

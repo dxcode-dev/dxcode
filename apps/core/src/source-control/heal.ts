@@ -1,115 +1,21 @@
 import { SourceControlAccessDenied } from "@dx/domain";
-import {
-  grantReachesRepositorySql,
-  readLiveGrantAuthority,
-} from "./authority.js";
+import type {
+  GrantLookup,
+  LiveSourceGrant,
+  SourceControlProvider,
+} from "./provider.js";
+import { sourceControlProvider } from "./provider-registry.js";
 
 /**
- * The member's own connection that can reach a workspace Project's repository:
- * a live GitHub grant whose installation is entitled to it, or the member's
- * live Bitbucket connection (Bitbucket decides repository access).
+ * The member's own connection that can reach a workspace Project's
+ * repository, as the provider decides it: a live GitHub grant whose
+ * installation is entitled to it, or the member's live Bitbucket connection
+ * (Bitbucket decides repository access).
  */
-export const memberSourceGrant = async (
+export const memberSourceGrant = (
   db: D1Database,
-  input: {
-    readonly provider: "github" | "bitbucket";
-    readonly userId: string;
-    readonly repositoryId: string;
-    readonly preferredGrantId?: string;
-  },
-) =>
-  input.provider === "github"
-    ? db
-        .prepare(`
-          SELECT grant_row.id, grant_row.repository_scope
-            FROM github_owner_grant AS grant_row
-            JOIN github_installation AS installation
-              ON installation.installation_id = grant_row.installation_id
-            JOIN github_installation_repository AS entitlement
-              ON entitlement.installation_id = grant_row.installation_id
-             AND entitlement.provider_repository_id = ?
-           WHERE grant_row.owner_scope = 'personal' AND grant_row.owner_id = ?
-             AND grant_row.status = 'active' AND installation.status = 'active'
-             AND entitlement.entitled = 1
-             AND ${grantReachesRepositorySql()}
-           ORDER BY grant_row.id = ? DESC, grant_row.created_at, grant_row.id
-           LIMIT 1
-        `)
-        .bind(input.repositoryId, input.userId, input.preferredGrantId ?? "")
-        .first<{
-          id: string;
-          repository_scope?: "installation" | "selected";
-        }>()
-    : db
-        .prepare(
-          "SELECT id FROM bitbucket_connection WHERE user_id = ? AND status = 'active' LIMIT 1",
-        )
-        .bind(input.userId)
-        .first<{ id: string; repository_scope?: undefined }>();
-
-interface LiveSourceGrant {
-  readonly grantId: string;
-  readonly installationId: string | null;
-  readonly authorizationEpoch: number;
-  readonly installationEpoch: number;
-}
-
-/**
- * The user's own live connection that reaches a repository, at its current
- * epochs: the preferred one while it is still live, otherwise another active
- * GitHub grant entitled to the repository or the user's active Bitbucket
- * connection, which may be a different account. Bitbucket then decides
- * repository access on every request.
- */
-const liveSourceGrant = async (
-  db: D1Database,
-  input: {
-    readonly provider: "github" | "bitbucket";
-    readonly userId: string;
-    readonly repositoryId: string;
-    readonly preferredGrantId: string;
-  },
-): Promise<LiveSourceGrant | undefined> => {
-  if (input.provider === "bitbucket") {
-    const row = await db
-      .prepare(`
-        SELECT id, authorization_epoch FROM bitbucket_connection
-         WHERE user_id = ? AND status = 'active'
-         ORDER BY id = ? DESC, updated_at DESC LIMIT 1
-      `)
-      .bind(input.userId, input.preferredGrantId)
-      .first<{ id: string; authorization_epoch: number }>();
-    return row === null
-      ? undefined
-      : {
-          grantId: row.id,
-          installationId: null,
-          authorizationEpoch: Number(row.authorization_epoch),
-          installationEpoch: 0,
-        };
-  }
-  const grant = await memberSourceGrant(db, input);
-  if (grant === null) return undefined;
-  const live = await readLiveGrantAuthority(
-    db,
-    { scope: "personal", id: input.userId },
-    grant.id,
-    input.repositoryId,
-  );
-  if (
-    live === null ||
-    live.grant_status !== "active" ||
-    live.installation_status !== "active" ||
-    live.entitled !== 1
-  )
-    return undefined;
-  return {
-    grantId: grant.id,
-    installationId: live.installation_id,
-    authorizationEpoch: Number(live.grant_epoch),
-    installationEpoch: Number(live.installation_epoch),
-  };
-};
+  input: GrantLookup & { readonly provider: SourceControlProvider },
+) => input.provider.memberGrant(db, input);
 
 const sameGrant = (
   live: LiveSourceGrant,
@@ -162,13 +68,14 @@ export const healProjectSourceAuthority = async (
         FROM project_source_authority
        WHERE project_id = ? AND owner_scope = 'personal' AND owner_id = ?
          AND provenance = 'live-grant' AND source_health = 'available'
-         AND provider IN ('github', 'bitbucket') AND owner_grant_id IS NOT NULL
+         AND owner_grant_id IS NOT NULL
     `)
     .bind(projectId, userId)
     .first<Record<string, string | number | null>>();
   if (row === null) return false;
-  const live = await liveSourceGrant(db, {
-    provider: row.provider as "github" | "bitbucket",
+  const provider = sourceControlProvider(String(row.provider));
+  if (provider === undefined) return false;
+  const live = await provider.liveGrant(db, {
     userId,
     repositoryId: String(row.provider_repository_id),
     preferredGrantId: String(row.owner_grant_id),
@@ -202,18 +109,17 @@ export const healThreadSourceAuthority = async (
         JOIN thread_source_snapshot AS snapshot ON snapshot.thread_id = thread.id
         JOIN thread_source_authority AS authority ON authority.thread_id = thread.id
        WHERE thread.id = ? AND thread.lifecycle_state = 'active'
-         AND snapshot.provider IN ('github', 'bitbucket')
-         -- A workspace grant follows its workspace binding, never a person.
-         AND NOT EXISTS (SELECT 1 FROM github_owner_grant
-           WHERE id = authority.owner_grant_id AND owner_scope = 'workspace')
     `)
     .bind(threadId)
     .first<Record<string, string | number | null>>();
   if (row === null) return false;
+  const provider = sourceControlProvider(String(row.provider));
+  if (provider === undefined) return false;
   const userId = String(row.owner_user_id);
   const from = String(row.owner_grant_id);
-  const live = await liveSourceGrant(db, {
-    provider: row.provider as "github" | "bitbucket",
+  // A workspace grant follows its workspace binding, never a person.
+  if (await provider.isWorkspaceGrant(db, from)) return false;
+  const live = await provider.liveGrant(db, {
     userId,
     repositoryId: String(row.provider_repository_id),
     preferredGrantId: from,

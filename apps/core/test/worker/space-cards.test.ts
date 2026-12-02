@@ -34,6 +34,7 @@ import {
   recordFlueThreadActivity,
 } from "../../src/threads/activity.js";
 import { createThreadTools } from "../../src/threads/agent-tools.js";
+import { Threads } from "../../src/threads/threads.js";
 import { project } from "./fixtures.js";
 import { runRepositories } from "./runtime.js";
 import { seedSpaceUsers } from "./space-users.js";
@@ -80,11 +81,10 @@ const agentSettlements = vi.hoisted(
 );
 
 // No Flue agent runs here: a message posted to one is recorded.
-vi.mock("../../src/agents/routes.js", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("../../src/agents/routes.js")>();
+vi.mock("@flue/runtime/routing", async () => {
   const { Hono } = await import("hono");
-  const routes = new Hono<import("../../src/http/types.js").AppEnv>();
+  const { parseMessageAuthor } = await import("@dx/api");
+  const routes = new Hono();
   // Flue's history read: what each agent says it settled.
   routes.get("/:threadId", (context) => {
     const settlements = agentSettlements.get(context.req.param("threadId"));
@@ -93,17 +93,18 @@ vi.mock("../../src/agents/routes.js", async (importOriginal) => {
       : context.json({ messages: [], settlements });
   });
   routes.post("/:threadId", async (context) => {
+    const body = await context.req.json<{ body: string }>();
     agentPosts.push({
       path: `/v1/agents/dx/${context.req.param("threadId")}`,
-      sourceThreadId: context.get("messageSourceThreadId"),
-      body: await context.req.json(),
+      sourceThreadId: parseMessageAuthor(body.body).sourceThreadId,
+      body,
     });
     return context.json(
       { submissionId: `sub_report_${agentPosts.length}` },
       202,
     );
   });
-  return { ...actual, dxAgentRoutes: routes };
+  return { createAgentRouter: () => routes };
 });
 
 vi.mock("../../src/threads/routes.js", async (importOriginal) => {
@@ -125,6 +126,16 @@ vi.mock("../../src/threads/routes.js", async (importOriginal) => {
     ),
   };
 });
+
+/**
+ * A report's own words: what the coordinator reads after its author tag
+ * and the "Worker report from …" line admission adds.
+ */
+const reportText = (body: unknown) =>
+  parseMessageAuthor(String(body)).text.replace(
+    /^Worker report from [^\n]*\n\n/,
+    "",
+  );
 
 const owner = "cards-owner" as UserId;
 const member = "cards-member" as UserId;
@@ -401,6 +412,7 @@ describe("Space thread cards in workerd with real D1", () => {
     await setActivity(childId, "working");
     await recordSpaceStatusLine(
       bindings,
+      Threads.fromEnv(bindings),
       observation({
         type: "submission_running",
         instanceId: childId,
@@ -413,6 +425,7 @@ describe("Space thread cards in workerd with real D1", () => {
     // model call.
     await recordSpaceStatusLine(
       bindings,
+      Threads.fromEnv(bindings),
       observation({
         type: "turn",
         instanceId: childId,
@@ -449,6 +462,7 @@ describe("Space thread cards in workerd with real D1", () => {
     model.answer = '"Counted 453 .tsx files in apps/web."\nExtra prose.';
     await recordSpaceStatusLine(
       bindings,
+      Threads.fromEnv(bindings),
       observation({
         type: "submission_settled",
         instanceId: childId,
@@ -473,6 +487,7 @@ describe("Space thread cards in workerd with real D1", () => {
       .run();
     await recordSpaceStatusLine(
       bindings,
+      Threads.fromEnv(bindings),
       observation({
         type: "submission_settled",
         instanceId: childId,
@@ -494,6 +509,7 @@ describe("Space thread cards in workerd with real D1", () => {
     model.answer = "Counted 453 .tsx files in apps/web";
     await recordSpaceStatusLine(
       bindings,
+      Threads.fromEnv(bindings),
       observation({
         type: "submission_settled",
         instanceId: childId,
@@ -520,6 +536,7 @@ describe("Space thread cards in workerd with real D1", () => {
       clock += 60_000;
       await recordSpaceStatusLine(
         bindings,
+        Threads.fromEnv(bindings),
         observation({
           type: "turn",
           instanceId: childId,
@@ -634,6 +651,7 @@ describe("Space thread cards in workerd with real D1", () => {
     ) =>
       recordSpaceStatusLine(
         bindings,
+        Threads.fromEnv(bindings),
         observation({
           type: "submission_settled",
           instanceId: threadId,
@@ -652,8 +670,10 @@ describe("Space thread cards in workerd with real D1", () => {
     expect(agentPosts[0]).toMatchObject({
       path: `/v1/agents/dx/${spaceId}`,
       sourceThreadId: childId,
-      body: { kind: "user", body: reply },
+      body: { kind: "user" },
     });
+    // Admission frames it as the child's worker report, after its tag.
+    expect(reportText(agentPosts[0]?.body.body)).toBe(reply);
     // Seen again, the same turn's report carries the same key, which Flue
     // admits once.
     await settle("sub_overview", finishedTurn(childId, "sub_overview", reply));
@@ -701,7 +721,7 @@ describe("Space thread cards in workerd with real D1", () => {
         `Folder ${index + 1} holds part of the extension and its tests, described at some length here.`,
     ).join("\n\n");
     await settle("sub_long", finishedTurn(childId, "sub_long", long));
-    const shortened = String(agentPosts[0]?.body.body);
+    const shortened = reportText(agentPosts[0]?.body.body);
     expect(shortened.length).toBeLessThanOrEqual(900);
     expect(shortened.startsWith("Folder 1 holds part")).toBe(true);
     expect(shortened).toContain("The whole answer is in the thread.");
@@ -736,6 +756,7 @@ describe("Space thread cards in workerd with real D1", () => {
     await setActivity(loose, "working");
     await recordSpaceStatusLine(
       bindings,
+      Threads.fromEnv(bindings),
       observation({
         type: "turn",
         instanceId: loose,

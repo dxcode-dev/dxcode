@@ -1,21 +1,24 @@
-import {
-  THREAD_TITLE_MAX_LENGTH,
-  type ThreadModelSelection,
-  type UserId,
-} from "@dx/domain";
-import type { Bindings } from "../http/types.js";
+import { THREAD_TITLE_MAX_LENGTH, type ThreadModelSelection } from "@dx/domain";
+import { Effect, Result } from "effect";
 import {
   agentModeSelection,
   idempotentThreadId,
   sha256Hex,
 } from "../threads/agent-tools.js";
-import { ownerRequest } from "../threads/owner-request.js";
+import { ownerPrincipal } from "../threads/owner-principal.js";
+import {
+  openRefusalText,
+  ThreadPostRefused,
+  type ThreadsLayer,
+  type ThreadsShape,
+  withThreads,
+} from "../threads/threads.js";
 
 /**
  * How work after a turn starts. A dx run ends with its turn, in dx mode and
  * in Claude Code mode alike, so nothing waits in the workspace: a schedule or
  * a GitHub event wakes a Thread the same way `send_thread_message` does, by
- * delivering a user message through the owner's own agent route. Flue admits
+ * posting a user message as the owner with `Threads.post`. Flue admits
  * it as a new turn (or steers a running one), DxAgent resolves the Thread's
  * model, and a Claude Code Thread resumes its Claude session. The message's
  * author tag carries `automation`, so the agent and the transcript know it
@@ -26,25 +29,29 @@ import { ownerRequest } from "../threads/owner-request.js";
  */
 
 export interface WakeTarget {
-  readonly bindings: Bindings;
+  /** The Threads service, built where the wake's work entered Core. */
+  readonly threads: ThreadsLayer;
   readonly ownerUserId: string;
   readonly automation: "schedule" | "github" | "artifact" | "settings";
-  readonly waitUntil?: (promise: Promise<unknown>) => void;
 }
 
-const failure = (
+/** A refused delivery as the sweep logs it: what failed, then why. */
+const failure = (operation: string, refusal: string, message: string) =>
+  new Error(`${operation} failed: ${refusal} (${message})`);
+
+/** Runs `post` on the owner's Threads; a refusal rejects as one line. */
+const asOwner = async <A>(
+  target: Pick<WakeTarget, "threads">,
   operation: string,
-  status: number,
-  payload: Record<string, unknown> | undefined,
+  ask: (threads: ThreadsShape) => Effect.Effect<A, ThreadPostRefused>,
 ) => {
-  const detail = (payload?.data ?? payload?.error) as
-    | { code?: string; type?: string; message?: string }
-    | undefined;
-  return new Error(
-    `${operation} failed: ${detail?.code ?? detail?.type ?? status}${
-      detail?.message === undefined ? "" : ` (${detail.message})`
-    }`,
-  );
+  try {
+    return await withThreads(target.threads, ask);
+  } catch (cause) {
+    if (cause instanceof ThreadPostRefused)
+      throw failure(operation, cause.refusal, cause.message);
+    throw cause;
+  }
 };
 
 /** Delivers a message to an existing Thread; returns its submission. */
@@ -54,22 +61,19 @@ export const deliverMessage = async (
   body: string,
   key: string,
 ) => {
-  const { response, payload } = await ownerRequest(
-    {
-      bindings: target.bindings,
-      ownerUserId: target.ownerUserId as UserId,
-      automation: target.automation,
-      ...(target.waitUntil === undefined
-        ? {}
-        : { waitUntil: target.waitUntil }),
-    },
-    "POST",
-    `/v1/agents/dx/${encodeURIComponent(threadId)}`,
-    { kind: "user", body, idempotencyKey: await sha256Hex(key) },
+  const idempotencyKey = await sha256Hex(key);
+  const { submissionId } = await asOwner(
+    target,
+    "Delivering the message",
+    (threads) =>
+      threads.post({
+        actor: ownerPrincipal(target.ownerUserId),
+        threadId,
+        text: body,
+        key: idempotencyKey,
+        attribution: { automation: target.automation },
+      }),
   );
-  const submissionId = payload?.submissionId;
-  if (response.status !== 202 || typeof submissionId !== "string")
-    throw failure("Delivering the message", response.status, payload);
   return submissionId;
 };
 
@@ -83,21 +87,17 @@ export const resumeThread = async (
   threadId: string,
   key: string,
 ) => {
-  const { response, payload } = await ownerRequest(
-    {
-      bindings: target.bindings,
-      ownerUserId: target.ownerUserId as UserId,
-      ...(target.waitUntil === undefined
-        ? {}
-        : { waitUntil: target.waitUntil }),
-    },
-    "POST",
-    `/v1/agents/dx/${encodeURIComponent(threadId)}`,
-    { kind: "resume", idempotencyKey: await sha256Hex(key) },
+  const idempotencyKey = await sha256Hex(key);
+  const { submissionId } = await asOwner(
+    target,
+    "Resuming the Thread",
+    (threads) =>
+      threads.resume({
+        actor: ownerPrincipal(target.ownerUserId),
+        threadId,
+        key: idempotencyKey,
+      }),
   );
-  const submissionId = payload?.submissionId;
-  if (response.status !== 202 || typeof submissionId !== "string")
-    throw failure("Resuming the Thread", response.status, payload);
   return submissionId;
 };
 
@@ -145,32 +145,31 @@ export const startThread = async (
 ) => {
   const threadId = await idempotentThreadId(input.key);
   // No one picks a plan here: a Claude Code Thread an automation starts
-  // takes dx's automatic pick at creation.
-  const { response, payload } = await ownerRequest(
-    {
-      bindings: target.bindings,
-      ownerUserId: target.ownerUserId as UserId,
-      automation: target.automation,
-      ...(target.waitUntil === undefined
-        ? {}
-        : { waitUntil: target.waitUntil }),
-    },
-    "POST",
-    "/v1/threads",
-    {
-      threadId,
-      parentThreadId: input.parentThreadId,
-      ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
-      // A title longer than the Thread title limit fails validation.
-      title: input.title.slice(0, THREAD_TITLE_MAX_LENGTH).trimEnd(),
-      generateTitle: false,
-      ...(input.selection === undefined ? {} : { selection: input.selection }),
-      initialMessage: { body: input.prompt, attachments: [] },
-    },
+  // takes dx's automatic pick at creation. A repeated start answers with
+  // the Thread the first one created.
+  const opened = await withThreads(target.threads, (threads) =>
+    threads
+      .open({
+        actor: ownerPrincipal(target.ownerUserId),
+        threadId,
+        parentThreadId: input.parentThreadId,
+        ...(input.projectId === undefined
+          ? {}
+          : { projectId: input.projectId }),
+        // A title longer than the Thread title limit fails validation.
+        title: input.title.slice(0, THREAD_TITLE_MAX_LENGTH).trimEnd(),
+        keepTitle: true,
+        ...(input.selection === undefined
+          ? {}
+          : { selection: input.selection }),
+        message: { text: input.prompt },
+        attribution: { automation: target.automation },
+      })
+      .pipe(Effect.result),
   );
-  const created = payload?.data as { readonly id?: string } | undefined;
-  // A repeated start answers with the Thread the first one created.
-  if (!response.ok || created?.id === undefined)
-    throw failure("Starting a Thread", response.status, payload);
-  return created.id;
+  if (Result.isFailure(opened))
+    throw new Error(
+      `Starting a Thread failed: ${openRefusalText(opened.failure)}`,
+    );
+  return opened.success.thread.id;
 };

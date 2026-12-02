@@ -23,7 +23,10 @@ import {
   publishRealtimeInvalidation,
 } from "../realtime/publication.js";
 import { threadMembers } from "../thread-sharing/members.js";
-import type { ThreadToolsContext } from "../threads/agent-tools.js";
+import {
+  type ThreadToolsContext,
+  toolThreads,
+} from "../threads/agent-tools.js";
 import { readCallingThread } from "../threads/calling-thread.js";
 import { storeBoardImages } from "./artifact-images.js";
 import { artifactCommented, artifactSaved } from "./ask-effects.js";
@@ -1161,14 +1164,18 @@ const applyCommentOperations = async (
             });
     if (result.kind === "saved" && operation.resolve === undefined) {
       // People the agent's comment mentions are notified.
-      const effects = artifactCommented(context.bindings, {
-        threadId,
-        artifactId,
-        commentId: result.comment.id,
-        quote: result.comment.quote,
-        body: result.comment.body,
-        writer,
-      });
+      const effects = artifactCommented(
+        context.bindings,
+        {
+          threadId,
+          artifactId,
+          commentId: result.comment.id,
+          quote: result.comment.quote,
+          body: result.comment.body,
+          writer,
+        },
+        { threads: toolThreads(context) },
+      );
       if (context.waitUntil === undefined) await effects;
       else context.waitUntil(effects);
     }

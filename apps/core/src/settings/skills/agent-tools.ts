@@ -10,7 +10,10 @@ import { defineTool, type ToolDefinition } from "@flue/runtime";
 import { Effect, Result, Schema } from "effect";
 import * as v from "valibot";
 import { settleOwnerAsk } from "../../thread-artifacts/owner-ask.js";
-import type { ThreadToolsContext } from "../../threads/agent-tools.js";
+import {
+  type ThreadToolsContext,
+  toolThreads,
+} from "../../threads/agent-tools.js";
 import { pluginBundleLayers } from "../plugins/bundles/layers.js";
 import {
   PluginProposalRefused,
@@ -361,13 +364,17 @@ export const createSkillTools = (
             ask_artifact_id === null
               ? []
               : [
-                  settleOwnerAsk(context.bindings, {
-                    threadId: callingThreadId,
-                    artifactId: ask_artifact_id,
-                    marker: id,
-                    outcome: `Replaced by ${proposal.id}.`,
-                    writer: { kind: "agent", submissionId },
-                  }).catch(() => false),
+                  settleOwnerAsk(
+                    context.bindings,
+                    {
+                      threadId: callingThreadId,
+                      artifactId: ask_artifact_id,
+                      marker: id,
+                      outcome: `Replaced by ${proposal.id}.`,
+                      writer: { kind: "agent", submissionId },
+                    },
+                    toolThreads(context),
+                  ).catch(() => false),
                 ],
           ),
         );
@@ -461,13 +468,17 @@ export const createSkillTools = (
           ask_artifact_id === null
             ? []
             : [
-                settleOwnerAsk(context.bindings, {
-                  threadId: callingThreadId,
-                  artifactId: ask_artifact_id,
-                  marker: id,
-                  outcome: `Replaced by ${proposal.id}.`,
-                  writer: { kind: "agent", submissionId },
-                }).catch(() => false),
+                settleOwnerAsk(
+                  context.bindings,
+                  {
+                    threadId: callingThreadId,
+                    artifactId: ask_artifact_id,
+                    marker: id,
+                    outcome: `Replaced by ${proposal.id}.`,
+                    writer: { kind: "agent", submissionId },
+                  },
+                  toolThreads(context),
+                ).catch(() => false),
               ],
         ),
       );

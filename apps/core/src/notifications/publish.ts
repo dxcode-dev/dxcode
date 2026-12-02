@@ -17,8 +17,9 @@ import {
   type ChannelDelivery,
   ChannelDeliveryError,
   ChannelNotReachable,
+  type NotificationChannel as DeliveryChannel,
 } from "./channels/channel.js";
-import { notificationChannels } from "./channels/index.js";
+import { accountChannels, notificationChannels } from "./channels/index.js";
 import { cutExcerpt, plainExcerptText } from "./excerpt.js";
 import {
   insertNotifications,
@@ -28,7 +29,12 @@ import {
   recordDelivery,
   threadTitle,
 } from "./repository.js";
-import { NOTIFICATION_TOPICS, topicOffersChannel } from "./topics.js";
+import {
+  isAccountKind,
+  NOTIFICATION_TOPICS,
+  topicDefault,
+  topicOffersChannel,
+} from "./topics.js";
 import { signUnsubscribeToken } from "./unsubscribe-token.js";
 
 /** Something happened in a Thread that concerns some people. */
@@ -156,9 +162,31 @@ export const subscribed = (
   topic: NotificationTopic,
   channel: NotificationChannel,
 ) => {
-  const fallback = NOTIFICATION_TOPICS[topic].defaults[channel];
+  const fallback = topicDefault(NOTIFICATION_TOPICS[topic], channel);
   if (fallback === undefined) return false;
   return preferences.get(preferenceKey(userId, topic, channel)) ?? fallback;
+};
+
+/**
+ * The kinds on `account` that someone among the recipients turned on for
+ * this topic: every stored choice that is not email, push, or phone.
+ */
+const turnedOnAccountKinds = (
+  preferences: ReadonlyMap<string, boolean>,
+  topic: NotificationTopic,
+): ReadonlyArray<string> => {
+  const kinds = new Set<string>();
+  for (const [key, enabled] of preferences) {
+    const [, keyTopic, channel] = key.split("\n");
+    if (
+      enabled &&
+      keyTopic === topic &&
+      channel !== undefined &&
+      isAccountKind(channel)
+    )
+      kinds.add(channel);
+  }
+  return [...kinds];
 };
 
 /**
@@ -254,7 +282,7 @@ export const publishNotification = async (
       channel.urgentOnly !== true ||
       (event.urgent === true && topicOffersChannel(topic, channel.id)),
   );
-  const channels = considered.filter((channel) => channel.available);
+  const builtIn = considered.filter((channel) => channel.available);
   const origin = bindings.DX_AUTH_URL?.trim().replace(/\/+$/, "");
   const secret = bindings.BETTER_AUTH_SECRET;
   // An urgent sender learns which of the topic's channels could not try.
@@ -268,7 +296,14 @@ export const publishNotification = async (
           reach
             .get(userId)
             ?.notReached.push({ channel: channel.id, reason: "unavailable" });
-  if (channels.length === 0 || !origin || secret === undefined) return result();
+  if (!origin || secret === undefined) return result();
+  // Only the channels that read per publish, such as a plugin's.
+  const prepared = (list: ReadonlyArray<DeliveryChannel>) =>
+    list.flatMap((channel) =>
+      channel.prepare === undefined
+        ? []
+        : [channel.prepare({ recipients: userIds, threadId: event.threadId })],
+    );
   const [preferences, contacts, title, actor] = await Promise.all([
     notificationPreferences(db, userIds),
     recipientContacts(db, userIds),
@@ -276,13 +311,17 @@ export const publishNotification = async (
     event.actorUserId === undefined
       ? Promise.resolve({ name: event.actorName ?? "Someone" })
       : userIdentity(db, event.actorUserId),
-    // Only the channels that read per publish, such as a plugin's.
-    ...channels.flatMap((channel) =>
-      channel.prepare === undefined
-        ? []
-        : [channel.prepare({ recipients: userIds, threadId: event.threadId })],
-    ),
+    ...prepared(builtIn),
   ]);
+  // A kind on `account` joins only when a recipient turned it on, so its
+  // reads wait for the choices and cost nothing when nobody chose one.
+  const onAccounts = accountChannels(
+    bindings,
+    turnedOnAccountKinds(preferences, topic.id),
+  );
+  await Promise.all(prepared(onAccounts));
+  const channels = [...builtIn, ...onAccounts];
+  if (channels.length === 0) return result();
   const content = topic.content({
     actorName: actor.name,
     threadTitle: title,
@@ -339,6 +378,7 @@ export const publishNotification = async (
             recipient: { userId: recipientUserId, ...recipient },
             content,
             topic: topic.id,
+            urgent: event.urgent === true,
             threadId: event.threadId,
             topicNoun: topic.noun,
             links: {

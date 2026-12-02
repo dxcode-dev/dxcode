@@ -23,6 +23,7 @@ import { loadThreadWorkspaceAgentInstructions } from "../settings/workspace-agen
 import { readSpaceAgentPromptData } from "../spaces/agent/prompt-data.js";
 import { readStartingSpace } from "../spaces/agent-prompt.js";
 import { spacesEnabled } from "../spaces/availability.js";
+import { Threads, type ThreadsLayer } from "../threads/threads.js";
 import type { PluginAgentDefinition } from "./agents/definition.js";
 import { pluginAgentThreadOf } from "./agents/threads.js";
 import type { PluginHostContext } from "./host.js";
@@ -61,7 +62,19 @@ export const agentPluginHostContext = (): PluginHostContext => {
 export const agentThreadToolsContext = () => ({
   ...agentPluginHostContext(),
   waitUntil,
+  threads: agentThreads(),
 });
+
+let builtThreads: ThreadsLayer | undefined;
+
+/**
+ * The Threads service the agent's tools use, built once where the agent's
+ * Durable Object starts, from its `env` and the runtime's `waitUntil`.
+ */
+const agentThreads = () => {
+  builtThreads ??= Threads.fromEnv(env as Bindings, { waitUntil });
+  return builtThreads;
+};
 
 /**
  * The plugin tool set for one agent submission, recorded with it, and the

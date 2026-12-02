@@ -16,6 +16,7 @@ import {
   TEST_RUNNER_PROFILE_CATALOG,
 } from "../../src/testing/bindings.js";
 import { createThreadTools } from "../../src/threads/agent-tools.js";
+import { Threads } from "../../src/threads/threads.js";
 
 /**
  * A person or an agent picks the Claude Pro/Max plan a new Claude Code
@@ -621,10 +622,9 @@ describe("Claude plan auto pick", () => {
     // An automation's Thread takes the pick too.
     const automated = await startThread(
       {
-        bindings,
+        threads: Threads.fromEnv(bindings, { waitUntil: keep }),
         ownerUserId: userId,
         automation: "schedule",
-        waitUntil: keep,
       },
       {
         parentThreadId: parentId,
@@ -677,10 +677,9 @@ describe("Claude plan auto pick", () => {
     // From an automation: the same, never B's.
     const automated = await startThread(
       {
-        bindings,
+        threads: Threads.fromEnv(bindings, { waitUntil: keep }),
         ownerUserId: a.userId,
         automation: "schedule",
-        waitUntil: keep,
       },
       {
         parentThreadId: composerId,
@@ -713,10 +712,9 @@ describe("Claude plan auto pick", () => {
     await expect(
       startThread(
         {
-          bindings,
+          threads: Threads.fromEnv(bindings, { waitUntil: keep }),
           ownerUserId: a.userId,
           automation: "schedule",
-          waitUntil: keep,
         },
         {
           parentThreadId: composerId,

@@ -2,6 +2,8 @@ import { WorkspaceSlug } from "@dx/domain";
 import { Schema } from "effect";
 import { defineEndpoint } from "../http/endpoint.js";
 import {
+  NotificationChannelParamsSchema,
+  NotificationChannelsResponseSchema,
   NotificationErrorResponseSchema,
   NotificationPreferencesResponseSchema,
   PhoneStateResponseSchema,
@@ -10,6 +12,7 @@ import {
   RemovePushDeviceRequestSchema,
   SendTestPushResponseSchema,
   SetPhoneNumberRequestSchema,
+  StartAccountLinkResponseSchema,
   UpdateNotificationPreferenceRequestSchema,
   UpdateWorkspaceNotificationLimitsRequestSchema,
   WorkspaceNotificationLimitsResponseSchema,
@@ -88,6 +91,37 @@ export const SendTestPushEndpoint = defineEndpoint({
   method: "POST",
   path: "/v1/notifications/push/test",
   success: SendTestPushResponseSchema,
+  refusals: notificationRefusals,
+});
+
+export const ListNotificationChannelsEndpoint = defineEndpoint({
+  id: "notifications.listChannels",
+  summary:
+    "List the channel kinds plugins declare for the person, with their linked accounts",
+  method: "GET",
+  path: "/v1/notifications/channels",
+  success: NotificationChannelsResponseSchema,
+  refusals: notificationRefusals,
+});
+
+/** Starting a link also refuses past five open links (429). */
+export const StartAccountLinkEndpoint = defineEndpoint({
+  id: "notifications.startAccountLink",
+  summary: "Start linking the person's account for a channel kind",
+  method: "POST",
+  path: "/v1/notifications/channels/:kind/link",
+  params: NotificationChannelParamsSchema,
+  success: StartAccountLinkResponseSchema,
+  refusals: phoneRefusals,
+});
+
+export const RemoveAccountLinkEndpoint = defineEndpoint({
+  id: "notifications.removeAccountLink",
+  summary: "Remove the account the person linked for a channel kind",
+  method: "DELETE",
+  path: "/v1/notifications/channels/:kind/link",
+  params: NotificationChannelParamsSchema,
+  success: NotificationChannelsResponseSchema,
   refusals: notificationRefusals,
 });
 

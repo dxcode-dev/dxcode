@@ -2,6 +2,7 @@ import { sweepClaudePlanWaits } from "../claude-code/plan-wait.js";
 import type { Bindings } from "../http/types.js";
 import { automationLogger } from "../logging.js";
 import { spacesEnabled } from "../spaces/availability.js";
+import { Threads, type ThreadsLayer } from "../threads/threads.js";
 import { creatorAccessEnded } from "./creator.js";
 import {
   claimFiring,
@@ -83,10 +84,10 @@ export const SCHEDULE_WAKE_MESSAGE =
 
 const fireSchedule = async (
   bindings: Bindings,
+  threads: ThreadsLayer,
   db: D1Database,
   row: ScheduleRow,
   now: Date,
-  waitUntil?: (promise: Promise<unknown>) => void,
 ) => {
   const occurrence = row.next_run_at as string;
   if (!(await claimFiring(db, row, now))) return;
@@ -121,10 +122,9 @@ const fireSchedule = async (
     return;
   }
   const target: WakeTarget = {
-    bindings,
+    threads,
     ownerUserId: row.owner_user_id,
     automation: "schedule",
-    ...(waitUntil === undefined ? {} : { waitUntil }),
   };
   // Names this firing: the same occurrence of the same schedule.
   const key = `schedule:${row.thread_id}:${row.created_at}:${occurrence}`;
@@ -172,7 +172,8 @@ const fireSchedule = async (
 export const sweepAutomations = async (
   bindings: Bindings,
   now = new Date(),
-  waitUntil?: (promise: Promise<unknown>) => void,
+  /** The cron run's Threads service; a test's sweep builds its own. */
+  threads: ThreadsLayer = Threads.fromEnv(bindings),
 ) => {
   const db = bindings.DB;
   if (db === undefined) return { schedules: 0, expired: 0, resumed: 0 };
@@ -182,11 +183,7 @@ export const sweepAutomations = async (
       expireSubscriptions(db, now),
       sweepClaudePlanWaits(db, now, (wait) =>
         resumeThread(
-          {
-            bindings,
-            ownerUserId: wait.ownerUserId,
-            ...(waitUntil === undefined ? {} : { waitUntil }),
-          },
+          { threads, ownerUserId: wait.ownerUserId },
           wait.threadId,
           wait.key,
         ).then(() =>
@@ -200,7 +197,7 @@ export const sweepAutomations = async (
     ]);
     await Promise.all(
       schedules.map((row) =>
-        fireSchedule(bindings, db, row, now, waitUntil).catch((cause) =>
+        fireSchedule(bindings, threads, db, row, now).catch((cause) =>
           automationLogger.error("Schedule sweep failed.", {
             event: "schedule_sweep_failed",
             threadId: row.thread_id,

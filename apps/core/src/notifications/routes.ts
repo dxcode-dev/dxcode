@@ -2,6 +2,8 @@ import {
   ListNotificationsResponseSchema,
   MarkNotificationsReadRequestSchema,
   MarkNotificationsReadResponseSchema,
+  NotificationChannelSchema,
+  NotificationChannelsResponseSchema,
   type NotificationErrorCode,
   NotificationErrorResponseSchema,
   NotificationPreferencesResponseSchema,
@@ -12,6 +14,7 @@ import {
   RemovePushDeviceRequestSchema,
   SendTestPushResponseSchema,
   SetPhoneNumberRequestSchema,
+  StartAccountLinkResponseSchema,
   UpdateNotificationPreferenceRequestSchema,
 } from "@dx/api";
 import type { UserId } from "@dx/domain";
@@ -21,11 +24,15 @@ import { readBoundedJson } from "../http/bounded-body.js";
 import type { AppEnv, Bindings } from "../http/types.js";
 import { notificationLogger } from "../logging.js";
 import { publishNotificationsInvalidation } from "../realtime/publication.js";
+import { userIdentity } from "../thread-sharing/service.js";
+import { askLinkedAccounts, LinkedAccounts } from "./accounts.js";
 import { ChannelNotReachable } from "./channels/channel.js";
 import { deploymentVapidKeys, notificationChannels } from "./channels/index.js";
 import {
+  declaredChannels,
   dispatchDelivery,
   personalProviders,
+  pluginChannel,
   providerName,
 } from "./channels/plugin-channel.js";
 import { deliverPush, type PushChannelContext } from "./channels/push.js";
@@ -51,7 +58,11 @@ import {
   setNotificationPreference,
   unreadNotificationCount,
 } from "./repository.js";
-import { NOTIFICATION_TOPICS, topicOffersChannel } from "./topics.js";
+import {
+  isAccountKind,
+  NOTIFICATION_TOPICS,
+  topicOffersChannel,
+} from "./topics.js";
 import { verifyUnsubscribeToken } from "./unsubscribe-token.js";
 
 const failure = (
@@ -182,6 +193,21 @@ const phoneStateResponse = async (
     200,
   );
 };
+
+/** Every channel kind declared for the person, with their linked accounts. */
+const channelsResponse = async (context: Context<AppEnv>, userId: UserId) =>
+  context.json(
+    Schema.encodeUnknownSync(NotificationChannelsResponseSchema)({
+      status: "success",
+      data: {
+        channels: await askLinkedAccounts(
+          LinkedAccounts.fromEnv(context.env),
+          (accounts) => accounts.state(userId),
+        ),
+      },
+    }),
+    200,
+  );
 
 /** Mounted at `/v1/notifications`: the signed-in person's inbox. */
 export const notificationRoutes = new Hono<AppEnv>()
@@ -412,6 +438,97 @@ export const notificationRoutes = new Hono<AppEnv>()
       return phoneStateResponse(context, db, userId);
     }),
   )
+  .get("/channels", (context) =>
+    handle(context, (_db, userId) => channelsResponse(context, userId)),
+  )
+  /**
+   * Connect: asks the plugin that provides the kind for them how they sign
+   * in to the service. The link it completes is theirs only.
+   */
+  .post("/channels/:kind/link", (context) =>
+    handle(context, async (db, userId) => {
+      const kind = Schema.decodeUnknownOption(NotificationChannelSchema)(
+        context.req.param("kind"),
+      );
+      if (Option.isNone(kind))
+        return failure(
+          context,
+          "INVALID_REQUEST",
+          400,
+          "Request validation failed.",
+        );
+      // Where the plugin sends the person back to: the deployment's own
+      // URL, else the origin this request reached.
+      const origin =
+        context.env.DX_AUTH_URL?.trim().replace(/\/+$/, "") ||
+        new URL(context.req.url).origin;
+      const name = (await userIdentity(db, userId)).name;
+      const started = await askLinkedAccounts(
+        LinkedAccounts.fromEnv(context.env),
+        (accounts) =>
+          accounts.start({
+            userId,
+            kind: kind.value,
+            name,
+            returnUrl: `${origin}/settings/notifications?linked=${encodeURIComponent(kind.value)}`,
+          }),
+      );
+      if (!started.ok)
+        return started.refused === "too_many"
+          ? failure(
+              context,
+              "ACCOUNT_LINK_TOO_MANY",
+              429,
+              "Finish or wait out the links you started, then try again.",
+            )
+          : started.refused === "unavailable"
+            ? failure(
+                context,
+                "CHANNEL_UNAVAILABLE",
+                400,
+                "No plugin installed for you or your workspace links that kind of account.",
+              )
+            : failure(
+                context,
+                "ACCOUNT_LINK_FAILED",
+                400,
+                "The plugin could not start the link. Try again, or check the plugin's settings.",
+              );
+      return context.json(
+        Schema.encodeUnknownSync(StartAccountLinkResponseSchema)({
+          status: "success",
+          data: started.data,
+        }),
+        200,
+      );
+    }),
+  )
+  .delete("/channels/:kind/link", (context) =>
+    handle(context, async (_db, userId) => {
+      const kind = Schema.decodeUnknownOption(NotificationChannelSchema)(
+        context.req.param("kind"),
+      );
+      if (Option.isNone(kind))
+        return failure(
+          context,
+          "INVALID_REQUEST",
+          400,
+          "Request validation failed.",
+        );
+      const telling = await askLinkedAccounts(
+        LinkedAccounts.fromEnv(context.env),
+        (accounts) => accounts.remove(userId, kind.value),
+      );
+      if (telling !== undefined) {
+        try {
+          context.executionCtx.waitUntil(telling);
+        } catch {
+          await telling;
+        }
+      }
+      return channelsResponse(context, userId);
+    }),
+  )
   /** Sends one push through the same path a notification takes. */
   .post("/push/test", (context) =>
     handle(context, async (_db, userId) => {
@@ -449,11 +566,26 @@ const subscriptions = async (
   bindings: Bindings,
   userId: UserId,
 ): Promise<ReadonlyArray<NotificationSubscriptionData>> => {
-  const [preferences, phoneProviders] = await Promise.all([
+  const [preferences, declared, linked] = await Promise.all([
     notificationPreferences(db, [userId]),
-    personalProviders(db, "phone", userId),
+    declaredChannels(db, userId),
+    askLinkedAccounts(LinkedAccounts.fromEnv(bindings), (accounts) =>
+      accounts.activeKinds(userId),
+    ),
   ]);
-  const channels = Object.values(notificationChannels(bindings));
+  const builtIn = notificationChannels(bindings);
+  // Email and push, then each kind a plugin that runs for them declares.
+  // `phone` is listed only when one does: a call needs a plugin that
+  // places it.
+  const channels = [
+    builtIn.email,
+    builtIn.push,
+    ...declared.map((channel) =>
+      channel.address === "phone"
+        ? builtIn.phone
+        : pluginChannel(channel, bindings),
+    ),
+  ];
   // Only the pairs a topic offers: an agent update or a woken Thread is a
   // nudge, not mail.
   return Object.values(NOTIFICATION_TOPICS).flatMap((topic) =>
@@ -465,10 +597,10 @@ const subscriptions = async (
         title: channel.subscriptionTitle(topic.noun),
         description: channel.subscriptionDescription(topic.trigger),
         enabled: subscribed(preferences, userId, topic.id, channel.id),
-        // A call needs a plugin that places it for this person.
+        // A kind on `account` reaches them once they linked one.
         available:
           channel.available &&
-          (channel.id !== "phone" || phoneProviders.length > 0),
+          (!isAccountKind(channel.id) || linked.has(channel.id)),
       })),
   );
 };
@@ -506,12 +638,16 @@ export const notificationPreferenceRoutes = new Hono<AppEnv>()
           400,
           "Request validation failed.",
         );
-      // A topic that does not offer the channel has no such choice to make.
+      // A topic that does not offer the channel has no such choice to
+      // make, nor does a kind no plugin that runs for them declares.
+      const { channel } = body.value;
       if (
-        !topicOffersChannel(
-          NOTIFICATION_TOPICS[body.value.topic],
-          body.value.channel,
-        )
+        !topicOffersChannel(NOTIFICATION_TOPICS[body.value.topic], channel) ||
+        (channel !== "email" &&
+          channel !== "push" &&
+          !(await declaredChannels(db, userId)).some(
+            ({ kind }) => kind === channel,
+          ))
       )
         return failure(
           context,

@@ -1,4 +1,3 @@
-import type { NotificationChannel as NotificationChannelId } from "@dx/api";
 import { deploymentEmailSender } from "../../email/sender.js";
 import type { Bindings } from "../../http/types.js";
 import type { NotificationChannel } from "./channel.js";
@@ -50,14 +49,15 @@ export type NotificationChannelBindings = Pick<
 >;
 
 /**
- * The delivery channels this deployment composes, each reporting whether it
- * can deliver. Add a channel here; settings and delivery pick it up. Email
- * and push are built in; a phone call comes from whichever plugin delivers
- * to the recipient, and carries urgent notifications only.
+ * The delivery channels every publish considers, each reporting whether it
+ * can deliver. Email and push are built in. A phone call comes from
+ * whichever plugin declares `phone` for the recipient, and carries urgent
+ * notifications only. Kinds on `account`, such as Slack, join a publish
+ * only for people who turned them on (`accountChannels`).
  */
 export const notificationChannels = (
   bindings: Bindings,
-): Readonly<Record<NotificationChannelId, NotificationChannel>> => {
+): Readonly<Record<"email" | "push" | "phone", NotificationChannel>> => {
   const links = linksConfigured(bindings);
   const keys = deploymentVapidKeys(bindings);
   const origin = bindings.DX_AUTH_URL?.trim().replace(/\/+$/, "");
@@ -68,10 +68,22 @@ export const notificationChannels = (
         ? { db: bindings.DB, keys, subject: origin }
         : undefined,
     ),
-    phone: pluginChannel("phone", bindings, {
-      subscriptionTitle: (topicNoun) => `Urgent ${topicNoun} calls`,
-      subscriptionDescription: (trigger) =>
-        `Call your confirmed phone number when ${trigger} and it is urgent.`,
-    }),
+    phone: pluginChannel(
+      { kind: "phone", title: "Phone", address: "phone" },
+      bindings,
+    ),
   };
 };
+
+/**
+ * The channels of kinds on `account`, such as Slack, that recipients
+ * turned on. Each is off until its person turns it on, so a publish
+ * reads nothing for a kind nobody chose. Delivery needs no title.
+ */
+export const accountChannels = (
+  bindings: Bindings,
+  kinds: ReadonlyArray<string>,
+): ReadonlyArray<NotificationChannel> =>
+  kinds.map((kind) =>
+    pluginChannel({ kind, title: kind, address: "account" }, bindings),
+  );

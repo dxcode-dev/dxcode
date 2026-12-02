@@ -79,6 +79,7 @@ const authorize = (waitUntil?: (promise: Promise<unknown>) => void) =>
     owner: { scope: "personal", id: "user-233" },
     grantId: "grant-233",
     repositoryId: "42",
+    provider: "github",
     waitUntil,
   });
 

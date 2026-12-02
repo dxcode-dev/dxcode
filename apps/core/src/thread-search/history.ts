@@ -1,7 +1,7 @@
 import { stripMessageAuthorTags } from "@dx/api";
 import type { UserId } from "@dx/domain";
 import type { Bindings } from "../http/types.js";
-import { ownerRequest } from "../threads/owner-request.js";
+import { ownerPrincipal } from "../threads/owner-principal.js";
 
 /** One message of Flue's history read, as the web client receives it. */
 export interface HistoryMessage {
@@ -133,8 +133,7 @@ const settlementFailure = (error: unknown): SettlementFailure | undefined => {
 };
 
 /**
- * Reads a Thread's history as its owner through the route the web client
- * uses. `promptLimit` reads only the latest prompts and their responses;
+ * Reads a Thread's history as its owner, with `Threads.read`. `promptLimit` reads only the latest prompts and their responses;
  * omitted, the whole active history. `settlementIds` adds those submissions'
  * settlements to a limited page.
  */
@@ -145,21 +144,22 @@ export const readHistory = async (
   promptLimit?: number,
   settlementIds?: ReadonlyArray<string>,
 ): Promise<HistoryRead> => {
-  const { response, payload } = await ownerRequest(
-    { bindings, ownerUserId },
-    "GET",
-    `/v1/agents/dx/${encodeURIComponent(threadId)}?view=history${
-      promptLimit === undefined ? "" : `&promptLimit=${promptLimit}`
-    }${
-      settlementIds === undefined
-        ? ""
-        : `&settlementIds=${encodeURIComponent(JSON.stringify(settlementIds))}`
-    }`,
+  const { askThreads } = await import("../threads/threads.js");
+  const read = await askThreads(bindings, (threads) =>
+    threads.read({
+      actor: ownerPrincipal(ownerUserId),
+      threadId,
+      ...(promptLimit === undefined ? {} : { promptLimit }),
+      ...(settlementIds === undefined ? {} : { settlementIds }),
+    }),
   );
-  if (response.status === 404) return { kind: "empty" };
-  if (response.status === 503) return { kind: "busy" };
-  if (!response.ok || payload === undefined)
-    return { kind: "unavailable", status: response.status };
+  // A Thread its owner cannot reach reads as the route answered it: 404.
+  if (read.kind === "empty" || read.kind === "not_found")
+    return { kind: "empty" };
+  if (read.kind === "busy") return { kind: "busy" };
+  if (read.kind === "unavailable")
+    return { kind: "unavailable", status: read.status };
+  const payload = read.payload;
   const settlements = (payload.settlements ?? []) as ReadonlyArray<{
     readonly submissionId?: string;
     readonly outcome?: SettlementOutcome;

@@ -58,15 +58,17 @@ const flue = vi.hoisted(() => ({
 vi.mock("../../src/agents/routes.js", async () => {
   const { Hono } = await import("hono");
   const { useAgentAdmission } = await import("../../src/agents/admission.js");
-  const routes = useAgentAdmission(new Hono());
-  routes.get("/:threadId", (context) => {
+  // Flue: the agent routes serve it behind admission; Threads.post and
+  // Threads.read reach it directly.
+  const fake = new Hono();
+  fake.get("/:threadId", (context) => {
     flue.reads.push({
       threadId: context.req.param("threadId"),
       search: new URL(context.req.url).search,
     });
     return Response.json(flue.history);
   });
-  routes.post("/:threadId", async (context) => {
+  fake.post("/:threadId", async (context) => {
     flue.delivered.push({
       threadId: context.req.param("threadId"),
       body: await context.req.json(),
@@ -76,7 +78,23 @@ vi.mock("../../src/agents/routes.js", async () => {
       { status: 202 },
     );
   });
-  return { dxAgentRoutes: routes };
+  const routes = useAgentAdmission(new Hono());
+  routes.route("/", fake);
+  return {
+    dxAgentRoutes: routes,
+    sendThreadAgent: (threadId: string, delivery: unknown, env: unknown) =>
+      fake.request(
+        `/${threadId}`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(delivery),
+        },
+        env as never,
+      ),
+    readThreadAgent: (threadId: string, search: string, env: unknown) =>
+      fake.request(`/${threadId}${search}`, {}, env as never),
+  };
 });
 
 const bindings = {

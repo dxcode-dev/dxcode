@@ -3,14 +3,18 @@ import {
   GetNotificationPreferencesEndpoint,
   GetPhoneStateEndpoint,
   GetPushStateEndpoint,
+  ListNotificationChannelsEndpoint,
+  type NotificationChannelsData,
   type NotificationPreferencesData,
   type PhoneStateData,
   type PushStateData,
   RegisterPushDeviceEndpoint,
+  RemoveAccountLinkEndpoint,
   RemovePhoneNumberEndpoint,
   RemovePushDeviceEndpoint,
   SendTestPushEndpoint,
   SetPhoneNumberEndpoint,
+  StartAccountLinkEndpoint,
   TestPhoneCallEndpoint,
   UpdateNotificationPreferenceEndpoint,
   type UpdateNotificationPreferenceRequest,
@@ -255,6 +259,60 @@ export const confirmPhoneMutationOptions = (
     "confirm",
     async () => (await dxClient.call(ConfirmPhoneNumberEndpoint)).data,
   );
+
+/**
+ * The channel kinds plugins declare for the person, with the account they
+ * linked for each kind on `account`. While a link waits on a code the
+ * person sends elsewhere, the page rereads this until the account shows.
+ */
+export const notificationChannelsQueryOptions = (userId: UserId) =>
+  queryOptions({
+    queryKey: notificationKeys.channels(userId),
+    queryFn: async ({ signal }) =>
+      (await dxClient.call(ListNotificationChannelsEndpoint, {}, { signal }))
+        .data,
+    staleTime: 30_000,
+    gcTime: 5 * 60_000,
+  });
+
+/**
+ * Connect: dx asks the plugin how the person signs in. The answer is a page
+ * to open, or a code to send the service's bot.
+ */
+export const startAccountLinkMutationOptions = (userId: UserId) =>
+  mutationOptions({
+    mutationKey: [...notificationKeys.channels(userId), "link"] as const,
+    mutationFn: async (kind: string) =>
+      (
+        await dxClient.call(StartAccountLinkEndpoint, {
+          params: { kind },
+        })
+      ).data,
+  });
+
+/**
+ * Removes the linked account; the rows of its kind stop delivering, so the
+ * preferences reread.
+ */
+export const removeAccountLinkMutationOptions = (
+  client: QueryClient,
+  userId: UserId,
+) =>
+  mutationOptions({
+    mutationKey: [...notificationKeys.channels(userId), "unlink"] as const,
+    mutationFn: async (kind: string) =>
+      (
+        await dxClient.call(RemoveAccountLinkEndpoint, {
+          params: { kind },
+        })
+      ).data,
+    onSuccess: (state: NotificationChannelsData) => {
+      client.setQueryData(notificationKeys.channels(userId), state);
+      void client.invalidateQueries({
+        queryKey: notificationKeys.preferences(userId),
+      });
+    },
+  });
 
 /**
  * What a refused phone change says ("One test call a minute, and 5 a

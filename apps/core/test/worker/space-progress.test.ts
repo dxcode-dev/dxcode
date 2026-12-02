@@ -23,6 +23,7 @@ import { publishThreadChangesResidentCandidate } from "../../src/thread-changes/
 import { shareThreadReads } from "../../src/thread-sharing/middleware.js";
 import { createThreadTools } from "../../src/threads/agent-tools.js";
 import { threadRoutes } from "../../src/threads/routes.js";
+import { Threads } from "../../src/threads/threads.js";
 import { project, thread } from "./fixtures.js";
 import { runRepositories } from "./runtime.js";
 import { seedSpaceUsers } from "./space-users.js";
@@ -339,6 +340,7 @@ describe("a Space's members see its threads change live", () => {
     await viewer.spaceAnnouncements();
     await deliverGitHubWebhook(
       bindings,
+      Threads.fromEnv(bindings),
       "pull_request",
       "closed",
       mergedPull(21, new Date().toISOString()),
@@ -382,24 +384,37 @@ describe("how a Space's thread ships", () => {
 
     // Closing PR #13 without merging ships nothing; neither does another
     // repository's PR #12.
-    await deliverGitHubWebhook(bindings, "pull_request", "closed", {
-      ...mergedPull(13, new Date().toISOString()),
-      pull_request: {
-        ...mergedPull(13, new Date().toISOString()).pull_request,
-        merged: false,
-        merged_at: null,
+    await deliverGitHubWebhook(
+      bindings,
+      Threads.fromEnv(bindings),
+      "pull_request",
+      "closed",
+      {
+        ...mergedPull(13, new Date().toISOString()),
+        pull_request: {
+          ...mergedPull(13, new Date().toISOString()).pull_request,
+          merged: false,
+          merged_at: null,
+        },
       },
-    });
-    await deliverGitHubWebhook(bindings, "pull_request", "closed", {
-      ...mergedPull(12, new Date().toISOString()),
-      repository: { full_name: "acme/elsewhere" },
-    });
+    );
+    await deliverGitHubWebhook(
+      bindings,
+      Threads.fromEnv(bindings),
+      "pull_request",
+      "closed",
+      {
+        ...mergedPull(12, new Date().toISOString()),
+        repository: { full_name: "acme/elsewhere" },
+      },
+    );
     expect((await shipState(fixer))?.shipped_at).toBeNull();
     expect((await shipState(bystander))?.shipped_at).toBeNull();
 
     const mergedAt = new Date(Date.now() - 60_000).toISOString();
     await deliverGitHubWebhook(
       bindings,
+      Threads.fromEnv(bindings),
       "pull_request",
       "closed",
       mergedPull(12, mergedAt),
@@ -465,20 +480,26 @@ describe("how a Space's thread ships", () => {
         "UPDATE threads SET activity_status = 'working', last_activity_at = ?1 WHERE id IN (?2, ?3)",
       ).bind(now, spaceId, fixer),
     ]);
-    await deliverGitHubWebhook(bindings, "pull_request", "opened", {
-      repository: { full_name: REPO },
-      sender: { login: "alice" },
-      pull_request: {
-        number: 31,
-        user: { login: "alice" },
-        head: { sha: "d".repeat(40), ref: "fix/coupon-rounding" },
-        html_url: `https://github.com/${REPO}/pull/31`,
-        title: "Fix coupon rounding",
-        body: "",
-        state: "open",
-        created_at: now,
+    await deliverGitHubWebhook(
+      bindings,
+      Threads.fromEnv(bindings),
+      "pull_request",
+      "opened",
+      {
+        repository: { full_name: REPO },
+        sender: { login: "alice" },
+        pull_request: {
+          number: 31,
+          user: { login: "alice" },
+          head: { sha: "d".repeat(40), ref: "fix/coupon-rounding" },
+          html_url: `https://github.com/${REPO}/pull/31`,
+          title: "Fix coupon rounding",
+          body: "",
+          state: "open",
+          created_at: now,
+        },
       },
-    });
+    );
     const links = await env.DB.prepare(
       "SELECT thread_id FROM thread_github_link WHERE number = 31",
     ).all<{ thread_id: string }>();
@@ -486,6 +507,7 @@ describe("how a Space's thread ships", () => {
 
     await deliverGitHubWebhook(
       bindings,
+      Threads.fromEnv(bindings),
       "pull_request",
       "closed",
       mergedPull(31, new Date().toISOString()),

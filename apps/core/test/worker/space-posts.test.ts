@@ -34,6 +34,7 @@ import { TEST_RUNNER_PROFILE_CATALOG } from "../../src/testing/bindings.js";
 import { createArtifactTools } from "../../src/thread-artifacts/agent-tools.js";
 import { createThreadTools } from "../../src/threads/agent-tools.js";
 import { ownerRequest } from "../../src/threads/owner-request.js";
+import { Threads } from "../../src/threads/threads.js";
 import { project } from "./fixtures.js";
 import { runRepositories } from "./runtime.js";
 import { seedSpaceUsers } from "./space-users.js";
@@ -87,24 +88,12 @@ vi.mock("../../src/threads/routes.js", async (importOriginal) => {
   };
 });
 
-// DxAgent's routes behind the app's real Thread authorization, lifecycle
-// check, and message attribution; Flue itself only records what it was
+// Flue's router, behind dx's real authorization and admission
+// (`Threads.post` and the agent route); it only records what it was
 // given and answers with a submission.
-vi.mock("../../src/agents/routes.js", async () => {
+vi.mock("@flue/runtime/routing", async () => {
   const { Hono: Router } = await import("hono");
-  const { authorizeThread: authorize } = await import(
-    "../../src/auth/authorize-thread.js"
-  );
-  const { enforceThreadActive } = await import(
-    "../../src/auth/enforce-thread-active.js"
-  );
-  const { attributeSubmission } = await import(
-    "../../src/thread-sharing/middleware.js"
-  );
-  const routes = new Router<AppEnv>();
-  routes.use("/:threadId", authorize);
-  routes.use("/:threadId", enforceThreadActive);
-  routes.use("/:threadId", attributeSubmission);
+  const routes = new Router();
   routes.post("/:threadId", async (context) => {
     const delivered = (await context.req.json()) as Record<string, unknown> & {
       body: string;
@@ -118,10 +107,9 @@ vi.mock("../../src/agents/routes.js", async () => {
     });
     return context.json({ submissionId: `sub_${flue.agent.length}` }, 202);
   });
-  return {
-    dxAgentRoutes: routes,
-    stopThreadAgent: async () => undefined,
-  };
+  // Stop, as archiving a Space asks.
+  routes.post("/:threadId/abort", (context) => context.body(null, 200));
+  return { createAgentRouter: () => routes };
 });
 
 const owner = "post-owner" as UserId;
@@ -773,7 +761,7 @@ describe("Messages the Space's agent receives", () => {
     );
 
     // A turn that ended without reporting is reported by dx the same way.
-    await reportTurnToSpace(bindings, {
+    await reportTurnToSpace(bindings, Threads.fromEnv(bindings), {
       spaceThreadId: spaceId,
       threadId: childId,
       ownerUserId: owner,

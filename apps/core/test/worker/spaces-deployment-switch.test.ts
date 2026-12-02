@@ -37,11 +37,10 @@ const delivered = vi.hoisted(() => ({
   messages: [] as Array<{ threadId: string; body: string }>,
 }));
 
-// The real agent admission in front of a recorder standing in for Flue.
-vi.mock("../../src/agents/routes.js", async () => {
+// A recorder standing in for Flue's router, behind dx's real admission.
+vi.mock("@flue/runtime/routing", async () => {
   const { Hono } = await import("hono");
-  const { useAgentAdmission } = await import("../../src/agents/admission.js");
-  const routes = useAgentAdmission(new Hono());
+  const routes = new Hono();
   routes.post("/:threadId", async (context) => {
     const body = (await context.req.json()) as { body: string };
     delivered.messages.push({
@@ -50,7 +49,7 @@ vi.mock("../../src/agents/routes.js", async () => {
     });
     return context.json({ submissionId: `sub_${crypto.randomUUID()}` }, 202);
   });
-  return { dxAgentRoutes: routes };
+  return { createAgentRouter: () => routes };
 });
 
 const origin = "http://dx.test";

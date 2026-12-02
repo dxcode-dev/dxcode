@@ -253,6 +253,65 @@ describe("exportPluginBundle", () => {
     expect(again.bundle.integrity).toBe(original.bundle.integrity);
   });
 
+  // A plugin rebuilt from its export (read → edit → update) must keep what
+  // it shows and offers: Log Watch 1.2.1 lost its page in Views this way.
+  it("keeps the code layer's views, exports, triggers, and channels", async () => {
+    const original = await read(
+      await buildZip([
+        {
+          name: "plugin.json",
+          content: JSON.stringify({
+            $schema: PLUGIN,
+            name: "acme.watch",
+            extensions: {
+              "dev.dxcode": {
+                apiVersion: 1,
+                entry: "dev.dxcode/index.js",
+                views: [
+                  {
+                    id: "dashboard",
+                    title: "Watch",
+                    icon: "lucide:siren",
+                    file: "views/dashboard.json",
+                    show: ["page", "panel"],
+                  },
+                ],
+                exports: [{ name: "refresh", description: "Redraws it." }],
+                triggers: [{ name: "calls", delivery: "direct", headers: [] }],
+                channels: [{ kind: "phone" }],
+                permissions: { notifications: true },
+              },
+            },
+          }),
+        },
+        {
+          name: "dev.dxcode/index.js",
+          content: "export default () => {};\n",
+        },
+        {
+          name: "views/dashboard.json",
+          content: JSON.stringify({
+            title: "Watch",
+            parts: [{ type: "text", bind: "note" }],
+          }),
+        },
+      ]),
+    );
+    const code = original.bundle.manifest.code;
+    expect(code?.dataViews?.map(({ id }) => id)).toEqual(["dashboard"]);
+    expect(code?.exports?.map(({ name }) => name)).toEqual(["refresh"]);
+    expect(code?.triggers?.map(({ name }) => name)).toEqual(["calls"]);
+    expect(code?.channels?.map(({ kind }) => kind)).toEqual(["phone"]);
+    const exported = await exportPluginBundle({
+      ...installed(original.bundle),
+      // As stored: the view's file beside the modules.
+      codeModules: original.bundle.codeModules,
+    });
+    const again = await read(exported.bytes);
+    expect(again.bundle.manifest.code).toEqual(code);
+    expect(again.bundle.integrity).toBe(original.bundle.integrity);
+  });
+
   it("keeps a PNG icon byte for byte, and refuses one that is not a PNG", async () => {
     const png = Uint8Array.from([
       0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 250, 0,

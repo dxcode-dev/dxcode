@@ -44,7 +44,11 @@ export interface AskInfo {
       readonly notificationId: string;
       readonly createdAt: string;
       readonly deliveries: ReadonlyArray<{
-        readonly channel: "email" | "push" | "phone";
+        /**
+         * `email`, `push`, or a kind a plugin declares, such as `phone` or
+         * `slack`.
+         */
+        readonly channel: string;
         readonly status: "sent" | "failed";
         readonly outcome?: DeliveryOutcome;
         readonly outcomeAt?: string;
@@ -81,12 +85,20 @@ export interface NotificationReach {
   /** They already had this `key`: nothing new was sent. */
   readonly duplicate?: true;
   readonly attempted: ReadonlyArray<{
-    readonly channel: "email" | "push" | "phone";
+    /**
+     * `email`, `push`, or a kind a plugin declares, such as `phone` or
+     * `slack`.
+     */
+    readonly channel: string;
     readonly status: "sent" | "failed";
   }>;
   /** Channels that could not try, and why: "no phone number", "turned off". */
   readonly notReached: ReadonlyArray<{
-    readonly channel: "email" | "push" | "phone";
+    /**
+     * `email`, `push`, or a kind a plugin declares, such as `phone` or
+     * `slack`.
+     */
+    readonly channel: string;
     readonly reason: string;
   }>;
 }
@@ -778,6 +790,35 @@ export interface AsksCloseInput {
 /** What `asks.close` returns. */
 export type AsksCloseOutput = AskInfo | null;
 
+/** What `accounts.complete` takes. */
+export interface AccountsCompleteInput {
+  /** From `account.link`, as dx gave it. */
+  readonly linkId: string;
+  /** 1 to 256 characters. */
+  readonly externalId: string;
+  /**
+   * What Settings shows for the account, up to 128 characters: `@arjun in
+   * Acme`.
+   */
+  readonly label?: string;
+}
+/** What `accounts.complete` returns. */
+export type AccountsCompleteOutput =
+  | {
+      readonly linked: true;
+      readonly kind: string;
+    }
+  | {
+      readonly linked: false;
+      /**
+       * `link_not_found`: no open link by that id for this install.
+       * `link_expired`: the person took longer than 15 minutes; they press Connect
+       * again. `account_taken`: another person already linked that identity for
+       * the kind.
+       */
+      readonly refused: "link_not_found" | "link_expired" | "account_taken";
+    };
+
 /** What `identity.token` takes. */
 export interface IdentityTokenInput {
   readonly audience: string;
@@ -926,6 +967,10 @@ export interface PluginOperationTypes {
   readonly "asks.close": {
     readonly input: AsksCloseInput;
     readonly output: AsksCloseOutput;
+  };
+  readonly "accounts.complete": {
+    readonly input: AccountsCompleteInput;
+    readonly output: AccountsCompleteOutput;
   };
   readonly "identity.token": {
     readonly input: IdentityTokenInput;
@@ -1223,6 +1268,45 @@ export interface PluginAsks {
   }>;
   /** `asks.close`: Stops asking everywhere: the incident is resolved. */
   close(id: string): Promise<AskInfo | null>;
+}
+
+/** `ctx.accounts`. */
+export interface PluginAccounts {
+  /**
+   * `accounts.complete`: Completes a link a person started in Settings with
+   * Connect, which reached the plugin as `account.link`: the outside service
+   * confirmed who they are. dx made `linkId` in that person's signed-in
+   * session for this install, so only they can be linked by it. `externalId`
+   * is their identity on the service, unique per kind, such as `T1:U42` for a
+   * Slack user; it is the `to` of each delivery. The same link again does
+   * nothing new.
+   */
+  complete(options: {
+    /** From `account.link`, as dx gave it. */
+    readonly linkId: string;
+    /** 1 to 256 characters. */
+    readonly externalId: string;
+    /**
+     * What Settings shows for the account, up to 128 characters: `@arjun in
+     * Acme`.
+     */
+    readonly label?: string;
+  }): Promise<
+    | {
+        readonly linked: true;
+        readonly kind: string;
+      }
+    | {
+        readonly linked: false;
+        /**
+         * `link_not_found`: no open link by that id for this install.
+         * `link_expired`: the person took longer than 15 minutes; they press
+         * Connect again. `account_taken`: another person already linked that
+         * identity for the kind.
+         */
+        readonly refused: "link_not_found" | "link_expired" | "account_taken";
+      }
+  >;
 }
 
 /** `ctx.identity`. */

@@ -2,7 +2,14 @@ import type {
   AskChoice,
   NotificationChannel as NotificationChannelId,
 } from "@dx/api";
-import type { UserId } from "@dx/domain";
+import {
+  channelAddress,
+  channelTitle,
+  PluginChannel,
+  type PluginChannelAddress,
+  type UserId,
+} from "@dx/domain";
+import { Option, Schema } from "effect";
 import type { Bindings } from "../../http/types.js";
 import { notificationLogger } from "../../logging.js";
 import { activeMemberSql } from "../../settings/members/membership-sql.js";
@@ -14,7 +21,6 @@ import {
   type NotificationLimits,
   overridesFromRow,
 } from "../limits.js";
-import type { AddressKind } from "../person-address.js";
 import { withoutNumbers } from "../redact-numbers.js";
 import {
   type ChannelDelivery,
@@ -24,10 +30,11 @@ import {
 } from "./channel.js";
 
 /**
- * A channel a plugin provides: Core knows the kind of address (`phone`) and
- * the plugin knows the provider. dx keeps the address; the plugin's code
- * gets one message and one address per delivery, as `notification.deliver`,
- * and reports what happened later by the delivery's id.
+ * A channel a plugin provides: the plugin declares the kind, such as `phone`
+ * or `slack`, and the kind of address it uses; Core keeps each person's
+ * address for the kind. The plugin's code gets one message and one address
+ * per delivery, as `notification.deliver`, and reports what happened later
+ * by the delivery's id.
  *
  * Which install delivers to a recipient is the one that runs for them,
  * under the rule every plugin follows (`settings/plugins/bundles/overlap.ts`):
@@ -36,8 +43,10 @@ import {
  * workspace has none). So a personal install delivers only to its owner,
  * someone who left a workspace is never reached through its install, and an
  * urgent alert about any Thread, a personal Project's included, rings
- * through the provider that serves the person. When two different phone
- * plugins both run for them, their own is used. One delivery per kind.
+ * through the provider that serves the person. When two different plugins
+ * provide one kind for them, their own is used. A kind on `account` is the
+ * exception: only the install that linked the account delivers to it. One
+ * delivery per kind.
  *
  * Who pays: the provider account of whoever installed it. A personal
  * install calls on its owner's own credentials (their secrets); a workspace
@@ -68,11 +77,8 @@ export interface ProviderRow {
  * `pluginRunsForOwnerSql`, their own first. A workspace install also needs
  * its installer, whom it runs as, to still belong to the workspace.
  */
-const PROVIDERS_SQL = `
-  SELECT recipient.value AS recipient_user_id, plugin.id, plugin.scope,
-         plugin.target_id, plugin.name, version.version, version.integrity,
-         version.manifest_json, version.trusted_by_user_id,
-         organization.name AS workspace_name
+/** The installs that run for each recipient in `json_each(?1)`. */
+const INSTALLS_FOR_RECIPIENTS = `
     FROM json_each(?1) AS recipient
     JOIN trusted_plugin AS plugin
       ON plugin.kind = 'bundle'
@@ -82,18 +88,69 @@ const PROVIDERS_SQL = `
        OR (plugin.scope = 'personal' AND plugin.target_id = recipient.value))
     JOIN trusted_plugin_version AS version
       ON version.plugin_id = plugin.id
-     AND version.version = plugin.active_version
+     AND version.version = plugin.active_version`;
+
+const RUNS_FOR_RECIPIENT = `${pluginRunsForOwnerSql("plugin", "recipient.value")}
+     AND (plugin.scope = 'personal'
+       OR ${activeMemberSql("plugin.target_id", "version.trusted_by_user_id")})`;
+
+const PROVIDERS_SQL = `
+  SELECT recipient.value AS recipient_user_id, plugin.id, plugin.scope,
+         plugin.target_id, plugin.name, version.version, version.integrity,
+         version.manifest_json, version.trusted_by_user_id,
+         organization.name AS workspace_name
+  ${INSTALLS_FOR_RECIPIENTS}
     LEFT JOIN organization
       ON plugin.scope = 'workspace' AND organization.id = plugin.target_id
    WHERE EXISTS (
            SELECT 1 FROM json_each(version.manifest_json, '$.code.channels')
                     AS channel
             WHERE json_extract(channel.value, '$.kind') = ?2)
-     AND ${pluginRunsForOwnerSql("plugin", "recipient.value")}
-     AND (plugin.scope = 'personal'
-       OR ${activeMemberSql("plugin.target_id", "version.trusted_by_user_id")})
+     AND ${RUNS_FOR_RECIPIENT}
    ORDER BY recipient.value,
             CASE plugin.scope WHEN 'personal' THEN 0 ELSE 1 END, plugin.id`;
+
+/** Every kind declared by the installs that run for the person. */
+const DECLARED_SQL = `
+  SELECT channel.value AS channel
+  ${INSTALLS_FOR_RECIPIENTS}
+    JOIN json_each(version.manifest_json, '$.code.channels') AS channel
+   WHERE ${RUNS_FOR_RECIPIENT}
+   ORDER BY CASE plugin.scope WHEN 'personal' THEN 0 ELSE 1 END, plugin.id`;
+
+/** A channel kind as Settings and the publisher read it. */
+export interface DeclaredChannel {
+  readonly kind: string;
+  readonly title: string;
+  readonly address: PluginChannelAddress;
+}
+
+/**
+ * The channel kinds the installs that run for `userId` declare, each once:
+ * the title is the one their own install gives, where they have one.
+ */
+export const declaredChannels = async (
+  db: D1Database,
+  userId: UserId,
+): Promise<ReadonlyArray<DeclaredChannel>> => {
+  const rows = await db
+    .prepare(DECLARED_SQL)
+    .bind(JSON.stringify([userId]))
+    .all<{ channel: string }>();
+  const byKind = new Map<string, DeclaredChannel>();
+  for (const row of rows.results) {
+    const decoded = Schema.decodeUnknownOption(
+      Schema.fromJsonString(PluginChannel),
+    )(row.channel);
+    if (Option.isNone(decoded) || byKind.has(decoded.value.kind)) continue;
+    byKind.set(decoded.value.kind, {
+      kind: decoded.value.kind,
+      title: channelTitle(decoded.value),
+      address: channelAddress(decoded.value),
+    });
+  }
+  return [...byKind.values()];
+};
 
 /**
  * The providers of `kind` that run for `userId`, the one that calls first.
@@ -102,7 +159,7 @@ const PROVIDERS_SQL = `
  */
 export const personalProviders = async (
   db: D1Database,
-  kind: AddressKind,
+  kind: string,
   userId: UserId,
 ): Promise<ReadonlyArray<ProviderRow>> =>
   (
@@ -141,18 +198,20 @@ type Plan = ReadonlyMap<UserId, Target | ChannelNotReachable>;
  */
 const plan = async (
   db: D1Database,
-  kind: AddressKind,
+  channel: DeclaredChannel,
   recipients: ReadonlyArray<UserId>,
   deployment: NotificationLimits,
   now = Date.now(),
 ): Promise<Plan> => {
+  const { kind } = channel;
   const ids = JSON.stringify(recipients);
   const [addresses, providers, recent, limits] = await db.batch<
     Record<string, unknown>
   >([
     db
       .prepare(
-        `SELECT user_id, value, confirmed_at FROM person_address
+        `SELECT user_id, value, confirmed_at, linked_by_plugin_id
+           FROM person_address
           WHERE kind = ?1 AND value IS NOT NULL
             AND user_id IN (SELECT value FROM json_each(?2))`,
       )
@@ -195,13 +254,26 @@ const plan = async (
       {
         value: String(row.value),
         confirmed: row.confirmed_at !== null,
+        linkedBy:
+          row.linked_by_plugin_id === null
+            ? undefined
+            : String(row.linked_by_plugin_id),
       },
     ]),
   );
+  // A phone call goes through the first install that runs for the person.
+  // An account is delivered to only by the install that linked it, the one
+  // that vouched for the identity, while it still runs for them.
   const provider = new Map<UserId, ProviderRow>();
   for (const row of (providers?.results ?? []) as unknown as ProviderRow[]) {
     const userId = row.recipient_user_id as UserId;
-    if (!provider.has(userId)) provider.set(userId, row);
+    if (provider.has(userId)) continue;
+    if (
+      channel.address === "account" &&
+      row.id !== address.get(userId)?.linkedBy
+    )
+      continue;
+    provider.set(userId, row);
   }
   const count = new Map(
     (recent?.results ?? []).map((row) => [
@@ -213,8 +285,7 @@ const plan = async (
     recipients.map((userId): [UserId, Target | ChannelNotReachable] => {
       const found = address.get(userId);
       const by = provider.get(userId);
-      if (found === undefined)
-        return [userId, new ChannelNotReachable(`no ${kind} number`)];
+      if (found === undefined) return [userId, notReachable(channel)];
       if (!found.confirmed)
         return [
           userId,
@@ -223,10 +294,16 @@ const plan = async (
       if (by === undefined)
         return [
           userId,
-          new ChannelNotReachable(`no plugin places ${kind} calls for them`),
+          new ChannelNotReachable(
+            channel.address === "phone"
+              ? `no plugin places ${kind} calls for them`
+              : `the plugin that linked their ${kind} account no longer runs for them`,
+          ),
         ];
+      // A call interrupts and costs its installer, so urgent calls are
+      // capped an hour; a message to an account is neither.
       const cap = urgentPerHour(by);
-      if ((count.get(userId) ?? 0) >= cap)
+      if (channel.address === "phone" && (count.get(userId) ?? 0) >= cap)
         return [
           userId,
           new ChannelNotReachable(
@@ -238,14 +315,27 @@ const plan = async (
   );
 };
 
+/** Why a recipient has no address on the kind. */
+const notReachable = (channel: DeclaredChannel) =>
+  new ChannelNotReachable(
+    channel.address === "phone"
+      ? `no ${channel.kind} number`
+      : `no ${channel.kind} account linked`,
+  );
+
 /** What the plugin's code receives as `notification.deliver`. */
 export interface PluginDeliveryEvent {
   /** Report the outcome with this: `ctx.notifications.outcome`. */
   readonly deliveryId: string;
-  readonly kind: AddressKind;
-  /** The address to deliver to: an E.164 number for `phone`. */
+  /** The declared kind, such as `phone` or `slack`. */
+  readonly kind: string;
+  /**
+   * The address to deliver to: an E.164 number for `phone`, the linked
+   * identity for a kind on `account`.
+   */
   readonly to: string;
-  readonly urgent: true;
+  /** Always true on `phone`, which carries urgent notifications only. */
+  readonly urgent: boolean;
   /** A test the person asked for in Settings; nothing to report. */
   readonly test?: true;
   /** The open ask it carries: offer these choices, in order. */
@@ -260,16 +350,19 @@ export interface PluginDeliveryEvent {
 }
 
 /**
- * Runs the install's `notification.deliver` handler as the install's
- * person. Resolves when the plugin accepted; throws a bounded error code
- * otherwise. The address is never logged.
+ * Runs one of a provider's handlers as the install's person, with no
+ * Thread, and returns its answer. Throws `ChannelDeliveryError`
+ * `provider_unavailable` when the install no longer loads; rethrows what
+ * the handler threw.
  */
-export const dispatchDelivery = async (
+export const runProviderEvent = async (
   bindings: Bindings,
   db: D1Database,
   provider: ProviderRow,
-  event: PluginDeliveryEvent,
-) => {
+  event: "notification.deliver" | "account.link" | "account.unlinked",
+  payload: unknown,
+  timeoutMs = DELIVER_TIMEOUT_MS,
+): Promise<unknown> => {
   const [
     { installFromRow, actingUserOf },
     { installRecord },
@@ -283,29 +376,50 @@ export const dispatchDelivery = async (
   const owner = install === undefined ? undefined : actingUserOf(install);
   if (install === undefined || owner === undefined)
     throw new ChannelDeliveryError("provider_unavailable");
+  return dispatchPluginEvent(
+    {
+      db,
+      bindings,
+      install: installRecord(install),
+      ownerUserId: owner,
+      requestId: `ntd_${crypto.randomUUID()}`,
+      ...(install.scope === "workspace"
+        ? { workspaceId: install.targetId }
+        : {}),
+    },
+    event,
+    payload,
+    timeoutMs,
+  );
+};
+
+/**
+ * Runs the install's `notification.deliver` handler as the install's
+ * person. Resolves when the plugin accepted; throws a bounded error code
+ * otherwise. The address is never logged.
+ */
+export const dispatchDelivery = async (
+  bindings: Bindings,
+  db: D1Database,
+  provider: ProviderRow,
+  event: PluginDeliveryEvent,
+) => {
   let answer: unknown;
   try {
-    answer = await dispatchPluginEvent(
-      {
-        db,
-        bindings,
-        install: installRecord(install),
-        ownerUserId: owner,
-        requestId: `ntd_${crypto.randomUUID()}`,
-        ...(install.scope === "workspace"
-          ? { workspaceId: install.targetId }
-          : {}),
-      },
+    answer = await runProviderEvent(
+      bindings,
+      db,
+      provider,
       "notification.deliver",
       event,
-      DELIVER_TIMEOUT_MS,
     );
   } catch (cause) {
+    if (cause instanceof ChannelDeliveryError) throw cause;
     // The plugin's error may quote the address it was given: log it with
     // every run of digits that could be a number masked.
     notificationLogger.warn("A plugin's channel did not take a delivery.", {
       event: "plugin_channel_delivery_threw",
-      pluginId: install.pluginId,
+      pluginId: provider.id,
       kind: event.kind,
       reason: withoutNumbers(
         cause instanceof Error ? cause.message : String(cause),
@@ -327,33 +441,31 @@ export const dispatchDelivery = async (
 };
 
 /**
- * The channel for one plugin-provided kind. It is urgent only: a call
- * interrupts and costs money, so nothing else reaches it, and nothing else
- * pays for its reads.
+ * The channel for one declared kind. A kind on `phone` is urgent only: a
+ * call interrupts and costs money, so nothing else reaches it, and nothing
+ * else pays for its reads. A kind on `account` carries any topic a person
+ * turned on for it.
  */
 export const pluginChannel = (
-  kind: AddressKind & NotificationChannelId,
+  channel: DeclaredChannel,
   bindings: Bindings,
-  copy: {
-    readonly subscriptionTitle: (topicNoun: string) => string;
-    readonly subscriptionDescription: (trigger: string) => string;
-  },
 ): NotificationChannel => {
+  const { kind } = channel;
   let planned: Plan | undefined;
   // The reads failed: each delivery fails, and email and push go on.
   let unread = false;
   const db = bindings.DB;
   return {
     id: kind,
-    ...copy,
+    ...channelCopy(channel),
     available: db !== undefined,
-    urgentOnly: true,
+    ...(channel.address === "phone" ? { urgentOnly: true } : {}),
     prepare: async ({ recipients }) => {
       if (db === undefined) return;
       try {
         planned = await plan(
           db,
-          kind,
+          channel,
           recipients,
           deploymentNotificationLimits(bindings),
         );
@@ -370,8 +482,7 @@ export const pluginChannel = (
       if (db === undefined || unread)
         throw new ChannelDeliveryError("unavailable");
       const target = planned?.get(delivery.recipient.userId);
-      if (target === undefined)
-        throw new ChannelNotReachable(`no ${kind} number`);
+      if (target === undefined) throw notReachable(channel);
       if (target instanceof ChannelNotReachable) throw target;
       // The row names the install before it is asked, so the outcome it
       // reports, however soon, has a delivery to land on.
@@ -393,7 +504,7 @@ export const pluginChannel = (
         deliveryId: delivery.notificationId,
         kind,
         to: target.address,
-        urgent: true,
+        urgent: channel.address === "phone" || delivery.urgent,
         message: {
           headline: delivery.content.headline,
           title: delivery.content.title,
@@ -414,6 +525,21 @@ export const pluginChannel = (
     },
   };
 };
+
+/** A declared kind's Settings rows, by its kind of address. */
+const channelCopy = (channel: DeclaredChannel) =>
+  channel.address === "phone"
+    ? {
+        subscriptionTitle: (topicNoun: string) => `Urgent ${topicNoun} calls`,
+        subscriptionDescription: (trigger: string) =>
+          `Call your confirmed phone number when ${trigger} and it is urgent.`,
+      }
+    : {
+        subscriptionTitle: (topicNoun: string) =>
+          `${topicNoun.charAt(0).toUpperCase()}${topicNoun.slice(1)}s on ${channel.title}`,
+        subscriptionDescription: (trigger: string) =>
+          `Message your linked ${channel.title} account when ${trigger}.`,
+      };
 
 /**
  * How a delivery on a plugin's channel ended. `answered` is the name before

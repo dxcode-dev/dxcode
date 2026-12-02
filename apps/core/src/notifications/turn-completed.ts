@@ -1,11 +1,13 @@
 import type { ThreadId, UserId } from "@dx/domain";
+import { Effect, Result } from "effect";
 import { claudePlanResetOf } from "../claude-code/plan-wait.js";
 import type { Bindings } from "../http/types.js";
 import { notificationLogger } from "../logging.js";
 import { threadPresentUsers } from "../realtime/publication.js";
 import { classifyRunFailure, runFailureText } from "../runtime/run-failure.js";
 import { sha256Hex } from "../threads/agent-tools.js";
-import { ownerRequest } from "../threads/owner-request.js";
+import { ownerPrincipal } from "../threads/owner-principal.js";
+import { type ThreadsLayer, withThreads } from "../threads/threads.js";
 import { settledTurn } from "./latest-reply.js";
 import { publishNotification } from "./publish.js";
 
@@ -49,7 +51,7 @@ const failureText = (error: TurnCompletion["error"]) => {
  * parent took it.
  */
 const tellParent = async (
-  bindings: Bindings,
+  threads: ThreadsLayer,
   ownerUserId: UserId,
   child: { readonly id: ThreadId; readonly title: string | null },
   parentThreadId: string,
@@ -66,21 +68,23 @@ const tellParent = async (
           .toISOString()
           .slice(0, 16)
           .replace("T", " ")} UTC, and it reports then.`;
-  const { response } = await ownerRequest(
-    { bindings, ownerUserId, sourceThreadId: child.id },
-    "POST",
-    `/v1/agents/dx/${encodeURIComponent(parentThreadId)}`,
-    {
-      kind: "user",
-      body: `Child Thread ${child.title === null ? "" : `"${child.title}" `}(${child.id}) failed its turn and could not reply. ${text}${resumes}`,
-      idempotencyKey: await sha256Hex(
-        planResetsAt === undefined
-          ? `turn-failed:${child.id}:${String(window)}`
-          : `turn-failed:${child.id}:plan:${String(planResetsAt)}`,
-      ),
-    },
+  const key = await sha256Hex(
+    planResetsAt === undefined
+      ? `turn-failed:${child.id}:${String(window)}`
+      : `turn-failed:${child.id}:plan:${String(planResetsAt)}`,
   );
-  return response.status === 202;
+  const posted = await withThreads(threads, (service) =>
+    service
+      .post({
+        actor: ownerPrincipal(ownerUserId),
+        threadId: parentThreadId,
+        text: `Child Thread ${child.title === null ? "" : `"${child.title}" `}(${child.id}) failed its turn and could not reply. ${text}${resumes}`,
+        key,
+        attribution: { sourceThreadId: child.id },
+      })
+      .pipe(Effect.result),
+  );
+  return Result.isSuccess(posted);
 };
 
 /**
@@ -98,6 +102,8 @@ const tellParent = async (
  */
 export const notifyTurnCompleted = async (
   bindings: Bindings,
+  /** The Threads service where the settled turn's observation entered Core. */
+  threads: ThreadsLayer,
   completion: TurnCompletion,
 ): Promise<void> => {
   const db = bindings.DB;
@@ -130,7 +136,7 @@ export const notifyTurnCompleted = async (
       const told =
         thread.parent_lifecycle_state === "active" &&
         (await tellParent(
-          bindings,
+          threads,
           thread.owner_user_id as UserId,
           { id: completion.threadId, title: thread.title },
           thread.parent_thread_id,

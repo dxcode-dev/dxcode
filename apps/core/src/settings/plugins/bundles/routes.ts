@@ -73,6 +73,7 @@ import { listPluginHostCostLines } from "../../../plugins/hosts/usage.js";
 import { readPluginIcon as readStoredIcon } from "../../../plugins/icons/store.js";
 
 import { settleOwnerAsk } from "../../../thread-artifacts/owner-ask.js";
+import { threadsOf } from "../../../threads/threads.js";
 import { SettingsAudit } from "../../audit.js";
 import { McpModuleIdTaken } from "../../mcp-servers/service.js";
 import { wakeOnProposalDecided } from "../../proposal-decided.js";
@@ -894,17 +895,24 @@ const registerRoutes = (
               what: "plugin",
               outcome,
             },
-            (promise) => context.executionCtx.waitUntil(promise),
+            threadsOf(context),
           ),
         )
       : Effect.promise(() =>
-          settleOwnerAsk(context.env, {
-            threadId: row.thread_id,
-            artifactId: row.ask_artifact_id ?? "",
-            marker: row.id,
-            outcome,
-            writer: { kind: "user", userId: context.get("principal").userId },
-          }).catch(() => false),
+          settleOwnerAsk(
+            context.env,
+            {
+              threadId: row.thread_id,
+              artifactId: row.ask_artifact_id ?? "",
+              marker: row.id,
+              outcome,
+              writer: {
+                kind: "user",
+                userId: context.get("principal").userId,
+              },
+            },
+            threadsOf(context),
+          ).catch(() => false),
         );
 
   router.post("/proposals/:proposalId/approve", (context) =>

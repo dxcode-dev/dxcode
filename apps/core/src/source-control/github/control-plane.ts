@@ -19,12 +19,12 @@ import {
   createOAuthProof,
   hashOAuthState,
 } from "../../settings/integrations/provider-registry.js";
-import { grantReachesRepositorySql } from "../authority.js";
 import { createGitHubAppJwt } from "./app-auth.js";
 import {
   type GitHubAppConfiguration,
   loadGitHubAppConfiguration,
 } from "./configuration.js";
+import { grantReachesRepositorySql } from "./grants.js";
 import {
   createGitHubProvider,
   type GitHubInstallation,

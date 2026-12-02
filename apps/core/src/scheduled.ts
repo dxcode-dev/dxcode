@@ -32,6 +32,7 @@ import { sweepDeletedArtifacts } from "./thread-artifacts/store.js";
 import { sweepThreadDeletions } from "./thread-deletion/cleanup.js";
 import { deployedThreadCleanup } from "./thread-deletion/routes.js";
 import { sweepThreadStorage } from "./thread-storage/store.js";
+import { Threads } from "./threads/threads.js";
 
 /**
  * The Worker's cron handler. Every tick sweeps snoozed Threads, retries
@@ -47,6 +48,10 @@ export const scheduled = (
   bindings: Bindings,
   context: ExecutionContext,
 ) => {
+  // The Threads service this cron run's wakes use, built once.
+  const threads = Threads.fromEnv(bindings, {
+    waitUntil: (promise) => context.waitUntil(promise),
+  });
   // Telling someone their snoozed Thread is back cannot wait for a daily
   // pass, so it runs on every tick; the heavy retention work does not.
   context.waitUntil(
@@ -243,9 +248,7 @@ export const scheduled = (
   // Schedules and GitHub events wake Threads; a dx run ends with its turn,
   // so nothing else would (automations/wake.ts).
   context.waitUntil(
-    sweepAutomations(bindings, new Date(controller.scheduledTime), (promise) =>
-      context.waitUntil(promise),
-    ),
+    sweepAutomations(bindings, new Date(controller.scheduledTime), threads),
   );
   // Plugin services: their schedules, and keeping services and plugin Orbs
   // in step with installs (plugins/services/lifecycle.ts).
@@ -302,7 +305,7 @@ export const scheduled = (
   context.waitUntil(
     sweepArtifactAgentWakes(bindings, {
       now: controller.scheduledTime,
-      waitUntil: (promise) => context.waitUntil(promise),
+      threads,
     }).catch((cause) =>
       threadArtifactLogger.error("Artifact trailing wake sweep failed.", {
         event: "thread_artifact_trailing_sweep_failed",

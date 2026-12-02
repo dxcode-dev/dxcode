@@ -1,129 +1,35 @@
-import {
-  SourceControlAccessDenied,
-  SourceControlProviderFailure,
-} from "@dx/domain";
-import { Effect, Redacted } from "effect";
+import type { SourceControlAccessDenied, ThreadSourceIntent } from "@dx/domain";
 import type { Bindings } from "../http/types.js";
-import {
-  readLiveGrantAuthority,
-  type SourceOwner,
-  sourceAccessDenied,
-  validateLiveGrantAuthority,
-} from "./authority.js";
-import {
-  authorizeBitbucketSource,
-  readBitbucketThreadAuthority,
-  recheckBitbucketThreadSource,
-} from "./bitbucket/control-plane.js";
-import { readBitbucketRepository } from "./bitbucket/repository-reader.js";
-import { createGitHubAppJwt } from "./github/app-auth.js";
-import { loadGitHubAppConfiguration } from "./github/configuration.js";
-import { syncGitHubCollaboratorGrants } from "./github/control-plane.js";
-import {
-  createGitHubProvider,
-  GitHubProviderError,
-  type GitHubResolvedSource,
-} from "./github/provider-http.js";
-import { createGitHubRepositoryReader } from "./github/repository-reader.js";
+import { type SourceOwner, sourceAccessDenied } from "./authority.js";
 import {
   healProjectSourceAuthority,
   healThreadSourceAuthority,
   memberSourceGrant,
   withHealedSource,
 } from "./heal.js";
-
+import type {
+  AuthorizedSource,
+  ReadFilesRequest,
+  SourceControlProvider,
+} from "./provider.js";
+import { sourceControlProvider } from "./provider-registry.js";
 import type { RepositoryReader } from "./repository-reader.js";
 
 export type { SourceOwner } from "./authority.js";
 
-export interface AuthorizedSource {
-  readonly provider: "github" | "bitbucket";
-  readonly owner: SourceOwner;
-  readonly grantId: string;
-  readonly installationId?: string;
-  readonly providerWorkspaceId?: string;
-  readonly providerRepositoryId: string;
-  readonly fullName: string;
-  readonly webUrl: string;
-  readonly cloneUrl: string;
-  readonly defaultBranch: string;
-  readonly visibility: "public" | "private" | "internal";
-  readonly commitSha: string;
-  readonly authorizationEpoch: number;
-  readonly installationEpoch: number;
-  readonly policyRevision: number;
-  /** The requested `readFiles` the commit has, by path. */
-  readonly files?: Readonly<Record<string, string>>;
-}
-
-/**
- * Repository files to read at the resolved commit with the same lease. Only
- * regular UTF-8 files of at most `maxBytes` bytes are read.
- */
-export interface ReadFilesRequest {
-  readonly paths: ReadonlyArray<string>;
-  readonly maxBytes: number;
-}
+export type { AuthorizedSource, ReadFilesRequest } from "./provider.js";
 
 const deny = (
   reason: ConstructorParameters<typeof SourceControlAccessDenied>[0]["reason"],
   action: ConstructorParameters<typeof SourceControlAccessDenied>[0]["action"],
 ) => sourceAccessDenied(reason, action);
 
-const providerFailure = (cause: unknown) => {
-  if (cause instanceof SourceControlAccessDenied) return cause;
-  if (cause instanceof GitHubProviderError) {
-    if (["not-found", "forbidden", "unauthorized"].includes(cause.category))
-      return deny("repository-access-removed", "rebind");
-    return new SourceControlProviderFailure({
-      provider: "github",
-      retryable:
-        cause.category === "rate-limited" || cause.category === "unavailable",
-    });
-  }
-  return new SourceControlProviderFailure({
-    provider: "github",
-    retryable: true,
-  });
-};
-
-const INSTALLATION_DENIAL_CLEANUP_TIMEOUT_MS = 1_000;
-
-type SettledPromise<T> =
-  | { readonly status: "fulfilled"; readonly value: T }
-  | { readonly status: "rejected"; readonly reason: unknown };
-
-const settlePromise = <T>(start: () => Promise<T>) =>
-  Promise.resolve()
-    .then(start)
-    .then(
-      (value): SettledPromise<T> => ({ status: "fulfilled", value }),
-      (reason): SettledPromise<T> => ({ status: "rejected", reason }),
-    );
-
-const cleanupSettledLease = async <T>(
-  leaseResult: Promise<SettledPromise<T>>,
-  revoke: (lease: T) => Promise<unknown>,
-  waitUntil?: (promise: Promise<unknown>) => void,
-) => {
-  const cleanup = leaseResult.then(async (result) => {
-    if (result.status !== "fulfilled") return;
-    try {
-      await revoke(result.value);
-    } catch {
-      // Revocation is best effort; the provider lease has a natural expiry.
-    }
-  });
-  waitUntil?.(cleanup);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, INSTALLATION_DENIAL_CLEANUP_TIMEOUT_MS);
-  });
-  try {
-    await Promise.race([cleanup, timeout]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
+/** The enabled adapter for a stored provider id, or a refusal to rebind. */
+const adapterOf = (provider: unknown): SourceControlProvider => {
+  const adapter =
+    typeof provider === "string" ? sourceControlProvider(provider) : undefined;
+  if (adapter === undefined) throw deny("unsupported-provider", "rebind");
+  return adapter;
 };
 
 export const authorizeSource = async (input: {
@@ -132,151 +38,14 @@ export const authorizeSource = async (input: {
   readonly owner: SourceOwner;
   readonly grantId: string;
   readonly repositoryId: string;
-  readonly provider?: "github" | "bitbucket";
+  readonly provider: string;
   readonly workspaceId?: string;
   readonly readFiles?: ReadFilesRequest;
   readonly fetcher?: typeof fetch;
   readonly waitUntil?: (promise: Promise<unknown>) => void;
 }): Promise<AuthorizedSource> => {
-  if (input.provider === "bitbucket") {
-    if (input.owner.scope !== "personal")
-      throw deny("personal-grant-not-allowed-for-workspace", "rebind");
-    return authorizeBitbucketSource(input);
-  }
-  try {
-    let resolved: GitHubResolvedSource | undefined;
-    let files: Readonly<Record<string, string>> | undefined;
-    const before = await withGitHubLease(input, async (provider, token) => {
-      resolved = await provider.resolveRepositorySource(
-        token,
-        input.repositoryId,
-      );
-      if (input.readFiles !== undefined)
-        files = await provider.readFiles(
-          token,
-          input.repositoryId,
-          resolved.commitSha,
-          input.readFiles.paths,
-          input.readFiles.maxBytes,
-        );
-    });
-    if (resolved === undefined) throw deny("stale-binding", "rebind");
-    return {
-      provider: "github",
-      owner: input.owner,
-      grantId: input.grantId,
-      installationId: before.installation_id,
-      providerRepositoryId: resolved.repository.id,
-      fullName: resolved.repository.fullName,
-      webUrl: resolved.repository.webUrl,
-      cloneUrl: resolved.repository.cloneUrl,
-      defaultBranch: resolved.repository.defaultBranch,
-      visibility: resolved.repository.visibility,
-      commitSha: resolved.commitSha,
-      authorizationEpoch: before.grant_epoch,
-      installationEpoch: before.installation_epoch,
-      policyRevision: before.policy_revision,
-      ...(files === undefined ? {} : { files }),
-    };
-  } catch (cause) {
-    throw providerFailure(cause);
-  }
-};
-
-/**
- * Runs `use` with a one-repository, read-minimum GitHub installation token for
- * a live, entitled grant, then revokes the token and fails closed when the
- * grant's epochs moved meanwhile. It answers the grant as `use` saw it.
- * Provider errors pass through unmapped.
- */
-const withGitHubLease = async (
-  input: {
-    readonly db: D1Database;
-    readonly bindings: Bindings;
-    readonly owner: SourceOwner;
-    readonly grantId: string;
-    readonly repositoryId: string;
-    readonly fetcher?: typeof fetch;
-    readonly waitUntil?: (promise: Promise<unknown>) => void;
-  },
-  use: (
-    provider: ReturnType<typeof createGitHubProvider>,
-    token: string,
-  ) => Promise<void>,
-) => {
-  const before = validateLiveGrantAuthority(
-    await readLiveGrantAuthority(
-      input.db,
-      input.owner,
-      input.grantId,
-      input.repositoryId,
-    ),
-  );
-  const config = await Effect.runPromise(
-    loadGitHubAppConfiguration(input.bindings),
-  );
-  const provider = createGitHubProvider(config, input.fetcher);
-  const appJwt = await createGitHubAppJwt({
-    appId: config.appId,
-    privateKeyPem: Redacted.value(config.privateKeyPem),
-  });
-  const installationResult = settlePromise(() =>
-    provider
-      .getInstallation(appJwt, before.installation_id)
-      .then((installation) => {
-        if (installation.suspendedAt !== undefined)
-          throw deny("installation-suspended", "reconfigure");
-        if (
-          installation.permissions.contents !== "write" ||
-          installation.permissions.metadata !== "read"
-        )
-          throw deny("installation-permissions-changed", "reconfigure");
-      }),
-  );
-  const leaseResult = settlePromise(() =>
-    provider.createInstallationToken(appJwt, before.installation_id, {
-      repositoryId: input.repositoryId,
-      permissions: { contents: "read", metadata: "read" },
-    }),
-  );
-  const installation = await installationResult;
-  if (installation.status === "rejected") {
-    await cleanupSettledLease(
-      leaseResult,
-      (value) => provider.revokeInstallationToken(value.token),
-      input.waitUntil,
-    );
-    throw installation.reason;
-  }
-  const leaseOutcome = await leaseResult;
-  if (leaseOutcome.status === "rejected") throw leaseOutcome.reason;
-  const lease = leaseOutcome.value;
-  try {
-    await use(provider, lease.token);
-  } finally {
-    // The token expires on its own; revoking it need not delay the answer.
-    const revocation = provider.revokeInstallationToken(lease.token).then(
-      () => undefined,
-      () => undefined,
-    );
-    if (input.waitUntil === undefined) await revocation;
-    else input.waitUntil(revocation);
-  }
-  const after = validateLiveGrantAuthority(
-    await readLiveGrantAuthority(
-      input.db,
-      input.owner,
-      input.grantId,
-      input.repositoryId,
-    ),
-  );
-  if (
-    before.grant_epoch !== after.grant_epoch ||
-    before.installation_epoch !== after.installation_epoch ||
-    before.policy_revision !== after.policy_revision
-  )
-    throw deny("stale-authorization-epoch", "retry");
-  return before;
+  const { provider, ...rest } = input;
+  return adapterOf(provider).authorize(rest);
 };
 
 interface ProjectSourceInput {
@@ -329,7 +98,8 @@ const resolveProjectSourceTarget = async (input: ProjectSourceInput) => {
   if (binding === null) return undefined;
   if (binding.authority_project_id === null) {
     if (
-      !["git", "github", "bitbucket"].includes(String(binding.provider)) ||
+      (binding.provider !== "git" &&
+        sourceControlProvider(String(binding.provider)) === undefined) ||
       typeof binding.clone_url !== "string" ||
       typeof binding.full_name !== "string"
     )
@@ -337,7 +107,7 @@ const resolveProjectSourceTarget = async (input: ProjectSourceInput) => {
     return {
       kind: "anonymous" as const,
       bindingRevision: Number(binding.binding_revision),
-      provider: binding.provider as "git" | "github" | "bitbucket",
+      provider: binding.provider as ThreadSourceIntent["provider"],
       repositoryName: binding.full_name,
       cloneUrl: binding.clone_url,
     };
@@ -349,12 +119,13 @@ const resolveProjectSourceTarget = async (input: ProjectSourceInput) => {
     typeof binding.clone_url !== "string"
   )
     throw deny("stale-binding", "rebind");
+  const adapter = adapterOf(binding.provider);
   // A Thread clones on behalf of its creator: a personal grant authorizes only
   // the user who holds it. Another member of a workspace Project's workspace
   // uses their own connection to the same repository.
   const findMemberGrant = () =>
     memberSourceGrant(input.db, {
-      provider: binding.provider as "github" | "bitbucket",
+      provider: adapter,
       userId: input.ownerUserId,
       repositoryId: String(binding.provider_repository_id),
       ...(input.preferredGrantId === undefined
@@ -365,26 +136,27 @@ const resolveProjectSourceTarget = async (input: ProjectSourceInput) => {
     binding.owner_scope === "personal" && binding.owner_id !== input.ownerUserId
       ? await findMemberGrant()
       : undefined;
-  // A collaborator on the repository reaches it through the creator's
-  // installation while GitHub lists it for their own GitHub sign-in: checked
-  // now when they have no grant, and at most a minute old when they have one.
+  // A grant that comes from someone else's connection (a GitHub collaborator
+  // on the creator's installation) is checked now when the person has none,
+  // and kept fresh when they reach only selected repositories.
   if (
-    binding.provider === "github" &&
-    (memberGrant === null || memberGrant?.repository_scope === "selected")
+    adapter.refreshMemberGrants !== undefined &&
+    (memberGrant === null || memberGrant?.repositoryScope === "selected")
   ) {
-    await syncGitHubCollaboratorGrants(
-      input.bindings,
-      input.db,
-      input.ownerUserId,
-      memberGrant === null,
-    );
+    await adapter.refreshMemberGrants({
+      bindings: input.bindings,
+      db: input.db,
+      userId: input.ownerUserId,
+      missing: memberGrant === null,
+    });
     memberGrant = await findMemberGrant();
   }
   if (memberGrant === null) throw deny("grant-missing", "reconnect");
   return {
     kind: "connected" as const,
     bindingRevision: Number(binding.binding_revision),
-    provider: binding.provider as "github" | "bitbucket",
+    provider: adapter.descriptor.provider,
+    adapter,
     owner:
       memberGrant === undefined
         ? {
@@ -460,8 +232,15 @@ export const authorizeThreadSource = async (input: {
     .prepare("SELECT provider FROM thread_source_snapshot WHERE thread_id = ?")
     .bind(input.threadId)
     .first<{ provider: string }>();
-  if (provider?.provider === "bitbucket") {
-    await recheckBitbucketThreadSource(input);
+  const recheck = adapterOf(provider?.provider).recheckThreadSource;
+  if (recheck !== undefined) {
+    await recheck({
+      db: input.db,
+      bindings: input.bindings,
+      threadId: input.threadId,
+      ownerUserId: input.ownerUserId,
+      ...(input.fetcher === undefined ? {} : { fetcher: input.fetcher }),
+    });
     return;
   }
   const source = await authorizeProjectSource({
@@ -503,13 +282,11 @@ const checkRunStart = async (db: D1Database, threadId: string) => {
              repository.binding_revision AS project_binding_revision,
              authority.owner_grant_id, authority.installation_id,
              authority.provider_repository_id, authority.authorization_epoch,
-             authority.installation_epoch, authority.policy_revision,
-             grant_row.owner_scope, grant_row.owner_id
+             authority.installation_epoch, authority.policy_revision
         FROM threads AS thread
         LEFT JOIN thread_source_snapshot AS snapshot ON snapshot.thread_id = thread.id
         LEFT JOIN thread_source_authority AS authority ON authority.thread_id = thread.id
         LEFT JOIN project_repository AS repository ON repository.project_id = thread.project_id
-        LEFT JOIN github_owner_grant AS grant_row ON grant_row.id = authority.owner_grant_id
        WHERE thread.id = ?
        LIMIT 1
     `)
@@ -520,30 +297,17 @@ const checkRunStart = async (db: D1Database, threadId: string) => {
   if (row.provider == null || row.owner_grant_id == null) return;
   if (row.project_binding_revision !== row.binding_revision)
     throw deny("stale-snapshot", "rebind");
-  if (row.provider === "bitbucket") {
-    await readBitbucketThreadAuthority(db, threadId, String(row.owner_user_id));
-    return;
-  }
-  const live = validateLiveGrantAuthority(
-    row.owner_scope === null
-      ? null
-      : await readLiveGrantAuthority(
-          db,
-          {
-            scope: row.owner_scope as SourceOwner["scope"],
-            id: String(row.owner_id),
-          },
-          String(row.owner_grant_id),
-          String(row.provider_repository_id),
-        ),
-  );
-  if (
-    live.installation_id !== row.installation_id ||
-    live.grant_epoch !== Number(row.authorization_epoch) ||
-    live.installation_epoch !== Number(row.installation_epoch) ||
-    live.policy_revision !== Number(row.policy_revision)
-  )
-    throw deny("stale-authorization-epoch", "retry");
+  await adapterOf(row.provider).checkRunStart(db, {
+    threadId,
+    ownerUserId: String(row.owner_user_id),
+    grantId: String(row.owner_grant_id),
+    installationId:
+      row.installation_id === null ? null : String(row.installation_id),
+    providerRepositoryId: String(row.provider_repository_id),
+    authorizationEpoch: Number(row.authorization_epoch),
+    installationEpoch: Number(row.installation_epoch),
+    policyRevision: Number(row.policy_revision),
+  });
 };
 
 export const authorizeProjectSource = (
@@ -568,8 +332,8 @@ export const authorizeRunStart = (db: D1Database, threadId: string) =>
 
 /**
  * What `read` answered for a Project's connected repository, read through the
- * viewer's own connection: a restricted, revoked GitHub installation token or
- * their Bitbucket connection, rechecked afterwards. A Project without a
+ * viewer's own connection, as the provider's adapter leases it, rechecked
+ * afterwards. A Project without a
  * repository answers `undefined`, and one bound to an anonymous Git locator
  * answers that locator for the caller to read publicly. Provider and access
  * errors pass through unmapped, after one heal onto the viewer's live
@@ -586,58 +350,25 @@ export const readProjectRepository = <A>(
     async () => {
       const target = await resolveProjectSourceTarget(input);
       if (target === undefined || target.kind === "anonymous") return target;
-      if (target.provider === "bitbucket") {
-        if (target.owner.scope !== "personal")
-          throw deny("personal-grant-not-allowed-for-workspace", "rebind");
-        return {
-          kind: "read" as const,
-          value: await readBitbucketRepository(
-            {
-              db: input.db,
-              bindings: input.bindings,
-              userId: target.owner.id,
-              grantId: target.grantId,
-              repositoryId: target.repositoryId,
-              ...(target.workspaceId === undefined
-                ? {}
-                : { workspaceId: target.workspaceId }),
-              ...(input.fetcher === undefined
-                ? {}
-                : { fetcher: input.fetcher }),
-            },
-            input.read,
-          ),
-        };
-      }
-      const values: A[] = [];
-      await withGitHubLease(
-        {
-          db: input.db,
-          bindings: input.bindings,
-          owner: target.owner,
-          grantId: target.grantId,
-          repositoryId: target.repositoryId,
-          ...(input.fetcher === undefined ? {} : { fetcher: input.fetcher }),
-          ...(input.waitUntil === undefined
-            ? {}
-            : { waitUntil: input.waitUntil }),
-        },
-        async (_provider, token) => {
-          values.push(
-            await input.read(
-              createGitHubRepositoryReader({
-                target: { repositoryId: target.repositoryId },
-                token,
-                ...(input.fetcher === undefined
-                  ? {}
-                  : { fetcher: input.fetcher }),
-              }),
-            ),
-          );
-        },
-      );
-      const [value] = values;
-      if (values.length !== 1) throw deny("stale-binding", "retry");
-      return { kind: "read" as const, value: value as A };
+      return {
+        kind: "read" as const,
+        value: await target.adapter.readRepository(
+          {
+            db: input.db,
+            bindings: input.bindings,
+            owner: target.owner,
+            grantId: target.grantId,
+            repositoryId: target.repositoryId,
+            ...(target.workspaceId === undefined
+              ? {}
+              : { workspaceId: target.workspaceId }),
+            ...(input.fetcher === undefined ? {} : { fetcher: input.fetcher }),
+            ...(input.waitUntil === undefined
+              ? {}
+              : { waitUntil: input.waitUntil }),
+          },
+          input.read,
+        ),
+      };
     },
   );

@@ -13,6 +13,7 @@ import {
 } from "../../src/feedback-widget/portal-feedback.js";
 import type { Bindings } from "../../src/http/types.js";
 import { deliveryRequester } from "../../src/spaces/agent-prompt.js";
+import { Threads } from "../../src/threads/threads.js";
 import { project, thread } from "./fixtures.js";
 import { runRepositories } from "./runtime.js";
 
@@ -31,10 +32,9 @@ const flue = vi.hoisted(() => ({
   delivered: [] as Array<{ threadId: string; body: Record<string, unknown> }>,
 }));
 
-vi.mock("../../src/agents/routes.js", async () => {
+vi.mock("@flue/runtime/routing", async () => {
   const { Hono } = await import("hono");
-  const { useAgentAdmission } = await import("../../src/agents/admission.js");
-  const routes = useAgentAdmission(new Hono());
+  const routes = new Hono();
   routes.post("/:threadId", async (context) => {
     flue.delivered.push({
       threadId: context.req.param("threadId"),
@@ -45,7 +45,7 @@ vi.mock("../../src/agents/routes.js", async () => {
       { status: 202 },
     );
   });
-  return { dxAgentRoutes: routes };
+  return { createAgentRouter: () => routes };
 });
 
 const owner = "usr_portal_feedback_owner" as UserId;
@@ -79,7 +79,7 @@ beforeEach(async () => {
 });
 
 const send = (comment: string) =>
-  portalFeedbackService(bindings).send({
+  portalFeedbackService(bindings, Threads.fromEnv(bindings)).send({
     threadId,
     port: 5173,
     origin,
