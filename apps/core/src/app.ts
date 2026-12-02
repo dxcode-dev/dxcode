@@ -136,7 +136,7 @@ import {
   threadDraftRoutes,
   workspaceDraftRoutes,
 } from "./threads/thread-draft-route.js";
-import { provideThreads } from "./threads/threads.js";
+import { provideThreads, threadsOf, withThreads } from "./threads/threads.js";
 import {
   createTranscriptRoutes,
   serverTranscriptOn,
@@ -358,6 +358,8 @@ app.route(
   createTranscriptRoutes({
     // Read at call time: worker tests replace the agent routes module.
     flue: (threadId, env) => threadFlueClient(threadId, env),
+    read: (context, input) =>
+      withThreads(threadsOf(context), (threads) => threads.read(input)),
     featureOn: serverTranscriptOn,
   }),
 );

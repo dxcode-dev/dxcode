@@ -1,6 +1,10 @@
 import type { ThreadId, UserId } from "@dx/domain";
+import { deleteLinksOfThreads } from "../automations/links.js";
 import { deleteSchedulesOfThreads } from "../automations/schedules.js";
 import { deletePlanWaitsOfThreads } from "../claude-code/plan-wait.js";
+import { deleteFollowersOfThreads } from "../thread-sharing/members.js";
+import { deleteReactionsOfThreads } from "../thread-sharing/message-reactions.js";
+import { deleteParticipantsOfThreads } from "../thread-sharing/service.js";
 import { listedUnderParentSql } from "../threads/list-projection-d1.js";
 import {
   TOMBSTONED_THREADS_SQL,
@@ -96,14 +100,8 @@ export const tombstoneStatements = (
           WHERE kind = 'thread' AND ${tombstoneOf("item_id")}`,
       )
       .bind(ids, ownerUserId),
-    db
-      .prepare(
-        `DELETE FROM thread_participant WHERE ${tombstoneOf("thread_id")}`,
-      )
-      .bind(ids, ownerUserId),
-    db
-      .prepare(`DELETE FROM thread_follower WHERE ${tombstoneOf("thread_id")}`)
-      .bind(ids, ownerUserId),
+    deleteParticipantsOfThreads(db, tombstoned),
+    deleteFollowersOfThreads(db, tombstoned),
     db
       .prepare(`DELETE FROM thread_seen WHERE ${tombstoneOf("thread_id")}`)
       .bind(ids, ownerUserId),
@@ -135,11 +133,7 @@ export const tombstoneStatements = (
         `DELETE FROM github_subscription WHERE ${tombstoneOf("thread_id")}`,
       )
       .bind(ids, ownerUserId),
-    db
-      .prepare(
-        `DELETE FROM thread_github_link WHERE ${tombstoneOf("thread_id")}`,
-      )
-      .bind(ids, ownerUserId),
+    deleteLinksOfThreads(db, tombstoned),
     db
       .prepare(`DELETE FROM thread_open_ask WHERE ${tombstoneOf("thread_id")}`)
       .bind(ids, ownerUserId),
@@ -152,9 +146,7 @@ export const tombstoneStatements = (
     db
       .prepare(`DELETE FROM space_comment WHERE ${tombstoneOf("thread_id")}`)
       .bind(ids, ownerUserId),
-    db
-      .prepare(`DELETE FROM thread_reaction WHERE ${tombstoneOf("thread_id")}`)
-      .bind(ids, ownerUserId),
+    deleteReactionsOfThreads(db, tombstoned),
   ];
 };
 

@@ -8,7 +8,13 @@ import {
   type PluginSubmission,
   type ThreadPlugin,
 } from "../host.js";
-import { codeModules, moduleList, searchTools } from "./catalog.js";
+import {
+  codeModules,
+  moduleList,
+  type NamedDxTool,
+  searchNamedDxTools,
+  searchTools,
+} from "./catalog.js";
 import { CODE_EXEC_TOOL, TOOL_SEARCH_TOOL } from "./definitions.js";
 import { withLocalTools } from "./local-mcp.js";
 import { codeMcpCall } from "./mcp.js";
@@ -26,6 +32,8 @@ export const createCodeTools = (
   submission: PluginSubmission,
   threadPlugin: ThreadPlugin,
   getContext: () => PluginHostContext,
+  /** dx tools the agent sees by name; tool_search describes them. */
+  namedTools: ReadonlyArray<NamedDxTool> = [],
 ) => {
   if (!threadPlugin.capabilities.includes("code.execute")) return [];
   const remote = connections.filter(({ local }) => local === undefined);
@@ -149,7 +157,8 @@ export const createCodeTools = (
       );
     },
   });
-  if (staticModules.length === 0 && local.length === 0) return [codeExec];
+  const mcp = staticModules.length > 0 || local.length > 0;
+  if (!mcp && namedTools.length === 0) return [codeExec];
   const localLines = local.map(
     (connection) =>
       `${connection.moduleId ?? connection.name} — ${connection.displayName ?? connection.name} MCP server (runs in the Orb): search to list its tools`,
@@ -159,7 +168,14 @@ export const createCodeTools = (
     defineTool({
       name: TOOL_SEARCH_TOOL.name,
       description: [
-        TOOL_SEARCH_TOOL.description,
+        ...(namedTools.length === 0
+          ? []
+          : [
+              TOOL_SEARCH_TOOL.namedDescription,
+              namedTools.map(({ name }) => name).join(", "),
+              ...(mcp ? [""] : []),
+            ]),
+        ...(mcp ? [TOOL_SEARCH_TOOL.description] : []),
         ...(staticModules.length === 0 ? [] : [moduleList(staticModules)]),
         ...localLines,
       ].join("\n"),
@@ -167,9 +183,23 @@ export const createCodeTools = (
         query: v.pipe(v.string(), v.description(TOOL_SEARCH_TOOL.parameter)),
       }),
       run: async ({ data }) => {
+        // A dx tool is described without Code's admission: it is called
+        // directly, so describing it reaches no MCP server.
+        const named = searchNamedDxTools(namedTools, data.query);
+        const exact = namedTools.some(
+          ({ name }) => name === data.query.trim().toLowerCase(),
+        );
+        if (!mcp || exact) return named.join("\n\n") || "No matching tools.";
         const { context } = await admit();
         const { modules, problems } = await modulesFor(context, () => true);
-        return [searchTools(modules, data.query), ...problems].join("\n\n");
+        const functions = searchTools(modules, data.query);
+        return [
+          ...named,
+          ...(named.length > 0 && functions === "No matching functions."
+            ? []
+            : [functions]),
+          ...problems,
+        ].join("\n\n");
       },
     }),
   ];

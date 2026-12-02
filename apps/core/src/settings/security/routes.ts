@@ -41,6 +41,7 @@ import { D1Client } from "@effect/sql-d1";
 import { APIError } from "better-auth/api";
 import { Effect, Layer, Option, Result, Schema } from "effect";
 import { type Context, Hono } from "hono";
+import { deleteApiKeysOf } from "../../auth/api-keys.js";
 import type { DxAuth } from "../../auth/better-auth.js";
 import {
   BrowserSessionRequired,
@@ -368,16 +369,7 @@ const activeTokenCount = (db: D1Database, principal: Principal) =>
 /** Deletes every personal API token of the person; daemon keys stay. */
 const deleteAllTokens = (db: D1Database, principal: Principal) =>
   Effect.tryPromise({
-    try: async () =>
-      (
-        await db
-          .prepare(
-            `DELETE FROM apikey WHERE configId = ? AND referenceId = ?
-             RETURNING id, permissions`,
-          )
-          .bind(userKeyConfigId, principal.userId)
-          .all<{ id: string; permissions: string | null }>()
-      ).results,
+    try: () => deleteApiKeysOf(db, userKeyConfigId, principal.userId),
     catch: () =>
       new PersistenceUnavailable({ operation: "revoke personal API tokens" }),
   });

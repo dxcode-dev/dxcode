@@ -467,6 +467,29 @@ export const deliver = () => sendThreadAgent();`,
   }
   assert.equal(check().status, 0, "Without them the tree passes");
 
+  // A Thread's Flue client reads around Threads as well: app.ts, the
+  // transcript's live observation, may use it; nothing else outside threads/.
+  write(
+    "app.ts",
+    `import { threadFlueClient } from "./agents/routes.js";
+export const routes = { flue: threadFlueClient };`,
+  );
+  assert.equal(check("--update").status, 0, "app.ts may use it");
+  write(
+    "transcript/routes.ts",
+    `import { threadFlueClient } from "../agents/routes.js";
+export const history = () => threadFlueClient();`,
+  );
+  const flueClient = check("--update");
+  assert.equal(flueClient.status, 1, "transcript/ may not use it");
+  assert.match(
+    flueClient.output,
+    /apps\/core\/src\/transcript\/routes\.ts uses an agent route helper/,
+  );
+  remove("transcript/routes.ts");
+  remove("app.ts");
+  assert.equal(check().status, 0, "Without it the tree passes");
+
   console.log(
     "Core architecture fixtures prove each count fails on a rise, any one file, folder, or table fails on its own rise, a drop asks for a lower baseline, and a lazy route call or an agent route helper outside threads/ fails.",
   );

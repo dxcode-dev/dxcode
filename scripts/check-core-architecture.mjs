@@ -592,17 +592,33 @@ const bindingsParameters = (ast) => {
  * The agent route helpers only the Threads module may call: everything else
  * calls Threads.post or Threads.read (wiki/plugin-api-design.md).
  */
-const THREAD_AGENT_HELPERS = new Set(["sendThreadAgent", "readThreadAgent"]);
-const THREAD_AGENT_ALLOWED = ["threads/", "agents/routes.ts"];
+const THREAD_AGENT_HELPERS = [
+  {
+    names: new Set(["sendThreadAgent", "readThreadAgent"]),
+    allowed: ["threads/", "agents/routes.ts"],
+  },
+  // A Flue client for a Thread's conversation reads around Threads too. Its
+  // one other user is app.ts: the server transcript's live observation,
+  // which Threads cannot serve yet.
+  {
+    names: new Set(["threadFlueClient"]),
+    allowed: ["threads/", "agents/routes.ts", "app.ts"],
+  },
+];
 
-const usesThreadAgentHelpers = (ast) => {
+const usesThreadAgentHelpers = (ast, sourcePath) => {
+  const forbidden = THREAD_AGENT_HELPERS.filter(
+    ({ allowed }) => !allowed.some((prefix) => sourcePath.startsWith(prefix)),
+  );
+  if (forbidden.length === 0) return false;
+  const named = (name) => forbidden.some(({ names }) => names.has(name));
   let uses = false;
   traverse(ast, {
     Identifier(node) {
-      if (THREAD_AGENT_HELPERS.has(node.node.name)) uses = true;
+      if (named(node.node.name)) uses = true;
     },
     StringLiteral(node) {
-      if (THREAD_AGENT_HELPERS.has(node.node.value)) uses = true;
+      if (named(node.node.value)) uses = true;
     },
   });
   return uses;
@@ -831,11 +847,7 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
       entryBypasses(importSpecifiers(ast), absolutePath, sourceRoot, entries),
     );
     record("bindings-parameter", bindingsParameters(ast));
-    if (
-      !THREAD_AGENT_ALLOWED.some((prefix) => sourcePath.startsWith(prefix)) &&
-      usesThreadAgentHelpers(ast)
-    )
-      threadAgentUses.push(path);
+    if (usesThreadAgentHelpers(ast, sourcePath)) threadAgentUses.push(path);
     const targets = imports.get(module) ?? new Set();
     imports.set(module, targets);
     for (const specifier of runtimeImportSpecifiers(ast)) {
@@ -883,7 +895,7 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
  */
 export const measureCoreArchitecture = (options) => measure(options).counts;
 
-/** Files outside threads/ that use sendThreadAgent or readThreadAgent. */
+/** Files outside threads/ that use an agent route helper or a Thread's Flue client. */
 export const forbiddenThreadAgentUses = (options) =>
   measure(options).threadAgentUses;
 
@@ -965,7 +977,7 @@ const main = () => {
   }
   if (threadAgentUses.length > 0) {
     console.error(
-      "sendThreadAgent and readThreadAgent belong to the Threads module; call Threads.post or Threads.read instead (wiki/plugin-api-design.md):",
+      "sendThreadAgent, readThreadAgent, and threadFlueClient belong to the Threads module; call Threads.post or Threads.read instead (wiki/plugin-api-design.md):",
     );
     for (const path of threadAgentUses)
       console.error(`- ${path} uses an agent route helper.`);

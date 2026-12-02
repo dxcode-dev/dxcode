@@ -1,4 +1,4 @@
-import { agentTool } from "@dx/domain";
+import { agentTool, agentToolEntry } from "@dx/domain";
 import type { ToolPart } from "./transcript-activity-projection.js";
 
 /**
@@ -136,14 +136,23 @@ const TOOL_SEARCH_LOADED = "Loaded ";
 export const toolSearchLoadedText = (names: ReadonlyArray<string>): string =>
   names.map((name) => `${TOOL_SEARCH_LOADED}${name}`).join("\n");
 
-/** The tools a finished Claude Code ToolSearch call loaded, by name. */
-export const toolSearchLoaded = (part: ToolPart): ReadonlyArray<string> =>
-  part.toolName === "ToolSearch" &&
-  part.state === "output-available" &&
-  typeof part.output === "string"
-    ? part.output
-        .split("\n")
-        .filter((line) => line.startsWith(TOOL_SEARCH_LOADED))
-        .map((line) => line.slice(TOOL_SEARCH_LOADED.length).trim())
-        .filter((name) => name !== "")
-    : [];
+/**
+ * The dx tools a finished lookup loaded, by name: a Claude Code ToolSearch
+ * call's `Loaded …` lines, or dx's own tool_search asked for one named dx
+ * tool by its exact name.
+ */
+export const toolSearchLoaded = (part: ToolPart): ReadonlyArray<string> => {
+  if (part.state !== "output-available") return [];
+  if (part.toolName === "ToolSearch")
+    return typeof part.output === "string"
+      ? part.output
+          .split("\n")
+          .filter((line) => line.startsWith(TOOL_SEARCH_LOADED))
+          .map((line) => line.slice(TOOL_SEARCH_LOADED.length).trim())
+          .filter((name) => name !== "")
+      : [];
+  if (part.toolName !== agentTool("tool_search")) return [];
+  const query = record(part.input).query;
+  const name = typeof query === "string" ? query.trim() : "";
+  return agentToolEntry(name)?.loading === "named" ? [name] : [];
+};

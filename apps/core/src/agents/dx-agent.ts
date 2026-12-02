@@ -1,7 +1,12 @@
 "use agent";
 
 import { MAX_IMAGES_PER_MESSAGE } from "@dx/api";
-import { isClaudeCodeModel, type PluginToolSet, type UserId } from "@dx/domain";
+import {
+  agentTool,
+  isClaudeCodeModel,
+  type PluginToolSet,
+  type UserId,
+} from "@dx/domain";
 import {
   type AgentProps,
   type DeliveredMessage,
@@ -177,6 +182,7 @@ import {
   settingsInstructions,
   settingsInstructionsPrompt,
 } from "./dx-agent-prompt.js";
+import { isNamedDxTool, listedByName, namedDxTool } from "./named-tools.js";
 import { runsWithoutOrb } from "./orb-free.js";
 import {
   installSettingsSkills,
@@ -374,7 +380,11 @@ const withPluginToolHint = (
   tool: ToolDefinition,
   pluginToolNames: () => ReadonlyArray<string> | undefined,
 ): ToolDefinition => {
-  if (tool.name !== "code_exec" && tool.name !== "tool_search") return tool;
+  if (
+    tool.name !== agentTool("code_exec") &&
+    tool.name !== agentTool("tool_search")
+  )
+    return tool;
   const hint = (context: Parameters<ToolDefinition["run"]>[0]) => {
     const input = JSON.stringify(
       (context as { readonly data?: unknown }).data ?? {},
@@ -591,6 +601,13 @@ const dxTools = (
       threadId,
     ),
   );
+  // dx's own loop sends the tools the catalog lists by name as one line
+  // each, and Code's tool_search describes them in full; Claude Code defers
+  // them itself, with its own ToolSearch.
+  const claudeCode =
+    promptData?.route !== undefined &&
+    isClaudeCodeModel(promptData.route.model);
+  const named = claudeCode ? [] : tools.filter(isNamedDxTool);
   const pluginTools = promptData?.plugins;
   if (pluginTools !== undefined)
     for (const tool of firstPartyPluginTools(
@@ -600,6 +617,7 @@ const dxTools = (
       ),
       agentPluginHostContext,
       pluginTools.mcpConnections,
+      named.map(namedDxTool),
     ))
       tools.push(
         withToolFailureMessage(
@@ -628,9 +646,7 @@ const dxTools = (
   // Claude Code fixes its tool list per turn: plugin_tool reaches a tool a
   // draft added since, through the same gate (so it is not gated itself).
   const pluginTool =
-    !space &&
-    promptData?.route !== undefined &&
-    isClaudeCodeModel(promptData.route.model)
+    !space && claudeCode
       ? createPluginToolTool({
           refresh: () => refreshDrafts(threadId),
           runtime: () =>
@@ -663,9 +679,18 @@ const dxTools = (
       codePlugins,
     ),
   );
-  if (pluginTool === undefined) return gated;
+  // Plugins' tools.call reaches the full tools in `gated`; the model is sent
+  // a named tool's one line only where tool_search can describe it, so an
+  // agent without Code still gets it in full.
+  const describable =
+    named.length > 0 &&
+    mounted.some(({ name }) => name === agentTool("tool_search"));
+  const sent = describable
+    ? gated.map((tool) => (isNamedDxTool(tool) ? listedByName(tool) : tool))
+    : gated;
+  if (pluginTool === undefined) return sent;
   return [
-    ...gated,
+    ...sent,
     withToolFailureMessage(
       withBoundedToolResult(
         withMaskedToolResults(pluginTool, () =>
@@ -721,8 +746,8 @@ const renderedRuntimes = new Map<string, () => CodePluginRuntime | undefined>();
 
 /** Tools that run commands in the Orb, and so may change its drafts. */
 const COMMAND_TOOLS: ReadonlySet<string> = new Set([
-  "shell_command",
-  "shell_command_status",
+  agentTool("shell_command"),
+  agentTool("shell_command_status"),
   "bash",
   "Bash",
 ]);

@@ -156,7 +156,6 @@
     "apps/core/src/workload-identity": 1
   },
   "table-writes-outside-owner": {
-    "apikey": 1,
     "auth_waitlist": 1,
     "execution_workspace": 2,
     "github_owner_grant": 1,
@@ -172,12 +171,8 @@
     "space_comment": 1,
     "space_visit": 1,
     "thread_draft": 2,
-    "thread_follower": 1,
-    "thread_github_link": 1,
     "thread_open_ask": 1,
     "thread_pane_layout": 1,
-    "thread_participant": 1,
-    "thread_reaction": 1,
     "thread_seen": 1,
     "thread_slot_draft": 2,
     "thread_source_authority": 1,
@@ -351,7 +346,6 @@
   },
   "tool-name-literals": {
     "apps/core/src/agents/dx-agent-prompt.ts": 25,
-    "apps/core/src/agents/dx-agent.ts": 4,
     "apps/core/src/plugins/drafts/plugin-tool.ts": 1,
     "apps/core/src/plugins/execution/media/view-media.ts": 1,
     "apps/core/src/plugins/worker-host/agent.ts": 11,

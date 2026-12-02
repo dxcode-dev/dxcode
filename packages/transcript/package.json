@@ -10,6 +10,6 @@
   "dependencies": {
     "@dx/api": "workspace:^",
     "@dx/domain": "workspace:^",
-    "@flue/sdk": "file:../../third-party/flue/sdk-d412203d7c134bd248769f0838f55ac41b770f37.tgz"
+    "@flue/sdk": "file:../../third-party/flue/sdk-463e2636735bf357fa6dac8ad81956b269825aba.tgz"
   }
 }

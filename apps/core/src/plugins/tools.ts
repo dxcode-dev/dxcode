@@ -1,6 +1,7 @@
 import type { FirstPartyPluginTools, PluginToolSet } from "@dx/domain";
 import type { ToolDefinition } from "@flue/runtime";
 import type { McpAgentConnectionData } from "../settings/mcp-servers/execution.js";
+import type { NamedDxTool } from "./code/catalog.js";
 import { createCodeTools } from "./code/tools.js";
 import type { PluginHostContext, PluginSubmission } from "./host.js";
 import { createWebTools, webCapabilityInvoker } from "./web/tools.js";
@@ -16,6 +17,8 @@ export const firstPartyPluginTools = (
   toolSet: PluginToolSet,
   getContext: () => PluginHostContext,
   connections: ReadonlyArray<McpAgentConnectionData> = [],
+  /** dx tools the agent sees by name, which Code's tool_search describes. */
+  namedTools: ReadonlyArray<NamedDxTool> = [],
 ): ToolDefinition[] =>
   toolSet
     .filter(
@@ -28,6 +31,12 @@ export const firstPartyPluginTools = (
             webCapabilityInvoker(getContext, submission, threadPlugin),
           )
         : threadPlugin.pluginId === "code"
-          ? createCodeTools(connections, submission, threadPlugin, getContext)
+          ? createCodeTools(
+              connections,
+              submission,
+              threadPlugin,
+              getContext,
+              namedTools,
+            )
           : [],
     );

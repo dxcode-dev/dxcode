@@ -10,6 +10,7 @@ import { DateTime } from "effect";
 import { userImageSql } from "../avatars/storage.js";
 import { countMailReadsBeyondSharedScope } from "../mail/store.js";
 import { threadProjectReachableSql } from "../settings/members/membership-sql.js";
+import type { ThreadSelection } from "../thread-deletion/thread-selection.js";
 import { threadUnreadSql } from "../threads/attention-d1.js";
 import { pruneUnreadableDrafts } from "../threads/thread-draft-store.js";
 import {
@@ -627,3 +628,18 @@ export const threadSharingDetail = async (
       : { skipMultiplayerConfirmation: skipConfirmation }),
   } as const;
 };
+
+/**
+ * The statement that removes the participant records of the Threads `threads` selects, for
+ * the caller's D1 batch. Example: Thread deletion passes
+ * `tombstonedThreads(ids, ownerUserId)`.
+ */
+export const deleteParticipantsOfThreads = (
+  db: D1Database,
+  threads: ThreadSelection,
+) =>
+  db
+    .prepare(
+      `DELETE FROM thread_participant WHERE thread_id IN (${threads.sql})`,
+    )
+    .bind(...threads.params);

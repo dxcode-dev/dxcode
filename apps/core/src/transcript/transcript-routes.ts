@@ -4,6 +4,7 @@ import {
   TranscriptPageResponseSchema,
 } from "@dx/api";
 import {
+  type Principal,
   productionExperimentalFeatureRegistry,
   SERVER_TRANSCRIPT_FEATURE_ID,
   ThreadId,
@@ -17,18 +18,18 @@ import {
   transcriptItems,
   transcriptPage,
 } from "@dx/transcript";
-import {
-  FlueApiError,
-  type FlueClient,
-  type FlueConversationFinalOutput,
-  type FlueConversationHistoryOptions,
-  type FlueConversationMessage,
-  type FlueConversationSettlement,
+import type {
+  FlueClient,
+  FlueConversationFinalOutput,
+  FlueConversationMessage,
+  FlueConversationSettlement,
+  FlueConversationSnapshot,
 } from "@flue/sdk";
 import { Option, Schema } from "effect";
 import { type Context, Hono } from "hono";
 import type { AppEnv, Bindings } from "../http/types.js";
 import { transcriptLogger } from "../logging.js";
+import type { ThreadRead, ThreadReadInput } from "../threads/threads.js";
 
 /**
  * A Thread's transcript as items Core projects from Flue's conversation with
@@ -117,24 +118,44 @@ const EMPTY_CONVERSATION = {
   finalOutputs: [],
 } as const;
 
-/** Flue's answer for a Thread whose conversation stream does not exist yet. */
-const isStreamNotFound = (cause: unknown) =>
-  cause instanceof FlueApiError &&
-  cause.status === 404 &&
-  (cause.body as { error?: { type?: unknown } } | undefined)?.error?.type ===
-    "stream_not_found";
-
-/** One history page, or `undefined` while the Thread has no conversation. */
+/**
+ * One history page with `Threads.read`, as the person may read it, or
+ * `undefined` while the Thread has no conversation. Its files link to the
+ * agent route, as Flue's client writes them.
+ */
 const historyPage = async (
-  flue: FlueClient,
-  options: FlueConversationHistoryOptions,
-) => {
-  try {
-    return await flue.history(options);
-  } catch (cause) {
-    if (isStreamNotFound(cause)) return undefined;
-    throw cause;
-  }
+  readThread: TranscriptRouteDependencies["read"],
+  context: Context<AppEnv>,
+  actor: Principal,
+  threadId: string,
+  options: {
+    readonly promptLimit: number;
+    readonly maxBytes: number;
+    readonly before?: string;
+  },
+): Promise<FlueConversationSnapshot | undefined> => {
+  const read = await readThread(context, { actor, threadId, ...options });
+  if (read.kind === "empty" || read.kind === "not_found") return undefined;
+  if (read.kind !== "history")
+    throw new Error(
+      `Reading the Thread's history failed (${read.kind === "busy" ? "busy" : read.status}).`,
+    );
+  const attachments = `/v1/agents/dx/${encodeURIComponent(threadId)}/attachments/`;
+  const page = read.payload as unknown as FlueConversationSnapshot;
+  return {
+    ...page,
+    messages: page.messages.map((message) => ({
+      ...message,
+      parts: message.parts.map((part) =>
+        part.type === "file" &&
+        "id" in part &&
+        typeof part.id === "string" &&
+        (part as { url?: unknown }).url === undefined
+          ? { ...part, url: `${attachments}${encodeURIComponent(part.id)}` }
+          : part,
+      ),
+    })),
+  } as FlueConversationSnapshot;
 };
 
 interface Conversation {
@@ -162,10 +183,19 @@ export const conversationModel = (
 
 export interface TranscriptRouteDependencies {
   readonly flue: (threadId: string, env: Bindings) => FlueClient;
+  /** `Threads.read` on the request's Threads service. */
+  readonly read: (
+    context: Context<AppEnv>,
+    input: ThreadReadInput,
+  ) => Promise<ThreadRead>;
   readonly featureOn: (db: D1Database, userId: string) => Promise<boolean>;
 }
 
 const decodeThreadId = Schema.decodeUnknownOption(ThreadId);
+
+/** Who reads: the signed-in person, as Thread authorization found them. */
+const readerOf = (context: Context<AppEnv>): Principal =>
+  context.get("actor") ?? context.get("principal");
 
 const disabled = (context: Context<AppEnv>) =>
   context.json(
@@ -205,10 +235,13 @@ export const createTranscriptRoutes = (
       const threadId = await admit(context, dependencies);
       if (threadId instanceof Response) return threadId;
       const before = context.req.query("before");
-      const page = await historyPage(dependencies.flue(threadId, context.env), {
-        ...PAGE,
-        ...(before ? { before } : {}),
-      });
+      const page = await historyPage(
+        dependencies.read,
+        context,
+        readerOf(context),
+        threadId,
+        { ...PAGE, ...(before ? { before } : {}) },
+      );
       const body = Schema.encodeUnknownSync(TranscriptPageResponseSchema)({
         status: "success",
         data:
@@ -323,7 +356,13 @@ export const createTranscriptRoutes = (
         if (!running || Date.now() - changedAt < RECONCILE_MS) return;
         reconciling = true;
         try {
-          const page = await historyPage(flue, PAGE);
+          const page = await historyPage(
+            dependencies.read,
+            context,
+            reader,
+            threadId,
+            PAGE,
+          );
           if (
             page === undefined ||
             closed ||
@@ -378,10 +417,16 @@ export const createTranscriptRoutes = (
       context.req.raw.signal.addEventListener("abort", close, { once: true });
       // The first event comes from one history read, with the cursor to page
       // back from; the live stream then only sends what changed since.
-      const flue = dependencies.flue(threadId, context.env);
+      const reader = readerOf(context);
       let first: Awaited<ReturnType<typeof historyPage>>;
       try {
-        first = await historyPage(flue, PAGE);
+        first = await historyPage(
+          dependencies.read,
+          context,
+          reader,
+          threadId,
+          PAGE,
+        );
       } catch (cause) {
         close();
         throw cause;

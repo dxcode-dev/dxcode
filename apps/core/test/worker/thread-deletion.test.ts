@@ -219,12 +219,23 @@ const seedThreadData = async () => {
       `INSERT INTO thread_follower (thread_id, user_id, followed_at) VALUES (?, ?, ?)`,
     ).bind(parent.id, member, now),
     env.DB.prepare(
+      `INSERT INTO thread_reaction (thread_id, message_id, user_id, reaction, created_at)
+       VALUES (?, 'msg_reacted', ?, 'heart', 1)`,
+    ).bind(parent.id, member),
+    env.DB.prepare(
+      `INSERT INTO thread_participant (thread_id, user_id, first_seen_at, last_seen_at) VALUES (?, ?, ?, ?)`,
+    ).bind(parent.id, member, now, now),
+    env.DB.prepare(
       `INSERT INTO thread_seen (thread_id, user_id, seen_at) VALUES (?, ?, ?)`,
     ).bind(parent.id, member, now),
     env.DB.prepare(
       `INSERT INTO thread_schedule (thread_id, owner_user_id, title, prompt, rrule, time_zone, label, run_mode, enabled, next_run_at, created_at, updated_at)
        VALUES (?, ?, 'Nightly', 'Run it', 'FREQ=DAILY', 'UTC', 'Daily', 'existing', 1, ?, ?, ?)`,
     ).bind(parent.id, owner, now, now, now),
+    env.DB.prepare(
+      `INSERT INTO thread_github_link (thread_id, repository, repository_key, number, kind, created_at)
+       VALUES (?, 'o/r', 'o/r', 7, 'pull', ?)`,
+    ).bind(parent.id, now),
     env.DB.prepare(
       `INSERT INTO thread_plan_wait (thread_id, submission_id, resets_at, recorded_at, limit_text)
        VALUES (?, 'sub_plan_wait', 1, ?, 'limit')`,
@@ -403,10 +414,12 @@ describe("Thread deletion in workerd with real D1, R2, and Durable Objects", () 
       "notification",
       "thread_follower",
       "thread_participant",
+      "thread_reaction",
       "thread_seen",
       "thread_schedule",
       "thread_plan_wait",
       "github_subscription",
+      "thread_github_link",
     ])
       expect(
         await count(

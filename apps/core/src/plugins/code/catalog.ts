@@ -7,6 +7,17 @@ export interface CodeFunction {
   readonly inputSchema: unknown;
 }
 
+/**
+ * A dx tool the agent sees by name (the agent tool catalog's
+ * `loading: "named"`): mounted with a one-line description, and described
+ * in full only by tool_search. It stays a tool the agent calls directly.
+ */
+export interface NamedDxTool {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: unknown;
+}
+
 export interface CodeModule {
   readonly name: string;
   readonly description: string;
@@ -194,6 +205,42 @@ export const searchTools = (
       )
       .join("\n\n") || "No matching functions."
   );
+};
+
+/** A named dx tool's parameters, as a call line. */
+export const namedDxToolSignature = (tool: NamedDxTool): string =>
+  `${tool.name}(${schemaType(tool.inputSchema)})`;
+
+const describeNamedDxTool = (tool: NamedDxTool) =>
+  `// ${tool.description.replace(/\r?\n/g, "\n// ")}\n${namedDxToolSignature(tool)}\n// A tool in your tool list: call ${tool.name} directly with this input, not through code_exec.`;
+
+/**
+ * Named dx tools matching a tool_search query: the one whose name it is,
+ * every one for an empty query, else by keyword as functions are scored.
+ */
+export const searchNamedDxTools = (
+  tools: ReadonlyArray<NamedDxTool>,
+  query: string,
+): ReadonlyArray<string> => {
+  const normalized = query.trim().toLowerCase();
+  const exact = tools.filter((tool) => tool.name === normalized);
+  if (exact.length > 0 || normalized === "")
+    return (exact.length > 0 ? exact : tools).map(describeNamedDxTool);
+  const words = normalized.split(/\W+/).filter(Boolean);
+  return tools
+    .map((tool) => ({
+      tool,
+      score: words.reduce(
+        (score, word) =>
+          score +
+          (tool.name.includes(word) ? 3 : 0) +
+          (tool.description.toLowerCase().includes(word) ? 1 : 0),
+        0,
+      ),
+    }))
+    .filter(({ score }) => score > 0)
+    .sort((a, b) => b.score - a.score)
+    .map(({ tool }) => describeNamedDxTool(tool));
 };
 
 const MODULE_LINE = /^(\S+) — .+ MCP server: /;

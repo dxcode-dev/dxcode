@@ -8,6 +8,7 @@ import {
 import type { ThreadId, UserId } from "@dx/domain";
 import { userImageSql } from "../avatars/storage.js";
 import { activeMemberSql } from "../settings/members/membership-sql.js";
+import type { ThreadSelection } from "../thread-deletion/thread-selection.js";
 import { displayNameSql } from "./service.js";
 
 /** One row per member, each carrying the Thread's mode and kind. */
@@ -229,3 +230,16 @@ export const unfollowThread = async (
     .bind(threadId, userId)
     .run();
 };
+
+/**
+ * The statement that removes the follow records of the Threads `threads` selects, for
+ * the caller's D1 batch. Example: Thread deletion passes
+ * `tombstonedThreads(ids, ownerUserId)`.
+ */
+export const deleteFollowersOfThreads = (
+  db: D1Database,
+  threads: ThreadSelection,
+) =>
+  db
+    .prepare(`DELETE FROM thread_follower WHERE thread_id IN (${threads.sql})`)
+    .bind(...threads.params);

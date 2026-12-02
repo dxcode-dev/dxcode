@@ -33,6 +33,10 @@ Results are import statements plus TypeScript signatures. The functions are NOT 
 - Pass an empty query to list all available modules.
 
 Available modules:`,
+  /** Leads the description when the agent has dx tools it sees by name. */
+  namedDescription: `Look up a dx tool you see by name only: its full description and parameters. Then call it directly as a tool under that name, not through code_exec. Search by its exact name.
+
+dx tools listed by name:`,
   parameter:
-    'Capability keywords, an exact "module.function" name, or empty to list all modules.',
+    'Capability keywords, an exact "module.function" name, a dx tool\'s exact name, or empty to list all modules.',
 } as const;

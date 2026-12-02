@@ -1,3 +1,4 @@
+import type { ThreadSelection } from "../thread-deletion/thread-selection.js";
 import type { FilterKind, PullSubject, SubscriptionFilter } from "./github.js";
 
 /**
@@ -151,3 +152,18 @@ const threadLinksStatement = (db: D1Database, threadId: string) =>
 /** The Thread's links, newest first. */
 export const threadLinks = async (db: D1Database, threadId: string) =>
   (await threadLinksStatement(db, threadId).all<LinkRow>()).results;
+
+/**
+ * The statement that removes the GitHub issue and PR links of the Threads `threads` selects, for
+ * the caller's D1 batch. Example: Thread deletion passes
+ * `tombstonedThreads(ids, ownerUserId)`.
+ */
+export const deleteLinksOfThreads = (
+  db: D1Database,
+  threads: ThreadSelection,
+) =>
+  db
+    .prepare(
+      `DELETE FROM thread_github_link WHERE thread_id IN (${threads.sql})`,
+    )
+    .bind(...threads.params);

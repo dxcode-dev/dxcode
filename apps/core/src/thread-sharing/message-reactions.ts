@@ -14,6 +14,7 @@ import { type Context, Hono } from "hono";
 import type { AppEnv } from "../http/types.js";
 import { threadSharingLogger } from "../logging.js";
 import { scheduleRealtimeInvalidation } from "../realtime/publication.js";
+import type { ThreadSelection } from "../thread-deletion/thread-selection.js";
 
 /**
  * Reactions on a shared Thread's messages (`@dx/api` message-reactions.ts),
@@ -220,3 +221,16 @@ const createMessageReactionRoutes = () => {
 };
 
 export const messageReactionRoutes = createMessageReactionRoutes();
+
+/**
+ * The statement that removes the message reactions of the Threads `threads` selects, for
+ * the caller's D1 batch. Example: Thread deletion passes
+ * `tombstonedThreads(ids, ownerUserId)`.
+ */
+export const deleteReactionsOfThreads = (
+  db: D1Database,
+  threads: ThreadSelection,
+) =>
+  db
+    .prepare(`DELETE FROM thread_reaction WHERE thread_id IN (${threads.sql})`)
+    .bind(...threads.params);

@@ -388,6 +388,10 @@ export interface ThreadReadInput {
   readonly promptLimit?: number;
   /** Adds these submissions' settlements to a limited page. */
   readonly settlementIds?: ReadonlyArray<string>;
+  /** At most this many bytes of messages; older ones page back. */
+  readonly maxBytes?: number;
+  /** The page before this cursor, from an earlier page's `before`. */
+  readonly before?: string;
 }
 
 /** How long a read waits for a new Thread's first message to be readable. */
@@ -410,6 +414,10 @@ const readThread = async (
     return { kind: "not_found" };
   const search = `?view=history${
     input.promptLimit === undefined ? "" : `&promptLimit=${input.promptLimit}`
+  }${input.maxBytes === undefined ? "" : `&maxBytes=${input.maxBytes}`}${
+    input.before === undefined
+      ? ""
+      : `&before=${encodeURIComponent(input.before)}`
   }${
     input.settlementIds === undefined
       ? ""
