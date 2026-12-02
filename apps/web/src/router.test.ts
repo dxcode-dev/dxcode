@@ -10,7 +10,7 @@ import {
 } from "@dx/domain";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { Schema } from "effect";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { sidebarLayoutKeys } from "./features/navigation/sidebar-layout-queries.js";
 import { onboardingKeys } from "./features/onboarding/onboarding-queries.js";
 import {
@@ -85,6 +85,25 @@ afterEach(() => {
 // time takes 1-2 s alone and can pass 5 s when the release gate runs every
 // file in parallel, so they get a longer timeout than the default.
 const routeLoading = { timeout: 30_000 };
+
+// The first test to load a route paid for importing its modules cold, which
+// took 30 s and more beside other CPU-heavy files in a release shard. They
+// load here, once, so each test times its routing: every route's component,
+// and the settings manifest a settings route resolves its section from.
+beforeAll(async () => {
+  const router = createAppRouter(
+    { queryClient: createQueryClient(), userId },
+    createMemoryHistory(),
+  );
+  await Promise.all([
+    import("./features/settings/foundation-sections.js"),
+    ...Object.values(router.routesById).map((route) =>
+      (
+        route.options.component as { preload?: () => Promise<void> } | undefined
+      )?.preload?.(),
+    ),
+  ]);
+}, 120_000);
 
 describe("Settings routes", routeLoading, () => {
   it("reports an unknown workspace section before a malformed workspace slug", async () => {

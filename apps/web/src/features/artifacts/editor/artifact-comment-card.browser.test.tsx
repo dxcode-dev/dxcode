@@ -93,6 +93,16 @@ const mount = async (width: number, comments = [seeded]) => {
         body:
           init?.body === undefined ? undefined : JSON.parse(String(init.body)),
       });
+    // Core saves a draft as Core does. Unanswered, a save of the typed
+    // text (when typing outlasts the save delay) holds the draft's later
+    // writes behind it, the empty one after posting included.
+    if (method === "PUT" && url.includes("/draft?"))
+      return Promise.resolve(
+        Response.json({
+          status: "success",
+          data: JSON.parse(String(init?.body)),
+        }),
+      );
     return new Promise<Response>(() => {});
   });
   const container = document.body.appendChild(document.createElement("div"));
@@ -196,8 +206,14 @@ for (const width of [1440, 390]) {
       await userEvent.keyboard("Looks long{Shift>}{Enter}{/Shift}Trim it");
       expect(box.value).toBe("Looks long\nTrim it");
       await userEvent.keyboard("{Enter}");
-      await settle();
       // Posting sends the comment and empties its draft kept in Core (#2228).
+      // When typing took longer than the draft's save delay, the typed text
+      // was saved first; the empty draft is written after that save.
+      const draft = `/draft?slot=${encodeURIComponent(`artifact-comment:${artifact().id}`)}`;
+      const puts = () => calls.filter(({ method }) => method !== "POST");
+      await vi.waitFor(() =>
+        expect(puts().at(-1)).toMatchObject({ body: { text: "" } }),
+      );
       expect(calls.filter(({ method }) => method === "POST")).toEqual([
         expect.objectContaining({
           body: expect.objectContaining({
@@ -206,15 +222,22 @@ for (const width of [1440, 390]) {
           }),
         }),
       ]);
-      expect(calls.filter(({ method }) => method !== "POST")).toEqual([
-        expect.objectContaining({
+      expect(puts().at(-1)).toEqual({
+        method: "PUT",
+        url: expect.stringContaining(draft),
+        body: { text: "" },
+      });
+      // A save the delay fired mid-typing holds what was typed by then.
+      for (const put of puts().slice(0, -1)) {
+        expect(put).toEqual({
           method: "PUT",
-          url: expect.stringContaining(
-            `/draft?slot=${encodeURIComponent(`artifact-comment:${artifact().id}`)}`,
-          ),
-          body: { text: "" },
-        }),
-      ]);
+          url: expect.stringContaining(draft),
+          body: { text: expect.any(String) },
+        });
+        expect(
+          "Looks long\nTrim it".startsWith((put.body as { text: string }).text),
+        ).toBe(true);
+      }
     });
 
     it("close with Escape and with a click elsewhere, dropping an unsent draft's highlight", async () => {

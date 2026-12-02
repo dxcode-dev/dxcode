@@ -14,6 +14,7 @@ import {
   readStatePath,
   type UserId,
 } from "@dx/domain";
+import { PLUGIN_OPERATIONS, type PluginCallGrants } from "@dxcode/plugin-api";
 import { D1Client } from "@effect/sql-d1";
 import { getLogger } from "@logtape/logtape";
 import { Effect, Layer, Option, Schema } from "effect";
@@ -75,6 +76,7 @@ import {
   readPluginViewState,
   setPluginViewState,
 } from "../views/state.js";
+import { dispatchPluginOperation } from "./operations.js";
 import {
   type PluginShellGate,
   type PluginShellRunner,
@@ -100,18 +102,25 @@ import {
 
 const logger = getLogger(["dx", "plugins", "worker-host"]);
 
-export const STORAGE_KEY_LIMIT = 1_000;
-export const STORAGE_VALUE_BYTES = 65_536;
-export const FETCH_RESPONSE_BYTES = 1_048_576;
-export const FETCH_TIMEOUT_MS = 15_000;
-export const AI_MAX_TOKENS = 4_096;
+// Limits, from the operation table.
+const limits = {
+  storage: PLUGIN_OPERATIONS["storage.set"].limits,
+  fetch: PLUGIN_OPERATIONS.fetch.limits,
+  append: PLUGIN_OPERATIONS["threads.append"].limits,
+};
+export const STORAGE_KEY_LIMIT = limits.storage.keys;
+export const STORAGE_VALUE_BYTES = limits.storage.valueBytes;
+export const FETCH_RESPONSE_BYTES = limits.fetch.responseBytes;
+export const FETCH_TIMEOUT_MS = limits.fetch.timeoutMs;
+export const AI_MAX_TOKENS = PLUGIN_OPERATIONS["ai.generate"].limits.maxTokens;
 const AI_TIMEOUT_MS = 60_000;
 /** A plugin shows at most this many toasts a minute in one Thread. */
-export const NOTICES_PER_MINUTE = 10;
+export const NOTICES_PER_MINUTE =
+  PLUGIN_OPERATIONS["ui.notify"].limits.perMinute;
 /** A plugin posts at most this many messages and notes in one call. */
-export const THREAD_POSTS_PER_CALL = 5;
+export const THREAD_POSTS_PER_CALL = limits.append.perCall;
 /** And at most this many a minute into one Thread. */
-export const THREAD_POSTS_PER_MINUTE = 10;
+export const THREAD_POSTS_PER_MINUTE = limits.append.perMinute;
 
 /** How long `threads.create` waits for a new Thread's first message. */
 const CREATE_THREAD_SETTLE_MS = 15_000;
@@ -163,41 +172,8 @@ export interface PluginCallInfo {
   readonly callMs?: number;
   /** The Thread the call runs in; absent for a webhook trigger. */
   readonly threadId?: string;
-  readonly grants: {
-    readonly network: boolean;
-    readonly secrets: boolean;
-    readonly tools: boolean;
-    readonly ai: boolean;
-    readonly prompt: boolean;
-    readonly notify: boolean;
-    readonly quickActions: boolean;
-    readonly threads: boolean;
-    /** `ctx.$` and `ctx.exec`: commands in the Thread's Orb. */
-    readonly shell: boolean;
-    /** `permissions.threads` `read`: Thread details and messages. */
-    readonly threadRead: boolean;
-    /** `permissions.threads` `post`: messages and notes into Threads. */
-    readonly threadPost: boolean;
-    /** `dx.createAgent(...).run`: only inside a Thread. */
-    readonly agents: boolean;
-    /** `ctx.plugins.call`, when `permissions.plugins` lists any. */
-    readonly plugins?: boolean;
-    /** `ctx.views.set`: the install declares views described as data. */
-    readonly viewState?: boolean;
-    // ─── Install actions (one contract with a service's DX_API) ───
-    /** `ctx.threads.open`: a personal or workspace install granted `create`. */
-    readonly threadOpen?: boolean;
-    /** `ctx.threads.post`: into Threads it opened; `create` or `post`. */
-    readonly threadPostOwn?: boolean;
-    /** `ctx.identity.token`: a personal or workspace install. */
-    readonly identity?: boolean;
-    /** `ctx.triggers.url`: an install that declares direct triggers. */
-    readonly directTriggers?: boolean;
-    /** `ctx.notifications.send`: `permissions.notifications`. */
-    readonly notificationsSend?: boolean;
-    /** `ctx.notifications.outcome`: an install that provides a channel. */
-    readonly notificationsOutcome?: boolean;
-  };
+  /** What the call may reach; the runtime builds `ctx` from it. */
+  readonly grants: PluginCallGrants;
   // ─── Hosts ───
   /**
    * The hosts `ctx.host(kind)` may reach; absent when the manifest uses the
@@ -416,6 +392,23 @@ export class PluginHost extends RpcTarget {
   readonly #waiting = new Set<string>();
   /** Set from the moment a prompt is asked until it resolves. */
   #asking = false;
+
+  /**
+   * Every operation the plugin's code calls, by its name in the operation
+   * table (`@dxcode/plugin-api`): Core's one dispatcher (operations.ts).
+   */
+  async call(name: unknown, input: unknown) {
+    const dependencies = this.#check();
+    return dispatchPluginOperation(
+      this,
+      {
+        pluginName: dependencies.install.name,
+        grants: pluginCallInfo(dependencies).grants,
+      },
+      name,
+      input,
+    );
+  }
 
   /** Ends the call: every later request from the plugin fails. */
   close() {
@@ -1762,6 +1755,7 @@ export class PluginHost extends RpcTarget {
           db,
           install,
           (options ?? {}) as Record<string, unknown>,
+          this.#dependencies.waitUntil,
         ),
       (body) => ({
         threadId: String(body.threadId),

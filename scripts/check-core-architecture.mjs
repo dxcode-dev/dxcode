@@ -1,4 +1,4 @@
-// Ratchet on Core's structure (wiki/code-ownership.md). It measures four
+// Ratchet on Core's structure (wiki/code-ownership.md). It measures six
 // counts in apps/core/src production files and compares each with
 // scripts/core-architecture-baseline.json:
 //
@@ -7,6 +7,9 @@
 //   provider id.
 // - provider-names: providers named outside the module that owns them.
 // - entry-bypass: imports that reach past a listed module's entry file.
+// - import-cycle: top-level folders that import each other in a cycle.
+// - table-writes-outside-owner: folders that write a table beyond its first
+//   writer.
 //
 // A count above its baseline fails and names the files that rose. A count
 // below it, or the same total spread over other files, fails until the
@@ -32,6 +35,10 @@ export const COUNTS = {
     "Providers named in code (identifiers, strings, import paths; not comments) outside the module that owns them, one per provider per file. Call the owning module's interface instead.",
   "entry-bypass":
     "Imports from outside a module with a listed entry file that target any other file of that module. Import the entry file, and export what you need from it.",
+  "import-cycle":
+    "Top-level folders of apps/core/src (each root file on its own) that import each other in a cycle, on runtime imports (type-only imports do not count). Listed by folder. Break the import that closes the cycle: move the shared code to the module that owns it, or pass what is needed in.",
+  "table-writes-outside-owner":
+    "Writers of a table beyond its first: one for every top-level folder that writes (INSERT, REPLACE, UPDATE, DELETE) a table another folder also writes. Listed by table, with its writer folders less one. Call the owning module's function instead of writing its table.",
 };
 
 /**
@@ -127,18 +134,38 @@ const globPattern = (glob) =>
  * are not measured, so the public tree, which has no export.json, measures
  * the same counts and the baseline names no private file.
  */
-const exportedPathFilter = (root) => {
+const exportedPathFilter = (root, { privateOnly = false } = {}) => {
   const path = join(root, EXPORT_CONFIG);
   if (!existsSync(path)) return () => true;
   const manifest = JSON.parse(readFileSync(path, "utf8"));
   const privatePatterns = (manifest.private ?? []).map(globPattern);
-  const excludes = (manifest.sources ?? []).flatMap(({ from, exclude = [] }) =>
-    exclude.map((glob) => globPattern(`${from}/${glob}`)),
-  );
+  const excludes = privateOnly
+    ? []
+    : (manifest.sources ?? []).flatMap(({ from, exclude = [] }) =>
+        exclude.map((glob) => globPattern(`${from}/${glob}`)),
+      );
   return (repositoryPath) =>
     ![...privatePatterns, ...excludes].some((pattern) =>
       pattern.test(repositoryPath),
     );
+};
+
+/**
+ * The public files the export renders from a template in place of a private
+ * file, by repository path, each with its template's text. In the public tree
+ * (no export config) the files already are the templates.
+ */
+const publicTemplates = (root) => {
+  const path = join(root, EXPORT_CONFIG);
+  if (!existsSync(path)) return new Map();
+  const templates = join(root, dirname(EXPORT_CONFIG), "templates");
+  return new Map(
+    (JSON.parse(readFileSync(path, "utf8")).generated ?? [])
+      .filter((output) => output.startsWith(`${CORE_SOURCE}/`))
+      .map((output) => [output, join(templates, output.split("/").at(-1))])
+      .filter(([, template]) => existsSync(template))
+      .map(([output, template]) => [output, readFileSync(template, "utf8")]),
+  );
 };
 
 const parsed = (source, path) =>
@@ -157,6 +184,149 @@ const resolveImport = (fromPath, specifier) => {
 };
 
 const moduleOf = (sourcePath) => sourcePath.split("/")[0];
+
+/** Whether an import or export-from declaration brings in only types. */
+const typeOnly = (node) =>
+  node.importKind === "type" ||
+  node.exportKind === "type" ||
+  (node.specifiers?.length > 0 &&
+    node.specifiers.every(
+      (specifier) =>
+        specifier.importKind === "type" || specifier.exportKind === "type",
+    ));
+
+/** Imports that run at runtime: every importSpecifiers one but type-only. */
+const runtimeImportSpecifiers = (ast) => {
+  const found = [];
+  traverse(ast, {
+    ImportDeclaration(node) {
+      if (!typeOnly(node.node)) found.push(node.node.source.value);
+    },
+    ExportNamedDeclaration(node) {
+      if (node.node.source && !typeOnly(node.node))
+        found.push(node.node.source.value);
+    },
+    ExportAllDeclaration(node) {
+      if (node.node.exportKind !== "type") found.push(node.node.source.value);
+    },
+    CallExpression(node) {
+      const [argument] = node.node.arguments;
+      if (
+        node.node.callee.type === "Import" &&
+        argument?.type === "StringLiteral"
+      )
+        found.push(argument.value);
+    },
+    ImportExpression(node) {
+      if (node.node.source.type === "StringLiteral")
+        found.push(node.node.source.value);
+    },
+  });
+  return found;
+};
+
+/**
+ * Members of every strongly connected component with two or more nodes in a
+ * graph of `Map<node, Set<node>>` (Tarjan's algorithm, iterative).
+ */
+const nodesInCycles = (graph) => {
+  const index = new Map();
+  const low = new Map();
+  const stack = [];
+  const onStack = new Set();
+  const inCycle = [];
+  let next = 0;
+  for (const start of graph.keys()) {
+    if (index.has(start)) continue;
+    const frames = [{ node: start, edges: [...(graph.get(start) ?? [])] }];
+    index.set(start, next);
+    low.set(start, next);
+    next += 1;
+    stack.push(start);
+    onStack.add(start);
+    while (frames.length > 0) {
+      const frame = frames.at(-1);
+      const edge = frame.edges.pop();
+      if (edge !== undefined) {
+        if (!index.has(edge)) {
+          index.set(edge, next);
+          low.set(edge, next);
+          next += 1;
+          stack.push(edge);
+          onStack.add(edge);
+          frames.push({ node: edge, edges: [...(graph.get(edge) ?? [])] });
+        } else if (onStack.has(edge))
+          low.set(frame.node, Math.min(low.get(frame.node), index.get(edge)));
+        continue;
+      }
+      frames.pop();
+      const parent = frames.at(-1);
+      if (parent !== undefined)
+        low.set(
+          parent.node,
+          Math.min(low.get(parent.node), low.get(frame.node)),
+        );
+      if (low.get(frame.node) !== index.get(frame.node)) continue;
+      const component = [];
+      let member;
+      do {
+        member = stack.pop();
+        onStack.delete(member);
+        component.push(member);
+      } while (member !== frame.node);
+      if (component.length > 1) inCycle.push(...component);
+    }
+  }
+  return inCycle;
+};
+
+const MIGRATIONS = "apps/core/migrations";
+
+/**
+ * Every table the public migrations create or rename to, lower-cased. The
+ * export publishes migrations apart from the source tree and leaves out only
+ * private ones, so only export.json's private globs apply here.
+ */
+const migrationTables = (root) => {
+  const directory = join(root, MIGRATIONS);
+  if (!existsSync(directory)) return new Set();
+  const exported = exportedPathFilter(root, { privateOnly: true });
+  const tables = new Set();
+  const created =
+    /\bcreate\s+(?:virtual\s+)?table\s+(?:if\s+not\s+exists\s+)?["`[]?(\w+)|\brename\s+to\s+["`[]?(\w+)/gi;
+  for (const name of readdirSync(directory).sort()) {
+    if (extname(name) !== ".sql" || !exported(`${MIGRATIONS}/${name}`))
+      continue;
+    for (const match of readFileSync(join(directory, name), "utf8").matchAll(
+      created,
+    ))
+      tables.add((match[1] ?? match[2]).toLowerCase());
+  }
+  return tables;
+};
+
+const TABLE_WRITE =
+  /\b(?:insert\s+(?:or\s+\w+\s+)?into|replace\s+into|delete\s+from)\s+["`[]?(\w+)|\bupdate\s+(?:or\s+\w+\s+)?["`[]?(\w+)["`\]]?\s+set\b/gi;
+
+/** Tables a file writes in SQL string or template literal text. */
+const writtenTables = (ast, tables) => {
+  const written = new Set();
+  const check = (text) => {
+    for (const match of text.matchAll(TABLE_WRITE)) {
+      const table = (match[1] ?? match[2]).toLowerCase();
+      if (tables.has(table)) written.add(table);
+    }
+  };
+  traverse(ast, {
+    StringLiteral(node) {
+      check(node.node.value);
+    },
+    TemplateLiteral(node) {
+      check(node.node.quasis.map((quasi) => quasi.value.raw).join(" ? "));
+    },
+  });
+  return written;
+};
 
 /** Every import, export-from, and literal dynamic import: `{ specifier }`. */
 const importSpecifiers = (ast) => {
@@ -387,17 +557,30 @@ export const measureCoreArchitecture = ({
   entries = MODULE_ENTRIES,
 } = {}) => {
   const sourceRoot = join(root, CORE_SOURCE);
-  const exported = exportedPathFilter(root);
+  // Measured as the release exports it: a file the export renders from a
+  // template counts as that template. A public registration imports its own
+  // folder, and that import closed a folder cycle the release's gate found
+  // and main's did not (#2738).
+  const templates = publicTemplates(root);
+  const excluded = exportedPathFilter(root);
+  const exported = (path) => templates.has(path) || excluded(path);
   const counts = Object.fromEntries(
     Object.keys(COUNTS).map((key) => [key, {}]),
   );
+  const tables = migrationTables(root);
+  // Folder import graph and the folders that write each table.
+  const imports = new Map();
+  const writers = new Map();
   for (const absolutePath of walk(sourceRoot)
     .filter(isProductionSource)
     .sort()) {
     const path = normalized(relative(root, absolutePath));
     if (!exported(path)) continue;
     const sourcePath = normalized(relative(sourceRoot, absolutePath));
-    const ast = parsed(readFileSync(absolutePath, "utf8"), absolutePath);
+    const ast = parsed(
+      templates.get(path) ?? readFileSync(absolutePath, "utf8"),
+      absolutePath,
+    );
     const module = moduleOf(sourcePath);
     const record = (key, value) => {
       if (value > 0) counts[key][path] = value;
@@ -417,7 +600,30 @@ export const measureCoreArchitecture = ({
       "entry-bypass",
       entryBypasses(importSpecifiers(ast), absolutePath, sourceRoot, entries),
     );
+    const targets = imports.get(module) ?? new Set();
+    imports.set(module, targets);
+    for (const specifier of runtimeImportSpecifiers(ast)) {
+      const target = resolveImport(absolutePath, specifier);
+      if (target === undefined) continue;
+      const targetPath = normalized(relative(sourceRoot, target));
+      if (targetPath.startsWith("../")) continue;
+      if (!exported(normalized(relative(root, target)))) continue;
+      const targetModule = moduleOf(targetPath);
+      if (targetModule !== module) targets.add(targetModule);
+    }
+    for (const table of writtenTables(ast, tables)) {
+      const folders = writers.get(table) ?? new Set();
+      folders.add(module);
+      writers.set(table, folders);
+    }
   }
+  for (const module of nodesInCycles(imports).sort())
+    counts["import-cycle"][`${CORE_SOURCE}/${module}`] = 1;
+  for (const [table, folders] of [...writers].sort(([a], [b]) =>
+    a.localeCompare(b),
+  ))
+    if (folders.size > 1)
+      counts["table-writes-outside-owner"][table] = folders.size - 1;
   return counts;
 };
 

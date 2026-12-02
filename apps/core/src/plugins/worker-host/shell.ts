@@ -1,3 +1,4 @@
+import { PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
 import type { SandboxFactory } from "@flue/runtime";
 import { environmentMaskerOf } from "../../settings/environment-variables/sandbox.js";
 import { insertPluginAudit, type PluginAuditOutcome } from "../audit/audit.js";
@@ -17,11 +18,14 @@ import type { PluginInstallRecord } from "./host.js";
 type Sandbox = Awaited<ReturnType<SandboxFactory["createSandbox"]>>;
 
 /** How long a command runs when the plugin does not say. */
-export const SHELL_DEFAULT_TIMEOUT_MS = 30_000;
+export const SHELL_DEFAULT_TIMEOUT_MS: number =
+  PLUGIN_OPERATIONS.exec.limits.defaultTimeoutMs;
 /** The longest a command runs; the call's own time limit still applies. */
-export const SHELL_MAX_TIMEOUT_MS = 60_000;
+export const SHELL_MAX_TIMEOUT_MS: number =
+  PLUGIN_OPERATIONS.exec.limits.maxTimeoutMs;
 /** stdout and stderr each keep at most their first this many bytes. */
-export const SHELL_OUTPUT_BYTES = 131_072;
+export const SHELL_OUTPUT_BYTES: number =
+  PLUGIN_OPERATIONS.exec.limits.outputBytes;
 /**
  * A stream cut at the limit drops at most this much more of its end, so a
  * secret the cut split in half never shows.

@@ -165,12 +165,27 @@ export const purgeDeletedThread = async (
   return { complete, failedSteps };
 };
 
-/** How long a failed cleanup waits before the cron retries it. */
+/** How long a failed cleanup waits before each of the cron's first retries. */
 export const CLEANUP_RETRY_AFTER_MS = 5 * 60 * 1_000;
 
 /**
- * Retries the oldest unfinished cleanups whose last attempt is older than
- * the retry interval. Returns how many completed.
+ * The longest wait between retries. After the first few attempts the wait
+ * doubles with each one up to this, so a step that keeps failing costs one attempt a day
+ * instead of one every few minutes, and is still never given up: what it
+ * failed to remove may still be billed.
+ */
+export const CLEANUP_RETRY_MAX_MS = 24 * 60 * 60 * 1_000;
+
+/** Attempts retried at the base interval before the wait starts doubling. */
+const CLEANUP_RETRY_STEADY_ATTEMPTS = 3;
+
+/** Doublings until the wait reaches its ceiling (5 min × 2⁹ > 1 day). */
+const CLEANUP_RETRY_MAX_DOUBLINGS = 9;
+
+/**
+ * Retries the oldest unfinished cleanups whose wait since their last
+ * attempt has passed: five minutes for the first three attempts, then
+ * doubling with each attempt, at most a day. Returns how many completed.
  */
 export const sweepThreadDeletions = async (
   bindings: Bindings,
@@ -185,11 +200,20 @@ export const sweepThreadDeletions = async (
       `SELECT thread_id AS threadId, owner_user_id AS ownerUserId
          FROM thread_deletion
         WHERE completed_at IS NULL
-          AND (last_attempt_at IS NULL OR last_attempt_at < ?)
+          AND (last_attempt_at IS NULL
+            OR (julianday(?1) - julianday(last_attempt_at)) * 86400000 >=
+               MIN(?2 * (1 << MIN(MAX(attempts - ?3, 0), ?4)), ?5))
         ORDER BY last_attempt_at
-        LIMIT ?`,
+        LIMIT ?6`,
     )
-    .bind(new Date(now.getTime() - CLEANUP_RETRY_AFTER_MS).toISOString(), limit)
+    .bind(
+      now.toISOString(),
+      CLEANUP_RETRY_AFTER_MS,
+      CLEANUP_RETRY_STEADY_ATTEMPTS,
+      CLEANUP_RETRY_MAX_DOUBLINGS,
+      CLEANUP_RETRY_MAX_MS,
+      limit,
+    )
     .all<{ threadId: ThreadId; ownerUserId: UserId }>();
   let completed = 0;
   for (const { threadId, ownerUserId } of results)

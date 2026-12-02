@@ -450,6 +450,51 @@ const withToolFailureMessage = <T extends ToolDefinition>(tool: T): T =>
     },
   }) as T;
 
+/**
+ * The most characters of one tool result the model receives, about 25,000 to
+ * 50,000 tokens. Compaction never cuts inside a tool result, so one larger
+ * than the context window fails every retry of its turn: a plugin tool's
+ * 2.7M-character result was sent as a 1.68M-token prompt, compacted to the
+ * same result, and refused again (thr_5c497911). The shell already keeps
+ * the last 50 KB of a command's output.
+ */
+const TOOL_RESULT_MAX_CHARS = 100_000;
+
+const toolOutputText = (output: unknown) =>
+  typeof output === "string"
+    ? output
+    : output === undefined
+      ? undefined
+      : JSON.stringify(output);
+
+/**
+ * A tool whose result the model receives in at most `TOOL_RESULT_MAX_CHARS`
+ * characters, as Flue would send it, with a note saying how much was cut.
+ */
+const withBoundedToolResult = <T extends ToolDefinition>(tool: T): T =>
+  ({
+    ...tool,
+    run: async (context: never) => {
+      const result: unknown = await tool.run(context);
+      const envelope: { output?: unknown; terminate?: boolean } | undefined =
+        typeof result === "string"
+          ? { output: result }
+          : result !== null &&
+              typeof result === "object" &&
+              Object.getPrototypeOf(result) === Object.prototype
+            ? result
+            : undefined;
+      if (envelope === undefined || !("output" in envelope)) return result;
+      const text = toolOutputText(envelope.output);
+      if (text === undefined || text.length <= TOOL_RESULT_MAX_CHARS)
+        return result;
+      return {
+        ...envelope,
+        output: `${text.slice(0, TOOL_RESULT_MAX_CHARS)}\n\n[dx cut this result: ${tool.name} returned ${text.length.toLocaleString("en-US")} characters, and the model receives at most the first ${TOOL_RESULT_MAX_CHARS.toLocaleString("en-US")}. Ask for less, such as a narrower query, a smaller limit, or one page at a time.]`,
+      };
+    },
+  }) as T;
+
 /** What the prompt says about this deployment's workspace: Portals and mail. */
 const workspaceNotes = (
   threadId: string,
@@ -609,9 +654,12 @@ const dxTools = (
   // A tool outside the Orb can still return a secret, so each result and
   // failure is masked as the Thread's sandbox masks its reads.
   // Plugins' tool.call and tool.result handlers see what the model sees.
+  // Each result is bounded first, so plugins see the result the model sees.
   gated = mounted.map((tool) =>
     withPluginToolEvents(
-      withMaskedToolResults(tool, () => threadEnvironmentMasker(threadId)),
+      withBoundedToolResult(
+        withMaskedToolResults(tool, () => threadEnvironmentMasker(threadId)),
+      ),
       codePlugins,
     ),
   );
@@ -619,8 +667,10 @@ const dxTools = (
   return [
     ...gated,
     withToolFailureMessage(
-      withMaskedToolResults(pluginTool, () =>
-        threadEnvironmentMasker(threadId),
+      withBoundedToolResult(
+        withMaskedToolResults(pluginTool, () =>
+          threadEnvironmentMasker(threadId),
+        ),
       ),
     ),
   ];

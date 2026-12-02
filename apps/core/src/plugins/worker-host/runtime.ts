@@ -18,6 +18,8 @@
  * its own module state.
  */
 
+import { PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
+
 export const RUNTIME_MODULE = "dx-plugin-runtime.js";
 /** The module `import "@dxcode/plugin"` is pointed at. */
 export const API_MODULE = "dxcode-plugin-api.js";
@@ -78,25 +80,70 @@ export const COMMAND_TIMEOUT_MS = 60_000;
 /** Each exposed function called from another host has this long. */
 export const HOST_CALL_TIMEOUT_MS = 60_000;
 
+const { exec, "threads.append": append } = PLUGIN_OPERATIONS;
+
 /** What `import "@dxcode/plugin"` resolves to inside the worker. */
 export const apiModuleSource = `export const PLUGIN_API_VERSION = 1;
 export const MAX_AGENT_END_CONTINUATIONS = 5;
-export const MAX_QUICK_ACTIONS_PER_THREAD = 5;
-export const SHELL_DEFAULT_TIMEOUT_MS = 30000;
-export const SHELL_MAX_TIMEOUT_MS = 60000;
-export const SHELL_OUTPUT_BYTES = 131072;
-export const MAX_THREAD_MESSAGES = 20;
-export const MAX_THREAD_POSTS_PER_CALL = 5;
-export const MAX_THREAD_POSTS_PER_MINUTE = 10;
-export const MAX_PLUGIN_CALL_DEPTH = 3;
+export const MAX_QUICK_ACTIONS_PER_THREAD = ${PLUGIN_OPERATIONS["thread.createQuickAction"].limits.perThread};
+export const SHELL_DEFAULT_TIMEOUT_MS = ${exec.limits.defaultTimeoutMs};
+export const SHELL_MAX_TIMEOUT_MS = ${exec.limits.maxTimeoutMs};
+export const SHELL_OUTPUT_BYTES = ${exec.limits.outputBytes};
+export const MAX_THREAD_MESSAGES = ${PLUGIN_OPERATIONS["threads.messages"].limits.messages};
+export const MAX_THREAD_POSTS_PER_CALL = ${append.limits.perCall};
+export const MAX_THREAD_POSTS_PER_MINUTE = ${append.limits.perMinute};
+export const MAX_PLUGIN_CALL_DEPTH = ${PLUGIN_OPERATIONS["plugins.call"].limits.depth};
 export const definePlugin = (entry) => entry;
 `;
+
+/**
+ * What the runtime reads of the operation table to build `ctx`: each
+ * operation's name, form, grant, and arguments.
+ */
+const runtimeOperations = JSON.stringify(
+  Object.entries(PLUGIN_OPERATIONS).map(([name, operation]) => [
+    name,
+    {
+      form: operation.form,
+      ...("grant" in operation ? { grant: operation.grant } : {}),
+      args: operation.args,
+    },
+  ]),
+);
 
 export const runtimeModuleSource = (entry: string) => `
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { AsyncLocalStorage } from "node:async_hooks";
 import * as pluginModule from ${JSON.stringify(`./${entry}`)};
 
+// The operation table: every ctx call is host.call(name, input).
+const OPERATIONS = new Map(${runtimeOperations});
+// A ctx method's arguments as the operation's input, each turned into JSON
+// the way its definition says.
+const inputOf = (name, values) => {
+  const fields = {};
+  const input = {};
+  OPERATIONS.get(name).args.forEach((arg, index) => {
+    const value = values[index];
+    const fallback = "default" in arg;
+    let sent;
+    if (arg.as === "fields") {
+      // An options object: its fields are input fields, under the
+      // arguments' own.
+      const copy = plain(value);
+      if (copy !== null && typeof copy === "object" && !Array.isArray(copy)) Object.assign(fields, copy);
+      return;
+    }
+    if (arg.as === "string") sent = value === undefined && fallback ? arg.default : String(value);
+    else if (arg.as === "number") sent = value === undefined ? undefined : Number(value);
+    else {
+      sent = plain(value);
+      if ((sent === undefined || sent === null) && fallback) sent = arg.default;
+    }
+    if (sent !== undefined) input[arg.name] = sent;
+  });
+  return { ...fields, ...input };
+};
 const EVENTS = new Set(["session.start", "agent.start", "agent.end", "tool.call", "tool.result", "trigger.received", "trigger.request", "notification.deliver", "notification.withdraw", "notification.outcome", "ask.answered", "ask.deadline", "ask.expired", "changes.prompt", "thread.archived", "thread.unarchived", "job.run", "listener.event"]);
 // handlerTimeoutMs, in the worker.
 const handlerMs = (event, callMs) =>
@@ -222,7 +269,7 @@ const api = Object.freeze({
           return Promise.reject(new Error("agent.run runs only inside a Thread."));
         // dx checks the grant itself, so a refused run is audited too.
         return scope.time.waitOnPerson(() =>
-          scope.host.runAgent(definition, String(message), plain(options) ?? {}));
+          scope.host.call("agents.run", { definition, message: String(message), options: plain(options) ?? {} }));
       },
     });
   },
@@ -321,32 +368,37 @@ const clock = () => {
 
 const context = (call, host, time) => {
   const log = (level) => (message, data) => {
-    const sent = host.log(level, String(message), plain(data) ?? {}).catch(() => undefined);
+    const sent = host.call("log", { level, message: String(message), data: plain(data) ?? {} }).catch(() => undefined);
     calls.getStore()?.logs?.push(sent);
   };
+  // Every operation whose form is derived, when the call has its grant:
+  // ctx.<namespace>.<method>(...args).
+  const derived = {};
+  for (const [name, operation] of OPERATIONS) {
+    if (operation.form !== "derived") continue;
+    if (operation.grant !== undefined && call.grants[operation.grant] !== true) continue;
+    const [space, method] = name.split(".");
+    derived[space] ??= {};
+    derived[space][method] = (...values) => host.call(name, inputOf(name, values));
+  }
   const ctx = {
     install: call.install,
     caller: call.caller,
-    storage: Object.freeze({
-      get: (key) => host.storageGet(String(key)),
-      set: (key, value) => host.storageSet(String(key), plain(value) ?? null),
-      delete: (key) => host.storageDelete(String(key)),
-      list: (prefix) => host.storageList(prefix === undefined ? "" : String(prefix)),
-    }),
-    settings: Object.freeze({ get: () => host.settings() }),
+    storage: Object.freeze(derived.storage),
+    settings: Object.freeze(derived.settings),
     log: Object.freeze({ info: log("info"), warn: log("warn"), error: log("error") }),
   };
   // A Thread's read and post methods, for the calling Thread and for
   // ctx.threads.get(id); dx checks reach and grants on every request.
   const threadAccess = (id) => {
-    const target = id === call.threadId ? undefined : id;
+    const target = id === call.threadId ? {} : { threadId: id };
     const access = {};
     if (call.grants.threadRead) {
-      const info = () => host.threadInfo(target);
+      const info = () => host.call("threads.info", target);
       access.info = info;
       access.title = Object.freeze({ get: async () => (await info()).title });
       access.state = Object.freeze({ get: async () => (await info()).state });
-      access.messages = (options) => host.threadMessages(target, plain(options) ?? {});
+      access.messages = (options) => host.call("threads.messages", { ...target, options: plain(options) ?? {} });
     }
     if (call.grants.threadPost) {
       const textOf = (message) => {
@@ -354,12 +406,13 @@ const context = (call, host, time) => {
         if (message !== null && typeof message === "object" && typeof message.content === "string") return message.content;
         throw new TypeError("A message is text, or { type: 'user-message', content }.");
       };
-      access.appendUserMessage = async (message) => { await host.threadPost(target, textOf(message), false); };
+      const post = (text, note) => host.call("threads.append", { ...target, text, note });
+      access.appendUserMessage = async (message) => { await post(textOf(message), false); };
       access.append = async (messages) => {
         if (!Array.isArray(messages)) throw new TypeError("append takes a list of messages.");
-        for (const message of messages) await host.threadPost(target, textOf(message), false);
+        for (const message of messages) await post(textOf(message), false);
       };
-      access.note = async (text) => { await host.threadPost(target, textOf(text), true); };
+      access.note = async (text) => { await post(textOf(text), true); };
     }
     return access;
   };
@@ -370,19 +423,15 @@ const context = (call, host, time) => {
       ...threadAccess(call.threadId),
       ...(call.grants.quickActions
         ? {
-            createQuickAction: async (action) => ({ id: await host.createQuickAction(plain(action) ?? {}) }),
-            removeQuickAction: (id) => host.removeQuickAction(String(id)),
+            createQuickAction: async (action) => ({ id: await host.call("thread.createQuickAction", { action: plain(action) ?? {} }) }),
+            removeQuickAction: (id) => host.call("thread.removeQuickAction", { id: String(id) }),
           }
         : {}),
     });
-  if (call.grants.threads || call.grants.threadRead || call.grants.threadPost || call.grants.threadOpen || call.grants.threadPostOwn)
+  if (derived.threads !== undefined || call.grants.threadRead || call.grants.threadPost)
     ctx.threads = Object.freeze({
-      ...(call.grants.threads ? { create: (options) => host.createThread(plain(options) ?? {}) } : {}),
-      // Install actions, the same calls a service makes (POST /threads).
-      ...(call.grants.threadOpen ? { open: (options) => host.threadsOpen(plain(options) ?? {}) } : {}),
-      ...(call.grants.threadPostOwn
-        ? { post: async (id, text, options) => { await host.threadsPostOwn(String(id), String(text), (plain(options) ?? {}).wake === true); } }
-        : {}),
+      // create, and the install actions open and post (POST /threads for a program).
+      ...derived.threads,
       ...(call.grants.threadRead || call.grants.threadPost
         ? {
             get(id) {
@@ -397,10 +446,13 @@ const context = (call, host, time) => {
     ctx.fetch = async (input, init = {}) => {
       const headers = {};
       for (const [name, value] of new Headers(init.headers ?? {})) headers[name] = value;
-      const answer = await host.fetch(String(input), {
-        method: init.method ?? "GET",
-        headers,
-        ...(init.body === undefined ? {} : { body: String(init.body) }),
+      const answer = await host.call("fetch", {
+        url: String(input),
+        init: {
+          method: init.method ?? "GET",
+          headers,
+          ...(init.body === undefined ? {} : { body: String(init.body) }),
+        },
       });
       const empty = answer.status === 204 || answer.status === 205 || answer.status === 304 || answer.body === "";
       return new Response(empty ? null : answer.body, { status: answer.status, headers: answer.headers });
@@ -408,20 +460,19 @@ const context = (call, host, time) => {
   }
   // Views described as data: one call sets state at a path, and open
   // browsers redraw. Each set returns the state's new version.
-  if (call.grants.viewState)
+  if (derived.views !== undefined)
     ctx.views = Object.freeze({
-      set: (viewId, path, value) => host.viewSet(String(viewId), path === undefined ? "" : String(path), plain(value)),
-      get: (viewId, path) => host.viewGet(String(viewId), path === undefined ? "" : String(path)),
+      ...derived.views,
       // A tool's result that names a view shows it as a card under the call.
       card: (viewId) => ({ _meta: { "dev.dxcode/view": String(viewId) } }),
     });
-  if (call.grants.secrets) ctx.secrets = Object.freeze({ get: (name) => host.secret(String(name)) });
-  if (call.grants.tools) ctx.tools = Object.freeze({ call: (name, input) => host.callTool(String(name), plain(input) ?? {}) });
-  if (call.grants.ai) ctx.ai = Object.freeze({ generate: (options) => host.generate(plain(options) ?? {}) });
+  if (derived.secrets !== undefined) ctx.secrets = Object.freeze(derived.secrets);
+  if (derived.tools !== undefined) ctx.tools = Object.freeze(derived.tools);
+  if (derived.ai !== undefined) ctx.ai = Object.freeze(derived.ai);
   if (call.grants.shell) {
     const run = (command, options = {}) => {
       const settings = plain(options) ?? {};
-      return host.exec({ command: String(command), ...(settings.cwd === undefined ? {} : { cwd: settings.cwd }), ...(settings.timeoutMs === undefined ? {} : { timeoutMs: settings.timeoutMs }) });
+      return host.call("exec", { command: String(command), ...(settings.cwd === undefined ? {} : { cwd: settings.cwd }), ...(settings.timeoutMs === undefined ? {} : { timeoutMs: settings.timeoutMs }) });
     };
     const shell = (options) => {
       const tagged = (strings, ...values) => {
@@ -443,59 +494,45 @@ const context = (call, host, time) => {
   if (Array.isArray(call.hosts)) {
     ctx.host = (kind) => Object.freeze({
       // The other host keeps its own limit, so this call's clock pauses.
-      call: (fn, args) => time.waitOnPerson(() => host.hostCall(String(kind), String(fn), plain(args) ?? null)),
+      call: (fn, args) => time.waitOnPerson(() => host.call("host.call", { kind: String(kind), fn: String(fn), args: plain(args) ?? null })),
     });
   }
   // Its direct triggers' URLs: dx made each with the install.
-  if (call.grants.directTriggers)
-    ctx.triggers = Object.freeze({ url: (name) => host.triggerUrl(String(name)) });
+  if (derived.triggers !== undefined) ctx.triggers = Object.freeze(derived.triggers);
   // Notifying people about a Thread, and reporting a delivery's outcome on
   // a channel it provides.
-  if (call.grants.notificationsSend || call.grants.notificationsOutcome)
-    ctx.notifications = Object.freeze({
-      ...(call.grants.notificationsSend ? { send: (options) => host.notificationsSend(plain(options) ?? {}) } : {}),
-      ...(call.grants.notificationsOutcome ? {
-        outcome: (options) => host.notificationsOutcome(plain(options) ?? {}),
-        respond: (options) => host.notificationsRespond(plain(options) ?? {}),
-      } : {}),
-    });
+  if (derived.notifications !== undefined) ctx.notifications = Object.freeze(derived.notifications);
   // The asks it opened with ctx.notifications.send({ ask }).
-  if (call.grants.notificationsSend)
-    ctx.asks = Object.freeze({
-      get: (id) => host.asksGet(String(id)),
-      update: (id, options) => host.asksUpdate(String(id), plain(options) ?? {}),
-      answer: (id, options) => host.asksAnswer(String(id), plain(options) ?? {}),
-      close: (id) => host.asksClose(String(id)),
-    });
-  // The install's cloud identity (POST /id-token for a service).
-  if (call.grants.identity)
-    ctx.identity = Object.freeze({
-      token: (audience, ttlSeconds) => host.identityToken(String(audience), ttlSeconds === undefined ? undefined : Number(ttlSeconds)),
-    });
+  if (derived.asks !== undefined) ctx.asks = Object.freeze(derived.asks);
+  // The install's cloud identity (POST /id-token for a program).
+  if (derived.identity !== undefined) ctx.identity = Object.freeze(derived.identity);
   if (call.grants.plugins) {
     ctx.plugins = Object.freeze({
       // dx checks the grant and both installs, and audits it.
-      call: (plugin, fn, args) => host.pluginCall(String(plugin), String(fn), plain(args) ?? null, time.remainingMs()).catch((error) => {
-        const message = error instanceof Error ? error.message : String(error);
-        const refused = /^\\[(not-permitted|not-installed|not-exported|cycle)\\] /.exec(message);
-        if (refused === null) throw error;
-        const wrapped = new Error(message);
-        wrapped.name = "PluginCallRefused";
-        wrapped.code = refused[1];
-        throw wrapped;
-      }),
+      call: (plugin, fn, args) => {
+        const budgetMs = time.remainingMs();
+        return host.call("plugins.call", { plugin: String(plugin), fn: String(fn), args: plain(args) ?? null, ...(budgetMs === undefined ? {} : { budgetMs }) }).catch((error) => {
+          const message = error instanceof Error ? error.message : String(error);
+          const refused = /^\\[(not-permitted|not-installed|not-exported|cycle)\\] /.exec(message);
+          if (refused === null) throw error;
+          const wrapped = new Error(message);
+          wrapped.name = "PluginCallRefused";
+          wrapped.code = refused[1];
+          throw wrapped;
+        });
+      },
     });
   }
   if (call.calledBy !== undefined) ctx.calledBy = Object.freeze({ plugin: call.calledBy });
   if (call.grants.prompt || call.grants.notify) {
     const notGranted = (what) => () => Promise.reject(new Error("This plugin was not granted the " + what + " UI permission."));
-    const ask = (kind) => (options) => time.waitOnPerson(() => host.uiPrompt(kind, plain(options) ?? {}));
+    const ask = (kind) => (options) => time.waitOnPerson(() => host.call("ui.prompt", { kind, options: plain(options) ?? {} }));
     ctx.ui = Object.freeze({
       confirm: call.grants.prompt ? ask("confirm") : notGranted("prompt"),
       input: call.grants.prompt ? ask("input") : notGranted("prompt"),
       select: call.grants.prompt ? ask("select") : notGranted("prompt"),
       notify: call.grants.notify
-        ? (message, options) => host.uiNotify(String(message), plain(options)?.level ?? "info")
+        ? (message, options) => host.call("ui.notify", { message: String(message), level: plain(options)?.level ?? "info" })
         : notGranted("notify"),
     });
   }

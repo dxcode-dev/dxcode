@@ -21,7 +21,7 @@ import {
 import { readBoundedJson } from "../../http/bounded-body.js";
 import type { AppEnv } from "../../http/types.js";
 import { spaceLogger } from "../../logging.js";
-import { ownerAgentInitialization } from "../../thread-sharing/middleware.js";
+import { ownerAgentInitialization } from "../../thread-sharing/admission.js";
 import type {
   DeliverToSpaceAgent,
   SpaceAgentDelivery,

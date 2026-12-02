@@ -1,6 +1,7 @@
 import { env } from "cloudflare:test";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
+import { serviceClient } from "../../../../packages/plugin/src/service.js";
 import app from "../../src/app.js";
 import { resolveExecutionTarget } from "../../src/execution/runner-profiles/execution.js";
 import type { Bindings } from "../../src/http/types.js";
@@ -513,6 +514,258 @@ describe("plugin services", () => {
       status: 200,
       body: { value: { hour: 3 } },
     });
+  });
+
+  /*
+   * The operation form of DX_API: `POST /<operation>` with the operation's
+   * input, for each operation the table serves a program. Ways it could
+   * fail, each checked below:
+   * 1. It reaches an operation a program is not served (`fetch`, `log`), or
+   *    a name the table does not have.
+   * 2. It answers a method other than POST.
+   * 3. It hands unchecked JSON to dx: a field of the wrong type, or a
+   *    missing one, reaches the store.
+   * 4. Its state differs from the paths' form (`/state/<key>`), or a
+   *    missing key reads as something other than no result.
+   * 5. A refusal loses its status and code, such as a value too large.
+   * 6. It skips the install's checks: another install through this Orb.
+   * 7. The SDK's program client (`serviceClient`) speaks another form, or
+   *    its methods answer differently than they did over the paths.
+   * 8. An operation whose input moved from the path into the body
+   *    (`views.set`, `threads.post`) or whose answer is reshaped
+   *    (`threads.open`, `identity.token`) answers otherwise than its path.
+   */
+  it("answers POST /<operation> with the operation's input, checked against its schema", async () => {
+    const person = await signup("svc-ops@example.com", 41);
+    const other = await signup("svc-ops-other@example.com", 42);
+    await env.DB.batch(
+      [person.userId, other.userId].map((userId) =>
+        env.DB.prepare(
+          `INSERT INTO plugin_orb_choice (scope, target_id, runner_profile_id, updated_by, updated_at)
+           VALUES ('personal', ?, 'a1.medium', ?, ?)`,
+        ).bind(userId, userId, now),
+      ),
+    );
+    const mine = await installService({
+      scope: "personal",
+      targetId: person.userId,
+      installer: person.userId,
+    });
+    const theirs = await installService({
+      scope: "personal",
+      targetId: other.userId,
+      installer: other.userId,
+    });
+    const orb = await ensureInstallPluginOrb(deployed, mine);
+    if (!orb.ok) throw new Error("Expected an Orb.");
+    await place(mine.pluginId, orb.orb.id);
+    const request = (
+      method: string,
+      path: string,
+      body?: unknown,
+      installId = mine.pluginId,
+    ) =>
+      handleServiceRequest(bindings, {
+        orbId: orb.orb.id,
+        installId,
+        method,
+        path,
+        body,
+      });
+
+    // 4. The same store as the paths' form, both ways.
+    expect(
+      await request("POST", "/storage.set", {
+        key: "counts",
+        value: { hour: 3 },
+      }),
+    ).toEqual({ status: 200, body: {} });
+    expect(await request("GET", "/state/counts")).toEqual({
+      status: 200,
+      body: { value: { hour: 3 } },
+    });
+    await request("PUT", "/state/limits", { value: [1, 2] });
+    expect(await request("POST", "/storage.get", { key: "limits" })).toEqual({
+      status: 200,
+      body: { result: [1, 2] },
+    });
+    expect(await request("POST", "/storage.list", { prefix: "" })).toEqual({
+      status: 200,
+      body: { result: ["counts", "limits"] },
+    });
+    expect(await request("POST", "/storage.delete", { key: "limits" })).toEqual(
+      { status: 200, body: {} },
+    );
+    expect(await request("POST", "/storage.get", { key: "limits" })).toEqual({
+      status: 200,
+      body: {},
+    });
+    expect(await request("POST", "/settings.get", {})).toEqual({
+      status: 200,
+      body: { result: {} },
+    });
+
+    // 3. The schema checks the input before dx acts on it.
+    const wrongType = await request("POST", "/storage.set", {
+      key: 5,
+      value: 1,
+    });
+    expect(wrongType.status).toBe(400);
+    expect(wrongType.body).toMatchObject({ error: { code: "bad-input" } });
+    expect(JSON.stringify(wrongType.body)).toContain("key");
+    expect((await request("POST", "/storage.set", { value: 1 })).status).toBe(
+      400,
+    );
+    expect(await request("POST", "/storage.list", { prefix: "5" })).toEqual({
+      status: 200,
+      body: { result: [] },
+    });
+
+    // A field the operation does not take is refused, not dropped, and an
+    // empty key is refused before it reaches the store.
+    expect(
+      await request("POST", "/storage.set", { key: "a", value: 1, Key: "b" }),
+    ).toMatchObject({ status: 400, body: { error: { code: "bad-input" } } });
+    expect(
+      await request("POST", "/storage.set", { key: "", value: 1 }),
+    ).toMatchObject({ status: 400, body: { error: { code: "bad-key" } } });
+    expect((await request("POST", "/%E0", {})).status).toBe(400);
+
+    // 5. A refusal keeps its status and code.
+    const large = await request("POST", "/storage.set", {
+      key: "big",
+      value: "x".repeat(70_000),
+    });
+    expect(large.status).toBe(413);
+    expect(large.body).toMatchObject({ error: { code: "too-large" } });
+
+    // 1 and 2. Only POST, and only what a program is served.
+    for (const path of ["/fetch", "/log", "/secrets.get", "/nothing.here"])
+      expect((await request("POST", path, {})).status).toBe(404);
+    expect((await request("GET", "/storage.get")).status).toBe(405);
+
+    // 8. Each answers as its path does.
+    const viewNew = await request("POST", "/views.set", {
+      viewId: "board",
+      path: "",
+      value: 1,
+    });
+    const viewOld = await request("POST", "/views/board/state", {
+      path: "",
+      value: 1,
+    });
+    expect(viewNew).toEqual(viewOld);
+    const opened = await request("POST", "/threads.open", {
+      prompt: "Look at the errors.",
+      key: "incident-1",
+      title: "Incident",
+    });
+    const reopenedOld = await request("POST", "/threads", {
+      prompt: "Look at the errors.",
+      key: "incident-1",
+    });
+    expect(opened.status).toBe(reopenedOld.status);
+    if (opened.status === 200) {
+      const first = (opened.body as { result: Record<string, unknown> }).result;
+      expect(first).toMatchObject({ created: true });
+      expect(reopenedOld.body).toEqual({ ...first, created: false });
+      const threadId = first.threadId as string;
+      const postNew = await request("POST", "/threads.post", {
+        threadId,
+        text: "A note.",
+      });
+      const postOld = await request("POST", `/threads/${threadId}/messages`, {
+        text: "A note.",
+      });
+      expect(postNew.status).toBe(postOld.status);
+      if (postOld.status >= 400) expect(postNew.body).toEqual(postOld.body);
+    } else expect(opened.body).toEqual(reopenedOld.body);
+    const tokenNew = await request("POST", "/identity.token", {
+      audience: "https://cloud.example",
+    });
+    const tokenOld = await request("POST", "/id-token", {
+      audience: "https://cloud.example",
+    });
+    expect(tokenNew.status).toBe(tokenOld.status);
+    if (tokenOld.status === 200)
+      expect(
+        Object.keys((tokenNew.body as { result: object }).result).sort(),
+      ).toEqual(Object.keys(tokenOld.body as object).sort());
+    else expect(tokenNew.body).toEqual(tokenOld.body);
+
+    // 6. Another person's install, through this Orb: refused.
+    expect(
+      (
+        await request(
+          "POST",
+          "/storage.get",
+          { key: "counts" },
+          theirs.pluginId,
+        )
+      ).status,
+    ).toBe(403);
+
+    // 7. The SDK's client, over the operation form.
+    const seen: Array<string> = [];
+    const client = serviceClient(
+      { DX_API: "http://dx-api.invalid", DX_TOKEN: "token" },
+      async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        seen.push(`${init?.method ?? "GET"} ${path}`);
+        const answer = await request(
+          init?.method ?? "GET",
+          path,
+          init?.body === undefined ? undefined : JSON.parse(String(init.body)),
+        );
+        return new Response(JSON.stringify(answer.body), {
+          status: answer.status,
+        });
+      },
+    );
+    await client.state.set("counts", { hour: 4 });
+    expect(await client.state.get("counts")).toEqual({ hour: 4 });
+    expect(await client.state.get("none")).toBeUndefined();
+    expect(await client.state.keys()).toEqual(["counts"]);
+    await client.state.delete("counts");
+    expect(await client.state.keys()).toEqual([]);
+    expect(await client.call("settings.get", {})).toEqual({});
+    await expect(
+      client.state.set("big", "x".repeat(70_000)),
+    ).rejects.toMatchObject({ status: 413, code: "too-large" });
+    // Its other methods answer as the paths do.
+    const viewCall = client.views.set("board", "", 1);
+    if (viewOld.status === 200)
+      expect(await viewCall).toBe(
+        (viewOld.body as { version: number }).version + 1,
+      );
+    else
+      await expect(viewCall).rejects.toMatchObject({
+        status: viewOld.status,
+        code: (viewOld.body as { error: { code: string } }).error.code,
+      });
+    if (opened.status === 200)
+      expect(
+        await client.threads.open({
+          prompt: "Look at the errors.",
+          key: "incident-1",
+        }),
+      ).toEqual({
+        ...(opened.body as { result: Record<string, unknown> }).result,
+        created: false,
+      });
+    const tokenCall = client.idToken("https://cloud.example");
+    if (tokenOld.status === 200)
+      expect(Object.keys(await tokenCall).sort()).toEqual([
+        "expiresAt",
+        "token",
+      ]);
+    else
+      await expect(tokenCall).rejects.toMatchObject({
+        status: tokenOld.status,
+      });
+    expect(seen.every((line) => /^POST \/[a-z]+\.[a-zA-Z]+$/.test(line))).toBe(
+      true,
+    );
   });
 
   it("keeps a workspace's plugin to its own workspace, names its install in tokens, and stops minting when it is off or its installer left", async () => {

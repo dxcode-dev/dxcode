@@ -202,6 +202,14 @@ export class OrbContainerObject extends DurableObject {
     else await this.ctx.storage.put(ORB_FAULT_KEY, plan);
   }
 
+  /**
+   * Makes a paused Orb's snapshot refresh due now. Core calls it only on a
+   * branch preview (`orb-fault-route.ts`).
+   */
+  makeRefreshDue() {
+    return this.#controller.makeRefreshDue();
+  }
+
   /** Only `OrbStopNotice` calls this; Core never does. */
   stopping() {
     return this.#controller.stopping();

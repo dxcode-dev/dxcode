@@ -953,7 +953,33 @@ export const composeExecutionWorkspaces = (
       await releaseExecutor(threadId, mode);
       return;
     }
-    const { entry, target } = await resolve(threadId, false);
+    // A deleted Thread whose provider this deployment no longer serves (its
+    // pin names a provider that is not installed, or not on the account it
+    // was pinned to) has nothing dx can reach to destroy, and never will:
+    // the provider's idle timeout ends the workspace, as for a missing key.
+    // Throwing would only make the deletion cron retry it forever.
+    const unreachable = (cause: unknown, provider?: ExecutionProviderId) => {
+      if (
+        mode !== "destroy" ||
+        !(cause instanceof ExecutionProviderUnavailable)
+      )
+        throw cause;
+      orbProvidersLogger.warn("Execution workspace release skipped.", {
+        event: "execution_release_skipped",
+        threadId,
+        ...(provider === undefined ? {} : { provider }),
+        mode,
+        reason: "provider-unavailable",
+      });
+    };
+    let resolved: Awaited<ReturnType<typeof resolve>>;
+    try {
+      resolved = await resolve(threadId, false);
+    } catch (cause) {
+      unreachable(cause);
+      return;
+    }
+    const { entry, target } = resolved;
     // Only a provider that hosts dxd can have a resident daemon to drain.
     // Draining is core (the Thread's execution object), so it runs even when
     // the provider credential is gone.
@@ -969,8 +995,15 @@ export const composeExecutionWorkspaces = (
       skippedRelease(threadId, entry, mode, target.credential.reason);
       return;
     }
+    let releaseContext: ExecutionContext;
+    try {
+      releaseContext = contextFor(entry, target);
+    } catch (cause) {
+      unreachable(cause, entry.provider.providerId);
+      return;
+    }
     const released = await entry.implementation.workspace.release(
-      contextFor(entry, target),
+      releaseContext,
       { threadId },
       mode,
     );

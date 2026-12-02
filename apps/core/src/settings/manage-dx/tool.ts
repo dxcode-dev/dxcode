@@ -24,6 +24,7 @@ import { getLogger } from "@logtape/logtape";
 import { Effect, Result } from "effect";
 import * as v from "valibot";
 import pluginApiSource from "../../agents/built-in-skills/building-plugins/reference/plugin-api.ts.txt?raw";
+import pluginOperationsSource from "../../agents/built-in-skills/building-plugins/reference/plugin-operations.ts.txt?raw";
 import pluginUiReadme from "../../agents/built-in-skills/building-plugins/reference/plugin-ui.md?raw";
 import pluginReadme from "../../agents/built-in-skills/building-plugins/reference/README.md?raw";
 import { noteInstalledPluginChange } from "../../plugins/drafts/agent.js";
@@ -1200,11 +1201,13 @@ const pluginReferenceParts = () => [
     source: "README.md",
     text: part.trim(),
   })),
-  ...pluginApiSource
-    .split(/\n\n(?=\/\*\*|\/\/ ───|export )/)
-    .map((part) => part.trim())
-    .filter((part) => part !== "")
-    .map((text) => ({ source: "@dxcode/plugin types", text })),
+  ...[pluginApiSource, pluginOperationsSource].flatMap((source) =>
+    source
+      .split(/\n\n(?=\/\*\*|\/\/ ───|export )/)
+      .map((part) => part.trim())
+      .filter((part) => part !== "")
+      .map((text) => ({ source: "@dxcode/plugin types", text })),
+  ),
   ...pluginUiReadme.split(/\n(?=##+ )/).map((part) => ({
     source: "@dxcode/plugin-ui",
     text: part.trim(),
@@ -1214,7 +1217,7 @@ const pluginReferenceParts = () => [
 /** The full reference, or the parts whose text mentions `query`. */
 const pluginDocs = (query: string | undefined) => {
   if (query === undefined || query === "")
-    return `The full @dxcode/plugin reference: README.md, then the API's types (src/index.ts), then the @dxcode/plugin-ui components for dx-views and MCP Apps cards.\n\n${pluginReadme}\n\n---\n\n${pluginApiSource}\n\n---\n\n${pluginUiReadme}`;
+    return `The full @dxcode/plugin reference: README.md, then the API's types (src/index.ts), then each operation's types, generated from the operation table (src/operations.generated.ts), then the @dxcode/plugin-ui components for dx-views and MCP Apps cards.\n\n${pluginReadme}\n\n---\n\n${pluginApiSource}\n\n---\n\n${pluginOperationsSource}\n\n---\n\n${pluginUiReadme}`;
   const needle = query.toLowerCase();
   const matches = pluginReferenceParts().filter(({ text }) =>
     text.toLowerCase().includes(needle),

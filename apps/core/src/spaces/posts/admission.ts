@@ -5,8 +5,8 @@ import {
   spaceWorkerReport,
   stripMessageAuthorTags,
 } from "@dx/api";
-import type { Context } from "hono";
-import type { AppEnv } from "../../http/types.js";
+import type { Bindings } from "../../http/types.js";
+import type { MessageAttribution } from "../../thread-sharing/admission.js";
 import {
   dxOrigin,
   notifyPostMentions,
@@ -58,7 +58,10 @@ export const openAskLine = async (
  * - Automations, `@dx` comments, and the setup message pass unchanged.
  */
 export const admitSpaceMessage = async (
-  context: Context<AppEnv>,
+  context: {
+    readonly env: Bindings;
+    readonly attribution: MessageAttribution;
+  },
   input: {
     readonly db: D1Database;
     readonly threadId: string;
@@ -75,7 +78,7 @@ export const admitSpaceMessage = async (
   readonly after: (response: Response) => Promise<void>;
 }> => {
   const none = async () => undefined;
-  const sourceThreadId = context.get("messageSourceThreadId");
+  const sourceThreadId = context.attribution.sourceThreadId;
   if (sourceThreadId !== undefined) {
     const title =
       (await input.db
@@ -93,9 +96,9 @@ export const admitSpaceMessage = async (
     };
   }
   if (
-    context.get("messageAutomation") !== undefined ||
-    context.get("messageCommentOn") !== undefined ||
-    context.get("spaceSetup") === true
+    context.attribution.automation !== undefined ||
+    context.attribution.commentOn !== undefined ||
+    context.attribution.spaceSetup === true
   )
     return { body: input.body, after: none };
   const submissionOf = async (response: Response) => {
@@ -107,7 +110,7 @@ export const admitSpaceMessage = async (
       ? payload.submissionId
       : undefined;
   };
-  const stored = context.get("spacePost");
+  const stored = context.attribution.spacePost;
   if (stored !== undefined)
     return {
       body: input.body,

@@ -1,3 +1,4 @@
+import { PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
 import { getLogger } from "@logtape/logtape";
 import { insertPluginAudit } from "../audit/audit.js";
 import type {
@@ -31,7 +32,8 @@ import { callPluginExport } from "../worker-host/worker.js";
  * `plugin.call` audit row and one `plugin_call` log line.
  */
 
-export const MAX_PLUGIN_CALL_DEPTH = 3;
+export const MAX_PLUGIN_CALL_DEPTH =
+  PLUGIN_OPERATIONS["plugins.call"].limits.depth;
 
 export type PluginCallRefusedCode =
   | "not-permitted"

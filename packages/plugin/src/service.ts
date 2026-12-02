@@ -3,7 +3,9 @@
  * "Plugin services"). A service is any program; this helper is for one
  * written in JavaScript or TypeScript on Node 18 or later. It speaks the same
  * plain HTTP any language can: `DX_API` and `DX_TOKEN` from the environment
- * dxd gives the service.
+ * dxd gives the service. Each call is `POST $DX_API/<operation>` with the
+ * operation's input as JSON, answered `{ "result": … }`, for each operation
+ * dx's operation table serves a program (`PluginProgramOperation`).
  *
  * ```ts
  * import { serviceClient } from "@dxcode/plugin/service";
@@ -18,6 +20,11 @@
  * ```
  */
 
+import type {
+  PluginOperationTypes,
+  PluginProgramOperation,
+} from "./operations.generated.js";
+
 export interface ServiceThreadOpen {
   /** The same key returns the Thread already open for it. */
   readonly key?: string;
@@ -27,6 +34,19 @@ export interface ServiceThreadOpen {
 }
 
 export interface ServiceClient {
+  /**
+   * Any operation dx serves a program, by its name in the operation table:
+   * `POST $DX_API/<name>` with its input, answered with its output. The
+   * methods below are shorthands for the common ones.
+   *
+   * ```ts
+   * const { token } = await dx.call("identity.token", { audience: "https://cloud.example" });
+   * ```
+   */
+  call<Name extends PluginProgramOperation>(
+    name: Name,
+    input: PluginOperationTypes[Name]["input"],
+  ): Promise<PluginOperationTypes[Name]["output"]>;
   readonly state: {
     get<T = unknown>(key: string): Promise<T | undefined>;
     set(key: string, value: unknown): Promise<void>;
@@ -68,100 +88,77 @@ export const serviceClient = (
   environment: Readonly<Record<string, string | undefined>> = (
     globalThis as { process?: { env: Record<string, string | undefined> } }
   ).process?.env ?? {},
+  /** The fetch it sends with; the global one unless a test passes its own. */
+  send: (url: string, init: RequestInit) => Promise<Response> = (url, init) =>
+    fetch(url, init),
 ): ServiceClient => {
   const api = environment.DX_API;
   const token = environment.DX_TOKEN;
   if (api === undefined || token === undefined)
     throw new Error("DX_API and DX_TOKEN are set only for a plugin service.");
-  const request = async (
-    method: string,
-    path: string,
-    body?: unknown,
-  ): Promise<{ status: number; body: Record<string, unknown> }> => {
-    const response = await fetch(`${api}${path}`, {
-      method,
+  const call = async (name: string, input: unknown): Promise<unknown> => {
+    const response = await send(`${api}/${name}`, {
+      method: "POST",
       headers: {
         authorization: `Bearer ${token}`,
-        ...(body === undefined ? {} : { "content-type": "application/json" }),
+        "content-type": "application/json",
       },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      body: JSON.stringify(input),
     });
     const text = await response.text();
-    const parsed = (text === "" ? {} : JSON.parse(text)) as Record<
-      string,
-      unknown
-    >;
-    return { status: response.status, body: parsed };
-  };
-  const ok = async (method: string, path: string, body?: unknown) => {
-    const result = await request(method, path, body);
-    if (result.status >= 400) {
-      const error = result.body.error as
-        | { code?: string; message?: string }
-        | undefined;
+    const body = (text === "" ? {} : JSON.parse(text)) as {
+      readonly result?: unknown;
+      readonly error?: { readonly code?: string; readonly message?: string };
+    };
+    if (response.status >= 400)
       throw new ServiceRequestError(
-        result.status,
-        error?.code ?? "failed",
-        error?.message ?? `dx answered ${result.status}.`,
+        response.status,
+        body.error?.code ?? "failed",
+        body.error?.message ?? `dx answered ${response.status}.`,
       );
-    }
-    return result.body;
+    return body.result;
   };
-  const key = (name: string) => `/state/${encodeURIComponent(name)}`;
   return {
+    call: call as ServiceClient["call"],
     state: {
-      async get<T>(name: string) {
-        const result = await request("GET", key(name));
-        if (result.status === 404) return undefined;
-        if (result.status >= 400)
-          throw new ServiceRequestError(
-            result.status,
-            "failed",
-            `dx answered ${result.status}.`,
-          );
-        return result.body.value as T;
+      async get<T>(key: string) {
+        return (await call("storage.get", { key })) as T | undefined;
       },
-      async set(name, value) {
-        await ok("PUT", key(name), { value });
+      async set(key, value) {
+        await call("storage.set", { key, value: value ?? null });
       },
-      async delete(name) {
-        await ok("DELETE", key(name));
+      async delete(key) {
+        await call("storage.delete", { key });
       },
       async keys(prefix = "") {
-        const body = await ok(
-          "GET",
-          `/state?prefix=${encodeURIComponent(prefix)}`,
-        );
-        return body.keys as ReadonlyArray<string>;
+        return (await call("storage.list", {
+          prefix,
+        })) as ReadonlyArray<string>;
       },
     },
     views: {
       async set(viewId, path, value) {
-        const body = await ok(
-          "POST",
-          `/views/${encodeURIComponent(viewId)}/state`,
-          { path, value },
-        );
-        return body.version as number;
+        return (await call("views.set", { viewId, path, value })) as number;
       },
     },
     threads: {
       async open(input) {
-        return (await ok("POST", "/threads", input)) as {
+        return (await call("threads.open", input)) as {
           threadId: string;
           url: string;
           created: boolean;
         };
       },
       async post(threadId, text, options = {}) {
-        await ok("POST", `/threads/${encodeURIComponent(threadId)}/messages`, {
+        await call("threads.post", {
+          threadId,
           text,
           wake: options.wake === true,
         });
       },
     },
     async idToken(audience, ttlSeconds) {
-      return (await ok("POST", "/id-token", {
+      return (await call("identity.token", {
         audience,
         ...(ttlSeconds === undefined ? {} : { ttlSeconds }),
       })) as { token: string; expiresAt: number };

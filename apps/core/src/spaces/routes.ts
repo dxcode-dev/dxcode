@@ -35,7 +35,7 @@ import {
   scheduleUserInvalidation,
 } from "../realtime/publication.js";
 import { canUseSharedThreads } from "../thread-sharing/access.js";
-import { ownerAgentInitialization } from "../thread-sharing/middleware.js";
+import { ownerAgentInitialization } from "../thread-sharing/admission.js";
 import { userIdentity } from "../thread-sharing/service.js";
 import { readSpaceProject } from "./agent/prompt-data.js";
 import { buildSpaceSetupMessage } from "./agent/setup-message.js";

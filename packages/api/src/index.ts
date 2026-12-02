@@ -57,6 +57,10 @@ export {
   NotFoundResponseSchema,
 } from "./http/not-found-response.js";
 export * from "./http/openapi.js";
+export {
+  type PersistenceUnavailableResponse,
+  PersistenceUnavailableResponseSchema,
+} from "./http/persistence-unavailable-response.js";
 export * from "./mail/mail.js";
 export * from "./mail/mail-endpoints.js";
 export * from "./mail/mailbox-endpoint.js";

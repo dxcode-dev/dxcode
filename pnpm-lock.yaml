@@ -285,6 +285,9 @@ importers:
       '@dx/transcript':
         specifier: workspace:^
         version: link:../../packages/transcript
+      '@dxcode/plugin-api':
+        specifier: workspace:^
+        version: link:../../packages/plugin-api
       '@dxcode/plugin-ui':
         specifier: workspace:^
         version: link:../../packages/plugin-ui
@@ -784,11 +787,24 @@ importers:
 
   packages/domain:
     dependencies:
+      '@dxcode/plugin-api':
+        specifier: workspace:^
+        version: link:../plugin-api
       effect:
         specifier: 4.0.5
         version: 4.0.5
 
   packages/plugin: {}
+
+  packages/plugin-api:
+    dependencies:
+      effect:
+        specifier: 4.0.5
+        version: 4.0.5
+    devDependencies:
+      tsx:
+        specifier: 4.23.12
+        version: 4.23.12
 
   packages/plugin-ui: {}
 

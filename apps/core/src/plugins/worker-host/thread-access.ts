@@ -517,12 +517,20 @@ export const postPluginThreadMessage = async (
   );
   const submissionId = payload?.submissionId;
   if (response.status !== 202 || typeof submissionId !== "string") {
+    // dx's refusals carry the message under `data`, Flue's under `error`,
+    // with the reason in `details` ("Request is malformed." alone names
+    // none).
+    const flue = payload?.error as
+      | { readonly message?: unknown; readonly details?: unknown }
+      | undefined;
     const failure =
       (payload?.data as { readonly message?: unknown } | undefined)?.message ??
-      (payload?.error as { readonly message?: unknown } | undefined)?.message;
+      [flue?.message, flue?.details]
+        .filter((part): part is string => typeof part === "string")
+        .join(" ");
     throw new Error(
       `dx could not post into the Thread (HTTP ${response.status}${
-        typeof failure === "string" ? `: ${failure}` : ""
+        typeof failure === "string" && failure !== "" ? `: ${failure}` : ""
       }).`,
     );
   }

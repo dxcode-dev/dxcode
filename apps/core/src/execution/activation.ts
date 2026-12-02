@@ -17,6 +17,7 @@ import {
   rememberWorkspaceRecovery,
   savedAtText,
   WORKSPACE_READ_ONLY_CODE,
+  type WorkspaceRestart,
 } from "../orb-disk/read-only.js";
 import { decodeD1Binding } from "../persistence/d1-binding.js";
 import type {
@@ -101,7 +102,10 @@ import {
   readSourceWorkspace,
   withSourceRuntimeAdmission,
 } from "./source-preparation.js";
-import { prepareWhileOrbAnswers } from "./unresponsive-orb.js";
+import {
+  ORB_RESTART_WINDOW_MS,
+  prepareWhileOrbAnswers,
+} from "./unresponsive-orb.js";
 import { withoutRepositorySkills } from "./workspace-context.js";
 import {
   markExecutionWorkspaceReady,
@@ -692,6 +696,96 @@ const recoverReadOnlyWorkspace = async (
   return { recovery, rescue };
 };
 
+/**
+ * Restarts a read-only Orb once and prepares it again: the unsaved work is
+ * copied out, the provider restarts the Orb, `reopen` opens it, and the
+ * copy is put back in reach when the restart dropped it. Fails the run
+ * saying why when the restart is impossible or the disk still fails.
+ */
+const restartReadOnlyOrb = async <Prepared>(input: {
+  readonly provider: ExecutionProvider;
+  readonly context: ExecutionContext;
+  readonly threadId: ThreadId;
+  readonly handle: ExecutionWorkspaceHandle;
+  readonly existingOnly: boolean;
+  readonly reopen: () => Promise<ExecutionWorkspaceHandle>;
+  readonly prepare: (handle: ExecutionWorkspaceHandle) => Promise<Prepared>;
+  /** After the restart, before the Orb opens again. */
+  readonly onRestarted?: () => void;
+}): Promise<{
+  readonly handle: ExecutionWorkspaceHandle;
+  readonly prepared: Prepared;
+  readonly restart: WorkspaceRestart;
+}> => {
+  const bindings = env as Bindings;
+  const { threadId } = input;
+  const { recovery, rescue } = await recoverReadOnlyWorkspace(
+    input.provider,
+    input.context,
+    threadId,
+    input.handle.guest,
+    input.existingOnly,
+  );
+  input.onRestarted?.();
+  const handle = await input.reopen();
+  let prepared: Prepared;
+  try {
+    prepared = await input.prepare(handle);
+  } catch (again) {
+    if (!isWorkspaceReadOnlyFailure(again)) throw again;
+    executionWorkspaceLogger.error(
+      "The Orb's disk is still read-only after a restart.",
+      {
+        event: "workspace_read_only",
+        threadId,
+        outcome: "still_read_only",
+        files: recovery.files,
+      },
+    );
+    // Its files are gone either way: keep the copy in Thread storage.
+    const kept =
+      recovery.files !== "kept" && rescue.kind === "archive"
+        ? await restoreUnsavedWork(bindings, threadId, handle.guest, rescue)
+        : undefined;
+    throw readOnlyRunError(
+      `${stillReadOnly(recovery)}${
+        kept?.storageFileId === undefined
+          ? ""
+          : ` A copy of its unsaved work is in the Thread's storage as ${kept.name}.`
+      }`,
+    );
+  }
+  // The restart dropped work dx copied out: put the copy back in reach, in
+  // the new Orb and in Thread storage.
+  const restored =
+    recovery.files !== "kept" && rescue.kind === "archive"
+      ? await restoreUnsavedWork(bindings, threadId, handle.guest, rescue)
+      : undefined;
+  executionWorkspaceLogger.info(
+    "The Orb was restarted after its disk became read-only.",
+    {
+      event: "workspace_read_only",
+      threadId,
+      outcome: "recovered",
+      files: recovery.files,
+      restored: restored !== undefined,
+    },
+  );
+  return {
+    handle,
+    prepared,
+    restart: restored === undefined ? recovery : { ...recovery, restored },
+  };
+};
+
+/**
+ * The last read-only restart a resident daemon's activation made, per
+ * Thread, in this isolate. Every Files read, Terminal, and agent command
+ * activates the daemon while it is down, so a disk a restart did not mend
+ * would otherwise restart the Orb again on each of them.
+ */
+const daemonReadOnlyRestartedAt = new Map<string, number>();
+
 export interface ExecutionActivationHooks {
   /**
    * Between source preparation and the workspace's first use, for 4e's warm
@@ -989,77 +1083,27 @@ const activationFor =
           if (!isWorkspaceReadOnlyFailure(cause)) throw cause;
           // Every write fails until the Orb restarts: restart it once and
           // prepare it again, so this turn runs.
-          const { recovery, rescue } = await recoverReadOnlyWorkspace(
+          const restarted = await restartReadOnlyOrb({
             provider,
             context,
             threadId,
-            handle.guest,
+            handle,
             existingOnly,
-          );
-          if (needsFirstReadiness) reportPreparation("Restarting machine…");
-          else if (!wakeStatusPublished) {
-            wakeStatusPublished = true;
-            publish(() =>
-              publishRealtimeWorkspaceStatus(bindings, threadId, "waking"),
-            );
-          }
-          handle = await openWorkspace();
-          try {
-            prepared = await prepareSource(handle);
-          } catch (again) {
-            if (!isWorkspaceReadOnlyFailure(again)) throw again;
-            executionWorkspaceLogger.error(
-              "The Orb's disk is still read-only after a restart.",
-              {
-                event: "workspace_read_only",
-                threadId,
-                outcome: "still_read_only",
-                files: recovery.files,
-              },
-            );
-            // Its files are gone either way: keep the copy in Thread storage.
-            const kept =
-              recovery.files !== "kept" && rescue.kind === "archive"
-                ? await restoreUnsavedWork(
-                    bindings,
-                    threadId,
-                    handle.guest,
-                    rescue,
-                  )
-                : undefined;
-            throw readOnlyRunError(
-              `${stillReadOnly(recovery)}${
-                kept?.storageFileId === undefined
-                  ? ""
-                  : ` A copy of its unsaved work is in the Thread's storage as ${kept.name}.`
-              }`,
-            );
-          }
-          // The restart dropped work dx copied out: put the copy back in
-          // reach, in the new Orb and in Thread storage.
-          const restored =
-            recovery.files !== "kept" && rescue.kind === "archive"
-              ? await restoreUnsavedWork(
-                  bindings,
-                  threadId,
-                  handle.guest,
-                  rescue,
-                )
-              : undefined;
-          executionWorkspaceLogger.info(
-            "The Orb was restarted after its disk became read-only.",
-            {
-              event: "workspace_read_only",
-              threadId,
-              outcome: "recovered",
-              files: recovery.files,
-              restored: restored !== undefined,
+            reopen: openWorkspace,
+            prepare: prepareSource,
+            onRestarted: () => {
+              if (needsFirstReadiness) reportPreparation("Restarting machine…");
+              else if (!wakeStatusPublished) {
+                wakeStatusPublished = true;
+                publish(() =>
+                  publishRealtimeWorkspaceStatus(bindings, threadId, "waking"),
+                );
+              }
             },
-          );
-          rememberWorkspaceRecovery(
-            threadId,
-            restored === undefined ? recovery : { ...recovery, restored },
-          );
+          });
+          handle = restarted.handle;
+          prepared = restarted.prepared;
+          rememberWorkspaceRecovery(threadId, restarted.restart);
         }
         const { source, sourceCwd } = prepared;
         void recordActiveSubmissionPhase(bindings, id, "source_activated");
@@ -1332,7 +1376,7 @@ const activationFor =
         throwIfAborted(input.signal);
         // A plugin Orb has no agent run to create its workspace first, so
         // its activation creates it (or returns the existing one).
-        const handle = await atDaemonInstallationStage(
+        let handle = await atDaemonInstallationStage(
           "workspace",
           input.pluginOrb === true
             ? provider.workspace.create(
@@ -1393,28 +1437,77 @@ const activationFor =
               { timeoutMs: 30_000 },
             );
           if (input.pluginOrb !== true) {
-            await activateSourceWorkspace(
-              bindings,
-              db,
-              input.threadId,
-              handle.guest,
-              false,
-              source,
-              undefined,
-              { reserve: context.profile.adapter !== "local" },
-            );
-            throwIfAborted(input.signal);
-            mark("source");
-            if (source === undefined) {
-              await ensureGithubCliWrapper(db, input.threadId, handle.guest);
-              mark("githubCli");
-              await cloneAdditionalRepositories(
+            const prepareSource = async (target: ExecutionWorkspaceHandle) => {
+              await activateSourceWorkspace(
                 bindings,
                 db,
                 input.threadId,
-                handle.guest,
+                target.guest,
+                false,
+                source,
+                undefined,
+                { reserve: context.profile.adapter !== "local" },
               );
-              mark("additionalRepositories");
+              throwIfAborted(input.signal);
+              mark("source");
+              if (source === undefined) {
+                await ensureGithubCliWrapper(db, input.threadId, target.guest);
+                mark("githubCli");
+                await cloneAdditionalRepositories(
+                  bindings,
+                  db,
+                  input.threadId,
+                  target.guest,
+                );
+                mark("additionalRepositories");
+              }
+            };
+            try {
+              await prepareSource(handle);
+            } catch (cause) {
+              // A provider that can't restart an Orb fails as before.
+              if (
+                !isWorkspaceReadOnlyFailure(cause) ||
+                provider.workspace.recover === undefined
+              )
+                throw cause;
+              // Every write fails until the Orb restarts, and every Files
+              // read, Terminal, and agent command activates the daemon
+              // again: restart it now rather than fail each of them until
+              // the next turn's activation does.
+              const previous = daemonReadOnlyRestartedAt.get(input.threadId);
+              if (
+                previous !== undefined &&
+                Date.now() - previous < ORB_RESTART_WINDOW_MS
+              ) {
+                threadDaemonLogger.error(
+                  "The Orb's disk is read-only again soon after a restart.",
+                  {
+                    event: "workspace_read_only",
+                    threadId: input.threadId,
+                    outcome: "recently_restarted",
+                    restartedAt: previous,
+                  },
+                );
+                throw cause;
+              }
+              daemonReadOnlyRestartedAt.set(input.threadId, Date.now());
+              const restarted = await restartReadOnlyOrb({
+                provider,
+                context,
+                threadId: input.threadId,
+                handle,
+                existingOnly: false,
+                reopen: () =>
+                  provider.workspace.connect(
+                    context,
+                    { threadId: input.threadId },
+                    { authorize },
+                  ),
+                prepare: prepareSource,
+              });
+              handle = restarted.handle;
+              handleActivity(input.threadId, handle).deadlineReplaced();
             }
           }
           throwIfAborted(input.signal);
@@ -1437,7 +1530,10 @@ const activationFor =
             : { releaseLoadedAt: outcome.releaseLoadedAt }),
           installedAt: Date.now(),
           bootstrapped: true,
-          ...processes,
+          // A restart started the Orb's processes over.
+          ...(handle.processesStartedAt === undefined
+            ? {}
+            : { processesStartedAt: handle.processesStartedAt }),
         };
       } catch (cause) {
         const failureStage =

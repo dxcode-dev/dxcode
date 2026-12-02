@@ -23,7 +23,6 @@ import {
   CreateThreadProjectlessForbiddenResponseSchema,
   CreateThreadProjectNotFoundResponseSchema,
   CreateThreadRequestSchema,
-  CreateThreadResponseSchema,
   CreateThreadRunnerUnavailableResponseSchema,
   CreateThreadSharingForbiddenResponseSchema,
   CreateThreadSharingUnavailableResponseSchema,
@@ -70,11 +69,9 @@ import {
   SnoozeThreadUnavailableResponseSchema,
   SourceControlDeniedResponseSchema,
   SourceControlProviderFailureResponseSchema,
-  type ThreadData,
   ThreadDeletedResponseSchema,
   type ThreadDetailData,
   ThreadIdUnavailableResponseSchema,
-  threadAgentUrl,
   UpdateThreadInvalidRequestResponseSchema,
   UpdateThreadModelLockedResponseSchema,
   UpdateThreadModelNotServedResponseSchema,
@@ -83,61 +80,24 @@ import {
   UpdateThreadPersistenceUnavailableResponseSchema,
   UpdateThreadRequestSchema,
   UpdateThreadResponseSchema,
-  withMessageAuthor,
 } from "@dx/api";
 import {
   type ClaudePlanRefused,
-  defaultThreadModelSelection,
-  isClaudeCodeModel,
-  isThreadTitlePending,
   type ModelNotServed,
   type PageCursor,
   PersistenceUnavailable,
-  type ProjectId,
-  ProjectRepository,
-  projectReaderOf,
-  type RunnerProfileId,
-  SourceControlAccessDenied,
-  SourceControlGrantId,
-  SourceControlProviderFailure,
   THREAD_SNOOZE_MAX_MS,
   THREAD_SNOOZE_UNTIL_NEEDED_MS,
   type Thread,
-  type ThreadColor,
-  type ThreadExecutionPin,
   ThreadId,
   ThreadNotFound,
-  UNTITLED_THREAD_TITLE,
   type UserId,
   type WorkspacePolicyDenied,
-  WorkspaceRepository,
 } from "@dx/domain";
-import { D1Client } from "@effect/sql-d1";
-import { dispatch, FlueError, getAgentInstance } from "@flue/runtime";
-import { DateTime, Effect, Layer, Match, Option, Result, Schema } from "effect";
+import { DateTime, Effect, Match, Option, Result, Schema } from "effect";
 import { Hono } from "hono";
-import * as v from "valibot";
-import { DxAgent } from "../agents/dx-agent.js";
-import { DxAgentInitialDataSchema } from "../agents/dx-agent-initial-data.js";
-import { runsWithoutOrb } from "../agents/orb-free.js";
-import {
-  linkMessageAttachments,
-  MessageAttachmentsRejected,
-  messageAttachmentBody,
-  resolveMessageAttachments,
-} from "../attachments/message.js";
-import {
-  deploymentOrbsFor,
-  loadDeploymentOrbs,
-} from "../execution/deployment-orbs.js";
-import { registeredClosedOrbProviders } from "../execution/deployment-orbs-registration.js";
+import { linkMessageAttachments } from "../attachments/message.js";
 import { ExecutionWorkspaces } from "../execution/execution-workspaces.js";
-import { orbProviderConnectors } from "../execution/orb-providers.js";
-import {
-  loadRunnerProfileCatalog,
-  selectRunnerProfile,
-} from "../execution/runner-profiles/catalog.js";
-import { resolveExecutionRunnerProfile } from "../execution/runner-profiles/execution.js";
 import { readExecutionWorkspaceReadiness } from "../execution/workspace-readiness.js";
 import { MAX_JSON_REQUEST_BYTES } from "../http/bounded-body.js";
 import {
@@ -154,45 +114,16 @@ import {
   startupObservation,
   startupServerTiming,
 } from "../observability/startup-runtime.js";
-import { submissionStartupObservations } from "../observability/submission-startup.js";
 import { decodeD1Binding } from "../persistence/d1-binding.js";
 import {
-  bindPluginAgentMode,
-  PluginAgentModeNotOffered,
-  threadPluginAgentData,
-  threadPluginAgentStatement,
-} from "../plugins/agents/threads.js";
-import { hiddenOrbProviders } from "../plugins/execution/orb-provider-beta.js";
-import {
   betaProviderOffDetail,
-  OrbUnavailable,
-  resolveThreadExecutionPin,
+  type OrbUnavailable,
 } from "../plugins/execution/orb-providers.js";
 import { notifyPluginsOfArchive } from "../plugins/thread-ui/archive.js";
-import {
-  checkPluginThreadType,
-  PluginThreadTypeNotOffered,
-} from "../plugins/views/thread-types.js";
-import { ProjectRepositoryD1 } from "../projects/repository-d1.js";
 import {
   publishRealtimeInvalidation,
   scheduleRealtimeInvalidation,
 } from "../realtime/publication.js";
-import { PersonalAgentInstructionsRepositoryD1 } from "../settings/agent-instructions/repository-d1.js";
-import { SettingsAudit } from "../settings/audit.js";
-import { signingBackendCapabilities } from "../settings/keys/backend.js";
-import { resolveMcpAgentConnectionsFor } from "../settings/mcp-servers/execution.js";
-import { McpServerRepositoryD1 } from "../settings/mcp-servers/repository-d1.js";
-import { projectDefaultsLayersFor } from "../settings/project-defaults/routes.js";
-import { ProjectDefaultsService } from "../settings/project-defaults/service.js";
-import { SettingsService } from "../settings/service.js";
-import { resolveSkillAgentData } from "../settings/skills/execution.js";
-import { SkillRepositoryD1 } from "../settings/skills/repository-d1.js";
-import { SkillService } from "../settings/skills/service.js";
-import { WorkspaceRepositoryD1 } from "../settings/workspace/repository-d1.js";
-import { WorkspacePolicyRepositoryD1 } from "../settings/workspace-policy/repository-d1.js";
-import { WorkspacePolicyService } from "../settings/workspace-policy/service.js";
-import { authorizeProjectSource } from "../source-control/admission.js";
 import { spacesEnabled } from "../spaces/availability.js";
 import { markThreadsShipped } from "../spaces/progress/shipped.js";
 import { reportShippedToSpace } from "../spaces/report-back.js";
@@ -203,46 +134,47 @@ import {
   findSharedThreadGrant,
 } from "../thread-sharing/access.js";
 import {
-  announceInitialMentions,
-  resolveInitialMentions,
-} from "../thread-sharing/initial-mentions.js";
-import {
-  ownerWorkspaceId,
   threadSharingDecorations,
   threadSharingDetail,
-  userIdentity,
 } from "../thread-sharing/service.js";
 import { recordAdmittedThreadSubmission } from "./activity.js";
 import { childActivityField, markThreadOpened } from "./attention-d1.js";
 import {
-  type DxTitleAgentRunner,
-  dxTitleAgentApplies,
-  runDxTitleAgent,
-} from "./dx-title-agent.js";
-import {
-  deliverInitialDispatch,
-  INITIAL_IDEMPOTENCY_KEY,
-  type InitialDispatchRequest,
-  initialDispatchStateOf,
-  initialDispatchStateStatement,
-  initialSubmissionId,
-  retryInitialDispatch,
-} from "./initial-dispatch.js";
+  parentColorField,
+  threadData,
+  threadDetailData,
+  threadServiceLayer,
+} from "./detail.js";
+import { type DxTitleAgentRunner, runDxTitleAgent } from "./dx-title-agent.js";
+import { retryInitialDispatch } from "./initial-dispatch.js";
 import {
   type InitialThreadObjectsWarmer,
   warmInitialThreadObjects,
 } from "./initial-objects.js";
 import {
-  readInboundMessages,
   readParentColors,
   readThreadChildCounts,
   readThreadListItem,
   readThreadListProjection,
   threadListItem,
 } from "./list-projection-d1.js";
-import { ThreadRepositoryD1 } from "./repository-d1.js";
 import { ThreadService } from "./service.js";
-import { threadSnoozeData } from "./snooze.js";
+import {
+  dispatchInitialThreadMessage,
+  INITIAL_DISPATCH_RETRY_DELAYS_MS,
+  type InitialThreadAgentWarmer,
+  type InitialThreadDispatcher,
+  type InitialThreadOrb,
+  InvalidThreadRequest,
+  initialThreadOrb,
+  noInitialThreadOrb,
+  type PluginAgentModeUnavailable,
+  type PluginThreadTypeUnavailable,
+  type ThreadOpenInput,
+  type ThreadOpenMarks,
+  Threads,
+  warmInitialThreadAgent,
+} from "./start.js";
 
 // Thread creation may carry up to ten inline images of up to 14 MB of base64
 // each, beside the message text; the cap admits that and no more.
@@ -256,11 +188,6 @@ class InvalidSnoozeTime extends Schema.TaggedError<InvalidSnoozeTime>()(
 
 class ThreadSnoozeUnavailable extends Schema.TaggedError<ThreadSnoozeUnavailable>()(
   "ThreadSnoozeUnavailable",
-  {},
-) {}
-
-class InvalidThreadRequest extends Schema.TaggedError<InvalidThreadRequest>()(
-  "InvalidThreadRequest",
   {},
 ) {}
 
@@ -281,85 +208,12 @@ class ThreadOrbRemoved extends Schema.TaggedError<ThreadOrbRemoved>()(
   {},
 ) {}
 
-class ThreadInitialAdmissionUnavailable extends Schema.TaggedError<ThreadInitialAdmissionUnavailable>()(
-  "ThreadInitialAdmissionUnavailable",
-  {},
-) {}
-
 /** The requester's own Thread, which they deleted. */
 class ThreadDeleted extends Schema.TaggedError<ThreadDeleted>()(
   "ThreadDeleted",
   {},
 ) {}
 
-/** A create named the ID of a deleted Thread, whose tombstone keeps it. */
-class ThreadIdUnavailable extends Schema.TaggedError<ThreadIdUnavailable>()(
-  "ThreadIdUnavailable",
-  {},
-) {}
-
-// Flue's permanent refusals of a first message: retrying it unchanged fails
-// the same way, so none of them answers "Please retry".
-class InitialMessageRejected extends Schema.TaggedError<InitialMessageRejected>()(
-  "InitialMessageRejected",
-  {},
-) {}
-
-class InitialMessageTooLarge extends Schema.TaggedError<InitialMessageTooLarge>()(
-  "InitialMessageTooLarge",
-  {},
-) {}
-
-class InitialSubmissionConflict extends Schema.TaggedError<InitialSubmissionConflict>()(
-  "InitialSubmissionConflict",
-  {},
-) {}
-
-class ThreadAlreadyStarted extends Schema.TaggedError<ThreadAlreadyStarted>()(
-  "ThreadAlreadyStarted",
-  {},
-) {}
-
-/** The plugin agent mode asked for is not one the person may start. */
-class PluginAgentModeUnavailable extends Schema.TaggedError<PluginAgentModeUnavailable>()(
-  "PluginAgentModeUnavailable",
-  { message: Schema.String },
-) {}
-
-/** The plugin Thread type asked for is not one the person may start. */
-class PluginThreadTypeUnavailable extends Schema.TaggedError<PluginThreadTypeUnavailable>()(
-  "PluginThreadTypeUnavailable",
-  { message: Schema.String },
-) {}
-
-/** Workspace visibility was asked for, but the owner has no workspace. */
-class CreationSharingUnavailable extends Schema.TaggedError<CreationSharingUnavailable>()(
-  "CreationSharingUnavailable",
-  {},
-) {}
-
-/** Workspace visibility was asked for by an External API App. */
-class CreationSharingForbidden extends Schema.TaggedError<CreationSharingForbidden>()(
-  "CreationSharingForbidden",
-  {},
-) {}
-
-const initialDispatchFailure = (cause: unknown) => {
-  if (cause instanceof FlueError)
-    switch (cause.type) {
-      case "invalid_request":
-        return new InitialMessageRejected();
-      case "input_too_large":
-        return new InitialMessageTooLarge();
-      case "submission_conflict":
-        return new InitialSubmissionConflict();
-      case "agent_instance_exists":
-        return new ThreadAlreadyStarted();
-    }
-  return new ThreadInitialAdmissionUnavailable();
-};
-
-/** A child's parent's chosen color, which it shows until it has its own. */
 /** How many of a root's children its list item carries. */
 /** A root's child count and, when any child calls for it, their activity. */
 const childCountFields = (
@@ -376,66 +230,19 @@ const childCountFields = (
 
 const CHILDREN_PER_ROOT = 100;
 
-/** What an in-process caller asks a creation to record; see `Variables`. */
-const threadCreationOptions = (
+/** Splits the context's creation options into an open's inputs. */
+const threadOpenCreation = (
   creation: AppEnv["Variables"]["threadCreation"],
-) =>
-  creation === undefined
-    ? undefined
-    : {
-        ...(creation.kind === undefined ? {} : { kind: creation.kind }),
-        ...(creation.executionMode === undefined
-          ? {}
-          : { executionMode: creation.executionMode }),
-        ...(creation.requestedByUserId === undefined
-          ? {}
-          : { requestedByUserId: creation.requestedByUserId as UserId }),
-      };
-
-/** Adds the checked plugin Thread type to the creation options. */
-const withPluginThreadType = (
-  options: ReturnType<typeof threadCreationOptions>,
-  pluginThreadType: string | undefined,
-) =>
-  pluginThreadType === undefined ? options : { ...options, pluginThreadType };
-
-const parentColorField = (
-  parentColors: ReadonlyMap<ThreadId, ThreadColor>,
-  thread: Pick<Thread, "parentThreadId">,
-) => {
-  const color =
-    thread.parentThreadId === undefined
-      ? undefined
-      : parentColors.get(thread.parentThreadId);
-  return color === undefined ? {} : { parentColor: color };
+): Pick<ThreadOpenInput, "creation" | "requestedBy"> => {
+  if (creation === undefined) return {};
+  const { requestedByUserId, ...rest } = creation;
+  return {
+    creation: rest,
+    ...(requestedByUserId === undefined
+      ? {}
+      : { requestedBy: requestedByUserId as UserId }),
+  };
 };
-
-const threadData = (thread: Thread): ThreadData => ({
-  id: thread.id,
-  title: thread.title,
-  projectId: thread.projectId,
-  visibility: thread.visibility ?? "private",
-  createdAt: thread.createdAt,
-  updatedAt: thread.updatedAt,
-  lastActivityAt: thread.lastActivityAt,
-  activityStatus: thread.activityStatus,
-  lifecycleState: thread.lifecycleState,
-  pinnedAt: thread.pinnedAt,
-  ...threadSnoozeData(thread),
-  ...(thread.color === undefined ? {} : { color: thread.color }),
-  ...(thread.pluginThreadType === undefined
-    ? {}
-    : { pluginThreadType: thread.pluginThreadType }),
-  ...(isThreadTitlePending(thread) ? { titlePending: true } : {}),
-  agentUrl: threadAgentUrl(thread.id),
-  ...(thread.parentThreadId === undefined
-    ? {}
-    : { parentThreadId: thread.parentThreadId }),
-  ...(thread.startedByThreadId === undefined
-    ? {}
-    : { startedByThreadId: thread.startedByThreadId }),
-  ...(thread.kind === "space" ? { kind: "space" as const } : {}),
-});
 
 /**
  * Thread detail for a member of a shared Thread: the owner's personal agent
@@ -463,361 +270,6 @@ const withoutOwnerConfiguration = <
     skills: [],
   },
 });
-
-/** A Thread that was just created: no workspace yet and no messages. */
-const NEW_THREAD_WORKSPACE = { ready: false, preparationStatus: null };
-
-export const threadDetailData = Effect.fn("threadDetailData")(function* (
-  binding: unknown,
-  db: D1Database,
-  thread: Thread,
-  /** Creation resolves the detail before it inserts the Thread's row. */
-  unpersisted = false,
-) {
-  const [
-    mcpConnections,
-    skills,
-    plugins,
-    executionWorkspace,
-    parentColors,
-    inboundMessages,
-    { dispatch: initialDispatch, agent: pluginAgent },
-  ] = yield* Effect.all(
-    [
-      // The Thread in hand names its owner and Project, so the policy does
-      // not read the Thread's row again (#1156).
-      resolveMcpAgentConnectionsFor(
-        binding,
-        thread.ownerUserId,
-        thread.projectId,
-      ).pipe(
-        Effect.mapError(
-          () => new PersistenceUnavailable({ operation: "resolve MCP policy" }),
-        ),
-      ),
-      resolveSkillAgentData(binding, thread).pipe(
-        Effect.mapError(
-          () =>
-            new PersistenceUnavailable({
-              operation: "resolve skill snapshot",
-            }),
-        ),
-      ),
-      Effect.succeed([] as const),
-      unpersisted
-        ? Effect.succeed(NEW_THREAD_WORKSPACE)
-        : Effect.tryPromise({
-            try: () => readExecutionWorkspaceReadiness(db, thread.id),
-            catch: () =>
-              new PersistenceUnavailable({
-                operation: "resolve execution workspace readiness",
-              }),
-          }),
-      Effect.tryPromise({
-        try: () =>
-          readParentColors(
-            db,
-            thread.parentThreadId === undefined ? [] : [thread.parentThreadId],
-          ),
-        catch: () =>
-          new PersistenceUnavailable({
-            operation: "resolve parent Thread color",
-          }),
-      }),
-      unpersisted
-        ? Effect.succeed([])
-        : Effect.tryPromise({
-            try: () => readInboundMessages(db, thread.id),
-            catch: () =>
-              new PersistenceUnavailable({
-                operation: "resolve inbound Thread messages",
-              }),
-          }),
-      unpersisted
-        ? Effect.succeed({ dispatch: null, agent: undefined })
-        : Effect.tryPromise({
-            // The plugin agent it runs as, in the same round trip.
-            try: async () => {
-              const [dispatchRows, agentRows] = await db.batch([
-                initialDispatchStateStatement(db, thread.id),
-                threadPluginAgentStatement(db, thread.id),
-              ]);
-              return {
-                dispatch: initialDispatchStateOf(dispatchRows?.results[0]),
-                agent: threadPluginAgentData(
-                  agentRows?.results[0] as
-                    | Parameters<typeof threadPluginAgentData>[0]
-                    | undefined,
-                ),
-              };
-            },
-            catch: () =>
-              new PersistenceUnavailable({
-                operation: "resolve the first message's admission",
-              }),
-          }),
-    ],
-    // Seven reads, each at most one D1 round trip: one round, not two.
-    { concurrency: "unbounded" },
-  );
-  return {
-    ...threadData(thread),
-    ...parentColorField(parentColors, thread),
-    ...(inboundMessages.length === 0 ? {} : { inboundMessages }),
-    ...(pluginAgent === undefined ? {} : { pluginAgent }),
-    ...(initialDispatch === null
-      ? {}
-      : {
-          initialDispatch:
-            initialDispatch.state === "pending"
-              ? { state: "pending" as const }
-              : {
-                  state: "failed" as const,
-                  failureCode:
-                    initialDispatch.failureCode ??
-                    "INITIAL_ADMISSION_UNAVAILABLE",
-                },
-        }),
-    agentInitialization: {
-      personalInstructions: thread.agentInstructions.content,
-      settingsRevision: thread.agentInstructions.revision,
-      settingsVersion: thread.agentInstructions.version,
-      selection: thread.selection,
-      mcpConnections,
-      plugins,
-      skills,
-    },
-    executionWorkspace: {
-      ready: executionWorkspace.ready,
-      preparationStatus: executionWorkspace.preparationStatus,
-    },
-    ...("runner" in executionWorkspace &&
-    executionWorkspace.runner !== undefined
-      ? { runner: executionWorkspace.runner }
-      : {}),
-  } satisfies ThreadDetailData;
-});
-
-const threadServiceLayer = (db: D1Database) => {
-  const d1 = D1Client.layer({ db });
-  const workspace = WorkspaceRepositoryD1(db).pipe(Layer.provide(d1));
-  const repositories = Layer.mergeAll(
-    ProjectRepositoryD1,
-    ThreadRepositoryD1,
-    PersonalAgentInstructionsRepositoryD1,
-    workspace,
-  ).pipe(Layer.provide(d1));
-  const settings = SettingsService.layer.pipe(Layer.provide(workspace));
-  const policy = WorkspacePolicyService.layer.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        workspace,
-        settings,
-        WorkspacePolicyRepositoryD1(db),
-        SettingsAudit.layer,
-      ),
-    ),
-  );
-  const skillService = SkillService.layer.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        SkillRepositoryD1(db),
-        McpServerRepositoryD1(db),
-        SettingsAudit.layer,
-      ),
-    ),
-  );
-  const threads = ThreadService.layer.pipe(
-    Layer.provide(Layer.mergeAll(repositories, skillService)),
-  );
-  return Layer.merge(threads, policy);
-};
-
-type InitialThreadDispatcher = (
-  request: Parameters<typeof dispatch>[1],
-) => ReturnType<typeof dispatch>;
-
-const dispatchInitialThreadMessage: InitialThreadDispatcher = (request) =>
-  dispatch(DxAgent, request);
-
-/**
- * The longest first-message request written with its Thread; a longer one
- * is admitted before the response instead. D1 holds rows up to 2 MB.
- */
-const MAX_DEFERRED_INITIAL_REQUEST_LENGTH = 512 * 1024;
-
-/** Waits between the request's own attempts to admit a first message. */
-const INITIAL_DISPATCH_RETRY_DELAYS_MS = [250, 1_000];
-
-/**
- * Starts the Thread's agent Durable Object without changing it, so its cold
- * start overlaps the dispatch preparation. It is Flue's instance lookup:
- * `null` means Flue holds no agent for the Thread.
- */
-type InitialThreadAgentWarmer = (threadId: ThreadId) => Promise<unknown>;
-
-const warmInitialThreadAgent: InitialThreadAgentWarmer = (threadId) =>
-  getAgentInstance(DxAgent, threadId);
-
-/**
- * A new Thread's own Orb, started while its first message is dispatched so
- * the run finds it starting or up. `start` runs the run's own checks before
- * the Orb starts and resolves true when one started; `stop` destroys it.
- */
-interface InitialThreadOrb {
-  readonly start: (threadId: ThreadId) => Promise<boolean>;
-  readonly stop: (threadId: ThreadId) => Promise<void>;
-}
-
-const noInitialThreadOrb: InitialThreadOrb = {
-  start: async () => false,
-  stop: async () => undefined,
-};
-
-const initialThreadOrb: InitialThreadOrb = {
-  start: (threadId) => ExecutionWorkspaces.prestart(threadId),
-  stop: (threadId) => ExecutionWorkspaces.destroy(threadId),
-};
-
-const resolveCreationResponseDetail = <
-  Detail,
-  DetailError,
-  DetailRequirements,
-  AdmissionError,
-  AdmissionRequirements,
->(
-  detail: Effect.Effect<Detail, DetailError, DetailRequirements>,
-  initialAdmission?: Effect.Effect<
-    unknown,
-    AdmissionError,
-    AdmissionRequirements
-  >,
-): Effect.Effect<
-  Detail,
-  DetailError | AdmissionError,
-  DetailRequirements | AdmissionRequirements
-> => {
-  if (initialAdmission === undefined) return detail;
-  return Effect.all(
-    [Effect.result(detail), Effect.result(initialAdmission)] as const,
-    { concurrency: 2 },
-  ).pipe(
-    Effect.flatMap(([detailResult, admissionResult]) =>
-      Result.isFailure(detailResult)
-        ? Effect.fail<DetailError | AdmissionError>(detailResult.failure)
-        : Result.isFailure(admissionResult)
-          ? Effect.fail<DetailError | AdmissionError>(admissionResult.failure)
-          : Effect.succeed(detailResult.success),
-    ),
-  );
-};
-
-type AuthorizedProjectSource = NonNullable<
-  Awaited<ReturnType<typeof authorizeProjectSource>>
->;
-
-/** The source a new Thread freezes: an exact snapshot, or anonymous intent. */
-const threadSourceDraft = (
-  projectId: ProjectId,
-  authorizedSource: AuthorizedProjectSource,
-) =>
-  authorizedSource.kind === "anonymous"
-    ? {
-        kind: "pending" as const,
-        intent: {
-          version: 1 as const,
-          projectId,
-          bindingRevision: authorizedSource.bindingRevision,
-          provider: authorizedSource.provider,
-          repositoryName: authorizedSource.repositoryName,
-          cloneUrl: authorizedSource.cloneUrl,
-        },
-      }
-    : {
-        kind: "finalized" as const,
-        snapshot: {
-          version: 2 as const,
-          projectId,
-          bindingRevision: authorizedSource.bindingRevision,
-          provider: authorizedSource.provider,
-          repositoryName: authorizedSource.fullName,
-          cloneUrl: authorizedSource.cloneUrl,
-          defaultBranch: authorizedSource.defaultBranch,
-          sourceRevision: authorizedSource.commitSha,
-          initialRef: `refs/heads/${authorizedSource.defaultBranch}`,
-        },
-        authority: {
-          grantId: Schema.decodeUnknownSync(SourceControlGrantId)(
-            authorizedSource.grantId,
-          ),
-          installationId: authorizedSource.installationId,
-          providerWorkspaceId: authorizedSource.providerWorkspaceId,
-          providerRepositoryId: authorizedSource.providerRepositoryId,
-          authorizationEpoch: authorizedSource.authorizationEpoch,
-          installationEpoch: authorizedSource.installationEpoch,
-          policyRevision: authorizedSource.policyRevision,
-          privateSubmoduleRepositoryIds: [],
-        },
-      };
-
-/**
- * After a failed first dispatch, removes the Thread this request inserted
- * when Flue holds no agent for it: nothing was admitted, and an empty Thread
- * would otherwise appear in the sidebar. When Flue has the agent, or the
- * lookup fails, the Thread stays because it may hold the message; a same-ID
- * retry then returns its receipt. Succeeds with whether the Thread remains.
- */
-const discardUnadmittedThread = (
-  db: D1Database,
-  thread: Thread,
-  lookup: InitialThreadAgentWarmer,
-  /** Stops what the Thread started; a failure keeps the Thread. */
-  beforeDelete: () => Promise<void> = async () => undefined,
-) =>
-  Effect.promise(async () => {
-    const kept = (event: string, error: unknown) => {
-      threadPersistenceLogger.warn("Unadmitted Thread kept.", {
-        event,
-        threadId: thread.id,
-        code: error instanceof Error ? error.name : "UNKNOWN",
-      });
-      return true;
-    };
-    let instance: unknown;
-    try {
-      instance = await lookup(thread.id);
-    } catch (error) {
-      return kept("thread_creation_instance_lookup_failed", error);
-    }
-    if (instance !== null) return true;
-    try {
-      // No run will use the Orb started beside the dispatch: stop it while
-      // the row still names it.
-      await beforeDelete();
-    } catch (error) {
-      return kept("thread_creation_orb_stop_failed", error);
-    }
-    try {
-      // Files are linked only after admission, so none point at this row.
-      await db
-        .prepare("DELETE FROM threads WHERE id = ? AND owner_user_id = ?")
-        .bind(thread.id, thread.ownerUserId)
-        .run();
-    } catch (error) {
-      return kept("thread_creation_discard_failed", error);
-    }
-    threadPersistenceLogger.info("Unadmitted Thread removed.", {
-      event: "thread_creation_discarded",
-      threadId: thread.id,
-    });
-    return false;
-  }).pipe(createPhase("discard"));
-
-/** One `phase` span of `POST /v1/threads`, for the span harness and traces. */
-const createPhase = (name: string) =>
-  Effect.withSpan(`threads.create.${name}`, {
-    attributes: { "dx.kind": "phase" },
-  });
 
 /**
  * How long archive waits for each agent to stop: a hung agent object must
@@ -858,925 +310,52 @@ export const createThreadRoutes = (
   threadRoutes.post("/", async (context) => {
     const requestId = context.get("requestId");
     const startedAt = Date.now();
-    let requestAdmittedAt = startedAt;
-    let sourceAuthorizedAt = startedAt;
-    let threadPersistedAt = startedAt;
-    let agentWarmedAt: number | undefined;
-    let detailResolvedAt: number | undefined;
-    let initialMessageAdmittedAt: number | undefined;
-    // Creation outlives the request: once it reaches Core, a closed tab or a
-    // dropped connection cannot stop the Thread or its first message.
-    const execution = (() => {
-      try {
-        return context.executionCtx;
-      } catch {
-        return undefined;
-      }
-    })();
-    let settleTitlePersisted: ((persisted: boolean) => void) | undefined;
-    const operation = Effect.gen(function* () {
-      const input = yield* decodeJsonBody(
-        context.req,
-        CreateThreadRequestSchema,
-        () => new InvalidThreadRequest(),
-        MAX_CREATE_THREAD_REQUEST_BYTES,
-      );
-      requestAdmittedAt = Date.now();
-      const db = yield* decodeD1Binding(context.env.DB);
-      const principal = context.get("principal");
-      // A Thread in a plugin's agent mode runs as the plugin's agent from
-      // its first message: the mode is checked and recorded before anything
-      // else, and the agent's model, when it names one, is the selection.
-      const pluginAgentThreadId = input.threadId;
-      const pluginAgentMode = input.pluginAgentMode;
-      const creationSelection =
-        pluginAgentMode === undefined || pluginAgentThreadId === undefined
-          ? input.selection
-          : yield* Effect.tryPromise({
-              try: () =>
-                bindPluginAgentMode({
-                  bindings: context.env,
-                  db,
-                  ownerUserId: principal.userId,
-                  threadId: pluginAgentThreadId,
-                  agentMode: pluginAgentMode,
-                  selection: input.selection,
-                  ...(input.parentThreadId === undefined
-                    ? {}
-                    : { parentThreadId: input.parentThreadId }),
-                }),
-              catch: (cause) =>
-                cause instanceof PluginAgentModeNotOffered
-                  ? new PluginAgentModeUnavailable({ message: cause.message })
-                  : PersistenceUnavailable.new(
-                      { operation: "thread.bindPluginAgentMode" },
-                      cause,
-                    ),
-            });
-      // A plugin Thread type is checked before anything is written.
-      const pluginThreadType = input.pluginThreadType;
-      if (pluginThreadType !== undefined)
-        yield* Effect.tryPromise({
-          try: () =>
-            checkPluginThreadType(db, {
-              ownerUserId: principal.userId,
-              ref: pluginThreadType,
-              requestId: context.get("requestId"),
-            }),
-          catch: (cause) =>
-            cause instanceof PluginThreadTypeNotOffered
-              ? new PluginThreadTypeUnavailable({ message: cause.message })
-              : PersistenceUnavailable.new(
-                  { operation: "thread.checkPluginThreadType" },
-                  cause,
-                ),
-        });
-      // An agent that names its own model decides it: a Claude plan the
-      // composer still held for another selection does not apply.
-      // A Claude Code agent with no plan picked takes the one with the most
-      // room that resets soonest, rather than asking.
-      const creationClaudeConnectionId =
-        pluginAgentMode === undefined
-          ? input.claudeConnectionId
-          : !(
-                creationSelection?.kind === "model" &&
-                isClaudeCodeModel(creationSelection.model)
-              )
-            ? undefined
-            : (input.claudeConnectionId ??
-              (yield* Effect.gen(function* () {
-                const models = yield* Models;
-                return yield* models.agentClaudePlan(
-                  principal.userId,
-                  creationSelection,
-                );
-              }).pipe(
-                Effect.provide(Models.layer(context.env)),
-                Effect.catchTag("ModelsUnavailable", ({ cause }) =>
-                  Effect.fail(
-                    PersistenceUnavailable.new(
-                      { operation: "thread.pluginAgentClaudePlan" },
-                      cause,
-                    ),
-                  ),
-                ),
-              )));
-      // A Thread shared from its start passes the Share dialog's checks
-      // before anything is read or written: a signed-in person, in an
-      // active workspace, which the Thread is then shared with.
-      const sharedWorkspaceId =
-        input.visibility !== "workspace"
-          ? undefined
-          : !canUseSharedThreads(principal)
-            ? yield* new CreationSharingForbidden()
-            : yield* Effect.tryPromise({
-                try: () => ownerWorkspaceId(db, principal.userId),
-                catch: (cause) =>
-                  PersistenceUnavailable.new(
-                    { operation: "thread.resolveSharedWorkspace" },
-                    cause,
-                  ),
-              }).pipe(
-                Effect.flatMap((workspaceId) =>
-                  workspaceId === undefined
-                    ? Effect.fail(new CreationSharingUnavailable())
-                    : Effect.succeed(workspaceId),
-                ),
-              );
-      const workspace = WorkspaceRepositoryD1(db).pipe(
-        Layer.provide(D1Client.layer({ db })),
-      );
-      const serviceLayer = threadServiceLayer(db);
-      const requestedThreadId = input.threadId;
-      const initialMessage = input.initialMessage;
-      // A Space starts a Thread on someone's behalf: its first message is
-      // theirs, as the person who asked the Space.
-      const requesterUserId = context.get("threadCreation")
-        ?.requestedByUserId as UserId | undefined;
-      // These reads are independent: the first message's files, checked
-      // before anything is created so a refused file never leaves an empty
-      // Thread behind; the Thread an earlier attempt of this request made;
-      // and the author of the first message.
-      const [initialAttachments, existingThread, author] = yield* Effect.all(
-        [
-          initialMessage === undefined
-            ? Effect.succeed(undefined)
-            : Effect.tryPromise({
-                try: () =>
-                  resolveMessageAttachments(context.env, {
-                    senderUserId: principal.userId,
-                    body: initialMessage.body,
-                  }),
-                catch: (cause) =>
-                  cause instanceof MessageAttachmentsRejected
-                    ? new InvalidThreadRequest()
-                    : new ThreadInitialAdmissionUnavailable(),
-              }).pipe(createPhase("attachments")),
-          requestedThreadId === undefined
-            ? Effect.succeed(undefined)
-            : Effect.gen(function* () {
-                const service = yield* ThreadService;
-                return yield* service
-                  .get(principal, requestedThreadId)
-                  .pipe(
-                    Effect.catchTag("ThreadNotFound", () =>
-                      Effect.succeed(undefined),
-                    ),
-                  );
-              }).pipe(Effect.provide(serviceLayer), createPhase("existing")),
-          initialMessage === undefined
-            ? Effect.succeed(undefined)
-            : Effect.tryPromise({
-                try: () =>
-                  userIdentity(db, requesterUserId ?? principal.userId),
-                catch: () => new ThreadInitialAdmissionUnavailable(),
-              }),
-        ] as const,
-        { concurrency: "unbounded" },
-      );
-      // DxTitleAgent needs an execution context to outlive the response.
-      const titleExecution = execution;
-      // DxTitleAgent starts as soon as creation of a new Thread begins, beside
-      // model resolution, persistence, and dispatch. It waits for the row only
-      // to store the title; a retry that finds the Thread reuses its title.
-      // The title comes from what the person wrote, not the file list.
-      const titleMessage = initialAttachments?.text;
-      const titlePending =
-        existingThread === undefined &&
-        requestedThreadId !== undefined &&
-        titleExecution !== undefined &&
-        titleMessage !== undefined &&
-        input.generateTitle !== false &&
-        dxTitleAgentApplies(context.env, titleMessage);
-      if (titlePending)
-        titleExecution.waitUntil(
-          titleAgent(context.env, {
-            threadId: requestedThreadId,
-            ownerUserId: principal.userId,
-            selection: creationSelection ?? defaultThreadModelSelection(),
-            message: titleMessage,
-            persisted: new Promise<boolean>((resolve) => {
-              settleTitlePersisted = resolve;
-            }),
-          }),
-        );
-      // Admission of a runner profile: the requested one, or for a first
-      // message the Project's, which the Thread's Orb pin also uses.
-      // A Space coordinator on the deployment's default may pin a named
-      // size kept out of the Orb picker; one a person chose may not.
-      const coordinatorOrb =
-        context.get("threadCreation")?.coordinatorOrb === true;
-      const unofferedOrb =
-        coordinatorOrb && context.get("threadCreation")?.unofferedOrb === true;
-      const creationDeploymentOrbs = (runnerProfileId: RunnerProfileId) =>
-        unofferedOrb
-          ? loadDeploymentOrbs(context.env, true)
-          : deploymentOrbsFor(context.env, runnerProfileId);
-      const admitRunnerProfile = (runnerProfileId: RunnerProfileId) =>
-        Effect.gen(function* () {
-          const catalog = yield* loadRunnerProfileCatalog(
-            context.env,
-            yield* Effect.promise(() =>
-              creationDeploymentOrbs(runnerProfileId),
-            ),
-          );
-          const profile = yield* selectRunnerProfile(catalog, runnerProfileId);
-          const policy = yield* WorkspacePolicyService;
-          yield* policy.evaluateForUser(principal.userId, {
-            kind: "execution.admit",
-            runnerProfileId: profile.id,
-            runnerAdapter: profile.adapter,
-          });
-          return profile.id;
-        });
-      // A new Thread passes every gate that can refuse it before its row is
-      // written; each gate that does not depend on another runs beside it.
-      const target: {
-        readonly thread: Thread;
-        readonly detail: ThreadDetailData;
-        /** What a new Thread writes with its row; absent for a retry. */
-        readonly insert?: {
-          readonly source?: ReturnType<typeof threadSourceDraft>;
-          readonly pin?: ThreadExecutionPin;
-          readonly claudeConnectionId?: string;
-        };
-      } =
-        existingThread !== undefined
-          ? {
-              thread: existingThread,
-              detail: yield* resolveCreationResponseDetail(
-                threadDetailData(context.env.DB, db, existingThread),
-                // A retry still checks the Thread's runner before dispatch.
-                initialMessage === undefined
-                  ? undefined
-                  : resolveExecutionRunnerProfile(
-                      context.env,
-                      existingThread.id,
-                    ).pipe(
-                      Effect.catchTag("ExecutionRunnerProfileUnavailable", () =>
-                        Effect.fail(new ThreadInitialAdmissionUnavailable()),
-                      ),
-                    ),
-              ).pipe(createPhase("detail")),
-            }
-          : yield* Effect.gen(function* () {
-              const projectId = input.projectId;
-              const requestedRunnerProfileId = input.runnerProfileId;
-              const service = yield* ThreadService;
-              // An External API App reaches only its workspace's Projects:
-              // refuse any other before source admission or the Orb pin
-              // reads it.
-              if (
-                projectId !== undefined &&
-                principal.application !== undefined
-              )
-                yield* Effect.gen(function* () {
-                  const projects = yield* ProjectRepository;
-                  return yield* projects.findOwnedById(
-                    projectId,
-                    projectReaderOf(principal),
-                  );
-                }).pipe(
-                  Effect.provide(
-                    ProjectRepositoryD1.pipe(
-                      Layer.provide(D1Client.layer({ db })),
-                    ),
-                  ),
-                );
-              const modelRoute = Effect.gen(function* () {
-                const models = yield* Models;
-                return yield* models.resolve(
-                  principal.userId,
-                  creationSelection ?? defaultThreadModelSelection(),
-                  creationClaudeConnectionId === undefined
-                    ? {}
-                    : { claudeConnectionId: creationClaudeConnectionId },
-                );
-              }).pipe(
-                Effect.provide(Models.layer(context.env)),
-                Effect.catchTag("ModelsUnavailable", ({ cause }) =>
-                  Effect.fail(
-                    PersistenceUnavailable.new(
-                      { operation: "thread.resolveModelSelection" },
-                      cause,
-                    ),
-                  ),
-                ),
-                createPhase("model"),
-              );
-              const requestedRunner =
-                requestedRunnerProfileId === undefined
-                  ? Effect.succeed(undefined)
-                  : admitRunnerProfile(requestedRunnerProfileId).pipe(
-                      createPhase("runner"),
-                    );
-              const authorizedSource =
-                projectId === undefined
-                  ? Effect.succeed(undefined)
-                  : Effect.tryPromise({
-                      try: () =>
-                        authorizeProjectSource({
-                          db,
-                          bindings: context.env,
-                          projectId,
-                          ownerUserId: principal.userId,
-                          waitUntil: (promise) =>
-                            context.executionCtx.waitUntil(promise),
-                        }),
-                      catch: (cause) =>
-                        cause instanceof SourceControlAccessDenied ||
-                        cause instanceof SourceControlProviderFailure
-                          ? cause
-                          : new SourceControlProviderFailure({
-                              provider: "github",
-                              retryable: true,
-                            }),
-                    }).pipe(createPhase("source"));
-              const projectSelection =
-                projectId === undefined
-                  ? Effect.gen(function* () {
-                      const membership = yield* Effect.gen(function* () {
-                        const repository = yield* WorkspaceRepository;
-                        return yield* repository.findByUser(principal.userId);
-                      }).pipe(Effect.provide(workspace));
-                      const catalog = yield* loadRunnerProfileCatalog(
-                        context.env,
-                      );
-                      const signingCapabilities =
-                        yield* signingBackendCapabilities(context.env);
-                      const defaults = yield* ProjectDefaultsService;
-                      const snapshot = yield* defaults.snapshotForProject(
-                        principal,
-                        catalog,
-                        {
-                          ...(Option.isNone(membership)
-                            ? {}
-                            : {
-                                workspaceSlug:
-                                  membership.value.workspace.shortName,
-                              }),
-                          publicCodeEnabled: false,
-                          projectless: true,
-                          deploymentSigningAvailable: signingCapabilities.some(
-                            ({ source, state }) =>
-                              source === "deployment" && state === "available",
-                          ),
-                        },
-                      );
-                      return { kind: "projectless" as const, snapshot };
-                    }).pipe(
-                      Effect.provide(projectDefaultsLayersFor(db)),
-                      createPhase("project-defaults"),
-                    )
-                  : Effect.succeed({ kind: "project" as const, projectId });
-              const thread = Effect.gen(function* () {
-                const project = yield* projectSelection;
-                // The Thread pins its Orb (provider, size, and whose key pays)
-                // in the same write; the provider set resolves only here. A
-                // Thread in executor mode has no Orb, so it pins none and
-                // needs no Orb provider.
-                const executorMode =
-                  context.get("threadCreation")?.executionMode === "executor";
-                const executionPin = executorMode
-                  ? Effect.succeed(undefined)
-                  : Effect.tryPromise({
-                      try: async () =>
-                        resolveThreadExecutionPin({
-                          db,
-                          bindings: context.env,
-                          userId: principal.userId,
-                          hiddenProviders: () =>
-                            hiddenOrbProviders(context.env, principal),
-                          closedProviders: () =>
-                            registeredClosedOrbProviders(
-                              context.env,
-                              principal.userId,
-                            ),
-                          projectId:
-                            project.kind === "project"
-                              ? project.projectId
-                              : null,
-                          runnerProfileId: requestedRunnerProfileId,
-                          ...(input.runnerMachineId === undefined
-                            ? {}
-                            : { runnerMachineId: input.runnerMachineId }),
-                          connectors: orbProviderConnectors,
-                          ...(unofferedOrb &&
-                          requestedRunnerProfileId !== undefined
-                            ? {
-                                deploymentOrbs: await creationDeploymentOrbs(
-                                  requestedRunnerProfileId,
-                                ),
-                              }
-                            : {}),
-                          ...(project.kind === "projectless"
-                            ? {
-                                projectlessRunnerProfileId:
-                                  project.snapshot.configuration
-                                    .runnerProfileId,
-                              }
-                            : {}),
-                        }),
-                      catch: (cause) =>
-                        cause instanceof OrbUnavailable
-                          ? cause
-                          : PersistenceUnavailable.new(
-                              { operation: "thread.resolveOrb" },
-                              cause,
-                            ),
-                    }).pipe(createPhase("orb-pin"));
-                const [pin, prepared] = yield* Effect.all(
-                  [
-                    executionPin,
-                    service
-                      .prepare(
-                        principal,
-                        project,
-                        input.title ?? UNTITLED_THREAD_TITLE,
-                        creationSelection,
-                        requestedThreadId,
-                        requestedRunnerProfileId,
-                        titlePending,
-                        input.parentThreadId,
-                        sharedWorkspaceId === undefined
-                          ? undefined
-                          : "workspace",
-                        withPluginThreadType(
-                          threadCreationOptions(context.get("threadCreation")),
-                          pluginThreadType,
-                        ),
-                      )
-                      .pipe(
-                        // Only the parent lookup reports a missing Thread here.
-                        Effect.catchTag("ThreadNotFound", () =>
-                          Effect.fail(new InvalidThreadRequest()),
-                        ),
-                        createPhase("prepare"),
-                      ),
-                  ] as const,
-                  { concurrency: "unbounded" },
-                );
-                // The first message runs on the Project's size when none was
-                // requested: admit it now rather than at the Orb's start.
-                const projectRunnerProfileId =
-                  requestedRunnerProfileId !== undefined ||
-                  initialMessage === undefined
-                    ? undefined
-                    : project.kind === "projectless"
-                      ? project.snapshot.configuration.runnerProfileId
-                      : prepared.project?.configuration.runnerProfileId;
-                const [detail] = yield* Effect.all(
-                  [
-                    threadDetailData(
-                      context.env.DB,
-                      db,
-                      prepared.thread,
-                      true,
-                    ).pipe(createPhase("detail")),
-                    projectRunnerProfileId === undefined
-                      ? Effect.succeed(undefined)
-                      : admitRunnerProfile(projectRunnerProfileId).pipe(
-                          createPhase("runner"),
-                        ),
-                  ] as const,
-                  { concurrency: "unbounded" },
-                );
-                return { thread: prepared.thread, pin, detail };
-              });
-              const [route, , source, next] = yield* Effect.all(
-                [
-                  modelRoute,
-                  requestedRunner,
-                  authorizedSource,
-                  thread,
-                ] as const,
-                { concurrency: "unbounded" },
-              );
-              sourceAuthorizedAt = Date.now();
-              return {
-                thread: next.thread,
-                detail: next.detail,
-                insert: {
-                  pin: next.pin,
-                  claudeConnectionId: route.claudeConnectionId,
-                  // A Space coordinator's Orb runs no repository.
-                  source:
-                    projectId === undefined ||
-                    source === undefined ||
-                    coordinatorOrb
-                      ? undefined
-                      : threadSourceDraft(projectId, source),
-                },
-              };
-            }).pipe(Effect.provide(serviceLayer));
-      const detail = target.detail;
-      detailResolvedAt = Date.now();
-      // Flue checks the same limits at admission; checking here refuses the
-      // message before an empty Thread exists.
-      if (
-        initialMessage !== undefined &&
-        !v.is(DxAgentInitialDataSchema, detail.agentInitialization)
-      )
-        return yield* new InitialMessageRejected();
-      // Every check has passed: wake the objects the first turn reaches, so
-      // their cold starts overlap persistence and the agent's own start.
-      // Best effort, and the response never waits for it.
-      if (target.insert !== undefined && initialMessage !== undefined) {
-        const warming = warmThreadObjects(context.env, target.thread.id).catch(
-          () => undefined,
-        );
-        execution?.waitUntil(warming);
-      }
-      // The files are linked to the Thread only once Flue admits the message.
-      const admitted =
-        initialAttachments === undefined
-          ? undefined
-          : messageAttachmentBody(
-              context.env,
-              initialAttachments,
-              context.req.url,
-            );
-      const messageSourceThreadId = context.get("messageSourceThreadId");
-      // A Workspace Thread's first message tags workspace members (#1636),
-      // as a shared Thread's later messages do. Only a person's own message
-      // does: an agent's or an automation's never notifies anyone.
-      const initialMentions =
-        sharedWorkspaceId === undefined ||
-        requestedThreadId === undefined ||
-        initialAttachments === undefined ||
-        messageSourceThreadId !== undefined ||
-        context.get("messageAutomation") !== undefined
-          ? undefined
-          : yield* Effect.tryPromise({
-              try: () =>
-                resolveInitialMentions(db, {
-                  threadId: requestedThreadId,
-                  ownerUserId: principal.userId,
-                  sharedWorkspaceId,
-                  text: initialAttachments.text,
-                }),
-              catch: () => new ThreadInitialAdmissionUnavailable(),
-            }).pipe(createPhase("mentions"));
-      /** Tells the tagged members, once, for the request that made it. */
-      const announceMentions = () =>
-        initialMentions === undefined || !insertedThread
-          ? Effect.void
-          : Effect.promise(() =>
-              announceInitialMentions(
-                () => context.executionCtx,
-                context.env,
-                db,
-                {
-                  threadId: thread.id,
-                  ownerUserId: principal.userId,
-                  mentions: initialMentions,
-                },
-              ),
-            ).pipe(createPhase("mentions-announce"));
-      /** Flue's request for the first message, delivered to `forThread`. */
-      const initialRequest = (
-        forThread: Thread,
-        agentInitialization: ThreadDetailData["agentInitialization"],
-      ): InitialDispatchRequest | undefined =>
-        initialMessage === undefined ||
-        admitted === undefined ||
-        author === undefined
-          ? undefined
-          : {
-              id: forThread.id,
-              uid: null,
-              // A Thread an agent started reports to that agent's Thread.
-              initialData:
-                messageSourceThreadId === undefined
-                  ? agentInitialization
-                  : {
-                      ...agentInitialization,
-                      startedByThreadId: messageSourceThreadId,
-                    },
-              message: {
-                kind: "user",
-                body: withMessageAuthor(
-                  {
-                    author: {
-                      role:
-                        requesterUserId === undefined ||
-                        requesterUserId === forThread.ownerUserId
-                          ? "owner"
-                          : "contributor",
-                      userId: requesterUserId ?? forThread.ownerUserId,
-                      ...author,
-                    },
-                    // Set only by the in-process Thread tools.
-                    ...(messageSourceThreadId === undefined
-                      ? {}
-                      : { sourceThreadId: messageSourceThreadId }),
-                    // Set only by the automation sweep.
-                    ...(context.get("messageAutomation") === undefined
-                      ? {}
-                      : { automation: context.get("messageAutomation") }),
-                    ...(initialMentions === undefined
-                      ? {}
-                      : {
-                          mentions: initialMentions.mentions,
-                          messageId: initialMentions.messageId,
-                        }),
-                  },
-                  admitted.body,
-                ),
-                attachments: [...initialMessage.attachments],
-              },
-              idempotencyKey: INITIAL_IDEMPOTENCY_KEY,
-            };
-      // A new Thread's first message is written with its row and admitted
-      // after the response, so the person does not wait for the agent's
-      // Durable Object to start (#1590). Inline images are too large for
-      // the row; such a message is admitted before the response, as before.
-      const deferred = (() => {
-        if (
-          target.insert === undefined ||
-          initialMessage === undefined ||
-          initialMessage.attachments.length > 0
-        )
-          return undefined;
-        const request = initialRequest(
-          target.thread,
-          detail.agentInitialization,
-        );
-        if (request === undefined) return undefined;
-        const requestJson = JSON.stringify(request);
-        if (requestJson.length > MAX_DEFERRED_INITIAL_REQUEST_LENGTH)
-          return undefined;
-        return {
-          request,
-          draft: {
-            requestJson,
-            attachmentIds:
-              initialAttachments?.rows.map(({ id }) => id) ?? ([] as string[]),
-            senderUserId: principal.userId,
-          },
-        };
-      })();
-      let insertedThread = false;
-      const insert = target.insert;
-      const thread =
-        insert === undefined
-          ? target.thread
-          : yield* Effect.gen(function* () {
-              const service = yield* ThreadService;
-              return yield* service
-                .insert(
-                  target.thread,
-                  insert.source,
-                  insert.pin,
-                  insert.claudeConnectionId,
-                  deferred?.draft,
-                  sharedWorkspaceId,
-                )
-                .pipe(
-                  Effect.tap(() =>
-                    Effect.sync(() => {
-                      insertedThread = true;
-                    }),
-                  ),
-                  Effect.catchTag("PersistenceUnavailable", (failure) =>
-                    requestedThreadId === undefined
-                      ? Effect.fail(failure)
-                      : // A concurrent request created this row; its own
-                        // title job owns the title.
-                        service.get(principal, requestedThreadId).pipe(
-                          // Or the ID is a deleted Thread's tombstone,
-                          // which keeps it forever.
-                          Effect.catchTag("ThreadNotFound", () =>
-                            Effect.promise(() =>
-                              isDeletedThread(db, requestedThreadId),
-                            ).pipe(
-                              Effect.flatMap((deleted) =>
-                                Effect.fail<
-                                  ThreadIdUnavailable | PersistenceUnavailable
-                                >(
-                                  deleted ? new ThreadIdUnavailable() : failure,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                  ),
-                  createPhase("persist"),
-                );
-            }).pipe(Effect.provide(serviceLayer));
-      threadPersistedAt = Date.now();
-      // A concurrent attempt inserted the row first: dispatch what it stored.
-      const dispatchDetail =
-        insert !== undefined && !insertedThread
-          ? yield* threadDetailData(context.env.DB, db, thread).pipe(
-              createPhase("detail"),
-            )
-          : detail;
-      if (
-        initialMessage === undefined ||
-        admitted === undefined ||
-        author === undefined
-      ) {
-        settleTitlePersisted?.(insertedThread);
-        const body = yield* Schema.encodeUnknownEffect(
-          CreateThreadResponseSchema,
-        )({ status: "success", data: dispatchDetail });
-        return { body, threadId: thread.id };
-      }
-      // A new Thread's Orb starts beside the first message's admission,
-      // behind the same checks as its run; the run's activation finds it
-      // starting or up.
-      const startOrb = () =>
-        insertedThread &&
-        !runsWithoutOrb({ executionMode: thread.executionMode ?? "orb" })
-          ? initialOrb.start(thread.id).catch((cause: unknown) => {
-              threadPersistenceLogger.warn(
-                "The new Thread's Orb did not start early.",
-                {
-                  event: "thread_creation_orb_prestart_failed",
-                  threadId: thread.id,
-                  code: cause instanceof Error ? cause.name : "UNKNOWN",
-                },
-              );
-              return false;
-            })
-          : Promise.resolve(false);
-      if (insertedThread && deferred !== undefined) {
-        // The Thread and its first message are stored: answer with the
-        // receipt Flue will give the message, and admit it after.
-        settleTitlePersisted?.(true);
-        const orbStarted = startOrb();
-        execution?.waitUntil(orbStarted);
-        const delivery = deliverInitialDispatch(
-          {
-            db,
-            dispatch: dispatchInitialMessage,
-            linkAttachments: (pending) =>
-              linkMessageAttachments(db, {
-                threadId: pending.threadId,
-                senderUserId: pending.senderUserId,
-                rows: pending.attachmentIds.map((id) => ({ id })),
-              }),
-            invalidate: (threadId) =>
-              publishRealtimeInvalidation(
-                context.env,
-                threadId,
-                "thread.invalidated",
-              ),
-            // A Space's child shows working on its card from admission;
-            // other Threads wait for Flue's own observation and pay nothing.
-            ...(requesterUserId === undefined
-              ? {}
-              : {
-                  recordAdmission: (
-                    admitted: Parameters<
-                      typeof recordAdmittedThreadSubmission
-                    >[1],
-                  ) => recordAdmittedThreadSubmission(context.env, admitted),
-                }),
-            afterFailure: async () => {
-              if (await orbStarted) await initialOrb.stop(thread.id);
-            },
-            retryDelaysMs: INITIAL_DISPATCH_RETRY_DELAYS_MS,
-          },
-          {
-            threadId: thread.id,
-            request: deferred.request,
-            attachmentIds: deferred.draft.attachmentIds,
-            senderUserId: principal.userId,
-            attempts: 0,
-          },
-        ).then(async (outcome) => {
-          if (outcome.kind !== "admitted") return;
-          const observations = submissionStartupObservations(
-            requestId,
-            thread.id,
-            outcome.receipt,
-            startedAt,
-            outcome.acceptedAt,
-          );
-          if (observations !== undefined)
-            await recordStartupPhases(context.env.DB, observations);
-        });
-        // Without an execution context nothing outlives the response.
-        if (execution === undefined) yield* Effect.promise(() => delivery);
-        else execution.waitUntil(delivery);
-        // Stored with its first message, the Thread exists for them now.
-        yield* announceMentions();
-        const body = yield* Schema.encodeUnknownEffect(
-          CreateThreadResponseSchema,
-        )({
-          status: "success",
-          data: {
-            ...dispatchDetail,
-            initialDispatch: { state: "pending" },
-          },
-          initialSubmission: {
-            submissionId: yield* Effect.promise(() =>
-              initialSubmissionId(thread.id),
-            ),
-          },
-        });
-        return { body, threadId: thread.id };
-      }
-      // The Thread now exists, so its agent is real: start it while the
-      // dispatch is prepared.
-      void warmInitialAgent(thread.id).then(
-        () => {
-          agentWarmedAt = Date.now();
-        },
-        () => undefined,
-      );
-      const orbStarted = startOrb();
-      execution?.waitUntil(orbStarted);
-      const request = initialRequest(
-        thread,
-        dispatchDetail.agentInitialization,
-      );
-      const receipt = yield* Effect.tryPromise({
-        try: () =>
-          request === undefined
-            ? Promise.reject(new Error("The first message is incomplete."))
-            : dispatchInitialMessage(request),
-        catch: initialDispatchFailure,
-      }).pipe(
-        createPhase("dispatch"),
-        Effect.tapError(() =>
-          insertedThread
-            ? discardUnadmittedThread(
-                db,
-                thread,
-                warmInitialAgent,
-                async () => {
-                  if (await orbStarted) await initialOrb.stop(thread.id);
-                },
-              ).pipe(
-                Effect.tap((kept) =>
-                  Effect.sync(() => settleTitlePersisted?.(kept)),
-                ),
-              )
-            : Effect.void,
+    const marks: ThreadOpenMarks = {};
+    const decoded = await Effect.runPromise(
+      Effect.result(
+        decodeJsonBody(
+          context.req,
+          CreateThreadRequestSchema,
+          () => new InvalidThreadRequest(),
+          MAX_CREATE_THREAD_REQUEST_BYTES,
         ),
-      );
-      settleTitlePersisted?.(insertedThread);
-      initialMessageAdmittedAt = Date.now();
-      yield* announceMentions();
-      if (initialAttachments !== undefined)
-        yield* Effect.promise(() =>
-          linkMessageAttachments(context.env.DB as D1Database, {
-            threadId: thread.id,
-            senderUserId: principal.userId,
-            rows: initialAttachments.rows,
-          }).catch((cause) =>
-            threadPersistenceLogger.warn(
-              "Message attachments were not recorded.",
-              {
-                event: "message_attachments_record_failed",
-                threadId: thread.id,
-                code: cause instanceof Error ? cause.name : "UNKNOWN",
-              },
-            ),
-          ),
-        ).pipe(createPhase("attachments-link"));
-      const observations = submissionStartupObservations(
-        requestId,
-        thread.id,
-        receipt,
-        startedAt,
-      );
-      if (observations !== undefined)
-        yield* Effect.promise(() =>
-          scheduleStartupPersistence(
-            () => context.executionCtx,
-            recordStartupPhases(context.env.DB, observations),
-          ),
-        );
-      const body = yield* Schema.encodeUnknownEffect(
-        CreateThreadResponseSchema,
-      )({
-        status: "success",
-        data: dispatchDetail,
-        initialSubmission: { submissionId: receipt.submissionId },
-      });
-      return { body, threadId: thread.id };
-    });
-
-    const completion = Effect.runPromise(Effect.result(operation)).then(
-      async (result) => {
-        // A creation that failed before persisting leaves no row to title.
-        settleTitlePersisted?.(false);
-        if (Result.isSuccess(result))
-          await scheduleRealtimeInvalidation(
-            () => context.executionCtx,
-            context.env,
-            result.success.threadId,
-            "thread.invalidated",
-          );
-        return result;
-      },
+      ),
     );
-    execution?.waitUntil(completion);
-    const result = await completion;
+    const requestAdmittedAt = Date.now();
+    const result = Result.isFailure(decoded)
+      ? Result.fail(decoded.failure)
+      : await Threads.open(
+          {
+            request: decoded.success,
+            actor: context.get("principal"),
+            attribution: {
+              ...(context.get("messageSourceThreadId") === undefined
+                ? {}
+                : { sourceThreadId: context.get("messageSourceThreadId") }),
+              ...(context.get("messageAutomation") === undefined
+                ? {}
+                : { automation: context.get("messageAutomation") }),
+            },
+            ...threadOpenCreation(context.get("threadCreation")),
+            requestId,
+            requestUrl: context.req.url,
+          },
+          {
+            env: context.env,
+            executionCtx: () => context.executionCtx,
+            startedAt,
+            marks,
+            runtime: {
+              dispatchInitialMessage,
+              titleAgent,
+              warmInitialAgent,
+              initialOrb,
+              warmThreadObjects,
+            },
+          },
+        );
+    const sourceAuthorizedAt = marks.sourceAuthorizedAt ?? startedAt;
+    const threadPersistedAt = marks.threadPersistedAt ?? startedAt;
     if (Result.isSuccess(result)) {
       const responseReadyAt = Date.now();
       const decodedCorrelation = Schema.decodeUnknownResult(
@@ -1784,10 +363,15 @@ export const createThreadRoutes = (
       )({
         journey: "thread_create",
         requestId,
-        threadId: result.success.threadId,
+        threadId: result.success.thread.id,
       });
-      if (Result.isFailure(decodedCorrelation))
-        return context.json(result.success.body, 201);
+      const { thread, initialSubmission } = result.success;
+      const body = {
+        status: "success" as const,
+        data: thread,
+        ...(initialSubmission === undefined ? {} : { initialSubmission }),
+      };
+      if (Result.isFailure(decodedCorrelation)) return context.json(body, 201);
       const correlation = decodedCorrelation.success;
       const observations = [
         startupObservation(
@@ -1817,9 +401,9 @@ export const createThreadRoutes = (
       ];
       // Header-only marks between persistence and the response.
       const responseMarks = [
-        ["agent_warmed", agentWarmedAt],
-        ["detail_resolved", detailResolvedAt],
-        ["initial_message_admitted", initialMessageAdmittedAt],
+        ["agent_warmed", marks.agentWarmedAt],
+        ["detail_resolved", marks.detailResolvedAt],
+        ["initial_message_admitted", marks.initialMessageAdmittedAt],
       ] as const;
       context.header(
         "Server-Timing",
@@ -1834,7 +418,7 @@ export const createThreadRoutes = (
         () => context.executionCtx,
         recordStartupPhases(context.env.DB, observations),
       );
-      return context.json(result.success.body, 201);
+      return context.json(body, 201);
     }
 
     return Match.value(result.failure).pipe(
@@ -2126,9 +710,6 @@ export const createThreadRoutes = (
             }),
             503,
           ),
-        PersonalAccountNotFound: (error) => {
-          throw error;
-        },
         PersistenceUnavailable: () =>
           context.json(
             Schema.encodeUnknownSync(
@@ -2173,18 +754,6 @@ export const createThreadRoutes = (
             }),
             503,
           ),
-        D1BindingUnavailable: (error) => {
-          throw error;
-        },
-        ConfigError: (error) => {
-          throw error;
-        },
-        SchemaError: (error) => {
-          throw error;
-        },
-        SettingsMembershipInvariantViolation: (error) => {
-          throw error;
-        },
       }),
       Match.exhaustive,
     );

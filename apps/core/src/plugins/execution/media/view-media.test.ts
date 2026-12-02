@@ -58,7 +58,9 @@ const deps = (analyze = vi.fn(async () => "It is gray.")) =>
 
 describe("view_media", () => {
   it("returns an image block without an objective, and the subagent's text with one", async () => {
-    const { sandbox } = workspace({ "/tmp/a.png": png(3000, 1000) });
+    // Over the edge limit, but short: encoding, decoding, and resizing a
+    // 3000×1000 image took seconds of CPU on a loaded machine.
+    const { sandbox } = workspace({ "/tmp/a.png": png(3000, 30) });
     const analyze = vi.fn(async () => "Matches: the image is gray.");
     const tool = createViewMediaTool(sandbox, deps(analyze));
 
@@ -66,7 +68,7 @@ describe("view_media", () => {
     expect(plain.content).toEqual([
       {
         type: "text",
-        text: "/tmp/a.png: PNG, 2000×667, downsized from 3000×1000.",
+        text: "/tmp/a.png: PNG, 2000×20, downsized from 3000×30.",
       },
       { type: "image", data: expect.any(String), mimeType: "image/png" },
     ]);

@@ -23,10 +23,13 @@ import { RUNTIME_MODULE } from "../../src/plugins/worker-host/runtime.js";
 
 const logged: unknown[] = [];
 const host = {
-  log: async (...args: unknown[]) => {
+  call: async (...args: unknown[]) => {
     logged.push(args);
   },
 } as unknown as PluginHost;
+/** A guest's `ctx.log` line, as the runtime sends it to Core's dispatcher. */
+const logCall = (message: string) =>
+  `__host("call", JSON.stringify(["log", { level: "info", message: ${message}, data: {} }]))`;
 
 /** Runs `body` as the plugin runtime's dispatch, straight on the bindings. */
 const run = (body: string) =>
@@ -52,7 +55,7 @@ describe("QuickJS plugin host memory", () => {
   it("stops a guest that calls the host in a loop before queueing more", async () => {
     // 2.
     logged.length = 0;
-    await expect(run('for (;;) __host("log", "[]");')).rejects.toThrow(
+    await expect(run(`for (;;) ${logCall('""')};`)).rejects.toThrow(
       /too many times/,
     );
     expect(logged.length).toBeLessThanOrEqual(QUICKJS_PLUGIN_LIMITS.hostCalls);
@@ -62,7 +65,7 @@ describe("QuickJS plugin host memory", () => {
     // 3: 20 M characters, many times over, without awaiting.
     await expect(
       run(
-        'const big = "x".repeat(20_000_000); for (let i = 0; i < 50; i++) __host("log", big);',
+        'const big = "x".repeat(20_000_000); for (let i = 0; i < 50; i++) __host("call", big);',
       ),
     ).rejects.toThrow(/too much data/);
   });
@@ -73,7 +76,7 @@ describe("QuickJS plugin host memory", () => {
       run(`
         for (let i = 0; i < 1200; i++) await new Promise((r) => setTimeout(r, 0));
         await Promise.all(Array.from({ length: 300 }, () => new Promise((r) => setTimeout(r, 1))));
-        for (let i = 0; i < 20; i++) await __host("log", JSON.stringify(["info", "x".repeat(100_000), {}]));
+        for (let i = 0; i < 20; i++) await ${logCall('"x".repeat(100_000)')};
         return "done";`),
     ).resolves.toBe("done");
   });

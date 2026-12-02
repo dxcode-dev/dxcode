@@ -1,8 +1,10 @@
 // Shared by the sandbox masking tests, which are split across files so the
 // slow shell-read sweeps run on separate workers.
+import { execFile } from "node:child_process";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import {
   configReferenceFor,
   EnvironmentVariableId,
@@ -143,10 +145,17 @@ export const streamed = async (
     const details = result?.details as { pid: number; running: boolean };
     return { text, details };
   };
+  // The command waits for each `go` file with bash's own timed `read` on a
+  // FIFO nobody writes, not `sleep 0.01`: a sweep keeps dozens of these
+  // commands waiting at once, and forking `sleep` 100 times a second each
+  // took whole cores from every other test on the machine. It stops waiting
+  // once the test removed its directory, so a test that failed or timed out
+  // midway leaves no command looping for the rest of the run.
+  await promisify(execFile)("mkfifo", [join(directory, "idle")]);
   const command = parts
     .map(
       (_, index) =>
-        `${index === 0 ? "" : `while [ ! -f go${index} ]; do sleep 0.01; done; `}cat part${index}`,
+        `${index === 0 ? "" : `until [ -f go${index} ] || [ ! -p idle ]; do read -rt 0.01 <> idle; done; `}cat part${index}`,
     )
     .join("; ");
   const reads: Read[] = [];

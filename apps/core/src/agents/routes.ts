@@ -2,7 +2,10 @@ import { createAgentRouter } from "@flue/runtime/routing";
 import { createFlueClient, type FlueClient } from "@flue/sdk";
 import { Hono } from "hono";
 import type { AppEnv, Bindings } from "../http/types.js";
-import { answerReadsWhileFirstMessagePending } from "../threads/initial-dispatch-delivery.js";
+import {
+  answerReadsWhileFirstMessagePending,
+  answerSendsWhileFirstMessagePending,
+} from "../threads/initial-dispatch-delivery.js";
 import { useAgentAdmission } from "./admission.js";
 import { DxAgent } from "./dx-agent.js";
 
@@ -18,6 +21,9 @@ export const dxAgentRoutes = useAgentAdmission(new Hono<AppEnv>());
 const pendingReads = answerReadsWhileFirstMessagePending(flue);
 dxAgentRoutes.use("/:threadId", pendingReads);
 dxAgentRoutes.use("/:threadId/:subpath{.+}", pendingReads);
+// A send that reaches a new Thread before its agent has the first message
+// (a plugin's post right after threads.open) delivers that message first.
+dxAgentRoutes.use("/:threadId", answerSendsWhileFirstMessagePending(flue));
 dxAgentRoutes.route("/", flue);
 
 /**

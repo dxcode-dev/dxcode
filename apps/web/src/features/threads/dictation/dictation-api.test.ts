@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runDictation } from "./dictation-api.js";
+// runDictation imports its requests lazily. Loaded here, with the file, the
+// first case times the request rather than a cold import of the API client,
+// which took over 5 s on a loaded release runner and left that case's call to
+// land on the next case's fetch.
+import "./dictation-mutations.js";
 
 afterEach(() => {
   vi.unstubAllGlobals();

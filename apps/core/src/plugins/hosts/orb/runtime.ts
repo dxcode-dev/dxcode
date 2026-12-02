@@ -16,6 +16,7 @@ import {
   type PluginHostDependencies,
   pluginCallMs,
 } from "../../worker-host/host.js";
+import { operationServedIn } from "../../worker-host/operations.js";
 import {
   COMMAND_TIMEOUT_MS,
   HANDLER_TIMEOUT_MS,
@@ -59,39 +60,6 @@ import type { OrbUsageBilling } from "./usage-batch.js";
  * the Orb sleeps on its own
  * schedule and the process wakes with it.
  */
-
-/**
- * The PluginHost methods the Orb process may call: the QuickJS list without
- * `secret`. Any code with the Thread's rights in the Orb can act as the
- * process (it runs as the same user), so a plugin's secrets, which the
- * Thread itself never sees, stay with its Worker code.
- */
-const CAPABILITIES = new Set([
-  "secret",
-  "log",
-  "storageGet",
-  "storageSet",
-  "storageDelete",
-  "storageList",
-  // Views described as data: ctx.views.set and get.
-  "viewSet",
-  "viewGet",
-  "settings",
-  "fetch",
-  "callTool",
-  "generate",
-  "createThread",
-  "runAgent",
-  "exec",
-  "uiPrompt",
-  "uiNotify",
-  "createQuickAction",
-  "removeQuickAction",
-  "threadInfo",
-  "threadMessages",
-  "threadPost",
-  "hostCall",
-]);
 
 const BYTES = "$dxBytes";
 const toBase64 = (bytes: Uint8Array) => {
@@ -227,21 +195,25 @@ export class OrbCapabilities extends RpcTarget implements OrbCapabilityTarget {
     return { kind: "run", command, workdir };
   }
 
+  /**
+   * One request from the Orb process: `shellAdmit`, or `call(name, input)`
+   * for an operation the table serves an Orb (`operationServedIn`), handed
+   * to the call's `PluginHost`, so the process reaches nothing the Worker
+   * host would not. Any code with the Thread's rights in the Orb can act as
+   * the process (it runs as the same user), so a plugin's secrets, which
+   * the Thread itself never sees, stay with its Worker code.
+   */
   async call(method: string, args: ReadonlyArray<unknown>) {
     if (method === "shellAdmit") return this.#shellAdmit(args[0]);
-    if (method === "secret" && !this.#secrets)
+    if (method !== "call")
+      throw new Error(`dx has no capability named ${method}.`);
+    const [name, input] = decodeBytes(args) as unknown[];
+    const operation = operationServedIn("orb", name);
+    if (operation.name === "secrets.get" && !this.#secrets)
       throw new Error(
         "Secrets stay with the plugin's Worker code; the Orb host does not get them.",
       );
-    if (!CAPABILITIES.has(method))
-      throw new Error(`dx has no capability named ${method}.`);
-    const target = (this.#host as unknown as Record<string, unknown>)[method];
-    if (typeof target !== "function")
-      throw new Error(`dx has no capability named ${method}.`);
-    const value: unknown = await (
-      target as (...values: unknown[]) => Promise<unknown>
-    ).apply(this.#host, decodeBytes(args) as unknown[]);
-    return encodeBytes(value);
+    return encodeBytes(await this.#host.call(operation.name, input));
   }
 }
 

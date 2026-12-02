@@ -74,6 +74,119 @@
  * grants: a capability the plugin did not ask for has no object.
  */
 
+/**
+ * The operations' types come from the operation table
+ * (`@dxcode/plugin-api`), generated into `operations.generated.ts` as plain
+ * TypeScript: `ctx.storage`, `ctx.settings`, `ctx.secrets`, `ctx.tools`,
+ * `ctx.ai`, `ctx.views`, `ctx.threads`, `ctx.triggers`, `ctx.notifications`,
+ * `ctx.asks`, and `ctx.identity` are its interfaces, and each method's doc
+ * comment holds the operation's summary, limits, and arguments. The members
+ * with a shape of their own (the Thread handle, `fetch`, `ctx.$`, `ctx.ui`)
+ * are written here, and `CustomOperationsMatchTheTable` below ties each to
+ * its operation.
+ */
+import type {
+  AgentsRunInput,
+  AgentsRunOutput,
+  AskAnswerChannel,
+  AskChoice,
+  DeliveryOutcome,
+  ExecInput,
+  ExecOutput,
+  FetchInput,
+  HostCallInput,
+  LogInput,
+  PluginAgentRunOptions,
+  PluginAgentRunResult,
+  PluginAi,
+  PluginAsks,
+  PluginConfirmOptions,
+  PluginConfirmWithFieldsOptions,
+  PluginExecOptions,
+  PluginIdentity,
+  PluginInputOptions,
+  PluginModel,
+  PluginNoticeLevel,
+  PluginNotifications,
+  PluginQuickActionSpec,
+  PluginReasoningEffort,
+  PluginSecrets,
+  PluginSelectOptions,
+  PluginSettings,
+  PluginStorage,
+  PluginsCallInput,
+  PluginThreadOperations,
+  PluginTools,
+  PluginTriggers,
+  PluginViewOperations,
+  ShellResult,
+  ThreadCreateQuickActionInput,
+  ThreadCreateQuickActionOutput,
+  ThreadInfo,
+  ThreadMessage,
+  ThreadMessageAuthor,
+  ThreadMessagesOptions,
+  ThreadRemoveQuickActionOutput,
+  ThreadsAppendInput,
+  ThreadsAppendOutput,
+  ThreadsInfoOutput,
+  ThreadsMessagesInput,
+  ThreadsMessagesOutput,
+  UiNotifyInput,
+  UiPromptInput,
+  UiPromptOutput,
+} from "./operations.generated.js";
+import { PLUGIN_OPERATION_LIMITS } from "./operations.generated.js";
+
+export type {
+  AskAnswerChannel,
+  AskChoice,
+  AskInfo,
+  AskState,
+  DeliveryOutcome,
+  NotificationReach,
+  PluginAgentRunOptions,
+  PluginAgentRunResult,
+  PluginAi,
+  PluginAiGenerateOptions,
+  PluginAsks,
+  PluginConfirmOptions,
+  PluginConfirmWithFieldsOptions,
+  PluginExecOptions,
+  PluginIdentity,
+  PluginInputOptions,
+  PluginModel,
+  PluginNoticeLevel,
+  PluginNotifications,
+  PluginOperationTypes,
+  PluginPromptField,
+  PluginPromptOptions,
+  PluginQuickActionSpec,
+  PluginReasoningEffort,
+  PluginSecrets,
+  PluginSelectChoice,
+  PluginSelectOptions,
+  PluginSettings,
+  PluginSettingValue,
+  PluginStorage,
+  PluginThreadOperations,
+  PluginTools,
+  PluginTriggers,
+  PluginViewOperations,
+  ShellResult,
+  ThreadAssistantMessage,
+  ThreadInfo,
+  ThreadMessage,
+  ThreadMessageAuthor,
+  ThreadMessagesOptions,
+  ThreadTextBlock,
+  ThreadThinkingBlock,
+  ThreadToolResultBlock,
+  ThreadToolUseBlock,
+  ThreadUserMessage,
+} from "./operations.generated.js";
+export { PLUGIN_OPERATION_LIMITS } from "./operations.generated.js";
+
 /** The plugin API version this package describes. */
 export const PLUGIN_API_VERSION = 1;
 
@@ -245,176 +358,7 @@ export type NotificationDeliverResult =
   | { readonly accepted: true }
   | { readonly accepted: false; readonly error?: string };
 
-/** How one person was reached by `ctx.notifications.send`. */
-export interface NotificationReach {
-  readonly userId: string;
-  /**
-   * Their notification, which `notification.outcome` and `ctx.asks.get`
-   * name. Absent for a duplicate.
-   */
-  readonly notificationId?: string;
-  /** They already had this `key`: nothing new was sent. */
-  readonly duplicate?: true;
-  readonly attempted: ReadonlyArray<{
-    readonly channel: "email" | "push" | "phone";
-    readonly status: "sent" | "failed";
-  }>;
-  /** Channels that could not try, and why: "no phone number", "turned off". */
-  readonly notReached: ReadonlyArray<{
-    readonly channel: "email" | "push" | "phone";
-    readonly reason: string;
-  }>;
-}
-
-/**
- * `ctx.notifications`: `send` with `permissions.notifications`; `outcome`
- * for an install that provides a channel.
- */
-export interface PluginNotifications {
-  /**
-   * Alerts people about a Thread through dx, as each of them chose: a
-   * workspace install reaches its workspace's members about its
-   * workspace's Threads, a personal install only its person. `urgent` may
-   * ring a confirmed phone. The same `key` again notifies nobody twice.
-   */
-  send?(options: {
-    readonly threadId: string;
-    /** User ids or `@handles`; a personal install may leave it out. */
-    readonly to?: ReadonlyArray<string>;
-    /** At most 100 characters. */
-    readonly subject: string;
-    /** At most 300 characters. */
-    readonly message: string;
-    readonly urgent?: boolean;
-    readonly key?: string;
-    /**
-     * Asks the people to acknowledge, on every channel: the first answer
-     * wins and stops the rest. Every page of one incident passes the same
-     * `id`; each adds its people. `deadline` (ISO 8601) fires
-     * `ask.deadline` once if nobody answered by then.
-     */
-    readonly ask?: { readonly id: string; readonly deadline?: string };
-  }): Promise<{
-    readonly recipients: ReadonlyArray<NotificationReach>;
-    /** Whom it could not notify at all: not a member, cannot open it. */
-    readonly refused: ReadonlyArray<{
-      readonly to: string;
-      readonly reason: string;
-    }>;
-    /** The ask, when `ask` was passed. */
-    readonly ask?: { readonly id: string; readonly state: AskState };
-  }>;
-  /** What happened to a delivery this install accepted; once each. */
-  outcome?(options: {
-    readonly deliveryId: string;
-    readonly outcome: DeliveryOutcome;
-  }): Promise<{ readonly recorded: boolean }>;
-  /**
-   * The person a delivery reached picked one of its ask's choices on this
-   * channel, such as pressing 1 on a call. dx decides whether it answers
-   * the ask: it must still be open and the person may still answer.
-   */
-  respond?(options: {
-    readonly deliveryId: string;
-    /** A choice id from the delivery's `ask.choices`. */
-    readonly choice: string;
-  }): Promise<{ readonly answered: boolean; readonly state: AskState | null }>;
-}
-
-/**
- * How a delivery on a channel ended: `picked_up` (a person picked up),
- * `voicemail` (a machine did), `not_answered` (rang out, busy, rejected),
- * or `failed`. A pickup is not an answer to an ask: pressing a key is.
- * `answered`, the name before asks, still means `picked_up`.
- */
-export type DeliveryOutcome =
-  | "picked_up"
-  | "voicemail"
-  | "not_answered"
-  | "failed";
-
 // ─── Asks ───
-
-/**
- * One way to answer an ask. Version 1 offers one:
- * `{ id: "acknowledge", label: "Acknowledge" }`.
- */
-export interface AskChoice {
-  readonly id: string;
-  readonly label: string;
-}
-
-/**
- * `open` until the first answer (`answered`), the sender closing it
- * (`closed`), or its maximum life of 24 hours passing (`expired`).
- */
-export type AskState = "open" | "answered" | "closed" | "expired";
-
-/** Where a person answered: `sender` when the asking plugin answered for them. */
-export type AskAnswerChannel = "phone" | "push" | "email" | "web" | "sender";
-
-/** An ask, as `ctx.asks.get` reads it: what dx holds is the truth. */
-export interface AskInfo {
-  /** The sender's own id for it, as passed to `send({ ask: { id } })`. */
-  readonly id: string;
-  readonly threadId: string;
-  readonly state: AskState;
-  readonly choices: ReadonlyArray<AskChoice>;
-  /** When `ask.deadline` fires, if the sender set one (ISO 8601). */
-  readonly deadline?: string;
-  /** When it expires on its own: 24 hours after it opened. */
-  readonly expiresAt: string;
-  readonly createdAt: string;
-  readonly answer?: {
-    readonly userId: string;
-    readonly choice: string;
-    readonly channel: AskAnswerChannel;
-    readonly at: string;
-  };
-  readonly closedAt?: string;
-  /** Who may answer, and every notification the ask sent them. */
-  readonly people: ReadonlyArray<{
-    readonly userId: string;
-    readonly notifications: ReadonlyArray<{
-      readonly notificationId: string;
-      readonly createdAt: string;
-      readonly deliveries: ReadonlyArray<{
-        readonly channel: "email" | "push" | "phone";
-        readonly status: "sent" | "failed";
-        readonly outcome?: DeliveryOutcome;
-        readonly outcomeAt?: string;
-      }>;
-    }>;
-  }>;
-}
-
-/**
- * `ctx.asks`, with `permissions.notifications`: the asks this install
- * opened with `ctx.notifications.send({ ask })`, by the id it chose. Its
- * events (`ask.answered`, `ask.deadline`, `ask.expired`,
- * `notification.outcome`) may arrive late or twice: make handlers
- * idempotent and read `get` when it matters.
- */
-export interface PluginAsks {
-  /** The ask, or null when this install opened none by that id. */
-  get(id: string): Promise<AskInfo | null>;
-  /** Moves the deadline (ISO 8601), or clears it with null. */
-  update(
-    id: string,
-    options: { readonly deadline: string | null },
-  ): Promise<AskInfo | null>;
-  /**
-   * Answers for a person the ask names: `userId` defaults to `ctx.caller`,
-   * the person who pressed the plugin's own button. `answered` is false
-   * when it was no longer open or they may not answer.
-   */
-  answer(
-    id: string,
-    options?: { readonly choice?: string; readonly userId?: string },
-  ): Promise<{ readonly answered: boolean; readonly ask: AskInfo | null }>;
-  /** Stops asking everywhere: the incident is resolved. */
-  close(id: string): Promise<AskInfo | null>;
-}
 
 /** `ask.answered`: a person answered one of this install's asks. */
 export interface AskAnsweredEvent {
@@ -724,74 +668,6 @@ export interface PluginToolDefinition<Input = Record<string, unknown>> {
 // ─── UI ─────────────────────────────────────────────────────────────────────
 
 /**
- * What every prompt takes. A prompt shows above the Thread's composer to
- * the owner and Contribute members, one at a time in the order asked, and
- * the call waits for an answer. The agent never sees or answers it.
- */
-export interface PluginPromptOptions {
-  /** At most 120 characters. */
-  readonly title: string;
-  /** Plain text under the title, at most 2,000 characters. */
-  readonly message?: string;
-  /**
-   * How long to wait, in seconds: 300 by default, at most 1,800. When nobody
-   * answers in time the prompt resolves `null`. The handler's or tool's own
-   * time limit stops while a prompt waits.
-   */
-  readonly timeoutSeconds?: number;
-}
-
-/** A value the person may edit before confirming. */
-export interface PluginPromptField {
-  /** The key the edited value comes back under. */
-  readonly key: string;
-  readonly label: string;
-  /** The value shown for editing, at most 4,000 characters. */
-  readonly value: string;
-  readonly multiline?: boolean;
-}
-
-export interface PluginConfirmOptions extends PluginPromptOptions {
-  /** At most 40 characters each. */
-  readonly confirmLabel?: string;
-  readonly cancelLabel?: string;
-  /** Draws the confirm button as a destructive action. */
-  readonly destructive?: boolean;
-}
-
-export interface PluginConfirmWithFieldsOptions extends PluginConfirmOptions {
-  /** Up to 8 values the person may edit before confirming. */
-  readonly fields: ReadonlyArray<PluginPromptField>;
-}
-
-export interface PluginInputOptions extends PluginPromptOptions {
-  readonly placeholder?: string;
-  readonly defaultValue?: string;
-  readonly multiline?: boolean;
-  /**
-   * Only the Thread's owner may answer, the field hides what they type, and
-   * dx clears the answer once the plugin has read it.
-   */
-  readonly secret?: boolean;
-}
-
-export interface PluginSelectChoice {
-  /** What `select` resolves to, at most 200 characters. */
-  readonly value: string;
-  /** At most 120 characters. */
-  readonly label: string;
-  /** At most 300 characters. */
-  readonly description?: string;
-}
-
-export interface PluginSelectOptions extends PluginPromptOptions {
-  /** 1 to 20 choices, each with its own value. */
-  readonly options: ReadonlyArray<PluginSelectChoice>;
-}
-
-export type PluginNoticeLevel = "info" | "success" | "warning" | "error";
-
-/**
  * dx's own UI in the Thread, drawn by dx from what the plugin passes. Needs
  * `permissions.ui`: `prompt` for `confirm`, `input`, and `select`, and
  * `notify` for `notify`. A method the manifest did not grant rejects.
@@ -826,139 +702,15 @@ export interface PluginUi {
   ): Promise<void>;
 }
 
-/**
- * What a quick action button does: send `text` as the person's next
- * message, copy `text`, open an https `url` in a new tab, or run one of
- * this plugin's palette commands by id.
- */
-export type PluginQuickActionSpec =
-  | {
-      readonly label: string;
-      readonly action: "send-message" | "copy";
-      readonly args: { readonly text: string };
-    }
-  | {
-      readonly label: string;
-      readonly action: "open-url";
-      readonly args: { readonly url: string };
-    }
-  | {
-      readonly label: string;
-      readonly action: "run-command";
-      readonly args: { readonly command: string };
-    };
-
 /** At most this many plugin quick actions show in one Thread. */
-export const MAX_QUICK_ACTIONS_PER_THREAD = 5;
+export const MAX_QUICK_ACTIONS_PER_THREAD =
+  PLUGIN_OPERATION_LIMITS["thread.createQuickAction"].perThread;
 
 // ─── Thread access ──────────────────────────────────────────────────────────
 
-/** A text block in a message. */
-export interface ThreadTextBlock {
-  readonly type: "text";
-  readonly text: string;
-}
-
-/** The agent's reasoning, when the model shows it. */
-export interface ThreadThinkingBlock {
-  readonly type: "thinking";
-  readonly thinking: string;
-}
-
-/** A tool call the agent made. Inputs over 4,000 characters of JSON are cut. */
-export interface ThreadToolUseBlock {
-  readonly type: "tool_use";
-  readonly id: string;
-  readonly name: string;
-  readonly input: unknown;
-}
-
-/**
- * A tool call's result. dx keeps it in the assistant message,
- * right after its `tool_use`. Outputs over 4,000 characters of JSON come as
- * `{ truncated: true, preview }`.
- */
-export interface ThreadToolResultBlock {
-  readonly type: "tool_result";
-  readonly toolUseID: string;
-  readonly status: "done" | "error" | "running";
-  readonly output?: unknown;
-}
-
-/** Who wrote a user message. */
-export type ThreadMessageAuthor =
-  | {
-      readonly kind: "person";
-      readonly userId: string;
-      readonly name: string;
-    }
-  /** A plugin posted it, this one or another. */
-  | {
-      readonly kind: "plugin";
-      readonly pluginId: string;
-      readonly name: string;
-    }
-  /** Another of the owner's Threads sent it with a Thread tool. */
-  | { readonly kind: "thread"; readonly threadId: string }
-  /** A schedule, GitHub subscription, artifact, or webhook delivered it. */
-  | { readonly kind: "automation"; readonly automation: string };
-
-export interface ThreadUserMessage {
-  readonly role: "user";
-  readonly id: string;
-  /** ISO 8601. */
-  readonly createdAt?: string;
-  /** The text, without dx's author tag; each block at most 32,000 characters. */
-  readonly content: ReadonlyArray<ThreadTextBlock>;
-  readonly author?: ThreadMessageAuthor;
-  /** Chat between people, or a plugin's note: recorded without a model call. */
-  readonly note?: true;
-}
-
-export interface ThreadAssistantMessage {
-  readonly role: "assistant";
-  readonly id: string;
-  readonly createdAt?: string;
-  /** Absent while the reply is still streaming. */
-  readonly stopReason?: "end_turn" | "tool_use" | "cancelled";
-  readonly content: ReadonlyArray<
-    | ThreadTextBlock
-    | ThreadThinkingBlock
-    | ThreadToolUseBlock
-    | ThreadToolResultBlock
-  >;
-}
-
-/** A message in a Thread. */
-export type ThreadMessage = ThreadUserMessage | ThreadAssistantMessage;
-
 /** At most this many messages come back from one `messages()` call. */
-export const MAX_THREAD_MESSAGES = 20;
-
-export interface ThreadMessagesOptions {
-  /** Where to count from; `end` (the default) reads the latest messages. */
-  readonly from?: "start" | "end";
-  /** Messages to skip from `from`, at most 1,000. Defaults to 0. */
-  readonly offset?: number;
-  /** Defaults to 10, at most {@link MAX_THREAD_MESSAGES}. */
-  readonly limit?: number;
-  readonly roles?: ReadonlyArray<"user" | "assistant">;
-}
-
-/** A Thread's details. */
-export interface ThreadInfo {
-  readonly id: string;
-  readonly title: string;
-  /** `running` while the agent works. */
-  readonly state: "idle" | "running";
-  readonly archived: boolean;
-  readonly projectId: string;
-  readonly parentThreadId: string | null;
-  readonly createdAt: string;
-  readonly lastActivityAt: string | null;
-  /** The caller's access: their own, or a workspace member's share. */
-  readonly access: "owner" | "contribute" | "view";
-}
+export const MAX_THREAD_MESSAGES =
+  PLUGIN_OPERATION_LIMITS["threads.messages"].messages;
 
 /** A message a plugin posts; a plain string also works. */
 export interface UserMessage {
@@ -973,9 +725,11 @@ export interface AppendUserMessageOptions {
 }
 
 /** Messages a plugin posts in one call, at most. */
-export const MAX_THREAD_POSTS_PER_CALL = 5;
+export const MAX_THREAD_POSTS_PER_CALL =
+  PLUGIN_OPERATION_LIMITS["threads.append"].perCall;
 /** Posts a plugin makes into one Thread a minute, at most. */
-export const MAX_THREAD_POSTS_PER_MINUTE = 10;
+export const MAX_THREAD_POSTS_PER_MINUTE =
+  PLUGIN_OPERATION_LIMITS["threads.append"].perMinute;
 
 /**
  * What a plugin may do with a Thread it reaches. Reads need
@@ -1031,59 +785,16 @@ export interface PluginThreadHandle extends PluginThreadAccess {
   readonly id: string;
 }
 
-/** Threads beyond the call's own. */
-export interface PluginThreads {
-  /**
-   * Starts a Thread as the trigger's owner, at most five per delivery;
-   * needs `permissions.threads` `create` (or `true`). Only a call outside
-   * any Thread, such as a webhook trigger, may start Threads.
-   */
-  readonly create?: (options: {
-    readonly prompt: string;
-    readonly projectId?: string;
-    readonly title?: string;
-    /**
-     * The id of one of this plugin's views whose `show` includes `app`:
-     * it draws the new Thread's main area. Set only at creation.
-     */
-    readonly type?: string;
-  }) => Promise<{ readonly threadId: string }>;
+/**
+ * Threads beyond the call's own: `create`, `open`, and `post` (the same
+ * calls a program makes on DX_API) come from the operation table.
+ */
+export interface PluginThreads extends PluginThreadOperations {
   /**
    * A handle for a Thread by id; needs `read` or `post`. It checks nothing
    * until you call it: a Thread out of reach rejects then.
    */
   readonly get?: (threadId: string) => PluginThreadHandle;
-  /**
-   * Opens a Thread as the install's person (a workspace install's
-   * installer), from any call: a schedule, a listener, a tool. With `key`,
-   * the Thread already open for that key (not archived or deleted) comes
-   * back with `created: false`, so repeated incidents open one Thread. At
-   * most 20 new Threads an hour. Needs `permissions.threads` `create`, on a
-   * personal or workspace install. The same call a service makes with
-   * `POST /threads`.
-   */
-  readonly open?: (options: {
-    readonly prompt: string;
-    /** 1 to 200 characters. */
-    readonly key?: string;
-    readonly title?: string;
-    readonly projectId?: string;
-  }) => Promise<{
-    readonly threadId: string;
-    readonly url: string;
-    readonly created: boolean;
-  }>;
-  /**
-   * Posts into an open Thread this install opened with `open`: a note (no
-   * model call) by default, or with `wake: true` and the `post` grant, a
-   * message the agent answers. Needs `create` or `post`. The same call a
-   * service makes with `POST /threads/<id>/messages`.
-   */
-  readonly post?: (
-    threadId: string,
-    text: string,
-    options?: { readonly wake?: boolean },
-  ) => Promise<void>;
 }
 
 /** The Thread a call runs in. */
@@ -1105,33 +816,12 @@ export interface PluginThread extends PluginThreadAccess {
 // ─── Commands ───────────────────────────────────────────────────────────────
 
 /** How long a command runs unless `timeoutMs` says otherwise. */
-export const SHELL_DEFAULT_TIMEOUT_MS = 30_000;
+export const SHELL_DEFAULT_TIMEOUT_MS =
+  PLUGIN_OPERATION_LIMITS.exec.defaultTimeoutMs;
 /** The longest `timeoutMs`; the call's own time limit still applies. */
-export const SHELL_MAX_TIMEOUT_MS = 60_000;
+export const SHELL_MAX_TIMEOUT_MS = PLUGIN_OPERATION_LIMITS.exec.maxTimeoutMs;
 /** stdout and stderr each keep at most their first this many bytes. */
-export const SHELL_OUTPUT_BYTES = 131_072;
-
-/** A finished command. It resolves also when the command exits non-zero. */
-export interface ShellResult {
-  readonly exitCode: number;
-  readonly stdout: string;
-  readonly stderr: string;
-  /** The command ran past its time limit; dx stopped it (exit code 124). */
-  readonly timedOut: boolean;
-  /**
-   * stdout or stderr was longer than {@link SHELL_OUTPUT_BYTES}. A cut
-   * stream also loses its last few KB, so a secret the cut split in half
-   * never shows unmasked.
-   */
-  readonly truncated: boolean;
-}
-
-export interface PluginExecOptions {
-  /** A folder in the Thread's checkout, relative to it; the checkout by default. */
-  readonly cwd?: string;
-  /** 1,000 to {@link SHELL_MAX_TIMEOUT_MS}; {@link SHELL_DEFAULT_TIMEOUT_MS} by default. */
-  readonly timeoutMs?: number;
-}
+export const SHELL_OUTPUT_BYTES = PLUGIN_OPERATION_LIMITS.exec.outputBytes;
 
 /**
  * Runs a shell command in the Thread's Orb, written as a tagged template:
@@ -1183,67 +873,6 @@ export interface PluginCaller {
   readonly userId: string;
 }
 
-/** Key-value storage for this install, kept by dx. Values are JSON. */
-export interface PluginStorage {
-  get<T = unknown>(key: string): Promise<T | undefined>;
-  set(key: string, value: unknown): Promise<void>;
-  delete(key: string): Promise<void>;
-  /** Keys that start with `prefix`, in order, at most 1,000. */
-  list(prefix?: string): Promise<ReadonlyArray<string>>;
-}
-
-export type PluginSettingValue = string | number | boolean;
-
-/**
- * A model to run on: a `provider/model` ID as dx's Model Routing names it,
- * such as `anthropic/claude-sonnet-5-5`, or one of dx's modes, `low`,
- * `medium`, `high`, or `ultra`, which run whatever model the owner set for
- * that mode. The manifest's `permissions.models` must list it.
- */
-export type PluginModel =
-  | "low"
-  | "medium"
-  | "high"
-  | "ultra"
-  | `${string}/${string}`;
-
-/**
- * Reasoning effort, for models that support it. `none` asks for no
- * reasoning; dx sends the nearest level the model supports.
- */
-export type PluginReasoningEffort =
-  | "none"
-  | "minimal"
-  | "low"
-  | "medium"
-  | "high"
-  | "xhigh"
-  | "max";
-
-export interface PluginAiGenerateOptions {
-  readonly prompt: string;
-  readonly system?: string;
-  /** At most 4,096. */
-  readonly maxTokens?: number;
-  /**
-   * The model to ask. Omitted, the Thread's own model. A model the manifest
-   * does not list in `permissions.models` rejects.
-   */
-  readonly model?: PluginModel;
-  /** Omitted, low. */
-  readonly reasoningEffort?: PluginReasoningEffort;
-}
-
-/**
- * Model calls on the owner's model connections, as their Threads' own calls
- * are: the same connections, workspace policy, and usage record. A Claude
- * Pro/Max plan serves only Claude Code, so a plugin cannot call a
- * `claude-code/...` model here.
- */
-export interface PluginAi {
-  generate(options: PluginAiGenerateOptions): Promise<string>;
-}
-
 export interface PluginLog {
   info(message: string, data?: Readonly<Record<string, unknown>>): void;
   warn(message: string, data?: Readonly<Record<string, unknown>>): void;
@@ -1268,10 +897,7 @@ export interface PluginContext {
    * code between the function and a service.
    */
   readonly storage: PluginStorage;
-  readonly settings: {
-    /** The install's settings, with each declared default filled in. */
-    get(): Promise<Readonly<Record<string, PluginSettingValue>>>;
-  };
+  readonly settings: PluginSettings;
   readonly log: PluginLog;
   /** HTTPS requests to the hosts `permissions.network` lists. */
   readonly fetch?: (
@@ -1282,17 +908,10 @@ export interface PluginContext {
       readonly body?: string;
     },
   ) => Promise<Response>;
-  readonly secrets?: {
-    /** A granted secret's value, or undefined when none is set. */
-    get(name: string): Promise<string | undefined>;
-  };
-  readonly tools?: {
-    /** Calls a dx tool `permissions.tools` lists. Tool policy still applies. */
-    call(
-      name: string,
-      input: Readonly<Record<string, unknown>>,
-    ): Promise<unknown>;
-  };
+  /** Present when `permissions.secrets` lists any. */
+  readonly secrets?: PluginSecrets;
+  /** Present when `permissions.tools` lists any, inside a tool's call. */
+  readonly tools?: PluginTools;
   readonly ai?: PluginAi;
   // ─── Hosts ───
   /**
@@ -1316,16 +935,7 @@ export interface PluginContext {
    * same call a service makes with `POST /id-token`. Present for a personal
    * or workspace install, never a repository's plugin.
    */
-  readonly identity?: {
-    token(
-      audience: string,
-      ttlSeconds?: number,
-    ): Promise<{
-      readonly token: string;
-      /** Epoch seconds, as dx's other identity tokens say it. */
-      readonly expiresAt: number;
-    }>;
-  };
+  readonly identity?: PluginIdentity;
   /**
    * The URLs of the direct triggers dx made with the install, by their name
    * in the manifest's `triggers`. The URL holds its own credential: keep it
@@ -1333,9 +943,7 @@ export interface PluginContext {
    * Triggers, so read it when it is needed. Present for a personal or
    * workspace install that declares triggers; a draft has none.
    */
-  readonly triggers?: {
-    url(name: string): Promise<string>;
-  };
+  readonly triggers?: PluginTriggers;
   /** Notifying people, and a channel's delivery outcomes. */
   readonly notifications?: PluginNotifications;
   /** The asks it opened: with `permissions.notifications`. */
@@ -1483,24 +1091,6 @@ export interface PluginAgentDefinition extends PluginAgentConfig {
   readonly kind: "agent-definition";
 }
 
-export interface PluginAgentRunOptions {
-  /**
-   * How long to wait for its answer, in milliseconds: 10 minutes by default,
-   * at most 30. A timeout rejects the call but leaves the Thread running.
-   * The calling tool's own time limit stops while it waits.
-   */
-  readonly timeoutMs?: number;
-  /** The new Thread's title. Omitted, dx names it from the message. */
-  readonly title?: string;
-}
-
-export interface PluginAgentRunResult {
-  /** The Thread the agent ran in, a child of the calling Thread. */
-  readonly threadId: string;
-  /** The agent's final answer. */
-  readonly text: string;
-}
-
 /** What `dx.createAgent` returns. Needs `permissions.agents`. */
 export interface PluginAgent {
   readonly definition: PluginAgentDefinition;
@@ -1569,7 +1159,8 @@ export interface PluginLinkPatternDefinition {
 // ─── Views and plugin calls ────────────────────────────────────────────
 
 /** A chain of plugin calls (A calls B calls C) is at most this deep. */
-export const MAX_PLUGIN_CALL_DEPTH = 3;
+export const MAX_PLUGIN_CALL_DEPTH =
+  PLUGIN_OPERATION_LIMITS["plugins.call"].depth;
 
 /** Why dx refused a `ctx.plugins.call`; each refusal is audited. */
 export type PluginCallRefusedCode =
@@ -1610,11 +1201,7 @@ export interface PluginCalls {
  * list indexes: `stats.errors`, `rows.0.status`; `""` is the whole state.
  * A view's state is at most 512 KB of JSON.
  */
-export interface PluginViewState {
-  /** Sets the value at `path`; resolves the state's new version. */
-  set(viewId: string, path: string, value: unknown): Promise<number>;
-  /** The view's state, or the value at `path` in it. */
-  get(viewId: string, path?: string): Promise<unknown>;
+export interface PluginViewState extends PluginViewOperations {
   /**
    * What a tool returns, or spreads into its result, to show the view as a
    * card under the tool call: `return { ...summary, ...ctx.views.card("dashboard") }`.
@@ -1674,3 +1261,119 @@ export type PluginEntry = (dx: PluginAPI) => void | Promise<void>;
 
 /** Types a plugin's default export: `export default definePlugin((dx) => …)`. */
 export const definePlugin = (entry: PluginEntry): PluginEntry => entry;
+
+// ─── Tied to the operation table ────────────────────────────────────────────
+
+/** True when A and B are assignable both ways. */
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+type Holds<Check extends true> = Check;
+type Defined<T> = Exclude<T, undefined>;
+
+/**
+ * The members written here by hand, each checked against its operation in
+ * the table: this type fails to compile when one drifts.
+ */
+export type CustomOperationsMatchTheTable = [
+  // ctx.log
+  Holds<Same<"info" | "warn" | "error", LogInput["level"]>>,
+  // ctx.fetch: the request it sends; its answer becomes a Response.
+  Holds<
+    Same<
+      Defined<Parameters<Defined<PluginContext["fetch"]>>[1]>,
+      FetchInput["init"]
+    >
+  >,
+  Holds<
+    FetchInput["url"] extends Parameters<Defined<PluginContext["fetch"]>>[0]
+      ? true
+      : false
+  >,
+  // The Thread handle
+  Holds<
+    Same<
+      Awaited<ReturnType<Defined<PluginThreadAccess["info"]>>>,
+      ThreadsInfoOutput
+    >
+  >,
+  Holds<
+    Same<
+      Defined<Parameters<Defined<PluginThreadAccess["messages"]>>[0]>,
+      ThreadsMessagesInput["options"]
+    >
+  >,
+  Holds<
+    Same<
+      Awaited<ReturnType<Defined<PluginThreadAccess["messages"]>>>,
+      ThreadsMessagesOutput
+    >
+  >,
+  Holds<
+    Same<
+      Parameters<Defined<PluginThreadAccess["note"]>>[0],
+      ThreadsAppendInput["text"]
+    >
+  >,
+  Holds<
+    Same<
+      Awaited<ReturnType<Defined<PluginThreadAccess["note"]>>>,
+      ThreadsAppendOutput
+    >
+  >,
+  Holds<
+    Same<
+      Parameters<Defined<PluginThread["createQuickAction"]>>[0],
+      ThreadCreateQuickActionInput["action"]
+    >
+  >,
+  Holds<
+    Same<
+      Awaited<ReturnType<Defined<PluginThread["createQuickAction"]>>>["id"],
+      ThreadCreateQuickActionOutput
+    >
+  >,
+  Holds<
+    Same<
+      Awaited<ReturnType<Defined<PluginThread["removeQuickAction"]>>>,
+      ThreadRemoveQuickActionOutput
+    >
+  >,
+  // ctx.$ and ctx.exec
+  Holds<Same<Awaited<ReturnType<ShellFunction>>, ExecOutput>>,
+  Holds<Same<PluginExecOptions & { readonly command: string }, ExecInput>>,
+  // ctx.ui
+  Holds<
+    Same<
+      | PluginConfirmOptions
+      | PluginConfirmWithFieldsOptions
+      | PluginInputOptions
+      | PluginSelectOptions,
+      UiPromptInput["options"]
+    >
+  >,
+  Holds<
+      | Awaited<ReturnType<PluginUi["confirm"]>>
+      | Awaited<ReturnType<PluginUi["input"]>>
+      | Awaited<ReturnType<PluginUi["select"]>> extends UiPromptOutput
+      ? true
+      : false
+  >,
+  Holds<
+    Same<
+      Defined<Defined<Parameters<PluginUi["notify"]>[1]>["level"]>,
+      UiNotifyInput["level"]
+    >
+  >,
+  // ctx.host(kind).call and ctx.plugins.call
+  Holds<
+    Same<
+      Parameters<ReturnType<Defined<PluginContext["host"]>>["call"]>[0],
+      HostCallInput["fn"]
+    >
+  >,
+  Holds<Same<Parameters<PluginCalls["call"]>[0], PluginsCallInput["plugin"]>>,
+  // agent.run
+  Holds<
+    Same<Defined<Parameters<PluginAgent["run"]>[1]>, AgentsRunInput["options"]>
+  >,
+  Holds<Same<Awaited<ReturnType<PluginAgent["run"]>>, AgentsRunOutput>>,
+];

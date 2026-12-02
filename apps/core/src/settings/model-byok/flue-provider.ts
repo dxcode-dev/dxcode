@@ -17,6 +17,7 @@ import type {
 } from "@flue/runtime";
 import type { FlueDurableObjectIdentity } from "@flue/runtime/cloudflare";
 import { decodeBase64 } from "../../encoding/base64.js";
+import { agentModelLogger } from "../../logging.js";
 import {
   IMAGE_MAX_EDGE,
   imageInfo,
@@ -270,6 +271,55 @@ const withImageBudget = (
   };
 };
 
+/**
+ * The provider's events with every tool call closed. Flue records a tool
+ * call from its `toolcall_end` event, while pi runs the tool calls of the
+ * final message. A stream that never closes a tool call (Anthropic's
+ * `content_block_stop` missing, as a proxy can send it) leaves one that runs
+ * but was never recorded, and Flue fails the whole turn when its result
+ * lands ("A canonical conversation record violates the conversation stream
+ * contract", thr_bd09dda0). Each open call is closed just before `done`,
+ * with the arguments pi already parsed from the streamed JSON, as
+ * `content_block_stop` would have.
+ */
+const closeOpenToolCalls = (
+  model: Model<Api>,
+  events: AsyncIterable<AssistantMessageEvent>,
+): AsyncIterable<AssistantMessageEvent> => ({
+  async *[Symbol.asyncIterator]() {
+    const closed = new Set<string>();
+    for await (const event of events) {
+      if (event.type === "toolcall_end") closed.add(event.toolCall.id);
+      if (event.type === "done") {
+        const open = event.message.content.flatMap((block, contentIndex) =>
+          block.type === "toolCall" && !closed.has(block.id)
+            ? [{ block, contentIndex }]
+            : [],
+        );
+        for (const { block, contentIndex } of open) {
+          const scratch = block as { index?: unknown; partialJson?: unknown };
+          delete scratch.index;
+          delete scratch.partialJson;
+          yield {
+            type: "toolcall_end",
+            contentIndex,
+            toolCall: block,
+            partial: event.message,
+          };
+        }
+        if (open.length > 0)
+          agentModelLogger.warn("Model stream left tool calls open.", {
+            event: "model_stream_tool_call_unclosed",
+            model: `${model.provider}/${model.id}`,
+            api: model.api,
+            toolCalls: open.map(({ block }) => block.name),
+          });
+      }
+      yield event;
+    }
+  },
+});
+
 const REQUEST_TOO_LARGE_STAMP = new RegExp(
   `\\(dx_failure:[a-z]+:${REQUEST_TOO_LARGE}\\)`,
 );
@@ -306,7 +356,10 @@ const withinRequestLimit = (
       let answered = false;
       let done: AssistantMessageEvent | undefined;
       let refused: AssistantMessageEvent | undefined;
-      for await (const event of attempt(limited.context)) {
+      for await (const event of closeOpenToolCalls(
+        model,
+        attempt(limited.context),
+      )) {
         if (!answered && event.type === "start") {
           held.push(event);
           continue;

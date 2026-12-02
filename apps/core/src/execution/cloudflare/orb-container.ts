@@ -139,6 +139,16 @@ export interface OrbWorkspaceState {
     readonly since?: number;
   };
   /**
+   * Snapshot refreshes that failed in a row, and when the next may run.
+   * They back off, doubling, so a snapshot that never restores does not
+   * start a container every few minutes. Cleared by any start that works.
+   */
+  readonly refreshFailures?: {
+    readonly count: number;
+    readonly retryAt: number;
+    readonly since: number;
+  };
+  /**
    * The container was stopped without a snapshot of its latest files,
    * because snapshots kept failing (#1620): the next restore starts from the
    * last good save, and the next activation says so. Cleared once told.
@@ -314,6 +324,23 @@ export const ORB_STOP_NOTICE_ADDRESS = "192.0.2.1:80";
 export const ORB_HEARTBEAT_MS = 10_000;
 /** Restore and re-snapshot a paused workspace this long after its TTL clock. */
 export const ORB_SNAPSHOT_REFRESH_MS = 25 * 24 * 60 * 60 * 1000;
+/**
+ * A snapshot refresh whose restore did not answer in time first retries
+ * after this, then doubling up to `ORB_RETRY_MAX_MS`. On production (30 Nov
+ * to 1 Dec), 19 of 86 refreshes timed out at 90 s (the median took 73 s),
+ * and all 19 retries answered within 1.3 s.
+ */
+export const ORB_SNAPSHOT_REFRESH_RETRY_MS = 2 * 60_000;
+/** A failed alarm first runs again after this, then doubling. */
+export const ORB_ALARM_RETRY_MS = 60_000;
+/** The longest a failed refresh or alarm waits before its next try. */
+export const ORB_RETRY_MAX_MS = 3_600_000;
+/** From this many failures in a row, a refresh or alarm logs that it keeps failing. */
+export const ORB_RETRY_ALERT_FAILURES = 8;
+/** Alarms that failed in a row (storage: survives the object's eviction). */
+const ALARM_FAILURES_KEY = "alarm-failures";
+const backoff = (firstMs: number, count: number) =>
+  Math.min(firstMs * 2 ** (count - 1), ORB_RETRY_MAX_MS);
 /** After the first failed idle-pause snapshot, wait this long to retry. */
 export const ORB_SNAPSHOT_RETRY_MS = 30_000;
 /** Failed idle-pause snapshots back off, doubling, up to this. */
@@ -609,6 +636,8 @@ export class OrbContainerController {
    * running). The next open or command waits for it (`#awaitStart`).
    */
   #neverReady = false;
+  /** Alarms that failed in a row; -1 until this object has run one. */
+  #alarmFailures = -1;
 
   constructor(input: OrbContainerControllerInput) {
     this.#container = input.container;
@@ -1031,7 +1060,11 @@ export class OrbContainerController {
     // Recorded first, so a failure arming it never leaves a ready container
     // marked as still starting.
     // An archive may have asked for a stop while this start ran (#1740).
-    const { starting: _starting, ...current } = (await this.#load()) ?? state;
+    const {
+      starting: _starting,
+      refreshFailures: _refreshFailures,
+      ...current
+    } = (await this.#load()) ?? state;
     await this.#save({
       ...current,
       status: "active",
@@ -1639,6 +1672,35 @@ export class OrbContainerController {
   }
 
   /** Whether the container runs now; lets Core report a wake before it. */
+  /**
+   * Branch previews only (`orb-fault-route.ts`): makes a paused
+   * workspace's snapshot refresh due now, so its alarm restores and
+   * re-snapshots it at once, as a 25-day-old snapshot's would.
+   */
+  makeRefreshDue(): Promise<"due" | "not-paused"> {
+    return this.#exclusive(async () => {
+      const state = await this.#load();
+      if (
+        state === undefined ||
+        state.status !== "paused" ||
+        state.retired !== undefined ||
+        state.snapshot === undefined ||
+        this.#container.running
+      )
+        return "not-paused" as const;
+      const now = this.#now();
+      await this.#save({
+        ...state,
+        snapshot: {
+          ...state.snapshot,
+          refreshedAt: now - ORB_SNAPSHOT_REFRESH_MS,
+        },
+      });
+      await this.#schedule(now + 1_000);
+      return "due" as const;
+    });
+  }
+
   async status(): Promise<{
     readonly running: boolean;
     readonly status: OrbWorkspaceState["status"] | "missing";
@@ -2368,8 +2430,9 @@ export class OrbContainerController {
       const refreshed = await this.#container.snapshotContainer({
         name: `dx-orb-${this.#sandboxId.slice(0, 16)}`,
       });
+      const { refreshFailures: _failures, ...rest } = state;
       await this.#save({
-        ...state,
+        ...rest,
         snapshot: {
           id: refreshed.id,
           size: refreshed.size,
@@ -2478,7 +2541,53 @@ export class OrbContainerController {
    * The heartbeat while running (idle pause), and the snapshot refresh while
    * paused. A failure throws, and Cloudflare retries the alarm.
    */
+  /**
+   * The object's alarm. A failure is logged as an error with its message
+   * and the alarm is set again, instead of escaping: Cloudflare would log
+   * only the alarm's scheduled time and retry it at once.
+   */
   async alarm(): Promise<void> {
+    const startedAt = this.#now();
+    try {
+      await this.#alarm();
+    } catch (cause) {
+      const count =
+        ((await this.#storage
+          .get<number>(ALARM_FAILURES_KEY)
+          .catch(() => undefined)) ?? Math.max(0, this.#alarmFailures)) + 1;
+      this.#alarmFailures = count;
+      await this.#storage.put(ALARM_FAILURES_KEY, count).catch(() => undefined);
+      const retryInMs = backoff(ORB_ALARM_RETRY_MS, count);
+      orbContainerLogger.error(
+        count >= ORB_RETRY_ALERT_FAILURES
+          ? "Orb container alarm keeps failing."
+          : "Orb container alarm failed.",
+        {
+          event: "orb_container_alarm",
+          sandboxId: this.#sandboxId,
+          outcome: "error",
+          failures: count,
+          durationMs: this.#now() - startedAt,
+          retryInMs,
+          error: cause instanceof Error ? cause.message : String(cause),
+          ...(cause instanceof Error && cause.stack !== undefined
+            ? { stack: cause.stack }
+            : {}),
+        },
+      );
+      const next = await this.#storage.getAlarm().catch(() => null);
+      if (next === null || next > this.#now() + retryInMs)
+        await this.#schedule(this.#now() + retryInMs);
+      return;
+    }
+    // Written only when the last alarm had failed, never on a heartbeat.
+    if (this.#alarmFailures !== 0) {
+      await this.#storage.delete(ALARM_FAILURES_KEY).catch(() => false);
+      this.#alarmFailures = 0;
+    }
+  }
+
+  async #alarm(): Promise<void> {
     let checkDisk = false;
     await this.#exclusive(async () => {
       const state = await this.#load();
@@ -2521,8 +2630,44 @@ export class OrbContainerController {
       const current = (await this.#load()) ?? state;
       if (current.snapshot === undefined) return;
       const due = current.snapshot.refreshedAt + ORB_SNAPSHOT_REFRESH_MS;
+      const failures = current.refreshFailures;
+      if (now >= due && failures !== undefined && now < failures.retryAt) {
+        await this.#schedule(failures.retryAt);
+        return;
+      }
       if (now >= due) {
-        await this.#refresh(current);
+        try {
+          await this.#refresh(current);
+        } catch (cause) {
+          // Cloudflare's restore of a snapshot unused for weeks can take
+          // longer than the refresh waits; a retry usually answers at once.
+          const count = (failures?.count ?? 0) + 1;
+          const retryInMs = backoff(ORB_SNAPSHOT_REFRESH_RETRY_MS, count);
+          const retryAt = this.#now() + retryInMs;
+          const latest = (await this.#load()) ?? current;
+          await this.#save({
+            ...latest,
+            refreshFailures: { count, retryAt, since: failures?.since ?? now },
+          });
+          orbContainerLogger.error(
+            count >= ORB_RETRY_ALERT_FAILURES
+              ? "Orb snapshot refresh keeps failing."
+              : "Orb snapshot refresh failed.",
+            {
+              event: "orb_container_snapshot_refresh",
+              sandboxId: this.#sandboxId,
+              outcome: "error",
+              failures: count,
+              failingForMs: now - (failures?.since ?? now),
+              durationMs: this.#now() - now,
+              snapshotAgeMs: now - current.snapshot.refreshedAt,
+              retryInMs,
+              error: cause instanceof Error ? cause.message : String(cause),
+            },
+          );
+          await this.#schedule(retryAt);
+          return;
+        }
         const refreshed = (await this.#load()) ?? current;
         await this.#schedule(
           (refreshed.snapshot?.refreshedAt ?? now) + ORB_SNAPSHOT_REFRESH_MS,

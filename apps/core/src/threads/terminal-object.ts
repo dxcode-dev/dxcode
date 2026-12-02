@@ -121,6 +121,7 @@ import type { Bindings } from "../http/types.js";
 import { threadDaemonLogger } from "../logging.js";
 import { traceInvocation } from "../observability/boundaries.js";
 import {
+  type StartupPhaseObservation,
   StartupRequestId,
   StartupSubmissionId,
   StartupTraceCorrelation,
@@ -2895,6 +2896,19 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
     return activation.persistence;
   }
 
+  /**
+   * A daemon activation's startup phases, written to D1 against the Thread.
+   * A plugin Orb's ID names no Thread row (plugins/services/orb-owner.ts),
+   * so the rows would only fail the table's Thread foreign key: none are
+   * written for it.
+   */
+  #recordActivationPhases(
+    observations: ReadonlyArray<StartupPhaseObservation>,
+  ) {
+    if (this.#pluginOrb) return Promise.resolve();
+    return recordStartupPhases(this.env.DB, observations);
+  }
+
   async #recordDaemonActivationFailure(
     attempt: {
       readonly activationId: string;
@@ -2909,7 +2923,7 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
       threadId: attempt.threadId,
       submissionId: observation.submissionId,
     });
-    await recordStartupPhases(this.env.DB, [
+    await this.#recordActivationPhases([
       startupObservation(
         correlation,
         "workspace_ready",
@@ -2933,7 +2947,7 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
     });
     try {
       await this.#persistDaemonActivation(activation);
-      await recordStartupPhases(this.env.DB, [
+      await this.#recordActivationPhases([
         startupObservation(
           correlation,
           "requested",
@@ -2957,7 +2971,7 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
         milestones !== undefined &&
         milestones.releaseLoadedAt >= observation.startedAt
       ) {
-        await recordStartupPhases(this.env.DB, [
+        await this.#recordActivationPhases([
           startupObservation(
             correlation,
             "release_loaded",
@@ -2984,7 +2998,7 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
           ),
         ]);
       }
-      await recordStartupPhases(this.env.DB, [
+      await this.#recordActivationPhases([
         startupObservation(
           correlation,
           "workspace_ready",

@@ -1,0 +1,723 @@
+import { Schema } from "effect";
+import {
+  defineOperation,
+  type PluginOperationSpec,
+  type PluginRuntime,
+} from "./operation.js";
+import {
+  AskInfo,
+  AskState,
+  DeliveryOutcome,
+  described,
+  Json,
+  NotificationReach,
+  optional,
+  PluginAgentRunOptions,
+  PluginAgentRunResult,
+  PluginAiGenerateOptions,
+  PluginConfirmOptions,
+  PluginConfirmWithFieldsOptions,
+  PluginExecOptions,
+  PluginInputOptions,
+  PluginNoticeLevel,
+  PluginQuickActionSpec,
+  PluginSelectOptions,
+  PluginSettingValue,
+  ShellResult,
+  ThreadInfo,
+  ThreadMessage,
+  ThreadMessagesOptions,
+} from "./schemas.js";
+
+/**
+ * Every operation a plugin calls today, by its name on `ctx`: the one table
+ * the rest is derived from (wiki/plugin-api-design.md). Version 1 holds what
+ * existed before the table, unchanged; each operation is experimental until
+ * the owner says "no breaking changes".
+ *
+ * `runtimes` records where dx serves each one today. The hosts grew apart
+ * before this table: an Orb process has no `threads.open`, `plugins.call`,
+ * `notifications`, `asks`, `triggers`, or `identity`, and QuickJS has no
+ * `threads.open`, `threads.post`, or `identity`. Step 2 closes the gap.
+ */
+
+/** In the plugin's own code, wherever it runs inside dx. */
+const IN_DX = ["worker", "quickjs", "orb"] as const;
+/** In a Dynamic Worker, or QuickJS where there is none. */
+const WORKER = ["worker", "quickjs"] as const;
+
+const experimental = { since: 1, stability: "experimental" } as const;
+const Struct = Schema.Struct;
+const Str = Schema.String;
+const Num = Schema.Number;
+const Bool = Schema.Boolean;
+
+const threadId = described(
+  Str,
+  "The Thread, by id; absent for the Thread the call runs in.",
+);
+
+export const PLUGIN_OPERATIONS = {
+  // ─── Log ───
+  log: defineOperation({
+    ...experimental,
+    summary:
+      "Writes a line to dx's log: ctx.log.info, warn, and error. dx sends it without waiting.",
+    form: "custom",
+    input: Struct({
+      level: Schema.Literals(["info", "warn", "error"]),
+      message: Str,
+      data: Json,
+    }),
+    output: Schema.Void,
+    args: [
+      { name: "level", as: "string" },
+      { name: "message", as: "string" },
+      { name: "data", as: "json", default: {} },
+    ],
+    runtimes: IN_DX,
+  }),
+
+  // ─── Storage ───
+  "storage.get": defineOperation({
+    ...experimental,
+    summary:
+      "Reads one key of the install's key-value storage; undefined when unset. A program's DX_API reads the same store.",
+    form: "derived",
+    input: Struct({ key: Str }),
+    output: Schema.UndefinedOr(Json),
+    args: [{ name: "key", as: "string" }],
+    runtimes: [...IN_DX, "program"],
+  }),
+  "storage.set": defineOperation({
+    ...experimental,
+    summary: "Writes one key of the install's storage. Last write wins.",
+    form: "derived",
+    input: Struct({
+      key: described(Str, "1 to 256 characters."),
+      value: described(Json, "Any JSON value."),
+    }),
+    output: Schema.Void,
+    args: [
+      { name: "key", as: "string" },
+      { name: "value", as: "json", default: null },
+    ],
+    runtimes: [...IN_DX, "program"],
+    limits: { keys: 1_000, keyChars: 256, valueBytes: 65_536 },
+  }),
+  "storage.delete": defineOperation({
+    ...experimental,
+    summary: "Deletes one key of the install's storage.",
+    form: "derived",
+    input: Struct({ key: Str }),
+    output: Schema.Void,
+    args: [{ name: "key", as: "string" }],
+    runtimes: [...IN_DX, "program"],
+  }),
+  "storage.list": defineOperation({
+    ...experimental,
+    summary: "Lists the keys that start with a prefix, in order.",
+    form: "derived",
+    input: Struct({ prefix: described(Str, "Every key when empty.") }),
+    output: Schema.Array(Str),
+    args: [{ name: "prefix", as: "string", default: "" }],
+    runtimes: [...IN_DX, "program"],
+    limits: { keys: 1_000 },
+  }),
+
+  // ─── Settings ───
+  "settings.get": defineOperation({
+    ...experimental,
+    summary: "The install's settings, with each declared default filled in.",
+    form: "derived",
+    input: Struct({}),
+    output: Schema.Record(Str, PluginSettingValue),
+    args: [],
+    runtimes: [...IN_DX, "program"],
+  }),
+
+  // ─── Network ───
+  fetch: defineOperation({
+    ...experimental,
+    summary:
+      "An HTTPS request to a host the manifest's permissions.network lists. ctx.fetch returns it as a Response.",
+    form: "custom",
+    input: Struct({
+      url: described(Str, "An absolute https:// URL on port 443."),
+      init: Struct({
+        method: optional(Str),
+        headers: optional(Schema.Record(Str, Str)),
+        body: optional(Str),
+      }),
+    }),
+    output: Struct({
+      status: Num,
+      headers: Schema.Record(Str, Str),
+      body: Str,
+    }),
+    args: [
+      { name: "url", as: "string" },
+      { name: "init", as: "json", default: {} },
+    ],
+    grant: "network",
+    permission: "network",
+    runtimes: IN_DX,
+    limits: { responseBytes: 1_048_576, timeoutMs: 15_000 },
+  }),
+
+  // ─── Secrets ───
+  "secrets.get": defineOperation({
+    ...experimental,
+    summary:
+      "A secret the manifest's permissions.secrets lists, or undefined when none is set. An Orb process gets one only for a draft.",
+    form: "derived",
+    input: Struct({ name: Str }),
+    output: Schema.UndefinedOr(Str),
+    args: [{ name: "name", as: "string" }],
+    grant: "secrets",
+    permission: "secrets",
+    runtimes: IN_DX,
+  }),
+
+  // ─── dx's tools ───
+  "tools.call": defineOperation({
+    ...experimental,
+    summary:
+      "Calls a dx tool the manifest's permissions.tools lists. Tool policy still applies.",
+    form: "derived",
+    input: Struct({ name: Str, input: Schema.Record(Str, Json) }),
+    output: Json,
+    args: [
+      { name: "name", as: "string" },
+      { name: "input", as: "json", default: {} },
+    ],
+    grant: "tools",
+    permission: "tools",
+    runtimes: IN_DX,
+  }),
+
+  // ─── Models ───
+  "ai.generate": defineOperation({
+    ...experimental,
+    summary:
+      "Asks the Thread's model, or a model permissions.models lists, on the owner's model connections, as their Threads' own calls are. A Claude Pro/Max plan serves only Claude Code, so a plugin cannot call a `claude-code/...` model here.",
+    form: "derived",
+    input: PluginAiGenerateOptions,
+    output: Str,
+    args: [{ name: "options", as: "fields" }],
+    grant: "ai",
+    permission: "ai",
+    runtimes: IN_DX,
+    limits: { maxTokens: 4_096 },
+  }),
+
+  // ─── Views described as data ───
+  "views.set": defineOperation({
+    ...experimental,
+    summary:
+      "Sets the value at a path in a declared view's state; open browsers redraw. Resolves the state's new version.",
+    form: "derived",
+    input: Struct({
+      viewId: Str,
+      path: described(
+        Str,
+        'Dot keys and list indexes, such as `rows.0.status`; `""` is the whole state.',
+      ),
+      value: Json,
+    }),
+    output: Num,
+    args: [
+      { name: "viewId", as: "string" },
+      { name: "path", as: "string", default: "" },
+      { name: "value", as: "json" },
+    ],
+    grant: "viewState",
+    runtimes: [...IN_DX, "program"],
+    limits: { stateBytes: 524_288 },
+  }),
+  "views.get": defineOperation({
+    ...experimental,
+    summary: "A declared view's state, or the value at a path in it.",
+    form: "derived",
+    input: Struct({ viewId: Str, path: Str }),
+    output: Json,
+    args: [
+      { name: "viewId", as: "string" },
+      { name: "path", as: "string", default: "" },
+    ],
+    grant: "viewState",
+    runtimes: IN_DX,
+  }),
+
+  // ─── Threads ───
+  "threads.create": defineOperation({
+    ...experimental,
+    summary:
+      "Starts a Thread as the trigger's owner, at most five per delivery. Only a call outside any Thread, such as a webhook delivery, may start Threads.",
+    form: "derived",
+    input: Struct({
+      prompt: Str,
+      projectId: optional(Str),
+      title: optional(Str),
+      type: optional(
+        Str,
+        "The id of one of this plugin's views whose `show` includes `app`: it draws the new Thread's main area. Set only at creation.",
+      ),
+    }),
+    output: Struct({ threadId: Str }),
+    args: [{ name: "options", as: "fields" }],
+    grant: "threads",
+    permission: "threads:create",
+    runtimes: IN_DX,
+    limits: { perDelivery: 5 },
+  }),
+  "threads.open": defineOperation({
+    ...experimental,
+    summary:
+      "Opens a Thread as the install's person (a workspace install's installer), from any call. With `key`, the Thread already open for that key comes back with `created: false`, so repeated incidents open one Thread.",
+    form: "derived",
+    input: Struct({
+      prompt: Str,
+      key: optional(Str, "1 to 200 characters."),
+      title: optional(Str),
+      projectId: optional(Str),
+    }),
+    output: Struct({ threadId: Str, url: Str, created: Bool }),
+    args: [{ name: "options", as: "fields" }],
+    grant: "threadOpen",
+    permission: "threads:create",
+    runtimes: ["worker", "program"],
+    limits: { perHour: 20, keyChars: 200, promptChars: 32_000 },
+  }),
+  "threads.post": defineOperation({
+    ...experimental,
+    summary:
+      "Posts into an open Thread this install opened with `open`: a note (no model call) by default, or with `wake: true` and the `post` grant, a message the agent answers.",
+    form: "derived",
+    input: Struct({
+      threadId: Str,
+      text: Str,
+      wake: optional(Bool, "Starts the agent; needs the `post` grant."),
+    }),
+    output: Schema.Void,
+    args: [
+      { name: "threadId", as: "string" },
+      { name: "text", as: "string" },
+      { name: "options", as: "fields" },
+    ],
+    grant: "threadPostOwn",
+    permission: "threads:post",
+    runtimes: ["worker", "program"],
+    limits: { textChars: 30_000 },
+  }),
+  "threads.info": defineOperation({
+    ...experimental,
+    summary:
+      "A Thread's details: ctx.thread.info, or ctx.threads.get(id).info for another Thread in reach.",
+    form: "custom",
+    input: Struct({ threadId: optional(threadId) }),
+    output: ThreadInfo,
+    args: [{ name: "threadId", as: "string" }],
+    grant: "threadRead",
+    permission: "threads:read",
+    runtimes: IN_DX,
+  }),
+  "threads.messages": defineOperation({
+    ...experimental,
+    summary:
+      "Reads a Thread's messages, oldest first within the page. Defaults to the latest 10; combine `offset` and `limit` to page back.",
+    form: "custom",
+    input: Struct({
+      threadId: optional(threadId),
+      options: ThreadMessagesOptions,
+    }),
+    output: Schema.Array(ThreadMessage),
+    args: [
+      { name: "threadId", as: "string" },
+      { name: "options", as: "json", default: {} },
+    ],
+    grant: "threadRead",
+    permission: "threads:read",
+    runtimes: IN_DX,
+    limits: { messages: 20 },
+  }),
+  "threads.append": defineOperation({
+    ...experimental,
+    summary:
+      "Posts into a Thread in reach as this plugin: append and appendUserMessage post messages the agent answers; note posts one it reads with the next.",
+    form: "custom",
+    input: Struct({
+      threadId: optional(threadId),
+      text: Str,
+      note: described(Bool, "A note, with no model call."),
+    }),
+    output: Schema.Void,
+    args: [
+      { name: "threadId", as: "string" },
+      { name: "text", as: "string" },
+      { name: "note", as: "json" },
+    ],
+    grant: "threadPost",
+    permission: "threads:post",
+    runtimes: IN_DX,
+    limits: { perCall: 5, perMinute: 10, textChars: 30_000 },
+  }),
+  "thread.createQuickAction": defineOperation({
+    ...experimental,
+    summary:
+      "Adds a button above the composer of the call's Thread, kept until removed or the plugin is uninstalled. Resolves its id.",
+    form: "custom",
+    input: Struct({ action: PluginQuickActionSpec }),
+    output: Str,
+    args: [{ name: "action", as: "json", default: {} }],
+    grant: "quickActions",
+    permission: "ui:quick-action",
+    runtimes: IN_DX,
+    limits: { perThread: 5, labelChars: 48 },
+  }),
+  "thread.removeQuickAction": defineOperation({
+    ...experimental,
+    summary:
+      "Removes one of this plugin's quick actions; false when it was gone.",
+    form: "custom",
+    input: Struct({ id: Str }),
+    output: Bool,
+    args: [{ name: "id", as: "string" }],
+    grant: "quickActions",
+    permission: "ui:quick-action",
+    runtimes: IN_DX,
+  }),
+
+  // ─── The person in the Thread ───
+  "ui.prompt": defineOperation({
+    ...experimental,
+    summary:
+      "Asks the person a question above the composer: ctx.ui.confirm, input, and select. Resolves null when nobody answered in time.",
+    form: "custom",
+    input: Struct({
+      kind: Schema.Literals(["confirm", "input", "select"]),
+      options: Schema.Union([
+        PluginConfirmOptions,
+        PluginConfirmWithFieldsOptions,
+        PluginInputOptions,
+        PluginSelectOptions,
+      ]),
+    }),
+    output: Schema.Union([Bool, Str, Schema.Record(Str, Str), Schema.Null]),
+    args: [
+      { name: "kind", as: "string" },
+      { name: "options", as: "json", default: {} },
+    ],
+    grant: "prompt",
+    permission: "ui:prompt",
+    runtimes: IN_DX,
+    waitsOnPeople: true,
+  }),
+  "ui.notify": defineOperation({
+    ...experimental,
+    summary:
+      "Shows a toast to everyone who has the Thread open, and to anyone who opens it within a minute.",
+    form: "custom",
+    input: Struct({ message: Str, level: PluginNoticeLevel }),
+    output: Schema.Void,
+    args: [
+      { name: "message", as: "string" },
+      { name: "level", as: "json" },
+    ],
+    grant: "notify",
+    permission: "ui:notify",
+    runtimes: IN_DX,
+    limits: { perMinute: 10, messageChars: 500 },
+  }),
+
+  // ─── Commands in the Thread's Orb ───
+  exec: defineOperation({
+    ...experimental,
+    summary:
+      "Runs a command in the Thread's Orb, in its checkout, as the Thread's own commands run: ctx.$ and ctx.exec.",
+    form: "custom",
+    input: Struct({ command: Str, ...PluginExecOptions.fields }),
+    output: ShellResult,
+    args: [
+      { name: "command", as: "string" },
+      { name: "cwd", as: "json" },
+      { name: "timeoutMs", as: "json" },
+    ],
+    grant: "shell",
+    permission: "shell",
+    runtimes: IN_DX,
+    limits: {
+      defaultTimeoutMs: 30_000,
+      maxTimeoutMs: 60_000,
+      outputBytes: 131_072,
+    },
+  }),
+
+  // ─── The plugin's other hosts, and other plugins ───
+  "host.call": defineOperation({
+    ...experimental,
+    summary:
+      "Calls a function the plugin exposed with dx.expose in another of its hosts: ctx.host(kind).call.",
+    form: "custom",
+    input: Struct({ kind: Str, fn: Str, args: Json }),
+    output: Json,
+    args: [
+      { name: "kind", as: "string" },
+      { name: "fn", as: "string" },
+      { name: "args", as: "json", default: null },
+    ],
+    runtimes: IN_DX,
+  }),
+  "plugins.call": defineOperation({
+    ...experimental,
+    summary:
+      "Calls a function another plugin exposed, when permissions.plugins lists it. The callee runs with its own permissions, settings, and secrets, and its time counts against this call's own limit.",
+    form: "custom",
+    input: Struct({
+      plugin: Str,
+      fn: Str,
+      args: Json,
+      budgetMs: optional(Num),
+    }),
+    output: Json,
+    args: [
+      { name: "plugin", as: "string" },
+      { name: "fn", as: "string" },
+      { name: "args", as: "json", default: null },
+      { name: "budgetMs", as: "json" },
+    ],
+    grant: "plugins",
+    permission: "plugins",
+    runtimes: WORKER,
+    limits: { depth: 3 },
+  }),
+
+  // ─── Agents ───
+  "agents.run": defineOperation({
+    ...experimental,
+    summary:
+      "Runs one of the plugin's agents as a child Thread of the calling Thread and waits for its answer: agent.run.",
+    form: "custom",
+    input: Struct({
+      definition: Json,
+      message: Str,
+      options: PluginAgentRunOptions,
+    }),
+    output: PluginAgentRunResult,
+    args: [
+      { name: "definition", as: "json" },
+      { name: "message", as: "string" },
+      { name: "options", as: "json", default: {} },
+    ],
+    // dx checks the grant itself, so a refused run is audited too.
+    permission: "agents",
+    runtimes: IN_DX,
+    waitsOnPeople: true,
+  }),
+
+  // ─── Direct triggers ───
+  "triggers.url": defineOperation({
+    ...experimental,
+    summary:
+      "The URL of a direct trigger dx made with the install, by its name in the manifest's `triggers`. The URL holds its own credential: keep it out of logs. It changes when someone presses New URL in Settings → Triggers, so read it when it is needed.",
+    form: "derived",
+    input: Struct({ name: Str }),
+    output: Str,
+    args: [{ name: "name", as: "string" }],
+    grant: "directTriggers",
+    runtimes: WORKER,
+  }),
+
+  // ─── Notifying people ───
+  "notifications.send": defineOperation({
+    ...experimental,
+    summary:
+      "Alerts people about a Thread through dx, as each of them chose: a workspace install reaches its workspace's members about its workspace's Threads, a personal install only its person. `urgent` may ring a confirmed phone. The same `key` again notifies nobody twice.",
+    form: "derived",
+    input: Struct({
+      threadId: Str,
+      to: optional(
+        Schema.Array(Str),
+        "User ids or `@handles`; a personal install may leave it out.",
+      ),
+      subject: described(Str, "At most 100 characters."),
+      message: described(Str, "At most 300 characters."),
+      urgent: optional(Bool),
+      key: optional(Str),
+      ask: optional(
+        Struct({ id: Str, deadline: optional(Str) }),
+        "Asks the people to acknowledge, on every channel: the first answer wins and stops the rest. Every page of one incident passes the same `id`; each adds its people. `deadline` (ISO 8601) fires `ask.deadline` once if nobody answered by then.",
+      ),
+    }),
+    output: Struct({
+      recipients: Schema.Array(NotificationReach),
+      refused: described(
+        Schema.Array(Struct({ to: Str, reason: Str })),
+        "Whom it could not notify at all: not a member, cannot open it.",
+      ),
+      ask: optional(
+        Struct({ id: Str, state: AskState }),
+        "The ask, when `ask` was passed.",
+      ),
+    }),
+    args: [{ name: "options", as: "fields" }],
+    grant: "notificationsSend",
+    permission: "notifications",
+    runtimes: WORKER,
+  }),
+  "notifications.outcome": defineOperation({
+    ...experimental,
+    summary:
+      "What happened to a delivery on a channel this plugin provides; once each.",
+    form: "derived",
+    input: Struct({ deliveryId: Str, outcome: DeliveryOutcome }),
+    output: Struct({ recorded: Bool }),
+    args: [{ name: "options", as: "fields" }],
+    grant: "notificationsOutcome",
+    runtimes: WORKER,
+  }),
+  "notifications.respond": defineOperation({
+    ...experimental,
+    summary:
+      "The person a delivery reached picked one of its ask's choices on this channel, such as pressing 1 on a call. dx decides whether it answers the ask: it must still be open and the person may still answer.",
+    form: "derived",
+    input: Struct({
+      deliveryId: Str,
+      choice: described(Str, "A choice id from the delivery's `ask.choices`."),
+    }),
+    output: Struct({ answered: Bool, state: Schema.NullOr(AskState) }),
+    args: [{ name: "options", as: "fields" }],
+    grant: "notificationsOutcome",
+    runtimes: WORKER,
+  }),
+  "asks.get": defineOperation({
+    ...experimental,
+    summary: "The ask, or null when this install opened none by that id.",
+    form: "derived",
+    input: Struct({ id: Str }),
+    output: Schema.NullOr(AskInfo),
+    args: [{ name: "id", as: "string" }],
+    grant: "notificationsSend",
+    permission: "notifications",
+    runtimes: WORKER,
+  }),
+  "asks.update": defineOperation({
+    ...experimental,
+    summary: "Moves an ask's deadline (ISO 8601), or clears it with null.",
+    form: "derived",
+    input: Struct({ id: Str, deadline: Schema.NullOr(Str) }),
+    output: Schema.NullOr(AskInfo),
+    args: [
+      { name: "id", as: "string" },
+      { name: "options", as: "fields" },
+    ],
+    grant: "notificationsSend",
+    permission: "notifications",
+    runtimes: WORKER,
+  }),
+  "asks.answer": defineOperation({
+    ...experimental,
+    summary:
+      "Answers for a person the ask names: `userId` defaults to `ctx.caller`, the person who pressed the plugin's own button. `answered` is false when it was no longer open or they may not answer.",
+    form: "derived",
+    input: Struct({ id: Str, choice: optional(Str), userId: optional(Str) }),
+    output: Struct({ answered: Bool, ask: Schema.NullOr(AskInfo) }),
+    args: [
+      { name: "id", as: "string" },
+      { name: "options", as: "fields" },
+    ],
+    grant: "notificationsSend",
+    permission: "notifications",
+    runtimes: WORKER,
+  }),
+  "asks.close": defineOperation({
+    ...experimental,
+    summary: "Stops asking everywhere: the incident is resolved.",
+    form: "derived",
+    input: Struct({ id: Str }),
+    output: Schema.NullOr(AskInfo),
+    args: [{ name: "id", as: "string" }],
+    grant: "notificationsSend",
+    permission: "notifications",
+    runtimes: WORKER,
+  }),
+
+  // ─── Identity ───
+  "identity.token": defineOperation({
+    ...experimental,
+    summary:
+      "The install's cloud identity: an OIDC token whose subject names the install (`dx:wid:v1:[w:<workspace>:]u:<owner>:i:<install>`), for a cloud that trusts dx's issuer.",
+    form: "derived",
+    input: Struct({
+      audience: Str,
+      ttlSeconds: optional(Num, "60 to 3600; 600 by default."),
+    }),
+    output: Struct({
+      token: Str,
+      expiresAt: described(
+        Num,
+        "Epoch seconds, as dx's other identity tokens say it.",
+      ),
+    }),
+    args: [
+      { name: "audience", as: "string" },
+      { name: "ttlSeconds", as: "number" },
+    ],
+    grant: "identity",
+    runtimes: ["worker", "program"],
+  }),
+
+  // ─── A program's MCP servers ───
+  "mcp.servers": defineOperation({
+    ...experimental,
+    summary:
+      "The MCP servers people added for a program that runs them, with their commands, environment, and secrets.",
+    form: "none",
+    input: Struct({}),
+    output: Struct({ servers: Schema.Array(Json) }),
+    args: [],
+    runtimes: ["program"],
+  }),
+} as const;
+
+export type PluginOperations = typeof PLUGIN_OPERATIONS;
+export type PluginOperationName = keyof PluginOperations;
+export type PluginOperation = PluginOperations[PluginOperationName];
+
+/** The JSON input an operation takes. */
+export type PluginOperationInput<Name extends PluginOperationName> =
+  PluginOperations[Name]["input"]["Type"];
+/** What an operation returns. */
+export type PluginOperationOutput<Name extends PluginOperationName> =
+  PluginOperations[Name]["output"]["Type"];
+
+/** The operations one runtime serves. */
+export type PluginOperationIn<Runtime extends PluginRuntime> = {
+  readonly [Name in PluginOperationName]: Runtime extends PluginOperations[Name]["runtimes"][number]
+    ? Name
+    : never;
+}[PluginOperationName];
+
+/** The operation of a name, or undefined when dx has none. */
+export const pluginOperation = (
+  name: unknown,
+):
+  | (PluginOperationSpec & { readonly name: PluginOperationName })
+  | undefined =>
+  typeof name === "string" && Object.hasOwn(PLUGIN_OPERATIONS, name)
+    ? {
+        ...PLUGIN_OPERATIONS[name as PluginOperationName],
+        name: name as PluginOperationName,
+      }
+    : undefined;
+
+/** The operations served in one runtime, by name. */
+export const pluginOperationsIn = (
+  runtime: PluginRuntime,
+): ReadonlyArray<PluginOperationName> =>
+  (Object.keys(PLUGIN_OPERATIONS) as Array<PluginOperationName>).filter(
+    (name) =>
+      (
+        PLUGIN_OPERATIONS[name].runtimes as ReadonlyArray<PluginRuntime>
+      ).includes(runtime),
+  );

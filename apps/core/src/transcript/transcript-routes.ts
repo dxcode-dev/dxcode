@@ -17,11 +17,13 @@ import {
   transcriptItems,
   transcriptPage,
 } from "@dx/transcript";
-import type {
-  FlueClient,
-  FlueConversationFinalOutput,
-  FlueConversationMessage,
-  FlueConversationSettlement,
+import {
+  FlueApiError,
+  type FlueClient,
+  type FlueConversationFinalOutput,
+  type FlueConversationHistoryOptions,
+  type FlueConversationMessage,
+  type FlueConversationSettlement,
 } from "@flue/sdk";
 import { Option, Schema } from "effect";
 import { type Context, Hono } from "hono";
@@ -43,6 +45,12 @@ import { transcriptLogger } from "../logging.js";
  *
  * Both answer 404 `SERVER_TRANSCRIPT_DISABLED` unless the person turned on
  * the `server-transcript` experimental feature.
+ *
+ * Flue creates a Thread's conversation stream with its first message, so a
+ * Thread that has none answers Flue's history with 404 `stream_not_found`.
+ * Its transcript is empty: the page has no items, and updates send an empty
+ * `reset` and keep following until the first message arrives, as Flue's own
+ * `observe()` treats a missing stream (phase `absent`).
  */
 
 /** As the web reads history (`THREAD_HISTORY_PAGE`). */
@@ -97,6 +105,35 @@ export const serverTranscriptOn = async (db: D1Database, userId: string) => {
     return typeof found?.enabled === "boolean" ? found.enabled : featureDefault;
   } catch {
     return featureDefault;
+  }
+};
+
+/** Flue's offset before any batch, where a new stream starts. */
+const ORIGIN_OFFSET = "-1";
+
+const EMPTY_CONVERSATION = {
+  messages: [],
+  settlements: [],
+  finalOutputs: [],
+} as const;
+
+/** Flue's answer for a Thread whose conversation stream does not exist yet. */
+const isStreamNotFound = (cause: unknown) =>
+  cause instanceof FlueApiError &&
+  cause.status === 404 &&
+  (cause.body as { error?: { type?: unknown } } | undefined)?.error?.type ===
+    "stream_not_found";
+
+/** One history page, or `undefined` while the Thread has no conversation. */
+const historyPage = async (
+  flue: FlueClient,
+  options: FlueConversationHistoryOptions,
+) => {
+  try {
+    return await flue.history(options);
+  } catch (cause) {
+    if (isStreamNotFound(cause)) return undefined;
+    throw cause;
   }
 };
 
@@ -168,12 +205,18 @@ export const createTranscriptRoutes = (
       const threadId = await admit(context, dependencies);
       if (threadId instanceof Response) return threadId;
       const before = context.req.query("before");
-      const page = await dependencies
-        .flue(threadId, context.env)
-        .history({ ...PAGE, ...(before ? { before } : {}) });
+      const page = await historyPage(dependencies.flue(threadId, context.env), {
+        ...PAGE,
+        ...(before ? { before } : {}),
+      });
       const body = Schema.encodeUnknownSync(TranscriptPageResponseSchema)({
         status: "success",
-        data: transcriptPage(conversationModel(page), page),
+        data:
+          page === undefined
+            ? transcriptPage(conversationModel(EMPTY_CONVERSATION), {
+                offset: ORIGIN_OFFSET,
+              })
+            : transcriptPage(conversationModel(page), page),
       });
       return context.json(body, 200, { "cache-control": "no-store" });
     })
@@ -231,8 +274,19 @@ export const createTranscriptRoutes = (
             error: snapshot.error?.message,
           });
         }
-        if (snapshot.phase === "absent" || snapshot.phase === "error") {
+        if (snapshot.phase === "error") {
           close();
+          return;
+        }
+        // No stream yet, or no longer: Flue's observer retries until one
+        // exists, and its first snapshot then differs in incarnation.
+        if (snapshot.phase === "absent") {
+          if (incarnation === undefined) return;
+          incarnation = undefined;
+          model = conversationModel(EMPTY_CONVERSATION);
+          sent = transcriptItems(model);
+          sentOffset = ORIGIN_OFFSET;
+          write(sse("reset", transcriptPage(model, { offset: ORIGIN_OFFSET })));
           return;
         }
         const conversation = snapshot.conversation;
@@ -269,8 +323,14 @@ export const createTranscriptRoutes = (
         if (!running || Date.now() - changedAt < RECONCILE_MS) return;
         reconciling = true;
         try {
-          const page = await flue.history(PAGE);
-          if (closed || sent === undefined || page.offset < sentOffset) return;
+          const page = await historyPage(flue, PAGE);
+          if (
+            page === undefined ||
+            closed ||
+            sent === undefined ||
+            page.offset < sentOffset
+          )
+            return;
           const next = withPage(sent, transcriptItems(conversationModel(page)));
           const ops = transcriptItemOps(sent, next);
           sent = next;
@@ -319,16 +379,26 @@ export const createTranscriptRoutes = (
       // The first event comes from one history read, with the cursor to page
       // back from; the live stream then only sends what changed since.
       const flue = dependencies.flue(threadId, context.env);
-      const first = await flue.history(PAGE);
-      model = conversationModel(first);
+      let first: Awaited<ReturnType<typeof historyPage>>;
+      try {
+        first = await historyPage(flue, PAGE);
+      } catch (cause) {
+        close();
+        throw cause;
+      }
+      model = conversationModel(first ?? EMPTY_CONVERSATION);
       sent = transcriptItems(model);
-      incarnation = first.incarnation;
-      sentOffset = first.offset;
+      incarnation = first?.incarnation;
+      sentOffset = first?.offset ?? ORIGIN_OFFSET;
+      const firstPage = first ?? { offset: ORIGIN_OFFSET };
       const body = new ReadableStream<Uint8Array>({
         start(started) {
           controller = started;
           write(
-            sse("reset", transcriptPage(model as TranscriptViewModel, first)),
+            sse(
+              "reset",
+              transcriptPage(model as TranscriptViewModel, firstPage),
+            ),
           );
           observation.start();
         },

@@ -3,6 +3,11 @@ import * as React from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ThreadComposer } from "./thread-composer.js";
+// The composer's file previews and the image viewer load lazily. Loaded
+// with the file, the tests wait for them to render, not for cold imports
+// that outlasted vi.waitFor's second on a loaded release runner.
+import "../../shared/ui/image-viewer.js";
+import "./image-attachment-previews.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 

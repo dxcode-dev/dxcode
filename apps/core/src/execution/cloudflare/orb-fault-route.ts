@@ -13,7 +13,10 @@ import type { OrbFaultPlan } from "./orb-container-faults.js";
  *
  *   POST   /v1/threads/:threadId/orb/fault
  *          { "startDelaySeconds": 150, "destroyHangs": true, "minutes": 30,
- *            "dropAfterSeconds": 540, "starts": 1 }
+ *            "dropAfterSeconds": 540, "starts": 1, "refreshDue": true }
+ *
+ * `refreshDue` also makes a paused Orb's snapshot refresh due now, so its
+ * alarm runs the refresh (a restore with a sleeping entrypoint) at once.
  *   DELETE /v1/threads/:threadId/orb/fault
  */
 const FaultRequest = Schema.Struct({
@@ -28,10 +31,12 @@ const FaultRequest = Schema.Struct({
   starts: Schema.optional(
     Schema.Finite.check(Schema.isBetween({ minimum: 1, maximum: 100 })),
   ),
+  refreshDue: Schema.optional(Schema.Boolean),
 });
 
 interface FaultTarget {
   injectFault(plan: OrbFaultPlan | null): Promise<void>;
+  makeRefreshDue(): Promise<"due" | "not-paused">;
 }
 
 const target = (env: AppEnv["Bindings"], threadId: string) => {
@@ -71,7 +76,14 @@ export const threadOrbFaultRoutes = new Hono<AppEnv>()
       until: Date.now() + Math.round(request.value.minutes * 60_000),
     };
     await orb.injectFault(plan);
-    return context.json({ status: "success", data: plan });
+    const refresh =
+      request.value.refreshDue === true
+        ? await orb.makeRefreshDue()
+        : undefined;
+    return context.json({
+      status: "success",
+      data: refresh === undefined ? plan : { ...plan, refresh },
+    });
   })
   .delete("/:threadId/orb/fault", async (context) => {
     const threadId = threadOf(context.req.param("threadId"));

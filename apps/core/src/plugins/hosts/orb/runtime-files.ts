@@ -14,9 +14,10 @@ import {
  * - the plugin's entry → `DX_PLUGIN_ENTRY`, in the plugin's own files.
  *
  * `main.mjs` speaks dxd's line protocol on fd 3 (see the dxd plugin-host
- * module): `call` lines run a runtime method with a host stand-in whose every
- * method is a `host` line that dxd relays to the calling Worker's
- * `PluginHost`, so the process reaches exactly what the Worker host would.
+ * module): `call` lines run a runtime method with a host stand-in whose
+ * `call(name, input)` is a `host` line that dxd relays to the calling
+ * Worker's `PluginHost`, so the process reaches exactly what the Worker host
+ * would. Only `exec` runs here, streaming, once dx admits it.
  * Bytes cross as `{ "$dxBytes": base64 }`.
  */
 
@@ -160,14 +161,17 @@ const hostFor = (id) =>
     get(_target, method) {
       // Not a thenable: awaiting the host must not call it.
       if (typeof method !== "string" || method === "then") return undefined;
-      if (method === "exec") return (request) => shell(id, request ?? {});
-      // ctx.log also lands in this process's own log, beside console output.
-      if (method === "log")
-        return (level, message, data) => {
+      if (method !== "call") return (...args) => ask(id, method, args);
+      // Every ctx operation is call(name, input), Core's dispatcher.
+      return (name, input) => {
+        if (name === "exec") return shell(id, input ?? {});
+        // ctx.log also lands in this process's own log, beside console output.
+        if (name === "log") {
+          const { level, message, data } = input ?? {};
           console.error("[" + String(level) + "] " + String(message) + (data === undefined ? "" : " " + JSON.stringify(data)));
-          return ask(id, method, [level, message, data]);
-        };
-      return (...args) => ask(id, method, args);
+        }
+        return ask(id, "call", [name, input]);
+      };
     },
   });
 

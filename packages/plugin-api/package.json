@@ -1,0 +1,26 @@
+{
+  "name": "@dxcode/plugin-api",
+  "version": "0.1.0",
+  "description": "The table of operations a dx plugin calls, as Effect schemas: what dx's plugin SDK, its runtimes, its program API, and its install review are derived from.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "generate": "tsx scripts/generate-sdk.ts",
+    "check": "tsx scripts/generate-sdk.ts --check && tsc -p tsconfig.check.json && node scripts/check-sdk-alone.mjs"
+  },
+  "dependencies": {
+    "effect": "4.0.5"
+  },
+  "devDependencies": {
+    "tsx": "4.23.12"
+  }
+}

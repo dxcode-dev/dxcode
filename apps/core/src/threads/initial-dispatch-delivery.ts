@@ -13,6 +13,8 @@ import { publishRealtimeInvalidation } from "../realtime/publication.js";
 import { recordAdmittedThreadSubmission } from "./activity.js";
 import {
   deliverInitialDispatch,
+  type InitialDispatchOutcome,
+  type PendingInitialDispatch,
   readPendingInitialDispatch,
   sweepInitialDispatches,
 } from "./initial-dispatch.js";
@@ -249,6 +251,121 @@ export const answerReadsWhileFirstMessagePending =
       report("timed-out");
     } catch (cause) {
       // Flue's answer stands; the page reads again.
+      report("error", cause);
+    }
+  };
+
+/**
+ * A send that cannot create the Thread's agent (no `uid`, no creation data)
+ * while the Thread's first message is still on its way. Core's own senders
+ * (a plugin's `threads.post`, mail, automations, Spaces, another Thread)
+ * send this way, and a Thread opened a moment before has no agent yet, so
+ * Flue refuses the send as `invalid_request`: it would create the agent
+ * without its creation data. When Flue refuses such a send this way, the
+ * Thread's pending first message is delivered (it stays first), and the
+ * send goes to Flue once more. Flue admitted nothing the first time, and the
+ * send keeps its idempotency key. A send Flue admits costs nothing here; a
+ * first message that failed to start keeps the refusal.
+ */
+export const answerSendsWhileFirstMessagePending =
+  (
+    flue: AgentReader,
+    {
+      deliver = async (bindings: Bindings, pending: PendingInitialDispatch) =>
+        deliverInitialDispatch(
+          { ...initialDispatchDelivery(bindings), retryDelaysMs: [250, 1_000] },
+          pending,
+        ),
+    }: {
+      /** Delivers the Thread's pending first message to its agent. */
+      deliver?: (
+        bindings: Bindings,
+        pending: PendingInitialDispatch,
+      ) => Promise<InitialDispatchOutcome>;
+    } = {},
+  ): MiddlewareHandler<AppEnv> =>
+  async (context, next) => {
+    // Read before `next()`: afterwards the params belong to Flue's route.
+    const threadId = context.req.param("threadId") as ThreadId | undefined;
+    if (context.req.method !== "POST" || threadId === undefined) return next();
+    // The body as admission rewrote it, kept to send again.
+    const sent = await context.req.raw.clone().text();
+    await next();
+    if (context.res.status !== 400) return;
+    let delivered: Record<string, unknown> | undefined;
+    try {
+      const parsed: unknown = JSON.parse(sent);
+      delivered =
+        typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+          ? (parsed as Record<string, unknown>)
+          : undefined;
+    } catch {
+      return;
+    }
+    if (
+      delivered === undefined ||
+      "uid" in delivered ||
+      "initialData" in delivered ||
+      (delivered.kind !== "user" && delivered.kind !== "chat")
+    )
+      return;
+    const refusal = (await context.res
+      .clone()
+      .json()
+      .catch(() => undefined)) as
+      | { readonly error?: { readonly type?: unknown } }
+      | undefined;
+    if (refusal?.error?.type !== "invalid_request") return;
+    const db = context.env.DB as D1Database;
+    const report = (outcome: string, cause?: unknown) =>
+      threadPersistenceLogger.info(
+        "A send waited for a new Thread's first message.",
+        {
+          event: "agent_send_first_message_wait",
+          threadId,
+          outcome,
+          ...(cause === undefined
+            ? {}
+            : { code: cause instanceof Error ? cause.name : "UNKNOWN" }),
+        },
+      );
+    try {
+      const state = await firstMessageState(db, threadId);
+      // Not a new Thread's first message: Flue's refusal stands.
+      if (state === "failed") return report("first-message-failed");
+      if (state === "pending") {
+        const pending = await readPendingInitialDispatch(db, threadId);
+        if (pending !== undefined) {
+          const outcome = await deliver(context.env, pending);
+          if (outcome.kind !== "admitted")
+            return report(`first-message-${outcome.kind}`);
+        }
+      }
+      // Pending and now delivered, or delivered by the creating request
+      // since Flue answered: the agent exists, so the send goes again.
+      const url = new URL(context.req.url);
+      url.pathname = `/${threadId}`;
+      const executionContext = (() => {
+        try {
+          return context.executionCtx;
+        } catch {
+          return undefined;
+        }
+      })();
+      const answer = await flue.fetch(
+        new Request(url, {
+          method: "POST",
+          headers: context.req.raw.headers,
+          body: sent,
+        }),
+        context.env,
+        executionContext,
+      );
+      context.res = undefined;
+      context.res = answer;
+      report(`answered-${answer.status}`);
+    } catch (cause) {
+      // Flue's refusal stands.
       report("error", cause);
     }
   };

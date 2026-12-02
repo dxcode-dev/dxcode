@@ -48,6 +48,10 @@ import { automationKeys } from "./automations/automations-queries.js";
 import { defaultPaneLayout } from "./panes/pane-layout.js";
 import { ViewsMenuButton } from "./panes/pane-menus.js";
 import { ThreadHeader as BareThreadHeader } from "./thread-header.js";
+// The automation sheet loads lazily. Loaded with the file, the overflow
+// test waits for the sheet to render, not for a cold import that outlasted
+// vi.waitFor's second on a loaded release runner.
+import "./automations/automation-views.js";
 // The title bar's layout rules live in the app stylesheet.
 import "../../styles.css";
 

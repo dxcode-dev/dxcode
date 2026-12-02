@@ -37,3 +37,9 @@ strip = true
 lto = true
 codegen-units = 1
 panic = "abort"
+
+# Tests run the debug build, which self-updates by hashing its own ~100 MB
+# image. Unoptimized, SHA-256 took that long enough on a loaded release runner
+# to outlast the test's waits; optimized, it takes a fraction of a second.
+[profile.dev.package.sha2]
+opt-level = 3

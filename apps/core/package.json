@@ -1,7 +1,7 @@
 {
   "name": "@dx/core",
   "private": true,
-  "version": "0.2.211",
+  "version": "0.2.212",
   "license": "FSL-1.1-ALv2",
   "type": "module",
   "scripts": {
@@ -20,6 +20,7 @@
     "@dx/api": "workspace:^",
     "@dx/domain": "workspace:^",
     "@dx/transcript": "workspace:^",
+    "@dxcode/plugin-api": "workspace:^",
     "@dxcode/plugin-ui": "workspace:^",
     "@effect/sql-d1": "4.0.5",
     "@flue/runtime": "file:../../third-party/flue/runtime-d412203d7c134bd248769f0838f55ac41b770f37.tgz",

@@ -34,7 +34,7 @@ const drafts = () => import("../drafts/orb.js");
 export const PLUGIN_WORKER_COMPATIBILITY_DATE = "2026-08-20";
 
 /** Bump to restart every plugin worker when the runtime module changes. */
-const RUNTIME_GENERATION = 11;
+const RUNTIME_GENERATION = 13;
 
 export const pluginWorkerId = (
   install: {

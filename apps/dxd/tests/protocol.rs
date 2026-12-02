@@ -2334,11 +2334,17 @@ async fn real_daemon_reports_memory_and_stops_listed_processes() {
 
     // About 48 MiB held in a shell that ignores SIGTERM, a plain sleeper,
     // and a stand-in Claude Code run: the runner and the CLI it starts.
+    // The shell then waits with its own timed `read` on a FIFO nobody
+    // writes: a `sleep 1` loop started a new child in its folder every
+    // second, which the snapshot listed and which had exited by the time a
+    // loaded runner checked it below.
+    let hold = fixture.state.join("memory-hog-hold");
     let hog = ProcessGuard(
         Command::new("bash")
             .args([
                 "-c",
-                "trap '' TERM; x=$(head -c 50000000 /dev/zero | tr '\\0' a); echo held; while :; do sleep 1; done",
+                "trap '' TERM; mkfifo \"$0\"; x=$(head -c 50000000 /dev/zero | tr '\\0' a); echo held; while :; do read -rt 1 <> \"$0\"; done",
+                hold.to_str().unwrap(),
             ])
             .current_dir(&fixture.repo)
             .stdout(Stdio::piped())

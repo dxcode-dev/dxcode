@@ -60,30 +60,42 @@ describe("parseCommit", () => {
       return seed / 2 ** 31;
     };
     let matched = 0;
+    // Compared by hand and asserted once: 100,000 `expect` calls took 5 s on
+    // a loaded release runner, past the test's timeout.
+    const differences: Array<{
+      line: string;
+      parsed: ReturnType<typeof oracle> | string;
+      expected: ReturnType<typeof oracle>;
+    }> = [];
     for (let index = 0; index < 50_000; index += 1) {
       let line = "";
       const length = Math.floor(random() * 14);
       for (let part = 0; part < length; part += 1)
         line += alphabet[Math.floor(random() * alphabet.length)];
       if (random() < 0.7) line += `> ${Math.floor(random() * 1e6)} +0000`;
-      const expected = oracle(line);
-      if (expected !== undefined) matched += 1;
-      let actual: ReturnType<typeof oracle>;
+      const found = oracle(line);
+      if (found !== undefined) matched += 1;
+      const expected =
+        found === undefined
+          ? undefined
+          : { ...found, name: found.name || "Unknown" };
+      let parsed: ReturnType<typeof oracle> | string;
       try {
-        const parsed = parseCommit(commit([`committer ${line}`]));
-        actual = { name: parsed.authorName, at: parsed.committedAt.getTime() };
+        const commitData = parseCommit(commit([`committer ${line}`]));
+        parsed = {
+          name: commitData.authorName,
+          at: commitData.committedAt.getTime(),
+        };
       } catch (cause) {
-        expect(cause).toBeInstanceOf(GitWireError);
-        actual = undefined;
+        parsed = cause instanceof GitWireError ? undefined : String(cause);
       }
-      expect({ line, parsed: actual }).toEqual({
-        line,
-        parsed:
-          expected === undefined
-            ? undefined
-            : { ...expected, name: expected.name || "Unknown" },
-      });
+      const same =
+        typeof parsed === "object" && expected !== undefined
+          ? parsed.name === expected.name && parsed.at === expected.at
+          : parsed === expected;
+      if (!same) differences.push({ line, parsed, expected });
     }
+    expect(differences).toEqual([]);
     // The generator must reach parseable lines, not only rejections.
     expect(matched).toBeGreaterThan(1_000);
   });

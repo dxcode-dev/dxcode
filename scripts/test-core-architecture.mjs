@@ -24,6 +24,11 @@ const write = (path, source) => {
   writeFileSync(target, source);
 };
 const remove = (path) => rmSync(join(root, "apps/core/src", path));
+const writeMigration = (name, sql) => {
+  const target = join(root, "apps/core/migrations", name);
+  mkdirSync(dirname(target), { recursive: true });
+  writeFileSync(target, sql);
+};
 const check = (...flags) => {
   const result = spawnSync(
     process.execPath,
@@ -34,7 +39,8 @@ const check = (...flags) => {
 };
 const counts = () => JSON.parse(readFileSync(baseline, "utf8"));
 
-// One violation of each count, written to a fixture Core.
+// One violation of each count, written to a fixture Core: its file, its
+// source, and the baseline entry it raises when that is not the file.
 const violations = {
   "route-calls": [
     "automations/wake.ts",
@@ -55,7 +61,22 @@ export const harness = (model) => (isClaudeCodeModel(model) ? "claude" : "dx");`
     `import { template } from "../email/templates.js";
 export const send = () => template;`,
   ],
+  // threads/agent-tools.ts already imports email/sender.ts.
+  "import-cycle": [
+    "email/thread-link.ts",
+    `import { ownerRequest } from "../threads/owner-request.js";
+export const request = ownerRequest;`,
+    "apps/core/src/email",
+  ],
+  // threads/store.ts already writes threads.
+  "table-writes-outside-owner": [
+    "projects/deletion.ts",
+    `export const removeThreads = (db, id) =>
+  db.prepare("DELETE FROM threads WHERE project_id = ?").bind(id).run();`,
+    "threads",
+  ],
 };
+const named = (path, entry) => entry ?? `apps/core/src/${path}`;
 
 try {
   write(
@@ -88,6 +109,32 @@ const parts = new Hono();
 parts.route("/v1/threads", threadRoutes);
 export const read = (path) => parts.fetch(new Request(path));`,
   );
+  writeMigration(
+    "0001_initial.sql",
+    `CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT, project_id TEXT);
+CREATE TABLE IF NOT EXISTS "thread_draft" (thread_id TEXT);`,
+  );
+  write(
+    "threads/store.ts",
+    `export const rename = (db, id, title) =>
+  db.prepare("UPDATE threads SET title = ? WHERE id = ?").bind(title, id).run();
+export const saveDraft = (sql, id) =>
+  sql\`insert or replace into "thread_draft" (thread_id) values (\${id})\`;`,
+  );
+  write(
+    "spaces/drafts.ts",
+    `// Comments and type-only imports do not count: DELETE FROM thread_draft.
+import type { rename } from "../threads/store.js";
+import { type saveDraft } from "../threads/store.js";
+export type Draft = typeof rename | typeof saveDraft;
+export const note = "Update status set to done, and delete from history.";
+export const clear = (db) => db.prepare("DELETE FROM space_draft").run();`,
+  );
+  write(
+    "threads/space-link.ts",
+    `import { note } from "../spaces/drafts.js";
+export const spaceNote = note;`,
+  );
   write(
     "threads/agent-tools.test.ts",
     `import { ownerRequest } from "./owner-request.js"; ownerRequest({}, "GET", "/v1/github");`,
@@ -104,20 +151,22 @@ export const read = (path) => parts.fetch(new Request(path));`,
       "harness-by-model-id": {},
       "provider-names": {},
       "entry-bypass": {},
+      "import-cycle": {},
+      "table-writes-outside-owner": {},
     },
-    "A mounted Hono app's fetch and a wrapper's callers count; its forwarding call, comments, owners, tests, Copilot, and logger names do not",
+    "A mounted Hono app's fetch and a wrapper's callers count; its forwarding call, comments, owners, tests, Copilot, logger names, type-only cycles, one folder's writes, and SQL-like prose do not",
   );
   assert.equal(check().status, 0, "An unchanged tree passes");
 
-  for (const [key, [path, source]] of Object.entries(violations)) {
+  for (const [key, [path, source, entry]] of Object.entries(violations)) {
     write(path, source);
     const risen = check();
     assert.equal(risen.status, 1, `A new ${key} violation fails`);
     assert.match(risen.output, new RegExp(`- ${key}: \\d+, baseline allows`));
     assert.match(
       risen.output,
-      new RegExp(`apps/core/src/${path}: 1 \\(baseline 0\\)`),
-      `${key} names the file that rose`,
+      new RegExp(`${named(path, entry)}: 1 \\(baseline 0\\)`),
+      `${key} names the file, folder, or table that rose`,
     );
     assert.equal(
       check("--update").status,
@@ -140,10 +189,15 @@ export const read = (path) => parts.fetch(new Request(path));`,
       "harness-by-model-id": { "apps/core/src/spaces/agent-model.ts": 1 },
       "provider-names": { "apps/core/src/automations/subscriptions.ts": 1 },
       "entry-bypass": { "apps/core/src/mail/send.ts": 1 },
+      "import-cycle": {
+        "apps/core/src/email": 1,
+        "apps/core/src/threads": 1,
+      },
+      "table-writes-outside-owner": { threads: 1 },
     }),
   );
   assert.equal(check().status, 0, "The baseline allows today's violations");
-  for (const [key, [path]] of Object.entries(violations)) {
+  for (const [key, [path, , entry]] of Object.entries(violations)) {
     remove(path);
     const lowered = check();
     assert.equal(lowered.status, 1, `A removed ${key} violation fails`);
@@ -151,12 +205,41 @@ export const read = (path) => parts.fetch(new Request(path));`,
     assert.match(lowered.output, /check-core-architecture\.mjs --update/);
     assert.equal(check("--update").status, 0, `--update lowers ${key}`);
     assert.equal(
-      counts()[key][`apps/core/src/${path}`],
+      counts()[key][named(path, entry)],
       undefined,
       `${key} baseline is lowered`,
     );
     assert.equal(check().status, 0, `The lowered ${key} baseline passes`);
   }
+
+  // Each writer beyond a table's first counts: a third folder writing a
+  // shared table fails, and removing a writer lowers the count.
+  const [writerPath, writerSource] = violations["table-writes-outside-owner"];
+  write(writerPath, writerSource);
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0, "A second writer is recorded");
+  assert.equal(counts()["table-writes-outside-owner"].threads, 1);
+  write(
+    "spaces/archive.ts",
+    `export const archive = (db, id) =>
+  db.prepare("UPDATE threads SET title = '' WHERE id = ?").bind(id).run();`,
+  );
+  const third = check();
+  assert.equal(third.status, 1, "A third writer of a shared table fails");
+  assert.match(
+    third.output,
+    /- table-writes-outside-owner: 2, baseline allows 1/,
+  );
+  assert.match(third.output, /threads: 2 \(baseline 1\)/);
+  assert.equal(check("--update").status, 1, "--update refuses a third writer");
+  remove("spaces/archive.ts");
+  assert.equal(check().status, 0, "Back to two writers passes");
+  remove(writerPath);
+  const fewer = check();
+  assert.equal(fewer.status, 1, "A removed writer asks for a lower baseline");
+  assert.match(fewer.output, /table-writes-outside-owner: 0, baseline 1/);
+  assert.equal(check("--update").status, 0, "--update lowers the writers");
+  assert.equal(counts()["table-writes-outside-owner"].threads, undefined);
 
   // The same total in another file is a stale baseline, not a rise.
   write(...violations["provider-names"]);

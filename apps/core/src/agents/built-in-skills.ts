@@ -14,6 +14,7 @@ import {
 } from "./built-in-skill-names.js";
 import browserUse from "./built-in-skills/browser-use/skill.md?raw";
 import buildingPluginsApi from "./built-in-skills/building-plugins/reference/plugin-api.ts.txt?raw";
+import buildingPluginsOperations from "./built-in-skills/building-plugins/reference/plugin-operations.ts.txt?raw";
 import buildingPluginsUi from "./built-in-skills/building-plugins/reference/plugin-ui.md?raw";
 import buildingPluginsReadme from "./built-in-skills/building-plugins/reference/README.md?raw";
 import buildingPlugins from "./built-in-skills/building-plugins/skill.md?raw";
@@ -74,6 +75,7 @@ const sources: ReadonlyArray<{
       "SKILL.md": buildingPlugins,
       "reference/README.md": buildingPluginsReadme,
       "reference/plugin-api.ts.txt": buildingPluginsApi,
+      "reference/plugin-operations.ts.txt": buildingPluginsOperations,
       "reference/plugin-ui.md": buildingPluginsUi,
     },
   },

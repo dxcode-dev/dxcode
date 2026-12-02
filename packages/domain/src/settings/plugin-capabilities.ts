@@ -1,3 +1,4 @@
+import { listInWords, PLUGIN_PERMISSION_REVIEW } from "@dxcode/plugin-api";
 import type {
   PluginBundleCode,
   PluginCodeEvent,
@@ -45,11 +46,7 @@ export interface PluginCapabilityInput {
   readonly code?: PluginBundleCode | undefined;
 }
 
-/** "a", "a and b", "a, b, and c". */
-export const listInWords = (items: ReadonlyArray<string>) =>
-  items.length <= 2
-    ? items.join(" and ")
-    : `${items.slice(0, -1).join(", ")}, and ${items.at(-1)}`;
+export { listInWords };
 
 const hostOf = (endpoint: string) =>
   URL.canParse(endpoint) ? new URL(endpoint).host : endpoint;
@@ -83,16 +80,18 @@ const SAID_ELSEWHERE: ReadonlySet<string> = new Set([
   CHANNEL_WITHDRAW_EVENT,
 ]);
 
+// What the operations under a permission do, from the operation table.
+const review = PLUGIN_PERMISSION_REVIEW;
 const UI_TEXT = {
-  prompt: "Asks you questions above the message box",
-  notify: "Shows notifications",
-  "quick-action": "Adds buttons above the message box",
+  prompt: review["ui:prompt"].install(),
+  notify: review["ui:notify"].install(),
+  "quick-action": review["ui:quick-action"].install(),
 } as const satisfies Record<PluginCodeUiGrant, string>;
 
 const THREAD_TEXT = {
-  create: "Starts Threads as you",
-  read: "Reads Threads you can open",
-  post: "Posts messages into Threads",
+  create: review["threads:create"].install(),
+  read: review["threads:read"].install(),
+  post: review["threads:post"].install(),
 } as const satisfies Record<PluginCodeThreadGrant, string>;
 
 /** "every 15 minutes", "on a schedule", or "when it starts one". */
@@ -134,37 +133,15 @@ export const pluginCapabilities = (
   if (code === undefined) return out;
   const { permissions } = code;
   if (permissions.network.length > 0)
-    add(
-      "network",
-      `Calls ${listInWords(permissions.network.map((host) => (host.startsWith("*.") ? `any address under ${host.slice(2)}` : host)))}`,
-    );
+    add("network", review.network.install(code));
   if (permissions.secrets.length > 0)
-    add(
-      "secrets",
-      `Uses your ${permissions.secrets.length === 1 ? "secret" : "secrets"} ${listInWords(permissions.secrets)}`,
-    );
-  if (permissions.tools.length > 0)
-    add("tools", `Uses dx's ${listInWords(permissions.tools)} tools`);
-  if (permissions.ai)
-    add(
-      "ai",
-      (permissions.models ?? []).length === 0
-        ? "Asks the Thread's model questions"
-        : `Asks models questions: the Thread's model, or ${listInWords(permissions.models ?? [])}`,
-    );
-  if (permissions.agents === true)
-    add(
-      "agents",
-      `Runs its own agents as Threads, on your model connections${
-        (code.agentModes ?? []).length === 0
-          ? ""
-          : `, in ${listInWords((code.agentModes ?? []).map(({ label }) => label))} mode`
-      }`,
-    );
+    add("secrets", review.secrets.install(code));
+  if (permissions.tools.length > 0) add("tools", review.tools.install(code));
+  if (permissions.ai) add("ai", review.ai.install(code));
+  if (permissions.agents === true) add("agents", review.agents.install(code));
   for (const grant of pluginThreadGrants(permissions.threads))
     add(`threads:${grant}`, THREAD_TEXT[grant]);
-  if (permissions.shell === true)
-    add("shell", "Runs commands in each Thread's Orb, as you");
+  if (permissions.shell === true) add("shell", review.shell.install());
   if (code.hosts?.orb !== undefined)
     add(
       "orb",
@@ -206,10 +183,7 @@ export const pluginCapabilities = (
   for (const channel of code.channels ?? [])
     add(`channel:${channel.kind}`, CHANNEL_TEXT[channel.kind]);
   if (permissions.notifications === true)
-    add(
-      "notifications",
-      "Notifies people about Threads, and may ask them to acknowledge an alert by phone, push, email, or in dx: your workspace's members for a workspace install, you for your own",
-    );
+    add("notifications", review.notifications.install());
   // Schedules and listeners: on the program when there is one, else inside
   // dx with no Orb, so no Orb cost.
   const where = code.service === undefined ? " inside dx, with no Orb" : "";
@@ -232,10 +206,7 @@ export const pluginCapabilities = (
   for (const event of permissions.events)
     if (!SAID_ELSEWHERE.has(event)) add(`event:${event}`, EVENT_TEXT[event]);
   if ((permissions.plugins ?? []).length > 0)
-    add(
-      "plugins",
-      `Calls the ${listInWords(permissions.plugins ?? [])} ${(permissions.plugins ?? []).length === 1 ? "plugin" : "plugins"}`,
-    );
+    add("plugins", review.plugins.install(code));
   if ((code.exports ?? []).length > 0)
     add(
       "exports",
@@ -284,23 +255,23 @@ export const pluginPermissionChangeText = (
         ? EVENT_TEXT[value as PluginCodeEvent]
         : `Runs on ${value}`;
     case "network":
-      return `Calls ${value}`;
+      return review.network.change(value);
     case "secrets":
-      return `Uses your secret ${value}`;
+      return review.secrets.change(value);
     case "tools":
-      return `Uses dx's ${value} tool`;
+      return review.tools.change(value);
     case "ui":
       return value in UI_TEXT ? UI_TEXT[value as PluginCodeUiGrant] : value;
     case "ai":
-      return "Asks the Thread's model questions";
+      return review.ai.change();
     case "threads":
       return `${value[0]?.toUpperCase() ?? ""}${value.slice(1)}`;
     case "models":
       return `Asks ${value} questions`;
     case "agents":
-      return value;
+      return review.agents.change(value);
     case "shell":
-      return "Runs commands in each Thread's Orb, as you";
+      return review.shell.change();
     case "settings":
       return `Needs you to set ${value}`;
     case "mcp":
@@ -310,7 +281,7 @@ export const pluginPermissionChangeText = (
     case "binaries":
       return `Installs ${value}`;
     case "plugins":
-      return `Calls the ${value} plugin`;
+      return review.plugins.change(value);
     case "views":
       return value;
     case "exports":

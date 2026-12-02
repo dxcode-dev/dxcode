@@ -15,8 +15,10 @@ import { organization } from "better-auth/plugins";
 import { Effect, Option, Schema } from "effect";
 import { deletePersonGrants } from "../feedback-widget/store.js";
 import type { Bindings } from "../http/types.js";
+import { betterAuthLogger } from "../logging.js";
 import { clientAddressHeaders } from "../off-cloudflare/settings.js";
 import { primaryDatabase } from "../persistence/d1-session.js";
+import { isD1Unavailable } from "../persistence/d1-unavailable.js";
 import {
   admitNewIdentity,
   sendSignInRefusal,
@@ -342,9 +344,11 @@ export const createAuth = (
       : Array.isArray(authenticationPlugin)
         ? authenticationPlugin
         : [authenticationPlugin];
+  const failure: { cause?: unknown } = {};
   const auth = betterAuth({
     appName: "dx",
     database: bindings.DB,
+    logger: { level: "warn", log: logBetterAuth(failure) },
     secret: requirements.secret,
     baseURL: requirements.authUrl,
     basePath: "/api/auth",
@@ -483,10 +487,56 @@ export const createAuth = (
     ],
   });
   assertAuthApiKey(auth);
+  internalFailures.set(auth, failure);
   return auth;
 };
 
 export type DxAuth = ReturnType<typeof createAuth>;
+
+/**
+ * What Better Auth caught last, per instance. Its endpoints log a store
+ * failure and throw a generic `APIError` ("Failed to get session") without
+ * the cause; the log is the only place the cause survives.
+ */
+const internalFailures = new WeakMap<object, { cause?: unknown }>();
+
+const logBetterAuth =
+  (failure: { cause?: unknown }) =>
+  (
+    level: "debug" | "info" | "warn" | "error",
+    message: string,
+    ...args: unknown[]
+  ) => {
+    const cause = args.find((arg) => arg instanceof Error) ?? args[0];
+    if (level === "error") failure.cause = cause;
+    // An outage is expected to pass; the request answers 503 and logs it.
+    const logged = level === "error" && isD1Unavailable(cause) ? "warn" : level;
+    betterAuthLogger[logged](`Better Auth: ${message}`, {
+      event: "better_auth_log",
+      ...(cause instanceof Error
+        ? {
+            errorName: cause.name,
+            errorMessage: cause.message.slice(0, 300),
+            errorStack: cause.stack?.split("\n").slice(1, 6).join("\n"),
+          }
+        : {}),
+    });
+  };
+
+/**
+ * The cause Better Auth caught and dropped when `error` is its generic
+ * internal error ("Failed to get session"), else undefined.
+ */
+export const betterAuthFailure = (
+  auth: DxAuth | undefined,
+  error: unknown,
+): unknown =>
+  auth !== undefined &&
+  error instanceof Error &&
+  error.name === "APIError" &&
+  (error as { status?: unknown }).status === "INTERNAL_SERVER_ERROR"
+    ? internalFailures.get(auth)?.cause
+    : undefined;
 
 export const sessionPrincipal = (session: {
   readonly session: { readonly id: string };

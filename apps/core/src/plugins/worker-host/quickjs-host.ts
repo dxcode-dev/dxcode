@@ -4,6 +4,7 @@ import type {
 } from "quickjs-emscripten-core";
 import { getCodeWasm } from "../code/providers/wasm.js";
 import type { PluginCallInfo, PluginHost } from "./host.js";
+import { operationServedIn } from "./operations.js";
 import { RUNTIME_MODULE } from "./runtime.js";
 
 /**
@@ -29,70 +30,20 @@ export const QUICKJS_PLUGIN_LIMITS = {
   pendingArgChars: 64 * 1024 * 1024,
 } as const;
 
-/** The PluginHost methods a plugin may call; nothing else is reachable. */
-const HOST_METHODS = new Set([
-  "log",
-  "storageGet",
-  "storageSet",
-  "storageDelete",
-  "storageList",
-  // Views described as data: ctx.views.set.
-  "viewSet",
-  "viewGet",
-  "settings",
-  "fetch",
-  "secret",
-  "callTool",
-  "generate",
-  "createThread",
-  // Plugin agents: runs a child Thread and waits for its answer.
-  "runAgent",
-  "exec",
-  // Plugin UI (M3); absent methods fail like any unknown one.
-  "uiPrompt",
-  "uiNotify",
-  "createQuickAction",
-  "removeQuickAction",
-  // Thread access: permissions.threads read and post.
-  "threadInfo",
-  "threadMessages",
-  "threadPost",
-  // Ctx.host(kind).call.
-  "hostCall",
-  // Another plugin's exports, through dx.
-  "pluginCall",
-  // A direct trigger's URL.
-  "triggerUrl",
-  // Notifying people, and a channel delivery's outcome.
-  "notificationsSend",
-  "notificationsOutcome",
-  "notificationsRespond",
-  // The asks it opened.
-  "asksGet",
-  "asksUpdate",
-  "asksAnswer",
-  "asksClose",
-  // Durable host.
-  "sqlExec",
-  "blobPut",
-  "blobGet",
-  "blobDelete",
-  "blobList",
-  "jobsSchedule",
-  "jobsCancel",
-  "jobsList",
-  "watchOpen",
-  "watchClose",
-  "wake",
-]);
+/**
+ * The plugin reaches dx only through `call(name, input)`, Core's dispatcher,
+ * and only for the operations the table serves QuickJS
+ * (`operationServedIn`); nothing else on the host is reachable.
+ */
+const HOST_METHOD = "call";
 
 /** What the plugin runtime needs that QuickJS lacks: a Workers shim. */
-const SHIMS = `
+export const QUICKJS_SHIMS = `
 // A plugin's console goes to dx's log, as from its Dynamic Worker.
 globalThis.console = Object.freeze(Object.fromEntries(
   ["log", "info", "debug", "warn", "error"].map((level) => [level, (...values) =>
-    __host("log", JSON.stringify([level === "warn" || level === "error" ? level : "info",
-      values.map((value) => typeof value === "string" ? value : JSON.stringify(value)).join(" "), {}])).catch(() => {})]),
+    __host("call", JSON.stringify(["log", { level: level === "warn" || level === "error" ? level : "info",
+      message: values.map((value) => typeof value === "string" ? value : JSON.stringify(value)).join(" "), data: {} }])).catch(() => {})]),
 ));
 // Timers wait on the host; a call ends once its result is in, so a timer
 // still waiting then (such as a handler's own timeout) is dropped.
@@ -178,6 +129,33 @@ export type QuickJSPluginOperation =
  * Runs one operation of a plugin in a fresh QuickJS runtime and returns
  * what the plugin runtime's method returned, as JSON.
  */
+/**
+ * The modules dx writes for each QuickJS call, beside the runtime module and
+ * the plugin's own: Workers stand-ins and the driver that runs one call.
+ */
+export const quickjsDxModules = (): Record<string, string> => ({
+  "cloudflare:workers": "export class WorkerEntrypoint {}",
+  // One call per QuickJS runtime, so its one store is that call's.
+  "node:async_hooks":
+    "export class AsyncLocalStorage { run(store, fn) { this.store = store; return fn(); } getStore() { return this.store; } }",
+  [DRIVER]: `import Entrypoint from ${JSON.stringify(`./${RUNTIME_MODULE}`)};
+const operation = JSON.parse(__operation);
+const call = __call === "" ? undefined : JSON.parse(__call);
+const host = new Proxy({}, {
+  get: (_target, method) => (...args) => __host(String(method), JSON.stringify(args)),
+});
+const entry = new Entrypoint();
+const result =
+  operation.kind === "describe" ? await entry.describe()
+  : operation.kind === "dispatch" ? await entry.dispatch(operation.event, operation.payload, call, host)
+  : operation.kind === "runCommand" ? await entry.runCommand(operation.id, call, host)
+  : operation.kind === "hostCall" ? await entry.hostCall(operation.fn, operation.args, operation.from, call, host)
+  : operation.kind === "callExport" ? await entry.callExport(operation.fn, operation.args, call, host, operation.ms)
+  : await entry.callTool(operation.name, operation.input, call, host);
+__result(result === undefined ? "" : JSON.stringify(result));
+`,
+});
+
 export const runPluginInQuickJS = async (input: {
   /** Every module of the plugin worker, by path, as the loader would get. */
   readonly modules: Readonly<Record<string, string>>;
@@ -235,26 +213,7 @@ export const runPluginInQuickJS = async (input: {
     );
   const modules: Record<string, string> = {
     ...input.modules,
-    "cloudflare:workers": "export class WorkerEntrypoint {}",
-    // One call per QuickJS runtime, so its one store is that call's.
-    "node:async_hooks":
-      "export class AsyncLocalStorage { run(store, fn) { this.store = store; return fn(); } getStore() { return this.store; } }",
-    [DRIVER]: `import Entrypoint from ${JSON.stringify(`./${RUNTIME_MODULE}`)};
-const operation = JSON.parse(__operation);
-const call = __call === "" ? undefined : JSON.parse(__call);
-const host = new Proxy({}, {
-  get: (_target, method) => (...args) => __host(String(method), JSON.stringify(args)),
-});
-const entry = new Entrypoint();
-const result =
-  operation.kind === "describe" ? await entry.describe()
-  : operation.kind === "dispatch" ? await entry.dispatch(operation.event, operation.payload, call, host)
-  : operation.kind === "runCommand" ? await entry.runCommand(operation.id, call, host)
-  : operation.kind === "hostCall" ? await entry.hostCall(operation.fn, operation.args, operation.from, call, host)
-  : operation.kind === "callExport" ? await entry.callExport(operation.fn, operation.args, call, host, operation.ms)
-  : await entry.callTool(operation.name, operation.input, call, host);
-__result(result === undefined ? "" : JSON.stringify(result));
-`,
+    ...quickjsDxModules(),
   };
   try {
     const setString = (name: string, value: string) => {
@@ -329,21 +288,21 @@ __result(result === undefined ? "" : JSON.stringify(result));
       deferreds.add(deferred);
       const work = Promise.resolve()
         .then(() => {
-          const target = host as unknown as Record<string, unknown> | undefined;
-          const fn = target?.[method];
           // Arguments cross as JSON here, so a handler can't reach dx.
-          if (!HOST_METHODS.has(method) || typeof fn !== "function")
+          if (method !== HOST_METHOD || host === undefined)
             throw new Error(`dx has no ${method} for plugins here.`);
-          const args = JSON.parse(argsJson) as unknown[];
+          const [name, operationInput] = JSON.parse(argsJson) as unknown[];
+          const operation = operationServedIn("quickjs", name);
           // A prompt or an agent's answer waits on others, not on the code.
-          if (method !== "uiPrompt" && method !== "runAgent")
-            return (fn as (...values: unknown[]) => unknown).apply(host, args);
+          if (operation.waitsOnPeople !== true)
+            return host.call(name, operationInput);
           if (waitingOnPeople++ === 0) waitingSince = Date.now();
-          return Promise.resolve(
-            (fn as (...values: unknown[]) => unknown).apply(host, args),
-          ).finally(() => {
-            if (--waitingOnPeople === 0) deadline += Date.now() - waitingSince;
-          });
+          return Promise.resolve(host.call(name, operationInput)).finally(
+            () => {
+              if (--waitingOnPeople === 0)
+                deadline += Date.now() - waitingSince;
+            },
+          );
         })
         .then((value) => {
           if (disposed) return;
@@ -384,7 +343,7 @@ __result(result === undefined ? "" : JSON.stringify(result));
       },
       (base, requested) => resolve(base, requested),
     );
-    vm.unwrapResult(vm.evalCode(SHIMS)).dispose();
+    vm.unwrapResult(vm.evalCode(QUICKJS_SHIMS)).dispose();
     evaluation = vm.unwrapResult(
       vm.evalCode(
         `import ${JSON.stringify(`./${DRIVER}`)};`,

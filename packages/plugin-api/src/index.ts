@@ -1,0 +1,31 @@
+/**
+ * The dx plugin API as data: one definition per operation a plugin calls
+ * (wiki/plugin-api-design.md). Core's dispatcher, the plugin runtime's
+ * `ctx`, the hosts' allowlists, and the install review are derived from it.
+ */
+export {
+  defineOperation,
+  type PluginCallGrant,
+  type PluginCallGrants,
+  type PluginOperationArgument,
+  type PluginOperationForm,
+  type PluginOperationSpec,
+  type PluginReviewPermission,
+  type PluginRuntime,
+} from "./operation.js";
+export {
+  PLUGIN_OPERATIONS,
+  type PluginOperation,
+  type PluginOperationIn,
+  type PluginOperationInput,
+  type PluginOperationName,
+  type PluginOperationOutput,
+  type PluginOperations,
+  pluginOperation,
+  pluginOperationsIn,
+} from "./operations.js";
+export {
+  listInWords,
+  PLUGIN_PERMISSION_REVIEW,
+  type PluginReviewManifest,
+} from "./review.js";

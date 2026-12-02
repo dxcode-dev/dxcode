@@ -5,6 +5,7 @@ import {
   type UserId,
   WorkloadIdentityUnauthorized,
 } from "@dx/domain";
+import { PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
 import { Effect, Option, Schema } from "effect";
 import { loadAuthenticationRequirements } from "../../auth/requirements.js";
 import type { Bindings } from "../../http/types.js";
@@ -31,7 +32,10 @@ import { setServiceViewState } from "./views.js";
  * placed on this plugin Orb, and that the Orb may still run (its payer
  * still belongs to its workspace). Nothing here reaches a model.
  *
- * Paths: `/state/<key>` (GET, PUT, DELETE), `/state?prefix=` (GET),
+ * Operations: `POST /<operation>` with the operation's input, for each one
+ * the operation table serves a program (operations.ts). The paths below are
+ * the same operations in the form programs were built against:
+ * `/state/<key>` (GET, PUT, DELETE), `/state?prefix=` (GET),
  * `/settings` (GET, the install's settings over their defaults),
  * `/views/<viewId>/state` (POST), `/threads` (POST), `/threads/<id>/messages`
  * (POST), `/id-token` (POST), and `/mcp/servers` (GET, for a program that
@@ -51,13 +55,15 @@ const reply = (status: number, body: unknown = {}): ServiceReply => ({
 const refuse = (status: number, code: string, message: string) =>
   reply(status, { error: { code, message } });
 
-export const STATE_KEY_LIMIT = 1_000;
-export const STATE_VALUE_BYTES = 65_536;
-const THREAD_PROMPT_CHARS = 32_000;
-const THREAD_KEY_CHARS = 200;
-const POST_CHARS = 30_000;
+export const STATE_KEY_LIMIT = PLUGIN_OPERATIONS["storage.set"].limits.keys;
+export const STATE_VALUE_BYTES =
+  PLUGIN_OPERATIONS["storage.set"].limits.valueBytes;
+const opens = PLUGIN_OPERATIONS["threads.open"].limits;
+const THREAD_PROMPT_CHARS = opens.promptChars;
+const THREAD_KEY_CHARS = opens.keyChars;
+const POST_CHARS = PLUGIN_OPERATIONS["threads.post"].limits.textChars;
 /** Opening Threads is bounded per install: at most this many an hour. */
-const THREAD_OPENS_PER_HOUR = 20;
+const THREAD_OPENS_PER_HOUR = opens.perHour;
 
 /** The install as the worker host's helpers expect it. */
 export const installRecord = (
@@ -183,7 +189,23 @@ const route = async (
   url: URL,
   segments: ReadonlyArray<string>,
 ): Promise<ServiceReply> => {
-  const [head, second, third] = segments.map(decodeURIComponent);
+  let decoded: Array<string>;
+  try {
+    decoded = segments.map(decodeURIComponent);
+  } catch {
+    return refuse(400, "bad-path", `${url.pathname} is not a valid path.`);
+  }
+  const [head, second, third] = decoded;
+  // The operation form: POST /<operation> (operations.ts).
+  if (head?.includes(".") && second === undefined) {
+    const { programOperation } = await import("./operations.js");
+    const answered = await programOperation(
+      { bindings, db, install },
+      request,
+      head,
+    );
+    if (answered !== undefined) return answered;
+  }
   const body = (request.body ?? {}) as Record<string, unknown>;
   switch (head) {
     case "state":
@@ -210,7 +232,7 @@ const route = async (
       break;
     case "settings":
       if (request.method !== "GET" || second !== undefined) break;
-      return settings(db, install);
+      return installSettings(db, install);
     case "id-token":
       if (request.method !== "POST") break;
       return issueInstallToken(bindings, db, install, body);
@@ -260,8 +282,8 @@ export const installState = async (
       .all<{ key: string }>();
     return reply(200, { keys: results.map((row) => row.key) });
   }
-  if (key.length > 256)
-    return refuse(400, "bad-key", "A state key is at most 256 characters.");
+  if (key.length < 1 || key.length > 256)
+    return refuse(400, "bad-key", "A state key is 1 to 256 characters.");
   if (method === "GET") {
     const row = await db
       .prepare(
@@ -324,7 +346,7 @@ export const installState = async (
 // ─── Settings ──────────────────────────────────────────────────────────────
 
 /** The install's settings, as `ctx.settings.get()` gives function code. */
-const settings = async (
+export const installSettings = async (
   db: D1Database,
   install: ServiceInstall,
 ): Promise<ServiceReply> => {
@@ -397,6 +419,8 @@ export const openInstallThread = async (
   db: D1Database,
   install: ServiceInstall,
   body: Record<string, unknown>,
+  /** Keeps the first message's delivery running after the answer. */
+  waitUntil?: (promise: Promise<unknown>) => void,
 ): Promise<ServiceReply> => {
   if (
     !pluginThreadGrants(install.code.permissions.threads).includes("create")
@@ -509,6 +533,7 @@ export const openInstallThread = async (
         ownerUserId: owner as UserId,
         // A program's text, not the person's own word.
         automation: "external",
+        ...(waitUntil === undefined ? {} : { waitUntil }),
       },
       "POST",
       "/v1/threads",

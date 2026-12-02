@@ -49,6 +49,7 @@ export const builtInSkillsLogger = getLogger([
 export const requestLogger = getLogger(["dx", "http", "request"]);
 export const httpErrorLogger = getLogger(["dx", "http", "error"]);
 export const authenticationLogger = getLogger(["dx", "auth", "authentication"]);
+export const betterAuthLogger = getLogger(["dx", "auth", "better-auth"]);
 export const authorizationLogger = getLogger(["dx", "auth", "authorization"]);
 export const applicationAuditLogger = getLogger([
   "dx",

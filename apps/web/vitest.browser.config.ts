@@ -78,6 +78,9 @@ export const touchScreenTests = [
   "src/features/threads/transcript-selection-phone.browser.test.tsx",
 ];
 
+/** How long a browser test waits for a condition by default. */
+const BROWSER_WAIT_MS = 5_000;
+
 export const browserProject = ({
   name,
   include,
@@ -110,6 +113,14 @@ export const browserProject = ({
       include,
       exclude: [...configDefaults.exclude, ...exclude],
       setupFiles: ["./src/testing/browser-test-setup.ts"],
+      // Waits for what renders eventually, such as a component whose chunk
+      // loads on first use, get 5 s inside a test's 15 s, not 1 s. Every test
+      // file loads the app's chunks cold and unbundled in its own frame; on
+      // a loaded four-core release runner a first load passed 1 s, and
+      // tests failed waiting for code, not for behavior. A wait still ends
+      // as soon as its condition holds (browser-test-setup.ts does the same
+      // for vi.waitFor and vi.waitUntil).
+      expect: { poll: { timeout: BROWSER_WAIT_MS } },
       // Chromium running beside the node tests starved their timing-sensitive
       // cases on a four-core machine, so this project runs after them.
       sequence: { groupOrder: 1 },

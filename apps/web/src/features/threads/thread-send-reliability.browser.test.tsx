@@ -78,6 +78,10 @@ vi.mock("./attachment-upload.js", async (importOriginal) => ({
 }));
 
 import { AgentPanel, type AgentPanelOptions } from "./agent-panel.js";
+// The composer loads its file previews lazily. Loaded with the file, the
+// first attach waits for the preview to render, not for a cold import that
+// outlasted vi.waitFor's second on a loaded release runner.
+import "./image-attachment-previews.js";
 import type { ComposerMentions } from "./sharing/chat-composer.js";
 import { threadKeys } from "./thread-queries.js";
 import { ThreadSessionRegistry } from "./thread-session-registry.js";
