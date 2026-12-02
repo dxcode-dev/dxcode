@@ -164,6 +164,15 @@ beforeEach(async () => {
     env.DB.prepare(
       "UPDATE threads SET workspace_access = 'view', shared_workspace_id = ? WHERE id = ?",
     ).bind(workspaceId, memberPrivateThread.id),
+    // A schedule in the workspace's Project, which must stop, and one in the
+    // member's own Project, which must survive.
+    env.DB.prepare(
+      `INSERT INTO thread_schedule (thread_id, owner_user_id, title, prompt,
+         rrule, time_zone, label, run_mode, enabled, next_run_at, created_at,
+         updated_at)
+       VALUES (?1, ?3, 'Nightly', 'Run it', 'FREQ=DAILY', 'UTC', 'Daily', 'existing', 1, 'now', 'now', 'now'),
+              (?2, ?3, 'Nightly', 'Run it', 'FREQ=DAILY', 'UTC', 'Daily', 'existing', 1, 'now', 'now', 'now')`,
+    ).bind(memberThread.id, memberPrivateThread.id, member),
     // Workspace secrets and keys, and the member's own personal key, which
     // must survive.
     env.DB.prepare(
@@ -414,6 +423,10 @@ describe("deleting a workspace in workerd with real D1", () => {
         "SELECT count(*) AS n FROM member WHERE organizationId = ?",
         workspaceId,
       ],
+      [
+        "SELECT count(*) AS n FROM thread_schedule WHERE thread_id = ?",
+        memberThread.id,
+      ],
     ] as const)
       expect(await count(sql, value), sql).toBe(0);
     expect(
@@ -425,6 +438,12 @@ describe("deleting a workspace in workerd with real D1", () => {
     expect(
       await count(
         "SELECT count(*) AS n FROM model_credential WHERE id = 'wsdel-cred-me'",
+      ),
+    ).toBe(1);
+    expect(
+      await count(
+        "SELECT count(*) AS n FROM thread_schedule WHERE thread_id = ?",
+        memberPrivateThread.id,
       ),
     ).toBe(1);
     expect(

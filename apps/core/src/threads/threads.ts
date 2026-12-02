@@ -1,7 +1,4 @@
-import {
-  CreateThreadRequestSchema,
-  type InitialThreadMessageSchema,
-} from "@dx/api";
+import type { InitialThreadMessageSchema } from "@dx/api";
 import type {
   Principal,
   ThreadModelSelection,
@@ -13,6 +10,7 @@ import type { Context as HonoContext, MiddlewareHandler } from "hono";
 import type { AppEnv, Bindings } from "../http/types.js";
 import type { MessageAttribution } from "../thread-sharing/admission.js";
 import { threadOpenRefusalReply } from "./open-reply.js";
+import { ThreadOpenRequest } from "./open-request.js";
 import type {
   ThreadPosted,
   ThreadPostInput,
@@ -26,7 +24,9 @@ import { THREAD_POST_REFUSALS } from "./post-refusals.js";
 import type {
   ThreadCreation,
   ThreadOpened,
+  ThreadOpenMarks,
   ThreadOpenRefusal,
+  ThreadOpenRuntime,
 } from "./start.js";
 
 /**
@@ -94,6 +94,16 @@ export interface ThreadOpenOptions {
   /** A Space's child: the person whose message made the Space start it. */
   readonly requestedBy?: UserId;
   readonly creation?: ThreadCreation;
+  /** The request this open answers, for its logs and refusals. */
+  readonly requestId?: string;
+  /**
+   * When the request arrived, and where each startup phase's end is
+   * written: `POST /v1/threads` reports them as Server-Timing.
+   */
+  readonly timing?: {
+    readonly startedAt: number;
+    readonly marks: ThreadOpenMarks;
+  };
 }
 
 /**
@@ -143,9 +153,14 @@ export interface ThreadsRun {
   readonly waitUntil?: (promise: Promise<unknown>) => void;
   /** Where links to a message's files point. */
   readonly origin?: string;
+  /**
+   * Replaces parts of how an open starts the Thread's agent, title, and
+   * Orb: tests stand in for Flue's dispatch here.
+   */
+  readonly openRuntime?: Partial<ThreadOpenRuntime>;
 }
 
-/** The create-thread request `openThread` validates, from the options. */
+/** What `openThread` opens, from the options, before it is decoded. */
 const openRequest = (input: ThreadOpenOptions) => ({
   ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
   ...(input.runnerProfileId === undefined
@@ -155,7 +170,7 @@ const openRequest = (input: ThreadOpenOptions) => ({
     ? {}
     : { runnerMachineId: input.runnerMachineId }),
   ...(input.title === undefined ? {} : { title: input.title }),
-  ...(input.keepTitle === true ? { generateTitle: false } : {}),
+  ...(input.keepTitle === true ? { keepTitle: true } : {}),
   ...(input.selection === undefined ? {} : { selection: input.selection }),
   ...(input.message === undefined && input.threadId === undefined
     ? {}
@@ -163,7 +178,7 @@ const openRequest = (input: ThreadOpenOptions) => ({
   ...(input.message === undefined
     ? {}
     : {
-        initialMessage: {
+        message: {
           body: input.message.text,
           attachments: input.message.images ?? [],
         },
@@ -187,7 +202,7 @@ const open =
   (bindings: Bindings, run: ThreadsRun) => (input: ThreadOpenOptions) =>
     Effect.promise(async () => {
       const { InvalidThreadRequest, openThread } = await startModule();
-      const decoded = Schema.decodeUnknownResult(CreateThreadRequestSchema)(
+      const decoded = Schema.decodeUnknownResult(ThreadOpenRequest)(
         openRequest(input),
       );
       if (Result.isFailure(decoded))
@@ -210,7 +225,7 @@ const open =
             ? {}
             : { requestedBy: input.requestedBy }),
           ...(input.creation === undefined ? {} : { creation: input.creation }),
-          requestId: `threads_open_${crypto.randomUUID()}`,
+          requestId: input.requestId ?? `threads_open_${crypto.randomUUID()}`,
           requestUrl: `${run.origin ?? "http://localhost"}/v1/threads`,
         },
         {
@@ -218,6 +233,12 @@ const open =
           executionCtx: () => ({
             waitUntil: (promise) => waitUntil(promise.catch(() => undefined)),
           }),
+          ...(run.openRuntime === undefined
+            ? {}
+            : { runtime: run.openRuntime }),
+          ...(input.timing === undefined
+            ? {}
+            : { startedAt: input.timing.startedAt, marks: input.timing.marks }),
         },
       );
     }).pipe(

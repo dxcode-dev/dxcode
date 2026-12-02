@@ -1,4 +1,5 @@
 import type { Schema } from "effect";
+import type { PluginOperationReview } from "./sentences.js";
 
 /**
  * The form of one plugin operation: a call plugin code makes into dx, written
@@ -193,6 +194,12 @@ export interface PluginOperationSpec<
   readonly grant?: PluginCallGrant;
   /** The manifest permission whose review sentence covers it. */
   readonly permission?: PluginReviewPermission;
+  /**
+   * What it lets the plugin do, as the install review says it. The review
+   * shows it once for each permission the manifest grants; the operations
+   * under one permission share it.
+   */
+  readonly review: PluginOperationReview;
   /** Where dx serves it. */
   readonly runtimes: ReadonlyArray<PluginRuntime>;
   /**

@@ -98,6 +98,19 @@ const bindings: Bindings = {
   BYOK_CREDENTIAL_COORDINATOR: env.BYOK_CREDENTIAL_COORDINATOR,
 };
 
+/**
+ * The Threads service the agent's tools use, as its Durable Object builds
+ * it, with Flue's dispatch of a first message stood in for.
+ */
+const toolThreadsService = Threads.fromEnv(bindings, {
+  openRuntime: {
+    dispatchInitialMessage: async (request) =>
+      ({ submissionId: `sub_${(request as { id: string }).id}` }) as never,
+    titleAgent: async () => undefined,
+    warmInitialAgent: async () => null,
+  },
+});
+
 const appFor = (userId: UserId) => {
   const app = new Hono<AppEnv>();
   app.use("*", requestId);
@@ -155,7 +168,7 @@ const startChild = async (spaceId: ThreadId, title: string) => {
   children += 1;
   const tools = createThreadTools(
     spaceId,
-    () => ({ db: env.DB, bindings }),
+    () => ({ db: env.DB, bindings, threads: toolThreadsService }),
     `sub_progress_${children}`,
     false,
     owner,

@@ -8,6 +8,7 @@ import {
   deletePrefix,
   standaloneArtifactImageKey,
 } from "../thread-artifacts/store.js";
+import { deleteThreadStorageRows } from "../thread-storage/store.js";
 
 /**
  * Finishes moving the artifacts of the old artifact homes (0198): each was
@@ -165,9 +166,7 @@ const moveOne = async (db: D1Database, bucket: R2Bucket, move: MoveRow) => {
   await deletePrefix(bucket, artifactThreadPrefix(homeId));
   for (const file of files) await bucket.delete(file.object_key);
   await db.batch([
-    db
-      .prepare("DELETE FROM thread_storage_files WHERE thread_id = ?")
-      .bind(homeId),
+    deleteThreadStorageRows(db, homeId),
     db
       .prepare("DELETE FROM standalone_artifact_move WHERE artifact_id = ?")
       .bind(artifactId),

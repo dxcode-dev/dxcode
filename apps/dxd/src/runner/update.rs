@@ -155,6 +155,25 @@ fn download(config: &Config, url: &str, sha256: &str) -> Result<Vec<u8>, String>
     Ok(bytes)
 }
 
+/// Checks a release signature: `key` is the base64 Ed25519 public key built
+/// into dxd, `signature` the base64 signature Core offers with the update.
+fn verify_signature(key: &str, message: &str, signature: &str) -> Result<(), String> {
+    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+    let key: [u8; 32] = B64
+        .decode(key)
+        .ok()
+        .and_then(|k| k.try_into().ok())
+        .ok_or("bad built-in key")?;
+    let key = VerifyingKey::from_bytes(&key).map_err(|e| e.to_string())?;
+    let sig: [u8; 64] = B64
+        .decode(signature)
+        .ok()
+        .and_then(|s| s.try_into().ok())
+        .ok_or("update has no valid signature")?;
+    key.verify(message.as_bytes(), &Signature::from_bytes(&sig))
+        .map_err(|_| "update signature does not verify; ignoring it".to_string())
+}
+
 /// Applies an update offered as `{version, assets: {<os>-<arch>: {url, sha256, signature?}}}`.
 /// Returns `Ok(true)` when the new binary is in place and the caller should restart.
 pub fn stage_update(paths: &Paths, config: &Config, offer: &Value) -> Result<bool, String> {
@@ -176,21 +195,12 @@ pub fn stage_update(paths: &Paths, config: &Config, offer: &Value) -> Result<boo
         .ok_or("update has no build for this machine")?;
     let sha = entry["sha256"].as_str().ok_or("update has no SHA-256")?;
     if let Some(key) = RELEASE_KEY {
-        use ed25519_dalek::{Signature, Verifier, VerifyingKey};
         let message = format!("dxd {version} {} {sha}", platform());
-        let key: [u8; 32] = B64
-            .decode(key)
-            .ok()
-            .and_then(|k| k.try_into().ok())
-            .ok_or("bad built-in key")?;
-        let key = VerifyingKey::from_bytes(&key).map_err(|e| e.to_string())?;
-        let sig: [u8; 64] = B64
-            .decode(entry["signature"].as_str().unwrap_or_default())
-            .ok()
-            .and_then(|s| s.try_into().ok())
-            .ok_or("update has no valid signature")?;
-        key.verify(message.as_bytes(), &Signature::from_bytes(&sig))
-            .map_err(|_| "update signature does not verify; ignoring it".to_string())?;
+        verify_signature(
+            key,
+            &message,
+            entry["signature"].as_str().unwrap_or_default(),
+        )?;
     }
     log(&format!("update: downloading dxd {version}"));
     let bytes = download(config, url, sha)?;
@@ -222,4 +232,41 @@ pub fn restart(paths: &Paths) -> String {
         .env(HANDOFF_ENV, "1")
         .exec();
     format!("restart into {} failed: {err}", exe.display())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::verify_signature;
+
+    // Signed with ed25519-dalek 2.2.0 (the version before 3.0.0) from the
+    // secret key [7; 32]: releases signed for runners already in the field
+    // must keep verifying.
+    const KEY_V2: &str = "6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw=";
+    const MESSAGE_V2: &str =
+        "dxd 0.16.0 linux-x64 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+    const SIGNATURE_V2: &str =
+        "tdOuqde6x/m3R/DI2MGZNfG5H9QPeoOHzXUXsOii3RhYAeEXSTlTA+ZLLhHxrL3Xa+TvDx5qG74Z++iAvbJWBA==";
+
+    #[test]
+    fn signature_made_with_ed25519_dalek_2_verifies() {
+        assert_eq!(verify_signature(KEY_V2, MESSAGE_V2, SIGNATURE_V2), Ok(()));
+    }
+
+    #[test]
+    fn rfc8032_test_vector_1_verifies() {
+        let key = "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=";
+        let sig = "5VZDAMNgrHKQhuLMgG6CioSHfx645dl02HPgZSJJAVVfuIIVkKM7rMYeOXAc+bRr0lv18FlbviRlUUFDjnoQCw==";
+        assert_eq!(verify_signature(key, "", sig), Ok(()));
+    }
+
+    #[test]
+    fn tampered_message_or_signature_is_rejected() {
+        let other = MESSAGE_V2.replace("0.16.0", "0.16.1");
+        assert!(verify_signature(KEY_V2, &other, SIGNATURE_V2).is_err());
+        let mut sig = SIGNATURE_V2.to_string();
+        sig.replace_range(0..1, "u");
+        assert!(verify_signature(KEY_V2, MESSAGE_V2, &sig).is_err());
+        assert!(verify_signature(KEY_V2, MESSAGE_V2, "").is_err());
+        assert!(verify_signature("", MESSAGE_V2, SIGNATURE_V2).is_err());
+    }
 }

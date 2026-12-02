@@ -238,6 +238,26 @@ export const deleteSchedule = async (db: D1Database, threadId: string) =>
   ).meta.changes > 0;
 
 /**
+ * The statement that removes the schedules of the Threads `threads` selects,
+ * for the caller's D1 batch. `threads` is a SELECT of Thread IDs and `only`
+ * an optional further condition; both may use the caller's placeholders,
+ * which `params` binds. Example: a project's deletion passes
+ * `SELECT id FROM threads WHERE project_id = ?1` with `[projectId, now]`.
+ */
+export const deleteSchedulesOfThreads = (
+  db: D1Database,
+  threads: string,
+  params: ReadonlyArray<unknown>,
+  only?: string,
+) =>
+  db
+    .prepare(
+      `DELETE FROM thread_schedule
+        WHERE thread_id IN (${threads})${only === undefined ? "" : ` AND ${only}`}`,
+    )
+    .bind(...params);
+
+/**
  * Schedules whose next firing has come, taken in turns across owners: each
  * owner's oldest due schedule, then each one's second, and so on, oldest
  * first within a turn. One owner with many due schedules takes only the

@@ -1,3 +1,5 @@
+// The names only: the hooks' schemas stay out of the web app's first load.
+import { PLUGIN_HOOK_NAMES } from "@dxcode/plugin-api/hook-names";
 import { Context, type Effect, Schema } from "effect";
 import type { PersistenceUnavailable } from "../persistence/errors.js";
 import { Timestamp } from "../persistence/timestamp.js";
@@ -226,39 +228,12 @@ export const PluginArchivedMode = Schema.Literals(PLUGIN_ARCHIVED_MODES);
 
 export type PluginArchivedMode = typeof PluginArchivedMode.Type;
 
-/** dx's code layer: the events a plugin's code may handle. */
-export const PLUGIN_CODE_EVENTS = [
-  "session.start",
-  "agent.start",
-  "agent.end",
-  "tool.call",
-  "tool.result",
-  "trigger.received",
-  "changes.prompt",
-  // Once when the Thread is archived or restored; 10 s, no Orb.
-  "thread.archived",
-  "thread.unarchived",
-  // A manifest schedule's run, for a plugin without a service: { name, scheduledAt }.
-  "job.run",
-  // A message on a manifest listener's URL: { name, data }.
-  "listener.event",
-  // A request to one of its direct triggers; the handler's reply answers it.
-  "trigger.request",
-  // One notification to deliver on a channel it provides; it answers
-  // { accepted: true } or { accepted: false, error }.
-  "notification.deliver",
-  // That delivery's ask ended: stop asking on it.
-  "notification.withdraw",
-  // For a channel on `account`: a person asked to link their account, and
-  // answers { redirect } or { code, instructions }; or removed it.
-  "account.link",
-  "account.unlinked",
-  // For a plugin that notifies people, about the asks it opened.
-  "ask.answered",
-  "ask.deadline",
-  "ask.expired",
-  "notification.outcome",
-] as const;
+/**
+ * dx's code layer: the events a plugin's code may handle, in the manifest's
+ * order. Each is a hook in the plugin API's table (`@dxcode/plugin-api`),
+ * which also holds its payload, result, time limit, and review sentence.
+ */
+export const PLUGIN_CODE_EVENTS = PLUGIN_HOOK_NAMES;
 
 export const PluginCodeEvent = Schema.Literals(PLUGIN_CODE_EVENTS);
 

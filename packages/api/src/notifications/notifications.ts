@@ -293,10 +293,29 @@ export const SetPhoneNumberRequestSchema = Schema.Struct({
 
 export type SetPhoneNumberRequest = typeof SetPhoneNumberRequestSchema.Type;
 
-/** The path of a route about one channel kind. */
-export const NotificationChannelParamsSchema = Schema.Struct({
+/** The path of a route about a person's link of a kind through one install. */
+export const AccountLinkParamsSchema = Schema.Struct({
   kind: NotificationChannelSchema,
+  pluginId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
 });
+
+/**
+ * An account the person linked for a kind on `account`, through one
+ * install. `active` is false once that install no longer runs for them:
+ * nothing is delivered to it, and they remove it or connect again.
+ */
+export const LinkedAccountDataSchema = Schema.Struct({
+  /** The install that linked it, and the one that delivers to it. */
+  pluginId: Schema.String,
+  /** The install's name, while it runs for them. */
+  name: Schema.optional(Schema.String.check(Schema.isMaxLength(128))),
+  /** "@arjun in Acme", as the plugin named it. */
+  label: Schema.optional(Schema.String.check(Schema.isMaxLength(128))),
+  linkedAt: Schema.String,
+  active: Schema.Boolean,
+});
+
+export type LinkedAccountData = typeof LinkedAccountDataSchema.Type;
 
 /**
  * One channel kind a plugin that runs for the person declares, as the
@@ -311,18 +330,11 @@ export const DeclaredChannelDataSchema = Schema.Struct({
   /** The plugins that provide it for them, the one that delivers first. */
   providers: Schema.Array(PhoneProviderDataSchema),
   /**
-   * The account they linked, for a kind on `account`. `active` is false
-   * once the install that linked it no longer runs for them: nothing is
-   * delivered to it, and they remove it or connect again.
+   * For a kind on `account`, the accounts they linked: at most one per
+   * install, so someone in two workspaces that each run Slack may hold
+   * two.
    */
-  account: Schema.optional(
-    Schema.Struct({
-      /** "@arjun in Acme", as the plugin named it. */
-      label: Schema.optional(Schema.String.check(Schema.isMaxLength(128))),
-      linkedAt: Schema.String,
-      active: Schema.Boolean,
-    }),
-  ),
+  accounts: Schema.optional(Schema.Array(LinkedAccountDataSchema)),
 });
 
 export type DeclaredChannelData = typeof DeclaredChannelDataSchema.Type;
@@ -341,7 +353,8 @@ export type NotificationChannelsData =
   (typeof NotificationChannelsResponseSchema.Type)["data"];
 
 /**
- * `POST /v1/notifications/channels/:kind/link`: how to finish linking. Open
+ * `POST /v1/notifications/channels/:kind/links/:pluginId`: how to finish
+ * linking through that install. Open
  * `redirect` to sign in to the service, which returns to Settings; or send
  * `code` as `instructions` say, such as a message to the service's bot.
  * Either way the link must finish before `expiresAt`.

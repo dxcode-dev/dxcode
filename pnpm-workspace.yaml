@@ -23,8 +23,9 @@ overrides:
   "@modelcontextprotocol/server@>=2 <2.3.0": 2.3.0
   "body-parser@>=2 <2.4.0": 2.4.0
   "brace-expansion@>=5 <5.0.12": 5.0.12
+  "cross-spawn@>=7 <7.1.2": 7.1.2
   "fast-uri@>=3 <3.1.9": 3.1.9
-  "fast-xml-parser@>=5 <5.12.0": 5.12.0
+  "fast-xml-parser@>=5 <5.12.1": 5.12.1
   "glob@>=13 <14.0.6": 14.0.6
   "hono@>=4 <4.13.16": 4.13.16
   "ip-address@>=10 <10.7.4": 10.7.4
@@ -32,7 +33,7 @@ overrides:
   "katex@>=0.16 <0.18.2": 0.18.2
   "lodash-es@<4.18.1": 4.18.1
   "lodash@<4.18.1": 4.18.1
-  "minimatch@>=10 <11.0.1": 11.0.1
+  "minimatch@>=10 <11.0.9": 11.0.9
   "nanoid@<3.3.18": 3.3.18
   "nanoid@>=4 <5.1.16": 5.1.16
   "postcss-selector-parser@>=6 <6.1.5": 6.1.5
@@ -47,6 +48,7 @@ overrides:
   "uuid@<11.1.1": 11.1.1
   "valibot@>=1 <1.4.2": 1.4.2
   "vite@>=8 <8.2.4": 8.2.4
+  "ws@>=8 <8.23.0": 8.23.0
   "zod@>=4 <4.6.6": 4.6.6
   # e2b pins this alias exactly, so the undici range above does not match it.
   "e2b>undici8": npm:undici@8.12.2

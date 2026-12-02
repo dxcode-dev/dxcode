@@ -1,3 +1,4 @@
+import { Effect, Layer } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@flue/runtime", () => ({
@@ -91,6 +92,57 @@ vi.mock("../agents/routes.js", async () => {
   return { dxAgentRoutes };
 });
 
+/**
+ * The Threads service the tools reach: it records each open, post, and
+ * read, as `Threads` would receive them, and answers as Flue would.
+ */
+const service = vi.hoisted(() => ({
+  calls: [] as Array<{ op: string; input: Record<string, unknown> }>,
+  refuseOpen: false,
+}));
+
+const standInThreads = Layer.succeed(
+  Threads,
+  Threads.of({
+    open: (input) =>
+      service.refuseOpen
+        ? Effect.fail({ _tag: "InvalidThreadRequest" } as never)
+        : Effect.sync(() => {
+            service.calls.push({ op: "open", input: { ...input } });
+            return {
+              thread: {
+                id: input.threadId,
+                projectId: input.projectId ?? "prj_none",
+              },
+              created: true,
+              initialSubmission: { submissionId: "sub_child" },
+            } as never;
+          }),
+    post: (input) =>
+      Effect.sync(() => {
+        service.calls.push({ op: "post", input: { ...input } });
+        return { submissionId: "sub_sent", deduplicated: false };
+      }),
+    resume: () => Effect.die("resume is not a Thread tool"),
+    read: (input) =>
+      Effect.sync(() => {
+        service.calls.push({ op: "read", input: { ...input } });
+        return {
+          kind: "history" as const,
+          payload: {
+            messages: [
+              {
+                role: "assistant",
+                purpose: "assistant",
+                parts: [{ type: "text", text: "Done: 3 files changed." }],
+              },
+            ],
+          },
+        };
+      }),
+  }),
+);
+
 const realtime = vi.hoisted(() => ({
   published: [] as string[],
 }));
@@ -165,6 +217,7 @@ vi.mock("../settings/routes.js", async () => {
 
 import { Models } from "../models/models.js";
 import { createThreadTools } from "./agent-tools.js";
+import { Threads } from "./threads.js";
 
 /** The owner's Choices: one mode served, one not, and two models. */
 const models = Models.inMemory({
@@ -368,7 +421,7 @@ const toolsFor = (db: D1Database, submissionId = "sub_turn_1") =>
   Object.fromEntries(
     createThreadTools(
       CALLER,
-      () => ({ db, bindings: { DB: db }, models }),
+      () => ({ db, bindings: { DB: db }, models, threads: standInThreads }),
       submissionId,
     ).map((tool) => [
       tool.name,
@@ -388,6 +441,8 @@ describe("Thread tools", () => {
     realtime.published.length = 0;
     written.length = 0;
     routes.status = { create: 201, send: 202 };
+    service.calls.length = 0;
+    service.refuseOpen = false;
   });
 
   it("offers create, send, status, wait, Orb and mode lookups, update, find, and read", () => {
@@ -496,9 +551,9 @@ describe("Thread tools", () => {
       data: { prompt: "Summarize.", agent_mode: "openai/gpt-mini" },
       toolCallId: "call_model_2",
     });
-    const selections = routes.requests
-      .filter(({ path }) => path === "/v1/threads")
-      .map(({ body }) => (body as Record<string, unknown>).selection);
+    const selections = service.calls
+      .filter(({ op }) => op === "open")
+      .map(({ input }) => input.selection);
     expect(selections).toEqual([
       {
         kind: "model",
@@ -543,18 +598,18 @@ describe("Thread tools", () => {
     });
     expect(first?.output.threadId).toMatch(/^thr_[0-9a-f-]{36}$/);
     expect(retried?.output.threadId).toBe(first?.output.threadId);
-    expect(routes.requests[0]).toEqual({
-      method: "POST",
-      path: "/v1/threads",
-      principal: { userId: OWNER, credentialScopes: ["personal", "workspace"] },
-      body: {
+    expect(service.calls[0]).toEqual({
+      op: "open",
+      input: {
+        actor: { userId: OWNER, credentialScopes: ["personal", "workspace"] },
+        attribution: { sourceThreadId: CALLER },
         threadId: first?.output.threadId,
         parentThreadId: CALLER,
         projectId: "prj_app",
         title: "Parser tests",
-        generateTitle: false,
+        keepTitle: true,
         selection: { kind: "mode", profileId: "default", mode: "high" },
-        initialMessage: { body: "Add tests for the parser.", attachments: [] },
+        message: { text: "Add tests for the parser." },
       },
     });
   });
@@ -655,7 +710,7 @@ describe("Thread tools", () => {
       data: { prompt: "Summarize the logs.", agent_mode: "low" },
       toolCallId: "call_2",
     });
-    const body = routes.requests[0]?.body as Record<string, unknown>;
+    const body = service.calls[0]?.input as Record<string, unknown>;
     expect(body).not.toHaveProperty("projectId");
     expect(body).not.toHaveProperty("title");
     expect(body.selection).toEqual({
@@ -703,6 +758,7 @@ describe("Thread tools", () => {
         `Thread ${FOREIGN} was not found among this Thread owner's Threads.`,
       );
     expect(routes.requests).toEqual([]);
+    expect(service.calls).toEqual([]);
   });
 
   it("steers a working Thread and marks the submission's source for its clients until it joins", async () => {
@@ -727,10 +783,14 @@ describe("Thread tools", () => {
       submissionId: "sub_sent",
       steered: true,
     });
-    expect(routes.requests[0]).toMatchObject({
-      method: "POST",
-      path: `/v1/agents/dx/${OTHER}`,
-      body: { kind: "user", body: "Also update the docs." },
+    expect(service.calls[0]).toMatchObject({
+      op: "post",
+      input: {
+        actor: { userId: OWNER },
+        threadId: OTHER,
+        text: "Also update the docs.",
+        attribution: { sourceThreadId: CALLER },
+      },
     });
     expect(written.at(-1)).toEqual({
       sql: expect.stringContaining(
@@ -748,7 +808,7 @@ describe("Thread tools", () => {
       toolCallId: "call_9b",
     });
     expect(written).toEqual([]);
-    routes.requests.length = 1;
+    service.calls.length = 1;
 
     threads.set(
       OTHER,
@@ -758,9 +818,9 @@ describe("Thread tools", () => {
       data: { thread: OTHER, message: "Rebase on main." },
       toolCallId: "call_10",
     });
-    // attributeSubmission delivers it to the agent; no `@dx` tag needed.
-    expect(routes.requests[1]?.body).toMatchObject({
-      body: "Rebase on main.",
+    // Admission delivers it to the agent; no `@dx` tag needed.
+    expect(service.calls[1]?.input).toMatchObject({
+      text: "Rebase on main.",
     });
   });
 
@@ -877,7 +937,7 @@ describe("Thread tools", () => {
   });
 
   it("reports a refused creation with the route's error code", async () => {
-    routes.status.create = 400;
+    service.refuseOpen = true;
     const tools = toolsFor(fakeDb(new Map([[CALLER, row(CALLER)]])));
     await expect(
       tools.create_thread?.run({

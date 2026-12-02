@@ -44,8 +44,14 @@ import { readSpacePost } from "../spaces/posts/store.js";
 import { createThreadSearchTools } from "../thread-search/agent-tools.js";
 import { resolveOrbChoice } from "./agent-orbs.js";
 import { type CallingThread, readCallingThread } from "./calling-thread.js";
+import { ownerPrincipal } from "./owner-principal.js";
 import { ownerRequest as requestAsOwner } from "./owner-request.js";
-import { Threads, type ThreadsLayer } from "./threads.js";
+import {
+  Threads,
+  type ThreadsLayer,
+  threadOpenReply,
+  withThreads,
+} from "./threads.js";
 
 /** The Worker bindings the Thread tools resolve against at call time. */
 export interface ThreadToolsContext {
@@ -569,22 +575,19 @@ export const createThreadTools = (
     owner: CallingThread,
     threadId: string,
   ) => {
-    const { response, payload } = await ownerRequest(
-      context,
-      owner,
-      "GET",
-      `/v1/agents/dx/${encodeURIComponent(threadId)}?view=history&promptLimit=1`,
+    const read = await withThreads(toolThreads(context), (threads) =>
+      threads.read({
+        actor: ownerPrincipal(owner.ownerUserId),
+        threadId,
+        promptLimit: 1,
+      }),
     );
-    // No conversation yet, archived, or Flue is still indexing its history.
-    if (
-      response.status === 404 ||
-      response.status === 409 ||
-      response.status === 503
-    )
-      return null;
-    if (!response.ok)
-      throw routeFailure("Reading the Thread", response.status, payload);
-    const messages = (payload?.messages ?? []) as ReadonlyArray<HistoryMessage>;
+    // No conversation yet, or Flue is still indexing its history.
+    if (read.kind !== "history" && read.kind !== "unavailable") return null;
+    if (read.kind === "unavailable")
+      throw new Error(`Reading the Thread failed: ${read.status}`);
+    const messages = (read.payload.messages ??
+      []) as ReadonlyArray<HistoryMessage>;
     const message = messages.findLast(
       ({ role, purpose }) => role === "assistant" && purpose === "assistant",
     );
@@ -1020,41 +1023,49 @@ export const createThreadTools = (
             };
           }
           signal?.throwIfAborted();
-          const { response, payload } = await ownerRequest(
-            context,
-            owner,
-            "POST",
-            "/v1/threads",
-            {
-              threadId,
-              parentThreadId: callingThreadId,
-              ...(projectId === undefined ? {} : { projectId }),
-              // An explicit title is final: DxTitleAgent does not replace it.
-              // Shortened as a Thread title is, so a long one never fails.
-              ...(data.title === undefined
-                ? {}
-                : {
-                    title: generateThreadTitle(data.title),
-                    generateTitle: false,
-                  }),
-              ...(runnerProfileId === undefined ? {} : { runnerProfileId }),
-              ...(selection === undefined ? {} : { selection }),
-              ...(data.claude_plan === undefined
-                ? {}
-                : { claudeConnectionId: data.claude_plan }),
-              initialMessage: { body: data.prompt ?? "", attachments: [] },
-            },
-            // A Space's child is requested by whoever asked the Space.
-            owner.space ? (requester ?? owner.ownerUserId) : undefined,
+          const opened = await withThreads(toolThreads(context), (threads) =>
+            threads
+              .open({
+                actor: ownerPrincipal(owner.ownerUserId),
+                attribution: { sourceThreadId: callingThreadId },
+                threadId,
+                parentThreadId: callingThreadId,
+                ...(projectId === undefined ? {} : { projectId }),
+                // An explicit title is final: DxTitleAgent does not replace
+                // it. Shortened as a Thread title is, so a long one never
+                // fails.
+                ...(data.title === undefined
+                  ? {}
+                  : {
+                      title: generateThreadTitle(data.title),
+                      keepTitle: true,
+                    }),
+                ...(runnerProfileId === undefined ? {} : { runnerProfileId }),
+                ...(selection === undefined ? {} : { selection }),
+                ...(data.claude_plan === undefined
+                  ? {}
+                  : { claudeConnectionId: data.claude_plan }),
+                message: { text: data.prompt ?? "" },
+                // A Space's child is requested by whoever asked the Space.
+                ...(owner.space
+                  ? { requestedBy: (requester ?? owner.ownerUserId) as UserId }
+                  : {}),
+              })
+              .pipe(Effect.result),
           );
-          const created = payload?.data as
-            | { readonly id?: string; readonly projectId?: string }
-            | undefined;
-          const submission = payload?.initialSubmission as
-            | { readonly submissionId?: string }
-            | undefined;
-          if (!response.ok || created?.id === undefined)
-            throw routeFailure("create_thread", response.status, payload);
+          if (Result.isFailure(opened)) {
+            const reply = threadOpenReply(
+              opened,
+              `create_thread_${toolCallId}`,
+            );
+            throw routeFailure(
+              "create_thread",
+              reply.status,
+              reply.body as Record<string, unknown>,
+            );
+          }
+          const created = opened.success.thread;
+          const submission = opened.success.initialSubmission;
           if (requestPost !== undefined)
             await context.db
               .prepare(
@@ -1108,23 +1119,28 @@ export const createThreadTools = (
             throw new Error(`Thread ${data.thread} is archived.`);
           const working = thread.activity_status === "working";
           signal?.throwIfAborted();
-          const { response, payload } = await ownerRequest(
-            context,
-            owner,
-            "POST",
-            `/v1/agents/dx/${encodeURIComponent(data.thread)}`,
-            {
-              kind: "user",
-              body:
-                space && data.ship === true
-                  ? `${await shipPromptOf(context, data.thread)}\n\n${data.message}`
-                  : data.message,
-              idempotencyKey: await sha256Hex(`${callSeed(toolCallId)}:send`),
-            },
+          const text =
+            space && data.ship === true
+              ? `${await shipPromptOf(context, data.thread)}\n\n${data.message}`
+              : data.message;
+          const key = await sha256Hex(`${callSeed(toolCallId)}:send`);
+          const posted = await withThreads(toolThreads(context), (threads) =>
+            threads
+              .post({
+                actor: ownerPrincipal(owner.ownerUserId),
+                threadId: data.thread,
+                text,
+                key,
+                // Messages this tool sends come from the calling Thread.
+                attribution: { sourceThreadId: callingThreadId },
+              })
+              .pipe(Effect.result),
           );
-          const submissionId = payload?.submissionId;
-          if (response.status !== 202 || typeof submissionId !== "string")
-            throw routeFailure("send_thread_message", response.status, payload);
+          if (Result.isFailure(posted))
+            throw new Error(
+              `send_thread_message failed: ${posted.failure.refusal} (${posted.failure.message})`,
+            );
+          const { submissionId } = posted.success;
           await awaitActivity(context, data.thread, submissionId, signal);
           // Flue shows a message joining a running turn only once it joins;
           // until then the Thread's clients show that it is on its way. The

@@ -15,6 +15,8 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import * as Hooks from "../src/hooks.js";
+import { PLUGIN_HOOKS } from "../src/hooks.js";
 import { DISPATCHER_REFUSALS, PLUGIN_REFUSALS } from "../src/operation.js";
 import { PLUGIN_OPERATIONS } from "../src/operations.js";
 import * as Shapes from "../src/schemas.js";
@@ -74,7 +76,7 @@ const descriptionOf = (ast: Ast) =>
 
 /** The named shapes, in the order schemas.ts declares them. */
 const named = new Map<string, Ast>();
-for (const value of Object.values(Shapes)) {
+for (const value of [...Object.values(Shapes), ...Object.values(Hooks)]) {
   const ast = (value as { ast?: Ast }).ast;
   const identifier = identifierOf(ast);
   if (identifier !== undefined && !named.has(identifier))
@@ -198,6 +200,30 @@ const limitsLine = (limits: Readonly<Record<string, number>> | undefined) =>
 type Operation = (typeof PLUGIN_OPERATIONS)[keyof typeof PLUGIN_OPERATIONS];
 const entries = Object.entries(PLUGIN_OPERATIONS) as Array<[string, Operation]>;
 
+/** A manifest to render each operation's review sentence for the reference. */
+const SAMPLE_MANIFEST = {
+  permissions: {
+    network: ["api.example.com"],
+    secrets: ["API_TOKEN"],
+    tools: ["web_search"],
+    plugins: ["com.example.other"],
+  },
+};
+
+// The operations under one permission share one sentence, so the install
+// review shows one line for it.
+const reviewOf = new Map<string, unknown>();
+for (const [name, operation] of entries) {
+  const permission = (operation as { readonly permission?: string }).permission;
+  if (permission === undefined) continue;
+  const known = reviewOf.get(permission);
+  if (known !== undefined && known !== operation.review)
+    throw new Error(
+      `${name}'s review sentence differs from the others under the permission ${permission}.`,
+    );
+  reviewOf.set(permission, operation.review);
+}
+
 /** A derived operation's `ctx` method, with its doc comment. */
 const method = (
   name: string,
@@ -266,6 +292,9 @@ const method = (
     ...limitsLine(
       operation.limits as Readonly<Record<string, number>> | undefined,
     ),
+    "permission" in operation
+      ? `Install review, when the manifest grants \`${operation.permission}\`: "${operation.review(SAMPLE_MANIFEST)}".`
+      : `Every install may do this, so the install review does not list it: "${operation.review(SAMPLE_MANIFEST)}".`,
     `Refusals: ${[...new Set([...(operation.refusals as ReadonlyArray<string>), ...DISPATCHER_REFUSALS])].map((code) => `\`${code}\``).join(", ")}.`,
     ...(params.some((param) => param.doc !== undefined) ? [""] : []),
     ...params.flatMap((param) =>
@@ -328,6 +357,19 @@ export type PluginProgramOperation = ${entries
     )
     .map(([name]) => JSON.stringify(name))
     .join(" | ")};
+
+/**
+ * Every hook dx calls in a plugin's code, by its name: what the handler
+ * receives, what it may answer, and where it runs (its \`ctx\`).
+ */
+export interface PluginHookTypes {
+${Object.entries(PLUGIN_HOOKS)
+  .map(
+    ([name, hook]) =>
+      `${comment([hook.summary], "  ")}  readonly ${JSON.stringify(name)}: { readonly event: ${print(hook.payload.ast, "")}; readonly result: ${print(hook.result.ast, "")}; readonly context: ${JSON.stringify(hook.context)} };`,
+  )
+  .join("\n")}
+}
 
 /** Every operation's limits, by its name. */
 export const PLUGIN_OPERATION_LIMITS = {

@@ -237,9 +237,15 @@ export const deleteThreadStorage = async (
         await bucket.delete(page.objects.map(({ key }) => key));
       if (!page.truncated) break;
     }
-  await bindings.DB?.prepare(
-    "DELETE FROM thread_storage_files WHERE thread_id = ?",
-  )
-    .bind(threadId)
-    .run();
+  if (bindings.DB !== undefined)
+    await deleteThreadStorageRows(bindings.DB, threadId).run();
 };
+
+/**
+ * The statement that deletes every file row of one Thread, for a caller
+ * that deletes the bytes itself and keeps the rows in its own D1 batch.
+ */
+export const deleteThreadStorageRows = (db: D1Database, threadId: string) =>
+  db
+    .prepare("DELETE FROM thread_storage_files WHERE thread_id = ?")
+    .bind(threadId);

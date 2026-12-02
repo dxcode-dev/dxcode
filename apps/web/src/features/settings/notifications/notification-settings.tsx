@@ -349,11 +349,22 @@ function PhoneCard() {
   );
 }
 
+/** When an account was linked, as the person's locale writes a date. */
+const linkedDate = (linkedAt: string) =>
+  new Date(linkedAt).toLocaleDateString();
+
+/** Where an install comes from: "Acme", or "Personal" for their own. */
+const installPlace = (provider: DeclaredChannelData["providers"][number]) =>
+  provider.workspaceName ?? (provider.scope === "personal" ? "Personal" : "");
+
 /**
- * A kind a plugin declares on people's accounts, such as Slack: Connect
- * asks the plugin how the person signs in there. A page to open goes
+ * A kind a plugin declares on people's accounts, such as Slack: one row
+ * per install that provides it for the person, since each links its own
+ * account (someone in two workspaces that each run Slack links twice).
+ * Connect asks that install how the person signs in. A page to open goes
  * there now and comes back to Settings; a code shows here with what to do
- * with it, and the card rereads until the account appears.
+ * with it, and the card rereads until the account appears. A link whose
+ * install no longer runs for them stays listed to remove.
  */
 function AccountChannelCard({
   channel,
@@ -363,9 +374,15 @@ function AccountChannelCard({
   const { identity } = useAuthenticatedIdentity();
   const queryClient = useQueryClient();
   const [code, setCode] = useState<
-    Extract<StartAccountLinkData, { code: string }> | undefined
+    | (Extract<StartAccountLinkData, { code: string }> & {
+        readonly pluginId: string;
+      })
+    | undefined
   >(undefined);
-  const waiting = code !== undefined && channel.account === undefined;
+  const accounts = channel.accounts ?? [];
+  const linkOf = (pluginId: string) =>
+    accounts.find((account) => account.pluginId === pluginId);
+  const waiting = code !== undefined && linkOf(code.pluginId) === undefined;
   // While the person sends the code elsewhere, the link lands on its own.
   useQuery({
     ...notificationChannelsQueryOptions(identity.id),
@@ -373,24 +390,40 @@ function AccountChannelCard({
   });
   const start = useMutation({
     ...startAccountLinkMutationOptions(identity.id),
-    onSuccess: (how) => {
+    onSuccess: (how, { pluginId }) => {
       if ("redirect" in how) window.location.assign(how.redirect);
-      else setCode(how);
+      else setCode({ ...how, pluginId });
     },
   });
   const remove = useMutation(
     removeAccountLinkMutationOptions(queryClient, identity.id),
   );
-  const provider = channel.providers[0];
   const failed = [start, remove].find((mutation) => mutation.isError);
-  const account = channel.account;
+  const removeButton = (pluginId: string, label: string) => (
+    <Button
+      size="xs"
+      variant="outline"
+      aria-label={`Remove ${label}`}
+      disabled={remove.isPending}
+      onClick={() => {
+        setCode(undefined);
+        remove.mutate({ kind: channel.kind, pluginId });
+      }}
+    >
+      Remove
+    </Button>
+  );
+  const stale = accounts.filter(
+    (account) =>
+      !channel.providers.some(({ pluginId }) => pluginId === account.pluginId),
+  );
   return (
     <SettingsCard
       title={channel.title}
       description={
-        provider === undefined
+        channel.providers.length === 0
           ? undefined
-          : `Notifications you turn on above reach your ${channel.title} account through ${provider.name}${provider.workspaceName === undefined ? "" : ` (${provider.workspaceName})`}.`
+          : `A notification you turn on above, about a workspace's Thread, reaches the ${channel.title} account you linked through that workspace, else through your own plugin. One about your own Project's Thread reaches the first account listed.`
       }
     >
       {failed?.isError ? (
@@ -398,39 +431,55 @@ function AccountChannelCard({
           {phoneRefusal(failed.error, "That did not work. Try again.")}
         </SettingsBackgroundError>
       ) : null}
-      <SettingsRow
-        title={`${channel.title} account`}
-        description={
-          account === undefined
-            ? `Connect your ${channel.title} account to choose what reaches you there.`
-            : account.active
-              ? `${account.label ?? "Linked"} · Linked ${new Date(account.linkedAt).toLocaleDateString()}.`
-              : `${account.label ?? "Linked"} · The plugin that linked it no longer runs for you, so nothing reaches it. Remove it${provider === undefined ? "" : ", then connect again"}.`
-        }
-        control={
-          account === undefined ? (
-            <Button
-              size="xs"
-              disabled={start.isPending}
-              onClick={() => start.mutate(channel.kind)}
-            >
-              {start.isPending ? "Connecting…" : "Connect"}
-            </Button>
-          ) : (
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={remove.isPending}
-              onClick={() => {
-                setCode(undefined);
-                remove.mutate(channel.kind);
-              }}
-            >
-              Remove
-            </Button>
-          )
-        }
-      />
+      {channel.providers.map((provider) => {
+        const account = linkOf(provider.pluginId);
+        const place = installPlace(provider);
+        const title = `${provider.name}${place === "" ? "" : ` · ${place}`}`;
+        return (
+          <SettingsRow
+            key={provider.pluginId}
+            title={title}
+            description={
+              account === undefined
+                ? `Connect your ${channel.title} account through ${title}.`
+                : `${account.label ?? "Linked"} · Linked ${linkedDate(account.linkedAt)}.`
+            }
+            control={
+              account === undefined ? (
+                <Button
+                  size="xs"
+                  aria-label={`Connect ${title}`}
+                  disabled={start.isPending}
+                  onClick={() =>
+                    start.mutate({
+                      kind: channel.kind,
+                      pluginId: provider.pluginId,
+                    })
+                  }
+                >
+                  {start.isPending &&
+                  start.variables.pluginId === provider.pluginId
+                    ? "Connecting…"
+                    : "Connect"}
+                </Button>
+              ) : (
+                removeButton(provider.pluginId, title)
+              )
+            }
+          />
+        );
+      })}
+      {stale.map((account) => {
+        const title = account.label ?? `${channel.title} account`;
+        return (
+          <SettingsRow
+            key={account.pluginId}
+            title={title}
+            description={`Linked ${linkedDate(account.linkedAt)} through a plugin that no longer runs for you, so nothing reaches it. Remove it${channel.providers.length === 0 ? "" : ", then connect again"}.`}
+            control={removeButton(account.pluginId, title)}
+          />
+        );
+      })}
       {waiting ? (
         <SettingsRow
           title="Your code"
@@ -557,11 +606,11 @@ export function NotificationSettings() {
       )}
       <PushDeviceCard />
       {showPhone ? <PhoneCard /> : null}
-      {declared
-        .filter(({ address }) => address === "account")
-        .map((channel) => (
-          <AccountChannelCard key={channel.kind} channel={channel} />
-        ))}
+      {declared.flatMap((channel) =>
+        channel.address === "account"
+          ? [<AccountChannelCard key={channel.kind} channel={channel} />]
+          : [],
+      )}
     </div>
   );
 }

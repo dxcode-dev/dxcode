@@ -1,4 +1,8 @@
-import { listInWords, PLUGIN_PERMISSION_REVIEW } from "@dxcode/plugin-api";
+import {
+  listInWords,
+  PLUGIN_HOOKS,
+  PLUGIN_PERMISSION_REVIEW,
+} from "@dxcode/plugin-api";
 import type {
   PluginBundleCode,
   PluginCodeEvent,
@@ -12,10 +16,6 @@ import {
   RETIRED_PLUGIN_UI_GRANT,
 } from "./plugin-bundle.js";
 import {
-  ACCOUNT_LINK_EVENT,
-  ACCOUNT_UNLINKED_EVENT,
-  ASK_SENDER_EVENTS,
-  CHANNEL_WITHDRAW_EVENT,
   channelAddress,
   channelTitle,
   type PluginChannel,
@@ -55,51 +55,33 @@ export { listInWords };
 const hostOf = (endpoint: string) =>
   URL.canParse(endpoint) ? new URL(endpoint).host : endpoint;
 
-const EVENT_TEXT = {
-  "session.start": "Runs when a Thread starts",
-  "agent.start": "Runs before each agent turn",
-  "agent.end": "Runs after each agent turn",
-  "tool.call": "Sees each tool call before it runs, and can stop it",
-  "tool.result": "Sees what each tool call returns",
-  "trigger.received": "Runs when one of its web addresses receives a request",
-  "changes.prompt": "Can change the prompt Changes sends to the agent",
-  "thread.archived": "Runs when a Thread is archived",
-  "thread.unarchived": "Runs when a Thread is restored",
-  "job.run": "Runs on its schedules",
-  "listener.event": "Hears each message its listeners receive",
-  "trigger.request": "Answers requests to its URLs on the internet",
-  "notification.deliver":
-    "Delivers dx's notifications on the channels it provides",
-  "notification.withdraw":
-    "Stops a delivery on its channel once nobody needs an answer from it",
-  "account.link": "Signs people in to link their account on its channel",
-  "account.unlinked": "Hears when someone removes the account they linked",
-  "ask.answered": "Hears when someone acknowledges one of its alerts",
-  "ask.deadline": "Hears when nobody acknowledged one of its alerts in time",
-  "ask.expired": "Hears when one of its alerts was never acknowledged",
-  "notification.outcome":
-    "Hears how each call or message about its alerts ended",
-} as const satisfies Record<PluginCodeEvent, string>;
+// What each hook does, as the install review says it, from the hook table.
+const EVENT_TEXT: Readonly<Record<PluginCodeEvent, string>> =
+  Object.fromEntries(
+    Object.entries(PLUGIN_HOOKS).map(([name, hook]) => [name, hook.review]),
+  ) as Record<PluginCodeEvent, string>;
 
-const SAID_ELSEWHERE: ReadonlySet<string> = new Set([
-  ...ASK_SENDER_EVENTS,
-  CHANNEL_WITHDRAW_EVENT,
-  ACCOUNT_LINK_EVENT,
-  ACCOUNT_UNLINKED_EVENT,
-]);
+// Hooks another line of the review already covers: notifications, channels.
+const SAID_ELSEWHERE: ReadonlySet<string> = new Set(
+  Object.entries(PLUGIN_HOOKS)
+    .filter(([, hook]) => "reviewedWith" in hook)
+    .map(([name]) => name),
+);
 
 // What the operations under a permission do, from the operation table.
 const review = PLUGIN_PERMISSION_REVIEW;
+/** For a sentence that reads nothing of the manifest. */
+const NO_MANIFEST = { permissions: { network: [], secrets: [], tools: [] } };
 const UI_TEXT = {
-  prompt: review["ui:prompt"].install(),
-  notify: review["ui:notify"].install(),
-  "quick-action": review["ui:quick-action"].install(),
+  prompt: review["ui:prompt"].install(NO_MANIFEST),
+  notify: review["ui:notify"].install(NO_MANIFEST),
+  "quick-action": review["ui:quick-action"].install(NO_MANIFEST),
 } as const satisfies Record<PluginCodeUiGrant, string>;
 
 const THREAD_TEXT = {
-  create: review["threads:create"].install(),
-  read: review["threads:read"].install(),
-  post: review["threads:post"].install(),
+  create: review["threads:create"].install(NO_MANIFEST),
+  read: review["threads:read"].install(NO_MANIFEST),
+  post: review["threads:post"].install(NO_MANIFEST),
 } as const satisfies Record<PluginCodeThreadGrant, string>;
 
 /** "every 15 minutes", "on a schedule", or "when it starts one". */
@@ -149,7 +131,8 @@ export const pluginCapabilities = (
   if (permissions.agents === true) add("agents", review.agents.install(code));
   for (const grant of pluginThreadGrants(permissions.threads))
     add(`threads:${grant}`, THREAD_TEXT[grant]);
-  if (permissions.shell === true) add("shell", review.shell.install());
+  if (permissions.shell === true)
+    add("shell", review.shell.install(NO_MANIFEST));
   if (code.hosts?.orb !== undefined)
     add(
       "orb",
@@ -191,7 +174,7 @@ export const pluginCapabilities = (
   for (const channel of code.channels ?? [])
     add(`channel:${channel.kind}`, channelText(channel));
   if (permissions.notifications === true)
-    add("notifications", review.notifications.install());
+    add("notifications", review.notifications.install(NO_MANIFEST));
   // Schedules and listeners: on the program when there is one, else inside
   // dx with no Orb, so no Orb cost.
   const where = code.service === undefined ? " inside dx, with no Orb" : "";
@@ -271,7 +254,7 @@ export const pluginPermissionChangeText = (
     case "ui":
       return value in UI_TEXT ? UI_TEXT[value as PluginCodeUiGrant] : value;
     case "ai":
-      return review.ai.change();
+      return review.ai.change(value);
     case "threads":
       return `${value[0]?.toUpperCase() ?? ""}${value.slice(1)}`;
     case "models":
@@ -279,7 +262,7 @@ export const pluginPermissionChangeText = (
     case "agents":
       return review.agents.change(value);
     case "shell":
-      return review.shell.change();
+      return review.shell.change(value);
     case "settings":
       return `Needs you to set ${value}`;
     case "mcp":

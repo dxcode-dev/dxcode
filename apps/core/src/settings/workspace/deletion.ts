@@ -1,5 +1,6 @@
 import type { DeleteWorkspaceData, DeleteWorkspaceRequest } from "@dx/api";
 import type { ThreadId } from "@dx/domain";
+import { deleteSchedulesOfThreads } from "../../automations/schedules.js";
 import { settingsAuditLogger } from "../../logging.js";
 import { tombstoneStatements } from "../../thread-deletion/tombstone.js";
 import { pruneUnreadableDrafts } from "../../threads/thread-draft-store.js";
@@ -133,9 +134,7 @@ export const deleteWorkspace = async (
         WHERE shared_workspace_id = ?1`,
     ),
     // Nothing wakes a kept Thread or starts one in a deleted Project.
-    statement(
-      `DELETE FROM thread_schedule WHERE thread_id IN (${workspaceThreads})`,
-    ),
+    deleteSchedulesOfThreads(db, workspaceThreads, [workspaceId]),
     statement(
       `DELETE FROM github_subscription
         WHERE thread_id IN (${workspaceThreads})

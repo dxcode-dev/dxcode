@@ -3,6 +3,17 @@
  * (wiki/plugin-api-design.md). Core's dispatcher, the plugin runtime's
  * `ctx`, the hosts' allowlists, and the install review are derived from it.
  */
+
+export { PLUGIN_HOOK_NAMES, type PluginHookName } from "./hook-names.js";
+export {
+  defineHook,
+  PLUGIN_HOOKS,
+  type PluginHookContext,
+  type PluginHookSpec,
+  type PluginHooks,
+  type PluginHookTimeout,
+  pluginHook,
+} from "./hooks.js";
 export {
   DISPATCHER_REFUSALS,
   defineOperation,

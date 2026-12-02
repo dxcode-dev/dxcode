@@ -435,6 +435,388 @@ export interface ThreadUserMessage {
   readonly note?: true;
 }
 
+/**
+ * `account.link`: a person asked to link their account on a kind this plugin
+ * provides on `account`, such as Slack. dx made `linkId` in their signed-in
+ * session for this install; complete it with `ctx.accounts.complete({ linkId,
+ * externalId, label })` before `expiresAt`, from the trigger the service calls
+ * back or when the bot gets the code. Never put the person's dx id anywhere:
+ * the plugin does not learn it.
+ */
+export interface AccountLinkEvent {
+  readonly linkId: string;
+  readonly kind: string;
+  /** Who pressed Connect, as dx shows them. */
+  readonly person: {
+    readonly name: string;
+  };
+  /** Where to send the person when they are done: Settings. */
+  readonly returnUrl: string;
+  readonly expiresAt: string;
+}
+
+/**
+ * How the person links: open `redirect` (https) to sign in to the service, or
+ * send `code` as `instructions` say, such as "Send this code to @dx in Slack".
+ * Settings shows the code and the instructions.
+ */
+export type AccountLinkResult =
+  | {
+      readonly redirect: string;
+    }
+  | {
+      readonly code: string;
+      readonly instructions: string;
+    };
+
+/** `account.unlinked`: the identity the person linked, now removed. */
+export interface AccountUnlinkedEvent {
+  readonly kind: string;
+  readonly externalId: string;
+}
+
+/** The agent is about to stop: it answered and called no more tools. */
+export interface AgentEndEvent {
+  readonly threadId: string;
+  /** Every tool call the response made, in order. */
+  readonly toolCalls: ReadonlyArray<{
+    readonly tool: string;
+    readonly isError: boolean;
+  }>;
+  /**
+   * How many times plugins kept this response going in a row. dx stops
+   * honouring `continue` after `MAX_AGENT_END_CONTINUATIONS`.
+   */
+  readonly continuations: number;
+}
+
+/**
+ * What an `agent.end` handler may return: `continue` sends `message` to the
+ * agent and the response keeps going.
+ */
+export type AgentEndResult =
+  | {
+      readonly action: "continue";
+      readonly message: string;
+    }
+  | undefined;
+
+/** The agent starts work on a delivered message. */
+export interface AgentStartEvent {
+  readonly threadId: string;
+  /** The delivered message's text, when it has text. */
+  readonly message: string;
+  /**
+   * Who sent it: a person, a plugin (this one's own posts included), another
+   * Thread, or an automation.
+   */
+  readonly author?: ThreadMessageAuthor;
+}
+
+/**
+ * What an `agent.start` handler may return: `context` reaches the model as a
+ * note ahead of its first answer.
+ */
+export type AgentStartResult =
+  | {
+      readonly context: string;
+    }
+  | undefined;
+
+/** `ask.answered`: a person answered one of this install's asks. */
+export interface AskAnsweredEvent {
+  readonly ask: string;
+  readonly threadId: string;
+  readonly userId: string;
+  readonly choice: string;
+  readonly channel: AskAnswerChannel;
+  readonly at: string;
+}
+
+/** `ask.deadline`: the deadline the sender set passed with no answer. */
+export interface AskDeadlineEvent {
+  readonly ask: string;
+  readonly threadId: string;
+  readonly deadline: string;
+}
+
+/** `ask.expired`: the ask reached its maximum life with no answer. */
+export interface AskExpiredEvent {
+  readonly ask: string;
+  readonly threadId: string;
+  readonly expiresAt: string;
+}
+
+/**
+ * The Changes pane asks for its main action's prompt: the project's Ship
+ * Behavior (`action`) and its prompt. A rewritten prompt is shown to the
+ * person, with the plugins that changed it, before they send it as their own
+ * message. The handler's context has no model calls, UI, network, secrets, dx
+ * tools, or Threads, and every plugin shares one 8-second deadline.
+ */
+export interface ChangesPromptEvent {
+  readonly threadId: string;
+  /** The project's Ship Behavior, such as "ship" or "push". */
+  readonly action: string;
+  /** The branch the work goes to, when dx knows it. */
+  readonly baseBranch?: string;
+  /** The prompt so far: dx's, or the previous plugin's. */
+  readonly prompt: string;
+}
+
+/**
+ * What a `changes.prompt` handler may return: `prompt` replaces the prompt (at
+ * most 10,000 characters). Plugins run in order, each seeing the last one's
+ * prompt; a plugin that fails or runs out of time is skipped.
+ */
+export type ChangesPromptResult =
+  | {
+      readonly prompt: string;
+    }
+  | undefined;
+
+/** `job.run`: one occurrence of a manifest schedule. */
+export interface JobRunEvent {
+  /** The schedule's `name` in the manifest. */
+  readonly name: string;
+  /** When this occurrence was due (ISO 8601); a late run keeps it. */
+  readonly scheduledAt: string;
+}
+
+/** `listener.event`: one message a listener's URL sent. */
+export interface ListenerEvent {
+  /** The listener's `name` in the manifest. */
+  readonly name: string;
+  /**
+   * A WebSocket text message or an event's `data`, parsed as JSON when it is
+   * JSON.
+   */
+  readonly data: unknown;
+}
+
+/**
+ * One notification for a channel the plugin provides. dx decided who gets it,
+ * from their choices and the urgency, and hands over one address. The address
+ * is personal data: never log it. Accept once the medium took it (a call was
+ * placed), and report how it ended with `ctx.notifications.outcome({
+ * deliveryId, outcome })`.
+ */
+export interface NotificationDeliverEvent {
+  readonly deliveryId: string;
+  /** The channel kind this plugin declared, such as `phone` or `slack`. */
+  readonly kind: string;
+  /**
+   * The address: an E.164 number for `phone`, such as `+15550100`; for a kind
+   * on `account`, the outside identity the person linked through this plugin.
+   */
+  readonly to: string;
+  /**
+   * Only urgent notifications reach `phone`. A kind on `account` carries every
+   * topic the person turned on for it.
+   */
+  readonly urgent: boolean;
+  /** A test the person asked for in Settings: no outcome to report. */
+  readonly test?: true;
+  /**
+   * The notification carries an open ask: offer its choices in order, and
+   * report the one the person picks with `ctx.notifications.respond`. A phone
+   * call says "press 1 to acknowledge" for the first.
+   */
+  readonly ask?: {
+    readonly choices: ReadonlyArray<AskChoice>;
+  };
+  readonly message: {
+    /** "Database timeouts jumped". */
+    readonly headline: string;
+    /** The Thread's title. */
+    readonly title: string;
+    /** What happened, as plain text: what a call speaks. */
+    readonly body: string;
+  };
+  /** Opens the Thread. */
+  readonly link: string;
+}
+
+/**
+ * Whether the medium took the delivery. `error` is a short code such as
+ * `invalid_number`, letters, digits, and underscores.
+ */
+export type NotificationDeliverResult =
+  | {
+      readonly accepted: true;
+    }
+  | {
+      readonly accepted: false;
+      readonly error?: string;
+    };
+
+/** `notification.outcome`: how a delivery of one of its asks ended. */
+export interface NotificationOutcomeEvent {
+  readonly ask: string;
+  readonly notificationId: string;
+  readonly userId: string;
+  /** `email`, `push`, or a declared kind such as `phone`. */
+  readonly channel: string;
+  readonly outcome: DeliveryOutcome;
+  readonly at: string;
+}
+
+/**
+ * `notification.withdraw`, for a channel: the delivery's ask was answered,
+ * closed, or expired, so stop asking, such as hanging up a call still ringing.
+ * Nothing to report back.
+ */
+export interface NotificationWithdrawEvent {
+  readonly deliveryId: string;
+  /** The channel kind the delivery went out on. */
+  readonly kind: string;
+  readonly reason: "answered" | "closed" | "expired";
+}
+
+/** Once per Thread, before the agent first starts work in it. */
+export interface SessionStartEvent {
+  readonly threadId: string;
+}
+
+/** The Thread that was archived or restored. */
+export interface ThreadArchiveEvent {
+  readonly threadId: string;
+}
+
+/** A tool call the agent is about to make, before it runs. */
+export interface ToolCallEvent {
+  readonly threadId: string;
+  /** The tool's name as the model sees it, such as `shell_command`. */
+  readonly tool: string;
+  readonly callId: string;
+  readonly input: Readonly<Record<string, unknown>>;
+  /**
+   * The plugin whose code made the call with `ctx.$` or `ctx.exec`, when the
+   * agent did not. Such a call is always `shell_command` and its `input` is `{
+   * command, workdir }`, with `workdir` absolute as the agent's is.
+   */
+  readonly plugin?: string;
+}
+
+/**
+ * What a `tool.call` handler may return. Nothing, or `allow`, lets the call
+ * run. `reject-and-continue` skips it and tells the agent `message`. `modify`
+ * runs it with a new input. `synthesize` skips it and returns `output` as its
+ * result. The first handler that does not allow wins. A `tool.call` handler
+ * that throws or times out rejects the call.
+ */
+export type ToolCallResult =
+  | {
+      readonly action: "allow";
+    }
+  | {
+      readonly action: "reject-and-continue";
+      readonly message: string;
+    }
+  | {
+      readonly action: "modify";
+      readonly input: Readonly<Record<string, unknown>>;
+    }
+  | {
+      readonly action: "synthesize";
+      readonly output: unknown;
+    }
+  | undefined;
+
+/** A tool call finished. */
+export interface ToolResultEvent {
+  readonly threadId: string;
+  readonly tool: string;
+  readonly callId: string;
+  readonly input: Readonly<Record<string, unknown>>;
+  readonly status: "done" | "error";
+  /** The result, when the call succeeded. */
+  readonly output?: unknown;
+  /** The failure message, when it failed. */
+  readonly error?: string;
+}
+
+/** What a `tool.result` handler may return: `modify` replaces the result. */
+export type ToolResultResult =
+  | {
+      readonly action: "modify";
+      readonly output: unknown;
+    }
+  | undefined;
+
+/**
+ * A webhook delivery to a trigger someone created for this plugin (Settings →
+ * Triggers). It runs before any Thread exists, as the trigger's owner: the
+ * handler gets no `ctx.thread`, and starts Threads with `ctx.threads` when the
+ * manifest grants `permissions.threads`. A handler that throws fails the
+ * delivery.
+ */
+export interface TriggerReceivedEvent {
+  readonly trigger: {
+    readonly id: string;
+  };
+  /**
+   * The delivery's `data`. Senders POST `{ "event": "trigger.received",
+   * "data": … }` to the trigger's URL with `x-dx-timestamp`, `x-dx-event-id`,
+   * and `x-dx-idempotency-key` headers.
+   */
+  readonly data: unknown;
+  /** The sender's event ID, or one dx assigned. */
+  readonly eventId: string;
+  readonly deliveryId: string;
+  readonly idempotencyKey: string;
+  /** 1 for the first attempt. */
+  readonly attempt: number;
+}
+
+/**
+ * A request to one of the plugin's direct triggers (the manifest's
+ * `triggers`), as the caller sent it. dx made the trigger with the install;
+ * the code reads its URL with `ctx.triggers.url(name)`. No Thread exists: the
+ * handler runs as the person who installed the plugin, within 25 seconds. The
+ * first handler that returns a reply answers the caller; none is a 404. Bodies
+ * are text.
+ */
+export interface TriggerRequestEvent {
+  /** The trigger's ID and its name in the manifest. */
+  readonly trigger: {
+    readonly id: string;
+    readonly name: string;
+  };
+  readonly method: "GET" | "POST";
+  /**
+   * The public URL the caller used, without the query string: what a sender's
+   * signature usually covers. For a sender that signs the whole URL, rebuild
+   * it as `${url}?${query}` when `query` is not empty.
+   */
+  readonly url: string;
+  /** What follows the trigger's URL, such as `/answer/c_1`; `/` for none. */
+  readonly path: string;
+  /** The query string, without its `?`; empty when there is none. */
+  readonly query: string;
+  /**
+   * `accept`, `content-type`, `user-agent`, and the headers the manifest lists
+   * for this trigger, lowercase. Never `authorization` or cookies.
+   */
+  readonly headers: Readonly<Record<string, string>>;
+  /** The body as text, at most 64 KiB; empty for a GET. */
+  readonly body: string;
+}
+
+/**
+ * The answer to a direct trigger's caller. dx keeps `allow`, `cache-control`,
+ * `content-type`, and `retry-after` from `headers`, and adds its own sandbox,
+ * `nosniff`, and `no-referrer` headers to every reply. A `body` that is not a
+ * string is sent as JSON. `status` defaults to 200.
+ */
+export type TriggerRequestResult =
+  | {
+      readonly status?: number;
+      readonly headers?: Readonly<Record<string, string>>;
+      readonly body?: unknown;
+    }
+  | undefined;
+
 // ─── Each operation's input and output ───
 
 /** What `log` takes. */
@@ -1290,6 +1672,155 @@ export type PluginProgramOperation =
   | "identity.token"
   | "mcp.servers";
 
+/**
+ * Every hook dx calls in a plugin's code, by its name: what the handler
+ * receives, what it may answer, and where it runs (its `ctx`).
+ */
+export interface PluginHookTypes {
+  /** Once per Thread, before the agent first starts work in it. */
+  readonly "session.start": {
+    readonly event: SessionStartEvent;
+    readonly result: undefined;
+    readonly context: "thread";
+  };
+  /** The agent starts work on a delivered message. */
+  readonly "agent.start": {
+    readonly event: AgentStartEvent;
+    readonly result: AgentStartResult;
+    readonly context: "thread";
+  };
+  /** The agent is about to stop: it answered and called no more tools. */
+  readonly "agent.end": {
+    readonly event: AgentEndEvent;
+    readonly result: AgentEndResult;
+    readonly context: "thread";
+  };
+  /** A tool call the agent is about to make, before it runs. */
+  readonly "tool.call": {
+    readonly event: ToolCallEvent;
+    readonly result: ToolCallResult;
+    readonly context: "thread";
+  };
+  /** A tool call finished. */
+  readonly "tool.result": {
+    readonly event: ToolResultEvent;
+    readonly result: ToolResultResult;
+    readonly context: "thread";
+  };
+  /** A webhook delivery to a trigger someone created for this plugin. */
+  readonly "trigger.received": {
+    readonly event: TriggerReceivedEvent;
+    readonly result: undefined;
+    readonly context: "trigger";
+  };
+  /** The Changes pane asks for its main action's prompt. */
+  readonly "changes.prompt": {
+    readonly event: ChangesPromptEvent;
+    readonly result: ChangesPromptResult;
+    readonly context: "thread";
+  };
+  /**
+   * The Thread was archived: clean up, such as stopping a device. Sent once,
+   * 10 seconds, no Orb; the agent is stopped and prompts still waiting were
+   * cancelled.
+   */
+  readonly "thread.archived": {
+    readonly event: ThreadArchiveEvent;
+    readonly result: undefined;
+    readonly context: "thread";
+  };
+  /** The Thread was restored from the archive. Sent once, 10 seconds. */
+  readonly "thread.unarchived": {
+    readonly event: ThreadArchiveEvent;
+    readonly result: undefined;
+    readonly context: "thread";
+  };
+  /**
+   * One run of a manifest schedule, for a plugin with no `service` (with one,
+   * the service gets `POST /jobs/<name>`). Runs as the install's person with 5
+   * minutes; no Thread, no Orb.
+   */
+  readonly "job.run": {
+    readonly event: JobRunEvent;
+    readonly result: undefined;
+    readonly context: "background";
+  };
+  /**
+   * One message on a manifest listener's `url` (a `wss://` WebSocket or an
+   * `https://` event stream), which dx keeps open. Messages of one listener
+   * arrive one at a time, in order; at most 100 wait, the oldest go first.
+   * Each has 5 minutes, as the install's person; no Thread, no Orb.
+   */
+  readonly "listener.event": {
+    readonly event: ListenerEvent;
+    readonly result: undefined;
+    readonly context: "background";
+  };
+  /** A request to one of the plugin's direct triggers. */
+  readonly "trigger.request": {
+    readonly event: TriggerRequestEvent;
+    readonly result: TriggerRequestResult;
+    readonly context: "trigger";
+  };
+  /**
+   * One notification to deliver on the channel the plugin provides (the
+   * manifest's `channels`). No Thread runs it: it runs as the install's person
+   * within 25 seconds.
+   */
+  readonly "notification.deliver": {
+    readonly event: NotificationDeliverEvent;
+    readonly result: NotificationDeliverResult;
+    readonly context: "trigger";
+  };
+  /** For a channel it provides: stop asking on one delivery. */
+  readonly "notification.withdraw": {
+    readonly event: NotificationWithdrawEvent;
+    readonly result: undefined;
+    readonly context: "trigger";
+  };
+  /**
+   * For a kind it provides on `account`: a person pressed Connect in Settings.
+   * Answer within 20 seconds where to send them to sign in, or a code to send
+   * the plugin's bot. Then call `ctx.accounts.complete` once the service says
+   * who they are.
+   */
+  readonly "account.link": {
+    readonly event: AccountLinkEvent;
+    readonly result: AccountLinkResult;
+    readonly context: "trigger";
+  };
+  /** A person removed the account they linked: forget what it kept. */
+  readonly "account.unlinked": {
+    readonly event: AccountUnlinkedEvent;
+    readonly result: undefined;
+    readonly context: "trigger";
+  };
+  /** One of its asks was answered. Runs as the install's person, no Thread. */
+  readonly "ask.answered": {
+    readonly event: AskAnsweredEvent;
+    readonly result: undefined;
+    readonly context: "background";
+  };
+  /** One of its asks passed the deadline it set, unanswered. */
+  readonly "ask.deadline": {
+    readonly event: AskDeadlineEvent;
+    readonly result: undefined;
+    readonly context: "background";
+  };
+  /** One of its asks expired, unanswered. */
+  readonly "ask.expired": {
+    readonly event: AskExpiredEvent;
+    readonly result: undefined;
+    readonly context: "background";
+  };
+  /** A channel reported how a delivery of one of its asks ended. */
+  readonly "notification.outcome": {
+    readonly event: NotificationOutcomeEvent;
+    readonly result: undefined;
+    readonly context: "background";
+  };
+}
+
 /** Every operation's limits, by its name. */
 export const PLUGIN_OPERATION_LIMITS = {
   "storage.set": { keys: 1000, keyChars: 256, valueBytes: 65536 },
@@ -1315,6 +1846,8 @@ export interface PluginStorage {
   /**
    * `storage.get`: Reads one key of the install's key-value storage; undefined
    * when unset. A program's DX_API reads the same store.
+   * Every install may do this, so the install review does not list it: "Keeps
+   * its own data in dx".
    * Refusals: `bad_input`, `wrong_context`, `call_ended`, `not_found`.
    */
   get<T = unknown>(key: string): Promise<T | undefined>;
@@ -1322,6 +1855,8 @@ export interface PluginStorage {
    * `storage.set`: Writes one key of the install's storage. Last write wins.
    *
    * Limits: keys 1,000, keyChars 256, valueBytes 65,536.
+   * Every install may do this, so the install review does not list it: "Keeps
+   * its own data in dx".
    * Refusals: `wrong_context`, `bad_input`, `too_large`, `limit_reached`,
    * `call_ended`, `not_found`.
    *
@@ -1331,6 +1866,8 @@ export interface PluginStorage {
   set(key: string, value?: unknown): Promise<void>;
   /**
    * `storage.delete`: Deletes one key of the install's storage.
+   * Every install may do this, so the install review does not list it: "Keeps
+   * its own data in dx".
    * Refusals: `bad_input`, `wrong_context`, `call_ended`, `not_found`.
    */
   delete(key: string): Promise<void>;
@@ -1338,6 +1875,8 @@ export interface PluginStorage {
    * `storage.list`: Lists the keys that start with a prefix, in order.
    *
    * Limits: keys 1,000.
+   * Every install may do this, so the install review does not list it: "Keeps
+   * its own data in dx".
    * Refusals: `bad_input`, `wrong_context`, `call_ended`, `not_found`.
    *
    * @param prefix Every key when empty.
@@ -1350,6 +1889,8 @@ export interface PluginSettings {
   /**
    * `settings.get`: The install's settings, with each declared default filled
    * in.
+   * Every install may do this, so the install review does not list it: "Reads
+   * the settings you give it".
    * Refusals: `bad_input`, `call_ended`, `not_found`.
    */
   get(): Promise<Readonly<Record<string, PluginSettingValue>>>;
@@ -1360,6 +1901,8 @@ export interface PluginSecrets {
   /**
    * `secrets.get`: A secret the manifest's permissions.secrets lists, or
    * undefined when none is set. An Orb process gets one only for a draft.
+   * Install review, when the manifest grants `secrets`: "Uses your secret
+   * API_TOKEN".
    * Refusals: `not_granted`, `wrong_context`, `denied`, `call_ended`,
    * `not_found`.
    */
@@ -1371,6 +1914,8 @@ export interface PluginTools {
   /**
    * `tools.call`: Calls a dx tool the manifest's permissions.tools lists. Tool
    * policy still applies.
+   * Install review, when the manifest grants `tools`: "Uses dx's web_search
+   * tools".
    * Refusals: `not_granted`, `wrong_context`, `not_found`, `limit_reached`,
    * `call_failed`, `call_ended`.
    */
@@ -1389,6 +1934,8 @@ export interface PluginAi {
    * `claude-code/...` model here.
    *
    * Limits: maxTokens 4,096.
+   * Install review, when the manifest grants `ai`: "Asks the Thread's model
+   * questions".
    * Refusals: `not_granted`, `wrong_context`, `no_thread`, `bad_input`,
    * `thread_not_found`, `timed_out`, `busy`, `unavailable`, `failed`,
    * `call_ended`, `not_found`.
@@ -1403,6 +1950,8 @@ export interface PluginViewOperations {
    * browsers redraw. Resolves the state's new version.
    *
    * Limits: stateBytes 524,288.
+   * Every install may do this, so the install review does not list it:
+   * "Updates the views it declares".
    * Refusals: `not_granted`, `wrong_context`, `not_found`, `bad_input`,
    * `too_large`, `busy`, `unavailable`, `call_ended`.
    *
@@ -1412,6 +1961,8 @@ export interface PluginViewOperations {
   set(viewId: string, path: string, value: unknown): Promise<number>;
   /**
    * `views.get`: A declared view's state, or the value at a path in it.
+   * Every install may do this, so the install review does not list it:
+   * "Updates the views it declares".
    * Refusals: `not_granted`, `not_found`, `call_ended`.
    */
   get<T = unknown>(viewId: string, path?: string): Promise<T>;
@@ -1425,6 +1976,8 @@ export interface PluginThreadOperations {
    * start Threads.
    *
    * Limits: perDelivery 5.
+   * Install review, when the manifest grants `threads:create`: "Starts Threads
+   * as you".
    * Refusals: `not_granted`, `wrong_context`, `not_found`, `bad_input`,
    * `too_large`, `limit_reached`, `conflict`, `rate_limited`, `denied`,
    * `unavailable`, `failed`, `call_ended`.
@@ -1448,6 +2001,8 @@ export interface PluginThreadOperations {
    * one Thread.
    *
    * Limits: perHour 20, keyChars 200, promptChars 32,000.
+   * Install review, when the manifest grants `threads:create`: "Starts Threads
+   * as you".
    * Refusals: `not_granted`, `wrong_context`, `bad_input`, `too_large`,
    * `rate_limited`, `conflict`, `unavailable`, `failed`, `call_ended`,
    * `not_found`.
@@ -1469,6 +2024,8 @@ export interface PluginThreadOperations {
    * grant, a message the agent answers.
    *
    * Limits: textChars 30,000.
+   * Install review, when the manifest grants `threads:post`: "Posts messages
+   * into Threads".
    * Refusals: `not_granted`, `bad_input`, `too_large`, `thread_not_found`,
    * `read_only`, `thread_archived`, `unavailable`, `failed`, `call_ended`,
    * `not_found`.
@@ -1490,6 +2047,8 @@ export interface PluginTriggers {
    * its name in the manifest's `triggers`. The URL holds its own credential:
    * keep it out of logs. It changes when someone presses New URL in Settings →
    * Triggers, so read it when it is needed.
+   * Every install may do this, so the install review does not list it: "Reads
+   * the URLs dx made for its triggers".
    * Refusals: `not_granted`, `not_found`, `unavailable`, `call_ended`.
    */
   url(name: string): Promise<string>;
@@ -1502,6 +2061,10 @@ export interface PluginNotifications {
    * them chose: a workspace install reaches its workspace's members about its
    * workspace's Threads, a personal install only its person. `urgent` may ring
    * a confirmed phone. The same `key` again notifies nobody twice.
+   * Install review, when the manifest grants `notifications`: "Notifies people
+   * about Threads, and may ask them to acknowledge an alert by phone, push,
+   * email, or in dx: your workspace's members for a workspace install, you for
+   * your own".
    * Refusals: `not_granted`, `bad_input`, `too_large`, `thread_not_found`,
    * `conflict`, `failed`, `call_ended`, `not_found`.
    */
@@ -1541,6 +2104,8 @@ export interface PluginNotifications {
   /**
    * `notifications.outcome`: What happened to a delivery on a channel this
    * plugin provides; once each.
+   * Every install may do this, so the install review does not list it:
+   * "Reports how each delivery on its channel ended".
    * Refusals: `not_granted`, `bad_input`, `call_ended`, `not_found`.
    */
   outcome?(options: {
@@ -1554,6 +2119,8 @@ export interface PluginNotifications {
    * ask's choices on this channel, such as pressing 1 on a call. dx decides
    * whether it answers the ask: it must still be open and the person may still
    * answer.
+   * Every install may do this, so the install review does not list it:
+   * "Reports how each delivery on its channel ended".
    * Refusals: `not_granted`, `bad_input`, `call_ended`, `not_found`.
    */
   respond?(options: {
@@ -1570,11 +2137,19 @@ export interface PluginNotifications {
 export interface PluginAsks {
   /**
    * `asks.get`: The ask, or null when this install opened none by that id.
+   * Install review, when the manifest grants `notifications`: "Notifies people
+   * about Threads, and may ask them to acknowledge an alert by phone, push,
+   * email, or in dx: your workspace's members for a workspace install, you for
+   * your own".
    * Refusals: `not_granted`, `bad_input`, `call_ended`, `not_found`.
    */
   get(id: string): Promise<AskInfo | null>;
   /**
    * `asks.update`: Moves an ask's deadline (ISO 8601), or clears it with null.
+   * Install review, when the manifest grants `notifications`: "Notifies people
+   * about Threads, and may ask them to acknowledge an alert by phone, push,
+   * email, or in dx: your workspace's members for a workspace install, you for
+   * your own".
    * Refusals: `not_granted`, `bad_input`, `call_ended`, `not_found`.
    */
   update(
@@ -1587,6 +2162,10 @@ export interface PluginAsks {
    * `asks.answer`: Answers for a person the ask names: `userId` defaults to
    * `ctx.caller`, the person who pressed the plugin's own button. `answered`
    * is false when it was no longer open or they may not answer.
+   * Install review, when the manifest grants `notifications`: "Notifies people
+   * about Threads, and may ask them to acknowledge an alert by phone, push,
+   * email, or in dx: your workspace's members for a workspace install, you for
+   * your own".
    * Refusals: `not_granted`, `bad_input`, `call_ended`, `not_found`.
    */
   answer(
@@ -1601,6 +2180,10 @@ export interface PluginAsks {
   }>;
   /**
    * `asks.close`: Stops asking everywhere: the incident is resolved.
+   * Install review, when the manifest grants `notifications`: "Notifies people
+   * about Threads, and may ask them to acknowledge an alert by phone, push,
+   * email, or in dx: your workspace's members for a workspace install, you for
+   * your own".
    * Refusals: `not_granted`, `bad_input`, `call_ended`, `not_found`.
    */
   close(id: string): Promise<AskInfo | null>;
@@ -1616,6 +2199,8 @@ export interface PluginAccounts {
    * is their identity on the service, unique per kind, such as `T1:U42` for a
    * Slack user; it is the `to` of each delivery. The same link again does
    * nothing new.
+   * Every install may do this, so the install review does not list it: "Links
+   * the accounts people connect on its channel".
    * Refusals: `not_granted`, `bad_input`, `call_ended`, `not_found`.
    */
   complete(options: {
@@ -1653,6 +2238,8 @@ export interface PluginIdentity {
    * subject names the install
    * (`dx:wid:v1:[w:<workspace>:]u:<owner>:i:<install>`), for a cloud that
    * trusts dx's issuer.
+   * Every install may do this, so the install review does not list it: "Gets a
+   * cloud identity token that names this install".
    * Refusals: `not_granted`, `wrong_context`, `bad_input`, `denied`,
    * `unavailable`, `call_ended`, `not_found`.
    *

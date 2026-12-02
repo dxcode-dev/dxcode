@@ -45,7 +45,8 @@ import {
  * urgent alert about any Thread, a personal Project's included, rings
  * through the provider that serves the person. When two different plugins
  * provide one kind for them, their own is used. A kind on `account` is the
- * exception: only the install that linked the account delivers to it. One
+ * exception: only the install that linked the account delivers to it, and
+ * never one of another workspace than the Thread's (`accountPlan`). One
  * delivery per kind.
  *
  * Who pays: the provider account of whoever installed it. A personal
@@ -191,32 +192,49 @@ interface Target {
 type Plan = ReadonlyMap<UserId, Target | ChannelNotReachable>;
 
 /**
- * Reads, in one batch, each recipient's confirmed address, their providers,
- * how many urgent deliveries they had in the last hour, and the limits of
- * the workspaces whose installs may deliver to them. The limit that applies
- * is the delivering install's: its workspace's, else the deployment's.
+ * Reads, in one batch, each recipient's confirmed number or linked
+ * accounts, their providers, the workspace of the Thread the notification
+ * is about, how many urgent deliveries they had in the last hour, and the
+ * limits of the workspaces whose installs may deliver to them. The limit
+ * that applies is the delivering install's: its workspace's, else the
+ * deployment's.
  */
 const plan = async (
   db: D1Database,
   channel: DeclaredChannel,
   recipients: ReadonlyArray<UserId>,
+  threadId: string,
   deployment: NotificationLimits,
   now = Date.now(),
 ): Promise<Plan> => {
   const { kind } = channel;
   const ids = JSON.stringify(recipients);
-  const [addresses, providers, recent, limits] = await db.batch<
+  const [addresses, providers, thread, recent, limits] = await db.batch<
     Record<string, unknown>
   >([
+    channel.address === "phone"
+      ? db
+          .prepare(
+            `SELECT user_id, value, confirmed_at FROM person_address
+              WHERE kind = ?1 AND value IS NOT NULL
+                AND user_id IN (SELECT value FROM json_each(?2))`,
+          )
+          .bind(kind, ids)
+      : db
+          .prepare(
+            `SELECT user_id, plugin_id, external_id FROM linked_account
+              WHERE kind = ?1
+                AND user_id IN (SELECT value FROM json_each(?2))`,
+          )
+          .bind(kind, ids),
+    db.prepare(PROVIDERS_SQL).bind(ids, kind),
     db
       .prepare(
-        `SELECT user_id, value, confirmed_at, linked_by_plugin_id
-           FROM person_address
-          WHERE kind = ?1 AND value IS NOT NULL
-            AND user_id IN (SELECT value FROM json_each(?2))`,
+        `SELECT project.workspace_id FROM threads AS thread
+           JOIN projects AS project ON project.id = thread.project_id
+          WHERE thread.id = ?1`,
       )
-      .bind(kind, ids),
-    db.prepare(PROVIDERS_SQL).bind(ids, kind),
+      .bind(threadId),
     db
       .prepare(
         `SELECT notification.recipient_user_id AS user_id, COUNT(*) AS count
@@ -248,32 +266,20 @@ const plan = async (
       deployment,
       by.scope === "workspace" ? overrides.get(by.target_id) : undefined,
     ).urgentPerHour;
-  const address = new Map(
-    (addresses?.results ?? []).map((row) => [
-      row.user_id as UserId,
-      {
-        value: String(row.value),
-        confirmed: row.confirmed_at !== null,
-        linkedBy:
-          row.linked_by_plugin_id === null
-            ? undefined
-            : String(row.linked_by_plugin_id),
-      },
-    ]),
-  );
-  // A phone call goes through the first install that runs for the person.
-  // An account is delivered to only by the install that linked it, the one
-  // that vouched for the identity, while it still runs for them.
-  const provider = new Map<UserId, ProviderRow>();
+  // Where the Thread lives: a workspace's Project, a personal one (no
+  // workspace), or nowhere when the Thread is gone.
+  const threadRow = thread?.results?.[0];
+  const place: ThreadPlace =
+    threadRow === undefined
+      ? undefined
+      : typeof threadRow.workspace_id === "string" &&
+          threadRow.workspace_id.length > 0
+        ? { workspaceId: threadRow.workspace_id }
+        : {};
+  const providersOf = new Map<UserId, ProviderRow[]>();
   for (const row of (providers?.results ?? []) as unknown as ProviderRow[]) {
     const userId = row.recipient_user_id as UserId;
-    if (provider.has(userId)) continue;
-    if (
-      channel.address === "account" &&
-      row.id !== address.get(userId)?.linkedBy
-    )
-      continue;
-    provider.set(userId, row);
+    providersOf.set(userId, [...(providersOf.get(userId) ?? []), row]);
   }
   const count = new Map(
     (recent?.results ?? []).map((row) => [
@@ -281,6 +287,27 @@ const plan = async (
       Number(row.count),
     ]),
   );
+  if (channel.address === "account")
+    return accountPlan(
+      kind,
+      recipients,
+      (addresses?.results ?? []) as unknown as ReadonlyArray<LinkRow>,
+      providersOf,
+      place,
+    );
+  const address = new Map(
+    (addresses?.results ?? []).map((row) => [
+      row.user_id as UserId,
+      { value: String(row.value), confirmed: row.confirmed_at !== null },
+    ]),
+  );
+  // A phone call goes through the first install that runs for the person,
+  // whatever the Thread's workspace.
+  const provider = new Map<UserId, ProviderRow>();
+  for (const [userId, rows] of providersOf) {
+    const first = rows[0];
+    if (first !== undefined) provider.set(userId, first);
+  }
   return new Map(
     recipients.map((userId): [UserId, Target | ChannelNotReachable] => {
       const found = address.get(userId);
@@ -294,16 +321,12 @@ const plan = async (
       if (by === undefined)
         return [
           userId,
-          new ChannelNotReachable(
-            channel.address === "phone"
-              ? `no plugin places ${kind} calls for them`
-              : `the plugin that linked their ${kind} account no longer runs for them`,
-          ),
+          new ChannelNotReachable(`no plugin places ${kind} calls for them`),
         ];
       // A call interrupts and costs its installer, so urgent calls are
-      // capped an hour; a message to an account is neither.
+      // capped an hour.
       const cap = urgentPerHour(by);
-      if (channel.address === "phone" && (count.get(userId) ?? 0) >= cap)
+      if ((count.get(userId) ?? 0) >= cap)
         return [
           userId,
           new ChannelNotReachable(
@@ -311,6 +334,79 @@ const plan = async (
           ),
         ];
       return [userId, { address: found.value, provider: by }];
+    }),
+  );
+};
+
+/**
+ * The Thread a notification is about: in a workspace's Project
+ * (`workspaceId`), in a personal Project (`{}`), or gone (undefined).
+ */
+type ThreadPlace = { readonly workspaceId?: string } | undefined;
+
+interface LinkRow {
+  readonly user_id: string;
+  readonly plugin_id: string;
+  readonly external_id: string;
+}
+
+/**
+ * Which of a recipient's linked accounts a notification goes to: only one,
+ * and only through the install that linked it while it runs for them. A
+ * Thread in a workspace's Project goes through that workspace's install,
+ * else the person's own; never through another workspace's, whose
+ * messages its admins can read and whose installer pays (owner,
+ * 2026-12-02). A Thread in a personal Project goes through the first
+ * install that runs for them, their own first. A Thread that is gone
+ * reaches no account: its workspace is unknown.
+ *
+ * Example: Arjun linked Slack through Acme's install and Beta's. A Beta
+ * Thread reaches him in Beta's Slack only; with no Beta link and no
+ * personal one, it does not reach him on Slack at all.
+ */
+const accountPlan = (
+  kind: string,
+  recipients: ReadonlyArray<UserId>,
+  links: ReadonlyArray<LinkRow>,
+  providersOf: ReadonlyMap<UserId, ReadonlyArray<ProviderRow>>,
+  place: ThreadPlace,
+): Plan => {
+  const linksOf = new Map<UserId, Map<string, string>>();
+  for (const row of links) {
+    const userId = row.user_id as UserId;
+    const own = linksOf.get(userId) ?? new Map<string, string>();
+    own.set(String(row.plugin_id), String(row.external_id));
+    linksOf.set(userId, own);
+  }
+  return new Map(
+    recipients.map((userId): [UserId, Target | ChannelNotReachable] => {
+      const own = linksOf.get(userId);
+      if (own === undefined || own.size === 0)
+        return [userId, new ChannelNotReachable(`no ${kind} account linked`)];
+      if (place === undefined)
+        return [userId, new ChannelNotReachable("the Thread no longer exists")];
+      const { workspaceId } = place;
+      const running = (providersOf.get(userId) ?? []).filter(({ id }) =>
+        own.has(id),
+      );
+      const by =
+        workspaceId === undefined
+          ? running[0]
+          : (running.find(
+              ({ scope, target_id }) =>
+                scope === "workspace" && target_id === workspaceId,
+            ) ?? running.find(({ scope }) => scope === "personal"));
+      const address = by === undefined ? undefined : own.get(by.id);
+      if (by === undefined || address === undefined)
+        return [
+          userId,
+          new ChannelNotReachable(
+            running.length === 0
+              ? `the plugins that linked their ${kind} accounts no longer run for them`
+              : `no ${kind} account linked for this Thread's workspace`,
+          ),
+        ];
+      return [userId, { address, provider: by }];
     }),
   );
 };
@@ -460,13 +556,14 @@ export const pluginChannel = (
     ...channelCopy(channel),
     available: db !== undefined,
     ...(channel.address === "phone" ? { urgentOnly: true } : {}),
-    prepare: async ({ recipients }) => {
+    prepare: async ({ recipients, threadId }) => {
       if (db === undefined) return;
       try {
         planned = await plan(
           db,
           channel,
           recipients,
+          threadId,
           deploymentNotificationLimits(bindings),
         );
       } catch (cause) {

@@ -1,0 +1,78 @@
+/**
+ * What each operation lets a plugin do, as the install review says it:
+ * "Calls api.linear.app", never "Permission: network". Every operation in
+ * the table names one of these as its `review`; the operations under one
+ * permission share theirs, so the install review shows one line for it.
+ */
+
+/** "a", "a and b", "a, b, and c". */
+export const listInWords = (items: ReadonlyArray<string>) =>
+  items.length <= 2
+    ? items.join(" and ")
+    : `${items.slice(0, -1).join(", ")}, and ${items.at(-1)}`;
+
+/** The parts of a manifest an operation's review sentence reads. */
+export interface PluginReviewManifest {
+  readonly permissions: {
+    readonly network: ReadonlyArray<string>;
+    readonly secrets: ReadonlyArray<string>;
+    readonly tools: ReadonlyArray<string>;
+    readonly models?: ReadonlyArray<string> | undefined;
+    readonly plugins?: ReadonlyArray<string> | undefined;
+  };
+  readonly agentModes?: ReadonlyArray<{ readonly label: string }> | undefined;
+}
+
+/** An operation's review sentence, for the manifest that grants it. */
+export type PluginOperationReview = (manifest: PluginReviewManifest) => string;
+
+const sentence =
+  (text: string): PluginOperationReview =>
+  () =>
+    text;
+
+/**
+ * The sentences the install review shows for a granted permission, and the
+ * ones the reference states for what every install may do.
+ */
+export const REVIEW = {
+  network: (({ permissions }) =>
+    `Calls ${listInWords(permissions.network.map((host) => (host.startsWith("*.") ? `any address under ${host.slice(2)}` : host)))}`) as PluginOperationReview,
+  secrets: (({ permissions }) =>
+    `Uses your ${permissions.secrets.length === 1 ? "secret" : "secrets"} ${listInWords(permissions.secrets)}`) as PluginOperationReview,
+  tools: (({ permissions }) =>
+    `Uses dx's ${listInWords(permissions.tools)} tools`) as PluginOperationReview,
+  ai: (({ permissions }) =>
+    (permissions.models ?? []).length === 0
+      ? "Asks the Thread's model questions"
+      : `Asks models questions: the Thread's model, or ${listInWords(permissions.models ?? [])}`) as PluginOperationReview,
+  agents: (({ agentModes }) =>
+    `Runs its own agents as Threads, on your model connections${
+      (agentModes ?? []).length === 0
+        ? ""
+        : `, in ${listInWords((agentModes ?? []).map(({ label }) => label))} mode`
+    }`) as PluginOperationReview,
+  threadsCreate: sentence("Starts Threads as you"),
+  threadsRead: sentence("Reads Threads you can open"),
+  threadsPost: sentence("Posts messages into Threads"),
+  shell: sentence("Runs commands in each Thread's Orb, as you"),
+  notifications: sentence(
+    "Notifies people about Threads, and may ask them to acknowledge an alert by phone, push, email, or in dx: your workspace's members for a workspace install, you for your own",
+  ),
+  prompt: sentence("Asks you questions above the message box"),
+  notify: sentence("Shows notifications"),
+  quickActions: sentence("Adds buttons above the message box"),
+  plugins: (({ permissions }) =>
+    `Calls the ${listInWords(permissions.plugins ?? [])} ${(permissions.plugins ?? []).length === 1 ? "plugin" : "plugins"}`) as PluginOperationReview,
+  // What every install may do, which the install review does not list.
+  log: sentence("Writes to dx's log"),
+  storage: sentence("Keeps its own data in dx"),
+  settings: sentence("Reads the settings you give it"),
+  views: sentence("Updates the views it declares"),
+  triggers: sentence("Reads the URLs dx made for its triggers"),
+  hosts: sentence("Runs its code in each of the places its manifest names"),
+  channel: sentence("Reports how each delivery on its channel ended"),
+  identity: sentence("Gets a cloud identity token that names this install"),
+  mcp: sentence("Reads the MCP servers people add for its program"),
+  accounts: sentence("Links the accounts people connect on its channel"),
+} as const;

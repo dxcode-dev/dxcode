@@ -28,6 +28,7 @@ import {
   ThreadMessage,
   ThreadMessagesOptions,
 } from "./schemas.js";
+import { REVIEW } from "./sentences.js";
 
 /**
  * Every operation a plugin calls today, by its name on `ctx`: the one table
@@ -76,6 +77,7 @@ export const PLUGIN_OPERATIONS = {
       { name: "data", as: "json", default: {} },
     ],
     runtimes: IN_DX,
+    review: REVIEW.log,
     refusals: ["call_ended"],
   }),
 
@@ -89,6 +91,7 @@ export const PLUGIN_OPERATIONS = {
     output: Schema.UndefinedOr(Json),
     args: [{ name: "key", as: "string" }],
     runtimes: [...IN_DX, "program"],
+    review: REVIEW.storage,
     refusals: ["bad_input", "wrong_context", "call_ended"],
   }),
   "storage.set": defineOperation({
@@ -105,6 +108,7 @@ export const PLUGIN_OPERATIONS = {
       { name: "value", as: "json", default: null },
     ],
     runtimes: [...IN_DX, "program"],
+    review: REVIEW.storage,
     refusals: [
       "wrong_context",
       "bad_input",
@@ -122,6 +126,7 @@ export const PLUGIN_OPERATIONS = {
     output: Schema.Void,
     args: [{ name: "key", as: "string" }],
     runtimes: [...IN_DX, "program"],
+    review: REVIEW.storage,
     refusals: ["bad_input", "wrong_context", "call_ended"],
   }),
   "storage.list": defineOperation({
@@ -132,6 +137,7 @@ export const PLUGIN_OPERATIONS = {
     output: Schema.Array(Str),
     args: [{ name: "prefix", as: "string", default: "" }],
     runtimes: [...IN_DX, "program"],
+    review: REVIEW.storage,
     refusals: ["bad_input", "wrong_context", "call_ended"],
     limits: { keys: 1_000 },
   }),
@@ -145,6 +151,7 @@ export const PLUGIN_OPERATIONS = {
     output: Schema.Record(Str, PluginSettingValue),
     args: [],
     runtimes: [...IN_DX, "program"],
+    review: REVIEW.settings,
     refusals: ["bad_input", "call_ended"],
   }),
 
@@ -174,6 +181,7 @@ export const PLUGIN_OPERATIONS = {
     grant: "network",
     permission: "network",
     runtimes: IN_DX,
+    review: REVIEW.network,
     refusals: [
       "not_granted",
       "bad_input",
@@ -199,6 +207,7 @@ export const PLUGIN_OPERATIONS = {
     grant: "secrets",
     permission: "secrets",
     runtimes: IN_DX,
+    review: REVIEW.secrets,
     refusals: ["not_granted", "wrong_context", "denied", "call_ended"],
   }),
 
@@ -217,6 +226,7 @@ export const PLUGIN_OPERATIONS = {
     grant: "tools",
     permission: "tools",
     runtimes: IN_DX,
+    review: REVIEW.tools,
     refusals: [
       "not_granted",
       "wrong_context",
@@ -239,6 +249,7 @@ export const PLUGIN_OPERATIONS = {
     grant: "ai",
     permission: "ai",
     runtimes: IN_DX,
+    review: REVIEW.ai,
     refusals: [
       "not_granted",
       "wrong_context",
@@ -276,6 +287,7 @@ export const PLUGIN_OPERATIONS = {
     ],
     grant: "viewState",
     runtimes: [...IN_DX, "program"],
+    review: REVIEW.views,
     refusals: [
       "not_granted",
       "wrong_context",
@@ -300,6 +312,7 @@ export const PLUGIN_OPERATIONS = {
     ],
     grant: "viewState",
     runtimes: IN_DX,
+    review: REVIEW.views,
     refusals: ["not_granted", "not_found", "call_ended"],
   }),
 
@@ -323,6 +336,7 @@ export const PLUGIN_OPERATIONS = {
     grant: "threads",
     permission: "threads:create",
     runtimes: IN_DX,
+    review: REVIEW.threadsCreate,
     refusals: [
       "not_granted",
       "wrong_context",
@@ -355,6 +369,7 @@ export const PLUGIN_OPERATIONS = {
     grant: "threadOpen",
     permission: "threads:create",
     runtimes: ["worker", "program"],
+    review: REVIEW.threadsCreate,
     refusals: [
       "not_granted",
       "wrong_context",
@@ -387,6 +402,7 @@ export const PLUGIN_OPERATIONS = {
     grant: "threadPostOwn",
     permission: "threads:post",
     runtimes: ["worker", "program"],
+    review: REVIEW.threadsPost,
     refusals: [
       "not_granted",
       "bad_input",
@@ -411,6 +427,7 @@ export const PLUGIN_OPERATIONS = {
     grant: "threadRead",
     permission: "threads:read",
     runtimes: IN_DX,
+    review: REVIEW.threadsRead,
     refusals: [
       "not_granted",
       "no_thread",
@@ -436,6 +453,7 @@ export const PLUGIN_OPERATIONS = {
     grant: "threadRead",
     permission: "threads:read",
     runtimes: IN_DX,
+    review: REVIEW.threadsRead,
     refusals: [
       "not_granted",
       "no_thread",
@@ -466,6 +484,7 @@ export const PLUGIN_OPERATIONS = {
     grant: "threadPost",
     permission: "threads:post",
     runtimes: IN_DX,
+    review: REVIEW.threadsPost,
     refusals: [
       "not_granted",
       "wrong_context",
@@ -494,6 +513,7 @@ export const PLUGIN_OPERATIONS = {
     grant: "quickActions",
     permission: "ui:quick-action",
     runtimes: IN_DX,
+    review: REVIEW.quickActions,
     refusals: [
       "not_granted",
       "no_thread",
@@ -514,6 +534,7 @@ export const PLUGIN_OPERATIONS = {
     grant: "quickActions",
     permission: "ui:quick-action",
     runtimes: IN_DX,
+    review: REVIEW.quickActions,
     refusals: ["not_granted", "no_thread", "call_ended"],
   }),
 
@@ -540,6 +561,7 @@ export const PLUGIN_OPERATIONS = {
     grant: "prompt",
     permission: "ui:prompt",
     runtimes: IN_DX,
+    review: REVIEW.prompt,
     refusals: [
       "not_granted",
       "wrong_context",
@@ -566,6 +588,7 @@ export const PLUGIN_OPERATIONS = {
     grant: "notify",
     permission: "ui:notify",
     runtimes: IN_DX,
+    review: REVIEW.notify,
     refusals: [
       "not_granted",
       "no_thread",
@@ -592,6 +615,7 @@ export const PLUGIN_OPERATIONS = {
     grant: "shell",
     permission: "shell",
     runtimes: IN_DX,
+    review: REVIEW.shell,
     refusals: [
       "not_granted",
       "wrong_context",
@@ -626,6 +650,7 @@ export const PLUGIN_OPERATIONS = {
       { name: "args", as: "json", default: null },
     ],
     runtimes: IN_DX,
+    review: REVIEW.hosts,
     refusals: [
       "not_granted",
       "wrong_context",
@@ -660,6 +685,7 @@ export const PLUGIN_OPERATIONS = {
     grant: "plugins",
     permission: "plugins",
     runtimes: WORKER,
+    review: REVIEW.plugins,
     refusals: [
       "not_granted",
       "too_deep",
@@ -691,6 +717,7 @@ export const PLUGIN_OPERATIONS = {
     // dx checks the grant itself, so a refused run is audited too.
     permission: "agents",
     runtimes: IN_DX,
+    review: REVIEW.agents,
     refusals: [
       "not_granted",
       "wrong_context",
@@ -719,6 +746,7 @@ export const PLUGIN_OPERATIONS = {
     args: [{ name: "name", as: "string" }],
     grant: "directTriggers",
     runtimes: WORKER,
+    review: REVIEW.triggers,
     refusals: ["not_granted", "not_found", "unavailable", "call_ended"],
   }),
 
@@ -758,6 +786,7 @@ export const PLUGIN_OPERATIONS = {
     grant: "notificationsSend",
     permission: "notifications",
     runtimes: WORKER,
+    review: REVIEW.notifications,
     refusals: [
       "not_granted",
       "bad_input",
@@ -778,6 +807,7 @@ export const PLUGIN_OPERATIONS = {
     args: [{ name: "options", as: "fields" }],
     grant: "notificationsOutcome",
     runtimes: WORKER,
+    review: REVIEW.channel,
     refusals: ["not_granted", "bad_input", "call_ended"],
   }),
   "notifications.respond": defineOperation({
@@ -793,6 +823,7 @@ export const PLUGIN_OPERATIONS = {
     args: [{ name: "options", as: "fields" }],
     grant: "notificationsOutcome",
     runtimes: WORKER,
+    review: REVIEW.channel,
     refusals: ["not_granted", "bad_input", "call_ended"],
   }),
   "asks.get": defineOperation({
@@ -805,6 +836,7 @@ export const PLUGIN_OPERATIONS = {
     grant: "notificationsSend",
     permission: "notifications",
     runtimes: WORKER,
+    review: REVIEW.notifications,
     refusals: ["not_granted", "bad_input", "call_ended"],
   }),
   "asks.update": defineOperation({
@@ -820,6 +852,7 @@ export const PLUGIN_OPERATIONS = {
     grant: "notificationsSend",
     permission: "notifications",
     runtimes: WORKER,
+    review: REVIEW.notifications,
     refusals: ["not_granted", "bad_input", "call_ended"],
   }),
   "asks.answer": defineOperation({
@@ -836,6 +869,7 @@ export const PLUGIN_OPERATIONS = {
     grant: "notificationsSend",
     permission: "notifications",
     runtimes: WORKER,
+    review: REVIEW.notifications,
     refusals: ["not_granted", "bad_input", "call_ended"],
   }),
   "asks.close": defineOperation({
@@ -848,6 +882,7 @@ export const PLUGIN_OPERATIONS = {
     grant: "notificationsSend",
     permission: "notifications",
     runtimes: WORKER,
+    review: REVIEW.notifications,
     refusals: ["not_granted", "bad_input", "call_ended"],
   }),
 
@@ -878,6 +913,7 @@ export const PLUGIN_OPERATIONS = {
     args: [{ name: "options", as: "fields" }],
     grant: "accounts",
     runtimes: WORKER,
+    review: REVIEW.accounts,
     refusals: ["not_granted", "bad_input", "call_ended"],
   }),
 
@@ -904,6 +940,7 @@ export const PLUGIN_OPERATIONS = {
     ],
     grant: "identity",
     runtimes: ["worker", "program"],
+    review: REVIEW.identity,
     refusals: [
       "not_granted",
       "wrong_context",
@@ -924,6 +961,7 @@ export const PLUGIN_OPERATIONS = {
     output: Struct({ servers: Schema.Array(Json) }),
     args: [],
     runtimes: ["program"],
+    review: REVIEW.mcp,
     refusals: ["bad_input", "not_found"],
   }),
 } as const;

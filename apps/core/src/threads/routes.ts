@@ -71,7 +71,7 @@ import {
   type UserId,
 } from "@dx/domain";
 import { DateTime, Effect, Match, Option, Result, Schema } from "effect";
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import { linkMessageAttachments } from "../attachments/message.js";
 import { ExecutionWorkspaces } from "../execution/execution-workspaces.js";
 import { readExecutionWorkspaceReadiness } from "../execution/workspace-readiness.js";
@@ -139,14 +139,17 @@ import {
   type InitialThreadDispatcher,
   type InitialThreadOrb,
   InvalidThreadRequest,
-  initialThreadOrb,
   noInitialThreadOrb,
-  openThread,
-  type ThreadOpenInput,
   type ThreadOpenMarks,
+  type ThreadOpenRuntime,
   warmInitialThreadAgent,
 } from "./start.js";
-import { threadsOf } from "./threads.js";
+import {
+  type ThreadOpenOptions,
+  Threads,
+  threadsOf,
+  withThreads,
+} from "./threads.js";
 
 // Thread creation may carry up to ten inline images of up to 14 MB of base64
 // each, beside the message text; the cap admits that and no more.
@@ -202,19 +205,48 @@ const childCountFields = (
 
 const CHILDREN_PER_ROOT = 100;
 
-/** Splits the context's creation options into an open's inputs. */
-const threadOpenCreation = (
-  creation: AppEnv["Variables"]["threadCreation"],
-): Pick<ThreadOpenInput, "creation" | "requestedBy"> => {
-  if (creation === undefined) return {};
-  const { requestedByUserId, ...rest } = creation;
-  return {
-    creation: rest,
-    ...(requestedByUserId === undefined
-      ? {}
-      : { requestedBy: requestedByUserId as UserId }),
-  };
-};
+/**
+ * The web request as `Threads.open`'s own options: the route maps it, so
+ * Core never reads the request type past here.
+ */
+const threadOpenOptions = (
+  request: typeof CreateThreadRequestSchema.Type,
+): Omit<ThreadOpenOptions, "actor"> => ({
+  ...(request.threadId === undefined ? {} : { threadId: request.threadId }),
+  ...(request.projectId === undefined ? {} : { projectId: request.projectId }),
+  ...(request.runnerProfileId === undefined
+    ? {}
+    : { runnerProfileId: request.runnerProfileId }),
+  ...(request.runnerMachineId === undefined
+    ? {}
+    : { runnerMachineId: request.runnerMachineId }),
+  ...(request.title === undefined ? {} : { title: request.title }),
+  ...(request.generateTitle === false ? { keepTitle: true } : {}),
+  ...(request.selection === undefined ? {} : { selection: request.selection }),
+  ...(request.initialMessage === undefined
+    ? {}
+    : {
+        message: {
+          text: request.initialMessage.body,
+          images: request.initialMessage.attachments,
+        },
+      }),
+  ...(request.parentThreadId === undefined
+    ? {}
+    : { parentThreadId: request.parentThreadId }),
+  ...(request.claudeConnectionId === undefined
+    ? {}
+    : { claudeConnectionId: request.claudeConnectionId }),
+  ...(request.visibility === undefined
+    ? {}
+    : { visibility: request.visibility }),
+  ...(request.pluginAgentMode === undefined
+    ? {}
+    : { pluginAgentMode: request.pluginAgentMode }),
+  ...(request.pluginThreadType === undefined
+    ? {}
+    : { pluginThreadType: request.pluginThreadType }),
+});
 
 /**
  * Thread detail for a member of a shared Thread: the owner's personal agent
@@ -268,16 +300,54 @@ export type ThreadAgentStopper = (
   env: AppEnv["Bindings"],
 ) => Promise<void>;
 
+/**
+ * The Thread routes. Production passes no runtime and opens Threads with the
+ * request's own `Threads` service; a test passes stand-ins for Flue's
+ * dispatch and the rest, and its opens run on them.
+ */
 export const createThreadRoutes = (
-  dispatchInitialMessage: InitialThreadDispatcher = dispatchInitialThreadMessage,
-  titleAgent: DxTitleAgentRunner = runDxTitleAgent,
-  warmInitialAgent: InitialThreadAgentWarmer = warmInitialThreadAgent,
-  initialOrb: InitialThreadOrb = noInitialThreadOrb,
+  dispatchInitialMessage?: InitialThreadDispatcher,
+  titleAgent?: DxTitleAgentRunner,
+  warmInitialAgent?: InitialThreadAgentWarmer,
+  initialOrb?: InitialThreadOrb,
   stopAgent: ThreadAgentStopper = async (threadId, env) =>
     (await import("../agents/routes.js")).stopThreadAgent(threadId, env),
-  warmThreadObjects: InitialThreadObjectsWarmer = warmInitialThreadObjects,
+  warmThreadObjects?: InitialThreadObjectsWarmer,
 ) => {
   const threadRoutes = new Hono<AppEnv>();
+  const standIns =
+    dispatchInitialMessage === undefined &&
+    titleAgent === undefined &&
+    warmInitialAgent === undefined &&
+    initialOrb === undefined &&
+    warmThreadObjects === undefined
+      ? undefined
+      : ({
+          dispatchInitialMessage:
+            dispatchInitialMessage ?? dispatchInitialThreadMessage,
+          titleAgent: titleAgent ?? runDxTitleAgent,
+          warmInitialAgent: warmInitialAgent ?? warmInitialThreadAgent,
+          initialOrb: initialOrb ?? noInitialThreadOrb,
+          warmThreadObjects: warmThreadObjects ?? warmInitialThreadObjects,
+        } satisfies ThreadOpenRuntime);
+  /** The Threads service a create runs on: the request's, or the test's. */
+  const threadsFor = (context: Context<AppEnv>) => {
+    if (standIns === undefined) return threadsOf(context);
+    const execution = (() => {
+      try {
+        return context.executionCtx;
+      } catch {
+        return undefined;
+      }
+    })();
+    return Threads.fromEnv(context.env, {
+      ...(execution === undefined
+        ? {}
+        : { waitUntil: (promise) => execution.waitUntil(promise) }),
+      origin: new URL(context.req.url).origin,
+      openRuntime: standIns,
+    });
+  };
 
   threadRoutes.post("/", async (context) => {
     const requestId = context.get("requestId");
@@ -296,35 +366,15 @@ export const createThreadRoutes = (
     const requestAdmittedAt = Date.now();
     const result = Result.isFailure(decoded)
       ? Result.fail(decoded.failure)
-      : await openThread(
-          {
-            request: decoded.success,
-            actor: context.get("principal"),
-            attribution: {
-              ...(context.get("messageSourceThreadId") === undefined
-                ? {}
-                : { sourceThreadId: context.get("messageSourceThreadId") }),
-              ...(context.get("messageAutomation") === undefined
-                ? {}
-                : { automation: context.get("messageAutomation") }),
-            },
-            ...threadOpenCreation(context.get("threadCreation")),
-            requestId,
-            requestUrl: context.req.url,
-          },
-          {
-            env: context.env,
-            executionCtx: () => context.executionCtx,
-            startedAt,
-            marks,
-            runtime: {
-              dispatchInitialMessage,
-              titleAgent,
-              warmInitialAgent,
-              initialOrb,
-              warmThreadObjects,
-            },
-          },
+      : await withThreads(threadsFor(context), (threads) =>
+          threads
+            .open({
+              ...threadOpenOptions(decoded.success),
+              actor: context.get("principal"),
+              requestId,
+              timing: { startedAt, marks },
+            })
+            .pipe(Effect.result),
         );
     const sourceAuthorizedAt = marks.sourceAuthorizedAt ?? startedAt;
     const threadPersistedAt = marks.threadPersistedAt ?? startedAt;
@@ -1482,7 +1532,7 @@ export const createThreadRoutes = (
     const outcome = await retryInitialDispatch(
       {
         db,
-        dispatch: dispatchInitialMessage,
+        dispatch: dispatchInitialMessage ?? dispatchInitialThreadMessage,
         linkAttachments: (pending) =>
           linkMessageAttachments(db, {
             threadId: pending.threadId,
@@ -1856,9 +1906,5 @@ export const createThreadRoutes = (
   return threadRoutes;
 };
 
-export const threadRoutes = createThreadRoutes(
-  dispatchInitialThreadMessage,
-  runDxTitleAgent,
-  warmInitialThreadAgent,
-  initialThreadOrb,
-);
+/** Opens Threads with the request's own `Threads` service. */
+export const threadRoutes = createThreadRoutes();

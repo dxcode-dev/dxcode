@@ -174,6 +174,25 @@ const bindings: Bindings = {
   BYOK_CREDENTIAL_COORDINATOR: env.BYOK_CREDENTIAL_COORDINATOR,
 };
 
+/**
+ * The Threads service the agent's tools use, as its Durable Object builds
+ * it, with Flue's dispatch of a first message stood in for.
+ */
+const toolThreadsService = Threads.fromEnv(bindings, {
+  openRuntime: {
+    dispatchInitialMessage: async (request) => {
+      const { id, message } = request as {
+        readonly id: string;
+        readonly message: { readonly body: string };
+      };
+      dispatched.push({ id, body: message.body });
+      return { submissionId: `sub_${id}` } as never;
+    },
+    titleAgent: async () => undefined,
+    warmInitialAgent: async () => null,
+  },
+});
+
 const appFor = (userId: UserId) => {
   const app = new Hono<AppEnv>();
   app.use("*", requestId);
@@ -232,7 +251,7 @@ const newSpace = async (name = "Checkout v2") =>
 const startChild = async (spaceId: ThreadId, title: string) => {
   const tools = createThreadTools(
     spaceId,
-    () => ({ db: env.DB, bindings }),
+    () => ({ db: env.DB, bindings, threads: toolThreadsService }),
     `sub_${title}`,
     false,
     member,
@@ -262,7 +281,7 @@ const startChild = async (spaceId: ThreadId, title: string) => {
 const startRootThread = async () => {
   const tools = createThreadTools(
     (await newSpace("Elsewhere")) as ThreadId,
-    () => ({ db: env.DB, bindings }),
+    () => ({ db: env.DB, bindings, threads: toolThreadsService }),
   );
   const createThread = tools.find(({ name }) => name === "create_thread");
   if (createThread === undefined) throw new Error("No create_thread tool.");

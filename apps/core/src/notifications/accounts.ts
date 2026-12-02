@@ -17,25 +17,27 @@ import {
  * `accounts`"). Each half is vouched for by the side that can:
  *
  * - dx: a link completes only for a `linkId` dx made when the person
- *   pressed Connect in their signed-in session, for the one install that
- *   provides the kind for them, within 15 minutes. A plugin cannot attach
- *   an identity to anyone who did not ask.
+ *   pressed Connect in their signed-in session, for the install they
+ *   chose among those that provide the kind for them, within 15 minutes.
+ *   A plugin cannot attach an identity to anyone who did not ask.
  * - the plugin: the outside service told it who signed in, or who sent the
  *   code. dx takes its word for the identity.
  *
  * An identity is one person's per install that vouched for it (owner,
  * 2026-12-02): two installs may each link `T1:U42`, so a stranger's own
- * plugin cannot take an identity from anyone else's. Only the install that
- * linked an account delivers to it, and only while it runs for the person;
- * a link whose install stopped running stays listed, so the person can
- * remove it. The identity is stored as the person's address of that kind
- * (`person_address`, migration 0255), confirmed when linked.
+ * plugin cannot take an identity from anyone else's. A person holds one
+ * link per install and kind (`linked_account`, migration 0256), so someone
+ * in two workspaces that each run Slack links once through each. Only the
+ * install that linked an account delivers to it, and only while it runs
+ * for the person; a link whose install stopped running stays listed, so
+ * the person can remove it.
  *
- * Example: Arjun presses Connect Slack. dx makes `lnk_…` and asks the
- * Slack plugin (`account.link`), which answers with its sign-in URL. Slack
+ * Example: Arjun presses Connect on Acme's Slack. dx makes `lnk_…` and asks
+ * that install (`account.link`), which answers with its sign-in URL. Slack
  * sends Arjun back to the plugin's trigger, which calls
  * `ctx.accounts.complete({ linkId, externalId: "T1:U42", label: "@arjun" })`
- * and redirects him to Settings, where Slack now reads "@arjun".
+ * and redirects him to Settings, where Acme's Slack now reads "@arjun".
+ * Connecting Beta's Slack later adds a second link; Acme's stays.
  */
 
 /**
@@ -64,10 +66,16 @@ const LINK_TIMEOUT_MS = 20_000;
 
 interface LinkedRow {
   readonly kind: string;
+  readonly plugin_id: string;
   readonly label: string | null;
-  readonly confirmed_at: string;
-  readonly linked_by_plugin_id: string | null;
+  readonly linked_at: string;
 }
+
+type Linked = LinkedRow & {
+  readonly active: boolean;
+  /** The install's name while it runs for the person. */
+  readonly name?: string;
+};
 
 /**
  * The person's linked accounts, each with whether the install that linked
@@ -76,29 +84,34 @@ interface LinkedRow {
 const linkedAccounts = async (
   db: D1Database,
   userId: UserId,
-): Promise<ReadonlyArray<LinkedRow & { readonly active: boolean }>> => {
+): Promise<ReadonlyArray<Linked>> => {
   const rows = (
     await db
       .prepare(
-        `SELECT kind, label, confirmed_at, linked_by_plugin_id
-           FROM person_address
-          WHERE user_id = ?1 AND address = 'account' AND value IS NOT NULL`,
+        `SELECT kind, plugin_id, label, linked_at FROM linked_account
+          WHERE user_id = ?1 ORDER BY kind, linked_at, plugin_id`,
       )
       .bind(userId)
       .all<LinkedRow>()
   ).results;
-  const providers = await Promise.all(
-    rows.map(({ kind }) => personalProviders(db, kind, userId)),
-  );
-  return rows.map((row, index) => ({
-    ...row,
-    active: (providers[index] ?? []).some(
-      ({ id }) => id === row.linked_by_plugin_id,
+  const kinds = [...new Set(rows.map(({ kind }) => kind))];
+  const providers = new Map(
+    await Promise.all(
+      kinds.map(
+        async (kind) =>
+          [kind, await personalProviders(db, kind, userId)] as const,
+      ),
     ),
-  }));
+  );
+  return rows.map((row) => {
+    const by = providers.get(row.kind)?.find(({ id }) => id === row.plugin_id);
+    return by === undefined
+      ? { ...row, active: false }
+      : { ...row, active: true, name: providerName(by) };
+  });
 };
 
-/** The kinds whose linked account an install still delivers to. */
+/** The kinds with a linked account an install still delivers to. */
 const linkedKinds = async (
   db: D1Database,
   userId: UserId,
@@ -109,10 +122,20 @@ const linkedKinds = async (
       .map(({ kind }) => kind),
   );
 
+/** A linked account as Settings lists it. */
+const accountData = (row: Linked) => ({
+  pluginId: row.plugin_id,
+  ...(row.name === undefined ? {} : { name: row.name }),
+  ...(row.label === null ? {} : { label: row.label }),
+  linkedAt: row.linked_at,
+  active: row.active,
+});
+
 /**
- * What the person sees for each kind declared for them, and for each
- * account they linked through an install that no longer declares its kind
- * for them, so they can remove it.
+ * What the person sees for each kind declared for them, with every account
+ * they linked for it, one per install, and for each kind they linked
+ * through installs that no longer declare it for them, so they can remove
+ * those links.
  */
 const channelsState = async (
   db: D1Database,
@@ -125,42 +148,38 @@ const channelsState = async (
     ),
     linkedAccounts(db, userId),
   ]);
-  const linked = new Map(accounts.map((row) => [row.kind, row]));
-  const accountOf = (row: LinkedRow & { readonly active: boolean }) => ({
-    account: {
-      ...(row.label === null ? {} : { label: row.label }),
-      linkedAt: row.confirmed_at,
-      active: row.active,
-    },
-  });
-  const listed = declared.map((channel, index) => {
-    const account =
-      channel.address === "account" ? linked.get(channel.kind) : undefined;
-    return {
-      ...channel,
-      providers: (providers[index] ?? []).map((provider) => ({
-        pluginId: provider.id,
-        name: providerName(provider),
-        scope:
-          provider.scope === "workspace"
-            ? ("workspace" as const)
-            : ("personal" as const),
-        ...(provider.workspace_name === null
-          ? {}
-          : { workspaceName: provider.workspace_name.slice(0, 256) }),
-      })),
-      ...(account === undefined ? {} : accountOf(account)),
-    };
-  });
-  const orphaned = accounts
-    .filter((row) => !declared.some(({ kind }) => kind === row.kind))
-    .map((row) => ({
-      kind: row.kind,
-      title: row.kind,
-      address: "account" as const,
-      providers: [],
-      ...accountOf(row),
-    }));
+  const linkedOf = (kind: string) =>
+    accounts.filter((row) => row.kind === kind).map(accountData);
+  const listed = declared.map((channel, index) => ({
+    ...channel,
+    providers: (providers[index] ?? []).map((provider) => ({
+      pluginId: provider.id,
+      name: providerName(provider),
+      scope:
+        provider.scope === "workspace"
+          ? ("workspace" as const)
+          : ("personal" as const),
+      ...(provider.workspace_name === null
+        ? {}
+        : { workspaceName: provider.workspace_name.slice(0, 256) }),
+    })),
+    ...(channel.address === "account"
+      ? { accounts: linkedOf(channel.kind) }
+      : {}),
+  }));
+  const orphaned = [
+    ...new Set(
+      accounts
+        .map(({ kind }) => kind)
+        .filter((kind) => !declared.some((channel) => channel.kind === kind)),
+    ),
+  ].map((kind) => ({
+    kind,
+    title: kind,
+    address: "account" as const,
+    providers: [],
+    accounts: linkedOf(kind),
+  }));
   return [...listed, ...orphaned];
 };
 
@@ -172,14 +191,18 @@ export type StartLinkOutcome =
     };
 
 /**
- * The person pressed Connect for `kind`: dx records the request, then asks
- * the install that provides the kind for them how the person signs in.
+ * The person pressed Connect for `kind` on one install: dx records the
+ * request, then asks that install how the person signs in. The install
+ * must provide the kind for them now, so no one links through a workspace
+ * they left.
  */
 const startAccountLink = async (
   { db, runEvent, local }: AccountHandles,
   input: {
     readonly userId: UserId;
     readonly kind: string;
+    /** The install to link through, one of the kind's providers. */
+    readonly pluginId: string;
     readonly name: string;
     /** Where the plugin sends the person back to, such as Settings. */
     readonly returnUrl: string;
@@ -193,7 +216,9 @@ const startAccountLink = async (
   const provider =
     declared === undefined
       ? undefined
-      : (await personalProviders(db, kind, userId))[0];
+      : (await personalProviders(db, kind, userId)).find(
+          ({ id }) => id === input.pluginId,
+        );
   if (provider === undefined) return { ok: false, refused: "unavailable" };
   const linkId = `lnk_${crypto.randomUUID().replaceAll("-", "")}`;
   const expiresAt = new Date(now.getTime() + LINK_TTL_MS).toISOString();
@@ -307,8 +332,9 @@ export type CompleteLinkResult =
 
 /**
  * `ctx.accounts.complete`: the install dx asked confirms who the person is.
- * The identity becomes their confirmed address of the kind, replacing one
- * they linked before.
+ * The identity becomes their link of the kind through that install,
+ * replacing one they linked through it before. Links through other
+ * installs stay.
  */
 const completeAccountLink = async (
   { db, runEvent }: AccountHandles,
@@ -351,123 +377,127 @@ const completeAccountLink = async (
     return { linked: false, refused: "link_expired" };
   const taken = await db
     .prepare(
-      `SELECT 1 FROM person_address
-        WHERE kind = ?1 AND address = 'account' AND value = ?2
-          AND user_id <> ?3 AND linked_by_plugin_id = ?4`,
+      `SELECT 1 FROM linked_account
+        WHERE plugin_id = ?1 AND kind = ?2 AND external_id = ?3
+          AND user_id <> ?4`,
     )
-    .bind(request.kind, externalId, request.user_id, input.pluginId)
+    .bind(input.pluginId, request.kind, externalId, request.user_id)
     .first();
   if (taken !== null) return { linked: false, refused: "account_taken" };
-  // The link this one replaces, whose install should forget it.
-  const replaced = await db
-    .prepare(
-      `SELECT value, linked_by_plugin_id FROM person_address
-        WHERE user_id = ?1 AND kind = ?2 AND address = 'account'
-          AND value IS NOT NULL`,
-    )
-    .bind(request.user_id, request.kind)
-    .first<{ value: string; linked_by_plugin_id: string | null }>();
   const at = now.toISOString();
+  // One transaction: claim the request while it is still open, read the
+  // link through this install that this one replaces, then write the link
+  // only if the claim was this call's. Two completes of one request write
+  // once; two links through one install that finish together each see the
+  // one before, so the install hears every identity it lost.
+  let claimed: D1Result | undefined;
+  let previous: D1Result<{ external_id: string }> | undefined;
   try {
-    await db.batch([
-      db
-        .prepare(
-          `INSERT INTO person_address
-             (user_id, kind, address, value, label, linked_by_plugin_id,
-              confirmed_at, updated_at)
-           VALUES (?1, ?2, 'account', ?3, ?4, ?5, ?6, ?6)
-           ON CONFLICT (user_id, kind) DO UPDATE SET
-             address = 'account', value = excluded.value,
-             label = excluded.label,
-             linked_by_plugin_id = excluded.linked_by_plugin_id,
-             tested_at = NULL, confirmed_at = excluded.confirmed_at,
-             updated_at = excluded.updated_at`,
-        )
-        .bind(
-          request.user_id,
-          request.kind,
-          externalId,
-          label ?? null,
-          input.pluginId,
-          at,
-        ),
+    [claimed, previous] = (await db.batch([
       db
         .prepare(
           `UPDATE account_link_request SET completed_at = ?2, external_id = ?3
-            WHERE id = ?1`,
+            WHERE id = ?1 AND completed_at IS NULL`,
         )
         .bind(input.linkId, at, externalId),
-    ]);
+      db
+        .prepare(
+          `SELECT external_id FROM linked_account
+            WHERE user_id = ?1 AND plugin_id = ?2 AND kind = ?3`,
+        )
+        .bind(request.user_id, input.pluginId, request.kind),
+      db
+        .prepare(
+          `INSERT INTO linked_account
+             (user_id, plugin_id, kind, external_id, label, linked_at)
+           SELECT ?1, ?2, ?3, ?4, ?5, ?6
+            WHERE EXISTS (SELECT 1 FROM account_link_request
+                           WHERE id = ?7 AND completed_at = ?6
+                             AND external_id = ?4)
+           ON CONFLICT (user_id, plugin_id, kind) DO UPDATE SET
+             external_id = excluded.external_id, label = excluded.label,
+             linked_at = excluded.linked_at`,
+        )
+        .bind(
+          request.user_id,
+          input.pluginId,
+          request.kind,
+          externalId,
+          label ?? null,
+          at,
+          input.linkId,
+        ),
+    ])) as [D1Result, D1Result<{ external_id: string }>, D1Result];
   } catch (cause) {
-    // Another person linked the same identity a moment ago.
+    // Another person linked the same identity a moment ago; the request
+    // stays open, as the whole batch rolled back.
     if (String(cause).includes("UNIQUE"))
       return { linked: false, refused: "account_taken" };
     throw cause;
   }
+  if ((claimed?.meta.changes ?? 0) === 0) {
+    // Another complete of this request won: the same identity is linked.
+    const done = await db
+      .prepare("SELECT external_id FROM account_link_request WHERE id = ?1")
+      .bind(input.linkId)
+      .first<{ external_id: string | null }>();
+    return done?.external_id === externalId
+      ? { linked: true, kind: request.kind }
+      : { linked: false, refused: "link_not_found" };
+  }
+  const replaced = previous?.results[0] ?? null;
   notificationLogger.info("Account linked.", {
     event: "account_linked",
     pluginId: input.pluginId,
     kind: request.kind,
   });
-  // Connecting again replaced an earlier link: its install hears that it
-  // was removed, as it would from Remove.
-  if (
-    replaced !== null &&
-    replaced.linked_by_plugin_id !== null &&
-    (replaced.linked_by_plugin_id !== input.pluginId ||
-      replaced.value !== externalId)
-  )
+  // Connecting again through the same install replaced an earlier
+  // identity: the install hears that it was removed, as it would from
+  // Remove.
+  if (replaced !== null && replaced.external_id !== externalId)
     await tellUnlinked(runEvent, db, request.user_id, request.kind, {
-      externalId: replaced.value,
-      pluginId: replaced.linked_by_plugin_id,
+      externalId: replaced.external_id,
+      pluginId: input.pluginId,
     });
   return { linked: true, kind: request.kind };
 };
 
 /**
- * The person removes the account they linked for `kind`. The install that
- * linked it hears `account.unlinked`, when it still runs for them, so it
- * can forget its tokens. Returns the work of telling it, to run after the
- * response.
+ * The person removes the account they linked for `kind` through one
+ * install. That install hears `account.unlinked`, when it still runs for
+ * them, so it can forget its tokens. Returns the work of telling it, to
+ * run after the response.
  */
 const removeAccountLink = async (
   { db, runEvent }: AccountHandles,
   userId: UserId,
   kind: string,
-  now = new Date(),
+  pluginId: string,
 ): Promise<Promise<void> | undefined> => {
-  const linked = await db
-    .prepare(
-      `SELECT value, linked_by_plugin_id FROM person_address
-        WHERE user_id = ?1 AND kind = ?2 AND address = 'account'
-          AND value IS NOT NULL`,
-    )
-    .bind(userId, kind)
-    .first<{ value: string; linked_by_plugin_id: string | null }>();
-  if (linked === null) return undefined;
-  // Only the identity read above: a link completed meanwhile stays.
+  // The identity deleted, read in the same statement, so a link completed
+  // meanwhile is the one removed and the install hears the right one.
   const removed = await db
     .prepare(
-      `UPDATE person_address
-          SET value = NULL, label = NULL, confirmed_at = NULL,
-              linked_by_plugin_id = NULL, updated_at = ?4
-        WHERE user_id = ?1 AND kind = ?2 AND address = 'account'
-          AND value = ?3`,
+      `DELETE FROM linked_account
+        WHERE user_id = ?1 AND plugin_id = ?2 AND kind = ?3
+        RETURNING external_id`,
     )
-    .bind(userId, kind, linked.value, now.toISOString())
-    .run();
-  const { value: externalId, linked_by_plugin_id: pluginId } = linked;
-  if (removed.meta.changes === 0) return undefined;
+    .bind(userId, pluginId, kind)
+    .first<{ external_id: string }>();
+  if (removed === null) return undefined;
   // The requests that linked it keep no copy of the identity.
   await db
     .prepare(
       `DELETE FROM account_link_request
-        WHERE user_id = ?1 AND kind = ?2 AND completed_at IS NOT NULL`,
+        WHERE user_id = ?1 AND plugin_id = ?2 AND kind = ?3
+          AND completed_at IS NOT NULL`,
     )
-    .bind(userId, kind)
+    .bind(userId, pluginId, kind)
     .run();
-  if (pluginId === null) return undefined;
-  return tellUnlinked(runEvent, db, userId, kind, { externalId, pluginId });
+  return tellUnlinked(runEvent, db, userId, kind, {
+    externalId: removed.external_id,
+    pluginId,
+  });
 };
 
 /** Linked accounts could not be read or written: no D1, or a store failure. */
@@ -484,11 +514,11 @@ export interface LinkedAccountsShape {
     ReadonlyArray<DeclaredChannelData>,
     LinkedAccountsUnavailable
   >;
-  /** The kinds whose linked account an install still delivers to. */
+  /** The kinds with a linked account an install still delivers to. */
   readonly activeKinds: (
     userId: UserId,
   ) => Effect.Effect<ReadonlySet<string>, LinkedAccountsUnavailable>;
-  /** Connect: records the request and asks the provider how to sign in. */
+  /** Connect: records the request and asks the install how to sign in. */
   readonly start: (
     input: Parameters<typeof startAccountLink>[1],
   ) => Effect.Effect<StartLinkOutcome, LinkedAccountsUnavailable>;
@@ -497,12 +527,13 @@ export interface LinkedAccountsShape {
     input: Parameters<typeof completeAccountLink>[1],
   ) => Effect.Effect<CompleteLinkResult, LinkedAccountsUnavailable>;
   /**
-   * Removes the person's link for `kind`. Returns the work of telling the
-   * install that linked it, to run after the response, or undefined.
+   * Removes the person's link for `kind` through one install. Returns the
+   * work of telling that install, to run after the response, or undefined.
    */
   readonly remove: (
     userId: UserId,
     kind: string,
+    pluginId: string,
   ) => Effect.Effect<Promise<void> | undefined, LinkedAccountsUnavailable>;
 }
 
@@ -541,9 +572,9 @@ export class LinkedAccounts extends Context.Service<
           attempt("LinkedAccounts.complete", () =>
             completeAccountLink(handles, input),
           ),
-        remove: (userId, kind) =>
+        remove: (userId, kind, pluginId) =>
           attempt("LinkedAccounts.remove", () =>
-            removeAccountLink(handles, userId, kind),
+            removeAccountLink(handles, userId, kind, pluginId),
           ),
       }),
     );

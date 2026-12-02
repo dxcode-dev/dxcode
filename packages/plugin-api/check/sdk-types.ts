@@ -6,9 +6,14 @@
  *
  *   pnpm --filter @dxcode/plugin-api check
  */
-import type { PluginOperationTypes } from "../../plugin/src/operations.generated.js";
+import type {
+  PluginHookTypes,
+  PluginOperationTypes,
+} from "../../plugin/src/operations.generated.js";
 import type {
   DISPATCHER_REFUSALS,
+  PluginHookName,
+  PluginHooks,
   PluginOperationInput,
   PluginOperationName,
   PluginOperationOutput,
@@ -43,6 +48,23 @@ type RefusalsDiffer = {
     : Name;
 }[PluginOperationName];
 
+/** The hooks whose generated payload or result differ from their schemas'. */
+type HooksDiffer = {
+  readonly [Name in PluginHookName]: Same<
+    PluginHookTypes[Name]["event"],
+    PluginHooks[Name]["payload"]["Type"]
+  > extends true
+    ? Same<
+        PluginHookTypes[Name]["result"],
+        PluginHooks[Name]["result"]["Type"]
+      > extends true
+      ? never
+      : Name
+    : Name;
+}[PluginHookName];
+type HooksMissing = Exclude<PluginHookName, keyof PluginHookTypes>;
+type HooksExtra = Exclude<keyof PluginHookTypes, PluginHookName>;
+
 /** Every operation has generated types, and no generated type is extra. */
 type Missing = Exclude<PluginOperationName, keyof PluginOperationTypes>;
 type Extra = Exclude<keyof PluginOperationTypes, PluginOperationName>;
@@ -51,6 +73,9 @@ type None<Names extends never> = Names;
 export type GeneratedTypesMatchTheSchemas = [
   None<Differ>,
   None<RefusalsDiffer>,
+  None<HooksDiffer>,
+  None<HooksMissing>,
+  None<HooksExtra>,
   None<Missing>,
   None<Extra>,
 ];

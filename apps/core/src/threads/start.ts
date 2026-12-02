@@ -8,7 +8,6 @@
  * DxAgent is imported lazily: it mounts the tools that open Threads.
  */
 import {
-  type CreateThreadRequestSchema,
   CreateThreadResponseSchema,
   type MessageAutomation,
   type ThreadDetailData,
@@ -124,6 +123,7 @@ import {
   type InitialThreadObjectsWarmer,
   warmInitialThreadObjects,
 } from "./initial-objects.js";
+import type { ThreadOpenRequest } from "./open-request.js";
 import { ThreadService } from "./service.js";
 
 export class InvalidThreadRequest extends Schema.TaggedError<InvalidThreadRequest>()(
@@ -259,8 +259,8 @@ export interface ThreadCreation {
  * request or a plugin sent.
  */
 export interface ThreadOpenInput {
-  /** The decoded create-thread request. */
-  readonly request: typeof CreateThreadRequestSchema.Type;
+  /** What to open, decoded as Core's own input. */
+  readonly request: ThreadOpenRequest;
   /** Who starts the Thread, as authorization found them. */
   readonly actor: Principal;
   /** Who besides the actor the first message comes from. */
@@ -312,7 +312,8 @@ export interface ThreadOpenRun {
   /** When the request arrived, now by default; startup phases count from it. */
   readonly startedAt?: number;
   readonly marks?: ThreadOpenMarks;
-  readonly runtime?: ThreadOpenRuntime;
+  /** Replaces these parts of the runtime; tests stand in for Flue here. */
+  readonly runtime?: Partial<ThreadOpenRuntime>;
 }
 
 type CreateThreadResponse = typeof CreateThreadResponseSchema.Encoded;
@@ -613,7 +614,7 @@ const startThread = async (
     warmInitialAgent,
     initialOrb,
     warmThreadObjects,
-  } = run.runtime ?? threadOpenRuntime;
+  } = { ...threadOpenRuntime, ...run.runtime };
   const requestId = start.requestId;
   const marks = run.marks ?? {};
   const executionCtx = run.executionCtx ?? noExecutionContext;
@@ -745,7 +746,7 @@ const startThread = async (
     );
     const serviceLayer = threadServiceLayer(db);
     const requestedThreadId = input.threadId;
-    const initialMessage = input.initialMessage;
+    const initialMessage = input.message;
     // A Space starts a Thread on someone's behalf: its first message is
     // theirs, as the person who asked the Space.
     const requesterUserId = start.requestedBy;
@@ -801,7 +802,7 @@ const startThread = async (
       requestedThreadId !== undefined &&
       titleExecution !== undefined &&
       titleMessage !== undefined &&
-      input.generateTitle !== false &&
+      input.keepTitle !== true &&
       dxTitleAgentApplies(env, titleMessage);
     if (titlePending)
       titleExecution.waitUntil(

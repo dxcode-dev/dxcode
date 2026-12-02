@@ -1,8 +1,8 @@
 import {
+  AccountLinkParamsSchema,
   ListNotificationsResponseSchema,
   MarkNotificationsReadRequestSchema,
   MarkNotificationsReadResponseSchema,
-  NotificationChannelSchema,
   NotificationChannelsResponseSchema,
   type NotificationErrorCode,
   NotificationErrorResponseSchema,
@@ -442,15 +442,15 @@ export const notificationRoutes = new Hono<AppEnv>()
     handle(context, (_db, userId) => channelsResponse(context, userId)),
   )
   /**
-   * Connect: asks the plugin that provides the kind for them how they sign
-   * in to the service. The link it completes is theirs only.
+   * Connect: asks one install that provides the kind for them how they
+   * sign in to the service. The link it completes is theirs only.
    */
-  .post("/channels/:kind/link", (context) =>
+  .post("/channels/:kind/links/:pluginId", (context) =>
     handle(context, async (db, userId) => {
-      const kind = Schema.decodeUnknownOption(NotificationChannelSchema)(
-        context.req.param("kind"),
+      const link = Schema.decodeUnknownOption(AccountLinkParamsSchema)(
+        context.req.param(),
       );
-      if (Option.isNone(kind))
+      if (Option.isNone(link))
         return failure(
           context,
           "INVALID_REQUEST",
@@ -468,9 +468,10 @@ export const notificationRoutes = new Hono<AppEnv>()
         (accounts) =>
           accounts.start({
             userId,
-            kind: kind.value,
+            kind: link.value.kind,
+            pluginId: link.value.pluginId,
             name,
-            returnUrl: `${origin}/settings/notifications?linked=${encodeURIComponent(kind.value)}`,
+            returnUrl: `${origin}/settings/notifications?linked=${encodeURIComponent(link.value.kind)}`,
           }),
       );
       if (!started.ok)
@@ -503,12 +504,12 @@ export const notificationRoutes = new Hono<AppEnv>()
       );
     }),
   )
-  .delete("/channels/:kind/link", (context) =>
+  .delete("/channels/:kind/links/:pluginId", (context) =>
     handle(context, async (_db, userId) => {
-      const kind = Schema.decodeUnknownOption(NotificationChannelSchema)(
-        context.req.param("kind"),
+      const link = Schema.decodeUnknownOption(AccountLinkParamsSchema)(
+        context.req.param(),
       );
-      if (Option.isNone(kind))
+      if (Option.isNone(link))
         return failure(
           context,
           "INVALID_REQUEST",
@@ -517,7 +518,8 @@ export const notificationRoutes = new Hono<AppEnv>()
         );
       const telling = await askLinkedAccounts(
         LinkedAccounts.fromEnv(context.env),
-        (accounts) => accounts.remove(userId, kind.value),
+        (accounts) =>
+          accounts.remove(userId, link.value.kind, link.value.pluginId),
       );
       if (telling !== undefined) {
         try {

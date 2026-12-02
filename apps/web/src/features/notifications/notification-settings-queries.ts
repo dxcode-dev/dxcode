@@ -275,24 +275,26 @@ export const notificationChannelsQueryOptions = (userId: UserId) =>
     gcTime: 5 * 60_000,
   });
 
+/** A person's link of a channel kind through one install. */
+export interface AccountLinkTarget {
+  readonly kind: string;
+  readonly pluginId: string;
+}
+
 /**
- * Connect: dx asks the plugin how the person signs in. The answer is a page
- * to open, or a code to send the service's bot.
+ * Connect: dx asks the install how the person signs in. The answer is a
+ * page to open, or a code to send the service's bot.
  */
 export const startAccountLinkMutationOptions = (userId: UserId) =>
   mutationOptions({
     mutationKey: [...notificationKeys.channels(userId), "link"] as const,
-    mutationFn: async (kind: string) =>
-      (
-        await dxClient.call(StartAccountLinkEndpoint, {
-          params: { kind },
-        })
-      ).data,
+    mutationFn: async (params: AccountLinkTarget) =>
+      (await dxClient.call(StartAccountLinkEndpoint, { params })).data,
   });
 
 /**
- * Removes the linked account; the rows of its kind stop delivering, so the
- * preferences reread.
+ * Removes the account linked through one install; when it was the kind's
+ * last, the rows of its kind stop delivering, so the preferences reread.
  */
 export const removeAccountLinkMutationOptions = (
   client: QueryClient,
@@ -300,12 +302,8 @@ export const removeAccountLinkMutationOptions = (
 ) =>
   mutationOptions({
     mutationKey: [...notificationKeys.channels(userId), "unlink"] as const,
-    mutationFn: async (kind: string) =>
-      (
-        await dxClient.call(RemoveAccountLinkEndpoint, {
-          params: { kind },
-        })
-      ).data,
+    mutationFn: async (params: AccountLinkTarget) =>
+      (await dxClient.call(RemoveAccountLinkEndpoint, { params })).data,
     onSuccess: (state: NotificationChannelsData) => {
       client.setQueryData(notificationKeys.channels(userId), state);
       void client.invalidateQueries({

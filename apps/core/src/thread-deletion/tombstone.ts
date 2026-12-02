@@ -1,4 +1,5 @@
 import type { ThreadId, UserId } from "@dx/domain";
+import { deleteSchedulesOfThreads } from "../automations/schedules.js";
 import { listedUnderParentSql } from "../threads/list-projection-d1.js";
 
 /** The title a tombstone keeps: the real one is part of what was deleted. */
@@ -7,15 +8,15 @@ export const DELETED_THREAD_TITLE = "Deleted thread";
 /** The JSON array of Thread IDs bound as `?1`. */
 const inThreads = "SELECT value FROM json_each(?1)";
 
-/**
- * Whether the Thread `column` names is one of these deleted Threads, and the
- * owner's when `?2` names one.
- */
-const tombstoneOf = (column: string) => `${column} IN (
+/** These deleted Threads, only the owner's when `?2` names one. */
+const tombstoned = `
   SELECT id FROM threads
    WHERE id IN (${inThreads}) AND (?2 IS NULL OR owner_user_id = ?2)
      AND lifecycle_state = 'deleted'
-)`;
+`;
+
+/** Whether the Thread `column` names is one of the `tombstoned` Threads. */
+const tombstoneOf = (column: string) => `${column} IN (${tombstoned})`;
 
 /**
  * The statements that turn live Threads into tombstones, for one D1
@@ -127,9 +128,7 @@ export const tombstoneStatements = (
       .bind(ids, ownerUserId),
     // A deleted Thread's schedule and GitHub subscriptions must stop waking
     // anything; a subscription's delivered events go with it.
-    db
-      .prepare(`DELETE FROM thread_schedule WHERE ${tombstoneOf("thread_id")}`)
-      .bind(ids, ownerUserId),
+    deleteSchedulesOfThreads(db, tombstoned, [ids, ownerUserId]),
     db
       .prepare(`DELETE FROM thread_plan_wait WHERE ${tombstoneOf("thread_id")}`)
       .bind(ids, ownerUserId),

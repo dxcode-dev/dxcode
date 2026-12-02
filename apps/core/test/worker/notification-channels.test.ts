@@ -1378,7 +1378,13 @@ describe("linked accounts on a plugin's channel", () => {
    *   another install completes a link dx asked a different one for;
    * - a link completes after it expired, or twice with different
    *   identities;
-   * - one outside identity is linked to two people;
+   * - one outside identity is linked to two people through one install;
+   * - a link through one install replaces or unlinks the link through
+   *   another, so someone whose workspace and own plugin both provide the
+   *   kind keeps one;
+   * - a link starts through an install that does not run for the person;
+   * - a workspace's Thread reaches the person through another workspace's
+   *   install, or reaches them twice;
    * - the plugin learns the person's dx id;
    * - a notification reaches the account without the person turning the
    *   kind on, or before they linked one, or after they removed it;
@@ -1406,6 +1412,9 @@ describe("linked accounts on a plugin's channel", () => {
 
   const complete = (pluginId: string, input: unknown) =>
     asPluginTrigger(pluginId, "callback", input);
+  /** Connect (POST) or Remove (DELETE) a chat link through one install. */
+  const linkPath = (pluginId: string) =>
+    `/v1/notifications/channels/chat/links/${pluginId}`;
 
   it("link only the person who pressed Connect, through the install dx asked, once per identity and install", async () => {
     const ada = await signUp("ada");
@@ -1445,8 +1454,15 @@ describe("linked accounts on a plugin's channel", () => {
         providers: [
           expect.objectContaining({ pluginId: chatId, scope: "workspace" }),
         ],
+        accounts: [],
       },
     ]);
+    // An install that does not run for her cannot be linked through: Ben's
+    // own plugin is his alone.
+    const stranger = await call(ada, linkPath(otherId), { method: "POST" });
+    expect(stranger.status).toBe(400);
+    expect(stranger.body.data.code).toBe("CHANNEL_UNAVAILABLE");
+    expect(sentTo("chat-own.test", "/link")).toEqual([]);
     // The kind's rows are offered, off, and unavailable until linked.
     const rows = (await call(ada, "/v1/settings/personal/notifications")).body
       .data.subscriptions as ReadonlyArray<Record<string, unknown>>;
@@ -1461,7 +1477,7 @@ describe("linked accounts on a plugin's channel", () => {
     ]);
 
     // Ada presses Connect: dx asks the provider, which never learns her id.
-    const started = await call(ada, "/v1/notifications/channels/chat/link", {
+    const started = await call(ada, linkPath(chatId), {
       method: "POST",
     });
     expect(started.status).toBe(200);
@@ -1516,17 +1532,21 @@ describe("linked accounts on a plugin's channel", () => {
     ).toEqual([
       expect.objectContaining({
         kind: "chat",
-        account: {
-          label: "@ada in Acme",
-          linkedAt: expect.any(String),
-          active: true,
-        },
+        accounts: [
+          {
+            pluginId: chatId,
+            name: expect.any(String),
+            label: "@ada in Acme",
+            linkedAt: expect.any(String),
+            active: true,
+          },
+        ],
       }),
     ]);
 
     // Ben's own plugin, which runs for him before the workspace's, claims
     // the identity Ada linked. Its word is its own: Ada's link stands.
-    const benStarted = await call(ben, "/v1/notifications/channels/chat/link", {
+    const benStarted = await call(ben, linkPath(otherId), {
       method: "POST",
     });
     expect(benStarted.status).toBe(200);
@@ -1538,16 +1558,19 @@ describe("linked accounts on a plugin's channel", () => {
       (await call(ada, "/v1/notifications/channels")).body.data.channels,
     ).toEqual([
       expect.objectContaining({
-        account: expect.objectContaining({
-          label: "@ada in Acme",
-          active: true,
-        }),
+        accounts: [
+          expect.objectContaining({
+            pluginId: chatId,
+            label: "@ada in Acme",
+            active: true,
+          }),
+        ],
       }),
     ]);
 
     // Through the workspace's plugin, which vouched for Ada, the identity
     // is hers: Cat cannot link it too.
-    const catStarted = await call(cat, "/v1/notifications/channels/chat/link", {
+    const catStarted = await call(cat, linkPath(chatId), {
       method: "POST",
     });
     expect(catStarted.status).toBe(200);
@@ -1561,7 +1584,7 @@ describe("linked accounts on a plugin's channel", () => {
 
     // Cat connects again with another identity: the install hears that the
     // one it replaced was removed.
-    await call(cat, "/v1/notifications/channels/chat/link", {
+    await call(cat, linkPath(chatId), {
       method: "POST",
     });
     const relink = String(sentTo("chat-team.test", "/link")[2]?.linkId);
@@ -1589,7 +1612,7 @@ describe("linked accounts on a plugin's channel", () => {
       ),
     );
     const incident = await threadIn(ada, team.id, true);
-    await call(ben, "/v1/notifications/channels/chat/link", {
+    await call(ben, linkPath(teamId), {
       method: "POST",
     });
     const linkId = String(sentTo("chat-linked.test", "/link")[0]?.linkId);
@@ -1637,7 +1660,7 @@ describe("linked accounts on a plugin's channel", () => {
     ).toEqual({
       channel: "chat",
       reason:
-        "the plugin that linked their chat account no longer runs for them",
+        "the plugins that linked their chat accounts no longer run for them",
     });
     expect(sentTo("chat-other.test", "/message")).toEqual([]);
     expect(
@@ -1646,7 +1669,9 @@ describe("linked accounts on a plugin's channel", () => {
       expect.objectContaining({
         kind: "chat",
         providers: [expect.objectContaining({ pluginId: ownId })],
-        account: expect.objectContaining({ active: false }),
+        accounts: [
+          expect.objectContaining({ pluginId: teamId, active: false }),
+        ],
       }),
     ]);
     const rows = (await call(ben, "/v1/settings/personal/notifications")).body
@@ -1668,13 +1693,198 @@ describe("linked accounts on a plugin's channel", () => {
         title: "chat",
         address: "account",
         providers: [],
-        account: expect.objectContaining({ active: false }),
+        accounts: [
+          expect.objectContaining({ pluginId: teamId, active: false }),
+        ],
       },
     ]);
-    const removed = await call(ben, "/v1/notifications/channels/chat/link", {
+    const removed = await call(ben, linkPath(teamId), {
       method: "DELETE",
     });
     expect(removed.body.data.channels).toEqual([]);
+  });
+
+  it("hold one link per install, and deliver a workspace's Thread only through that workspace's link or the person's own", async () => {
+    const ada = await signUp("ada");
+    const ben = await signUp("ben");
+    const cat = await signUp("cat");
+    // A person belongs to one workspace at most: Ben is in Acme, and also
+    // runs his own chat plugin. Beta is Cat's.
+    const acme = await workspace("Acme", [
+      [ada, "owner"],
+      [ben, "member"],
+    ]);
+    const beta = await workspace("Beta", [[cat, "owner"]]);
+    const acmeId = await installAt(
+      ada,
+      `/v1/settings/workspaces/${acme.slug}/plugin-bundles`,
+      await chatZip(
+        `com.example.chat-${crypto.randomUUID().slice(0, 8)}`,
+        "chat-acme.test",
+      ),
+    );
+    const ownId = await installAt(
+      ben,
+      "/v1/settings/personal/plugin-bundles",
+      await chatZip(
+        `com.example.chat-${crypto.randomUUID().slice(0, 8)}`,
+        "chat-mine.test",
+      ),
+    );
+    const acmeThread = await threadIn(ada, acme.id, true);
+    const betaThread = await threadIn(cat, beta.id, false);
+    const own = await threadIn(ben, null, false);
+    const linkThrough = async (
+      pluginId: string,
+      host: string,
+      externalId: string,
+    ) => {
+      const started = await call(ben, linkPath(pluginId), { method: "POST" });
+      expect(started.status).toBe(200);
+      const linkId = String(sentTo(host, "/link").at(-1)?.linkId);
+      expect(
+        (await complete(pluginId, { linkId, externalId, label: externalId }))
+          .body,
+      ).toEqual({ linked: true, kind: "chat" });
+    };
+
+    // Ben links through both installs: the second keeps the first, and
+    // neither install hears of the other's.
+    await linkThrough(acmeId, "chat-acme.test", "ACME:U7");
+    await linkThrough(ownId, "chat-mine.test", "MINE:U9");
+    expect(sentTo("chat-acme.test", "/unlinked")).toEqual([]);
+    const listed = (await call(ben, "/v1/notifications/channels")).body.data
+      .channels as ReadonlyArray<Record<string, unknown>>;
+    expect(listed).toEqual([
+      expect.objectContaining({
+        kind: "chat",
+        accounts: expect.arrayContaining([
+          expect.objectContaining({
+            pluginId: acmeId,
+            label: "ACME:U7",
+            active: true,
+          }),
+          expect.objectContaining({
+            pluginId: ownId,
+            label: "MINE:U9",
+            active: true,
+          }),
+        ]),
+      }),
+    ]);
+    expect(listed[0]?.accounts).toHaveLength(2);
+    await call(ben, "/v1/settings/personal/notifications", {
+      method: "PUT",
+      body: { topic: "alert", channel: "chat", enabled: true },
+    });
+    const chatMessages = () => [
+      ...sentTo("chat-acme.test", "/message").map((item) => item.to),
+      ...sentTo("chat-mine.test", "/message").map((item) => item.to),
+    ];
+
+    // Acme's Thread goes through Acme's install, though his own runs for
+    // him first; his own Project's Thread through his own. Once each.
+    placed = [];
+    await urgent(acmeThread, [ben.userId]);
+    expect(chatMessages()).toEqual(["ACME:U7"]);
+    placed = [];
+    await urgent(own, [ben.userId]);
+    expect(chatMessages()).toEqual(["MINE:U9"]);
+    // Beta has no link of his: its Thread takes his own link, never
+    // Acme's.
+    placed = [];
+    await urgent(betaThread, [ben.userId]);
+    expect(chatMessages()).toEqual(["MINE:U9"]);
+
+    // He removes his own link: his plugin hears which identity, Acme's
+    // link stays, and Beta's Thread does not cross into Acme's chat.
+    const removed = await call(ben, linkPath(ownId), { method: "DELETE" });
+    expect(removed.status).toBe(200);
+    expect(removed.body.data.channels).toEqual([
+      expect.objectContaining({
+        accounts: [expect.objectContaining({ pluginId: acmeId })],
+      }),
+    ]);
+    expect(sentTo("chat-mine.test", "/unlinked")).toEqual([
+      expect.objectContaining({ kind: "chat", externalId: "MINE:U9" }),
+    ]);
+    expect(sentTo("chat-acme.test", "/unlinked")).toEqual([]);
+    placed = [];
+    const crossed = await urgent(betaThread, [ben.userId]);
+    expect(
+      crossed.recipients[0]?.notReached.find(
+        ({ channel }) => channel === "chat",
+      ),
+    ).toEqual({
+      channel: "chat",
+      reason: "no chat account linked for this Thread's workspace",
+    });
+    expect(chatMessages()).toEqual([]);
+    await urgent(acmeThread, [ben.userId]);
+    expect(chatMessages()).toEqual(["ACME:U7"]);
+    // His own Project's Thread, with only Acme's link left, goes there.
+    placed = [];
+    await urgent(own, [ben.userId]);
+    expect(chatMessages()).toEqual(["ACME:U7"]);
+    // A Thread that is gone has no workspace to choose by: no account.
+    placed = [];
+    const gone = await urgent(`thr_${crypto.randomUUID()}` as ThreadId, [
+      ben.userId,
+    ]);
+    expect(
+      gone.recipients[0]?.notReached.find(({ channel }) => channel === "chat"),
+    ).toEqual({ channel: "chat", reason: "the Thread no longer exists" });
+    expect(chatMessages()).toEqual([]);
+
+    // Two links through his own install finish at once: one stands, and
+    // the install hears the other was replaced. One request completed
+    // twice at once with two identities links one of them.
+    const startOwn = async () => {
+      await call(ben, linkPath(ownId), { method: "POST" });
+      return String(sentTo("chat-mine.test", "/link").at(-1)?.linkId);
+    };
+    const first = await startOwn();
+    const second = await startOwn();
+    placed = [];
+    const both = await Promise.all([
+      complete(ownId, { linkId: first, externalId: "MINE:A" }),
+      complete(ownId, { linkId: second, externalId: "MINE:B" }),
+    ]);
+    expect(both.map(({ body }) => body)).toEqual([
+      { linked: true, kind: "chat" },
+      { linked: true, kind: "chat" },
+    ]);
+    const ownLink = (
+      (await call(ben, "/v1/notifications/channels")).body.data.channels[0]
+        .accounts as ReadonlyArray<{ pluginId: string; label?: string }>
+    ).filter(({ pluginId }) => pluginId === ownId);
+    expect(ownLink).toHaveLength(1);
+    const winner = String(
+      (
+        await env.DB.prepare(
+          "SELECT external_id FROM linked_account WHERE user_id = ?1 AND plugin_id = ?2",
+        )
+          .bind(ben.userId, ownId)
+          .first<{ external_id: string }>()
+      )?.external_id,
+    );
+    expect(sentTo("chat-mine.test", "/unlinked")).toEqual([
+      expect.objectContaining({
+        externalId: winner === "MINE:A" ? "MINE:B" : "MINE:A",
+      }),
+    ]);
+    const twice = await startOwn();
+    const raced = await Promise.all([
+      complete(ownId, { linkId: twice, externalId: "MINE:C" }),
+      complete(ownId, { linkId: twice, externalId: "MINE:D" }),
+    ]);
+    expect(
+      raced.filter(({ body }) => body.linked === true).map(({ body }) => body),
+    ).toEqual([{ linked: true, kind: "chat" }]);
+    expect(raced.map(({ body }) => body)).toContainEqual({
+      linked: false,
+      refused: "link_not_found",
+    });
   });
 
   it("refuse a link that expired, and more than five open at once", async () => {
@@ -1690,12 +1900,12 @@ describe("linked accounts on a plugin's channel", () => {
     for (let index = 0; index < 5; index++)
       expect(
         (
-          await call(ada, "/v1/notifications/channels/chat/link", {
+          await call(ada, linkPath(chatId), {
             method: "POST",
           })
         ).status,
       ).toBe(200);
-    const sixth = await call(ada, "/v1/notifications/channels/chat/link", {
+    const sixth = await call(ada, linkPath(chatId), {
       method: "POST",
     });
     expect(sixth.status).toBe(429);
@@ -1713,7 +1923,7 @@ describe("linked accounts on a plugin's channel", () => {
     // The expired one no longer counts against a new start.
     expect(
       (
-        await call(ada, "/v1/notifications/channels/chat/link", {
+        await call(ada, linkPath(chatId), {
           method: "POST",
         })
       ).status,
@@ -1722,7 +1932,7 @@ describe("linked accounts on a plugin's channel", () => {
 
   it("offer a code instead of a sign-in page when the plugin answers one", async () => {
     const coder = await signUp("coder");
-    await installAt(
+    const coderChatId = await installAt(
       coder,
       "/v1/settings/personal/plugin-bundles",
       await chatZip(
@@ -1730,7 +1940,7 @@ describe("linked accounts on a plugin's channel", () => {
         "chat-code.test",
       ),
     );
-    const started = await call(coder, "/v1/notifications/channels/chat/link", {
+    const started = await call(coder, linkPath(coderChatId), {
       method: "POST",
     });
     expect(started.body.data).toEqual({
@@ -1794,7 +2004,7 @@ describe("linked accounts on a plugin's channel", () => {
       reason: "no chat account linked",
     });
 
-    await call(ben, "/v1/notifications/channels/chat/link", {
+    await call(ben, linkPath(chatId), {
       method: "POST",
     });
     const linkId = String(sentTo("chat-deliver.test", "/link")[0]?.linkId);
@@ -1828,12 +2038,12 @@ describe("linked accounts on a plugin's channel", () => {
 
     // He removes it: the plugin hears which identity, and nothing more is
     // delivered.
-    const removed = await call(ben, "/v1/notifications/channels/chat/link", {
+    const removed = await call(ben, linkPath(chatId), {
       method: "DELETE",
     });
     expect(removed.status).toBe(200);
     expect(removed.body.data.channels).toEqual([
-      expect.not.objectContaining({ account: expect.anything() }),
+      expect.objectContaining({ accounts: [] }),
     ]);
     expect(sentTo("chat-deliver.test", "/unlinked")).toEqual([
       expect.objectContaining({ kind: "chat", externalId: "T1:U7" }),
@@ -1857,7 +2067,7 @@ describe("linked accounts on a plugin's channel", () => {
         })
       ).status,
     ).toBe(400);
-    const start = await call(ada, "/v1/notifications/channels/chat/link", {
+    const start = await call(ada, linkPath("plg_none"), {
       method: "POST",
     });
     expect(start.status).toBe(400);

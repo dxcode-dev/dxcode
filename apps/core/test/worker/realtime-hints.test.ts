@@ -9,12 +9,13 @@ import { publishThreadChangesResidentCandidate } from "../../src/thread-changes/
 import { recordFlueThreadActivity } from "../../src/threads/activity.js";
 import { createThreadTools } from "../../src/threads/agent-tools.js";
 
-// Flue's history route needs a Flue-built server entry; these Threads have no
-// conversation, which that route reports as 404.
-vi.mock("../../src/agents/routes.js", async () => {
+// Flue's router needs a Flue-built server entry; these Threads have no
+// conversation, which Flue reports as 404.
+vi.mock("@flue/runtime/routing", async () => {
   const { Hono } = await import("hono");
   return {
-    dxAgentRoutes: new Hono().all("*", (context) => context.notFound()),
+    createAgentRouter: () =>
+      new Hono().all("*", (context) => context.notFound()),
   };
 });
 

@@ -18,7 +18,7 @@
  * its own module state.
  */
 
-import { PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
+import { PLUGIN_HOOKS, PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
 
 export const RUNTIME_MODULE = "dx-plugin-runtime.js";
 /** The module `import "@dxcode/plugin"` is pointed at. */
@@ -42,31 +42,26 @@ export const linkApiImports = (path: string, source: string) => {
 export const HANDLER_TIMEOUT_MS = 10_000;
 /** A webhook delivery's `trigger.received` handler has this long. */
 export const TRIGGER_HANDLER_TIMEOUT_MS = 25_000;
+const hooksTimed = (timeout: string): ReadonlyArray<string> =>
+  Object.entries(PLUGIN_HOOKS)
+    .filter(([, hook]) => hook.timeout === timeout)
+    .map(([name]) => name);
 /**
  * A schedule's run and a listener's message are the whole call, so their
- * handlers get the call's limit (`callMs`, `pluginCallLimitMs`).
+ * handlers get the call's limit (`callMs`, `pluginCallLimitMs`); the hook
+ * table says which (`timeout: "call"`).
  */
-const CALL_LIMIT_EVENTS: ReadonlyArray<string> = [
-  "job.run",
-  "listener.event",
-  // What dx tells an ask's sender: it may page the next person from here.
-  "ask.answered",
-  "ask.deadline",
-  "ask.expired",
-  "notification.outcome",
-];
+const CALL_LIMIT_EVENTS = hooksTimed("call");
 /**
  * A webhook delivery, a direct trigger's request, and a delivery or an
- * account link on a channel the plugin provides get the trigger limit.
+ * account link on a channel the plugin provides get the trigger limit
+ * (`timeout: "trigger"`).
  */
-const TRIGGER_EVENTS: ReadonlyArray<string> = [
-  "trigger.received",
-  "trigger.request",
-  "notification.deliver",
-  "notification.withdraw",
-  "account.link",
-  "account.unlinked",
-];
+const TRIGGER_EVENTS = hooksTimed("trigger");
+/** Hooks whose first answering handler answers the caller. */
+const FIRST_ANSWER_EVENTS = Object.entries(PLUGIN_HOOKS)
+  .filter(([, hook]) => "firstAnswers" in hook)
+  .map(([name]) => name);
 
 /** How long one handler of `event` has, in a call that gets `callMs`. */
 export const handlerTimeoutMs = (event: string, callMs: number | undefined) =>
@@ -176,7 +171,7 @@ const inputOf = (name, values) => {
   });
   return { ...fields, ...input };
 };
-const EVENTS = new Set(["session.start", "agent.start", "agent.end", "tool.call", "tool.result", "trigger.received", "trigger.request", "notification.deliver", "notification.withdraw", "account.link", "account.unlinked", "notification.outcome", "ask.answered", "ask.deadline", "ask.expired", "changes.prompt", "thread.archived", "thread.unarchived", "job.run", "listener.event"]);
+const EVENTS = new Set(${JSON.stringify(Object.keys(PLUGIN_HOOKS))});
 // handlerTimeoutMs, in the worker.
 const handlerMs = (event, callMs) =>
   ${JSON.stringify(CALL_LIMIT_EVENTS)}.includes(event) ? (callMs ?? ${HANDLER_TIMEOUT_MS})
@@ -672,7 +667,7 @@ export default class extends WorkerEntrypoint {
       }
       return changed ? { prompt: current.prompt } : undefined;
     }
-    if (event === "trigger.request" || event === "notification.deliver" || event === "account.link") {
+    if (${JSON.stringify(FIRST_ANSWER_EVENTS)}.includes(event)) {
       // The first handler that answers answers: the caller's reply,
       // whether the delivery was accepted, or how a person links.
       for (const handler of list) {

@@ -20,6 +20,7 @@ import { spaceRoutes } from "../../src/spaces/routes.js";
 import { TEST_RUNNER_PROFILE_CATALOG } from "../../src/testing/bindings.js";
 import { createThreadTools } from "../../src/threads/agent-tools.js";
 import { ownerRequest } from "../../src/threads/owner-request.js";
+import { Threads } from "../../src/threads/threads.js";
 import { project } from "./fixtures.js";
 import { runRepositories } from "./runtime.js";
 import { seedSpaceUsers } from "./space-users.js";
@@ -100,6 +101,19 @@ const bindings: Bindings = {
   DX_AUTH_URL: "https://dx.example.com",
 };
 
+/**
+ * The Threads service the agent's tools use, as its Durable Object builds
+ * it, with Flue's dispatch of a first message stood in for.
+ */
+const toolThreadsService = Threads.fromEnv(bindings, {
+  openRuntime: {
+    dispatchInitialMessage: async (request) =>
+      ({ submissionId: `sub_${(request as { id: string }).id}` }) as never,
+    titleAgent: async () => undefined,
+    warmInitialAgent: async () => null,
+  },
+});
+
 const appFor = (userId: UserId) => {
   const app = new Hono<AppEnv>();
   app.use("*", requestId);
@@ -159,7 +173,7 @@ const toolsFor = (
 ) => {
   const tools = createSpaceTools(
     spaceId,
-    () => ({ db: env.DB, bindings }),
+    () => ({ db: env.DB, bindings, threads: toolThreadsService }),
     submissionId,
     requester,
   );
@@ -456,7 +470,7 @@ describe("The Space agent's management tools", () => {
     // The turn answers someone else's message; the post names Ben.
     const threadTools = createThreadTools(
       spaceId,
-      () => ({ db: env.DB, bindings }),
+      () => ({ db: env.DB, bindings, threads: toolThreadsService }),
       "sub_space_turn",
       false,
       owner,
@@ -607,7 +621,7 @@ describe("The Space agent's management tools", () => {
     ).body.data.post as SpacePost;
     const createThread = createThreadTools(
       spaceId,
-      () => ({ db: env.DB, bindings }),
+      () => ({ db: env.DB, bindings, threads: toolThreadsService }),
       "sub_model_split",
       false,
       owner,
@@ -638,7 +652,7 @@ describe("The Space agent's management tools", () => {
     const spaceId = await createSpace();
     const threadTools = createThreadTools(
       spaceId,
-      () => ({ db: env.DB, bindings }),
+      () => ({ db: env.DB, bindings, threads: toolThreadsService }),
       "sub_ship",
       false,
       member,

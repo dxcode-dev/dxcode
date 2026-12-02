@@ -2,7 +2,7 @@ import { WorkspaceSlug } from "@dx/domain";
 import { Schema } from "effect";
 import { defineEndpoint } from "../http/endpoint.js";
 import {
-  NotificationChannelParamsSchema,
+  AccountLinkParamsSchema,
   NotificationChannelsResponseSchema,
   NotificationErrorResponseSchema,
   NotificationPreferencesResponseSchema,
@@ -104,23 +104,28 @@ export const ListNotificationChannelsEndpoint = defineEndpoint({
   refusals: notificationRefusals,
 });
 
-/** Starting a link also refuses past five open links (429). */
+/**
+ * Starts a link through one install that provides the kind for the person.
+ * It also refuses past five open links (429).
+ */
 export const StartAccountLinkEndpoint = defineEndpoint({
   id: "notifications.startAccountLink",
-  summary: "Start linking the person's account for a channel kind",
+  summary:
+    "Start linking the person's account for a channel kind through one install",
   method: "POST",
-  path: "/v1/notifications/channels/:kind/link",
-  params: NotificationChannelParamsSchema,
+  path: "/v1/notifications/channels/:kind/links/:pluginId",
+  params: AccountLinkParamsSchema,
   success: StartAccountLinkResponseSchema,
   refusals: phoneRefusals,
 });
 
 export const RemoveAccountLinkEndpoint = defineEndpoint({
   id: "notifications.removeAccountLink",
-  summary: "Remove the account the person linked for a channel kind",
+  summary:
+    "Remove the account the person linked for a channel kind through one install",
   method: "DELETE",
-  path: "/v1/notifications/channels/:kind/link",
-  params: NotificationChannelParamsSchema,
+  path: "/v1/notifications/channels/:kind/links/:pluginId",
+  params: AccountLinkParamsSchema,
   success: NotificationChannelsResponseSchema,
   refusals: notificationRefusals,
 });

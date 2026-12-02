@@ -4,7 +4,7 @@
     "apps/core/src/settings/manage-dx/tool.ts": 4,
     "apps/core/src/shell/routes.ts": 1,
     "apps/core/src/spaces/agent/tools.ts": 1,
-    "apps/core/src/threads/agent-tools.ts": 6,
+    "apps/core/src/threads/agent-tools.ts": 3,
     "apps/core/src/threads/message-edit-route.ts": 1,
     "apps/core/src/threads/owner-request.ts": 1
   },
@@ -190,13 +190,11 @@
     "thread_participant": 1,
     "thread_plan_wait": 1,
     "thread_reaction": 1,
-    "thread_schedule": 3,
     "thread_seen": 1,
     "thread_slot_draft": 2,
     "thread_source_authority": 1,
     "thread_source_intent": 1,
     "thread_source_snapshot": 1,
-    "thread_storage_files": 1,
     "threads": 5,
     "workspace_draft": 1
   },
