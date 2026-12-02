@@ -713,12 +713,14 @@ const mount = (
         audit(c, target, "orb-provider.connection.set", "rejected");
         throw new OrbProviderFailure("ORB_PROVIDER_SETTINGS_FORBIDDEN", 403);
       }
-      // Exactly the provider's fields, each one filled in.
+      // The provider's fields only, each required one filled in.
       const fieldIds = connector.fields.map(({ id }) => id);
       const submitted = Object.keys(body.credentials);
       if (
-        submitted.length !== fieldIds.length ||
-        !fieldIds.every((id) => submitted.includes(id))
+        !submitted.every((id) => fieldIds.includes(id)) ||
+        !connector.fields.every(
+          ({ id, optional }) => optional === true || submitted.includes(id),
+        )
       )
         throw new OrbProviderFailure("INVALID_ORB_PROVIDER_REQUEST", 400);
       const key: OrbConnectionKey = {

@@ -1830,6 +1830,9 @@ const mainBaseline = (root, baselinePath) => {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     });
+  // A baseline outside the repository (a copy the caller wrote elsewhere)
+  // has no history to compare with.
+  if (relative(root, baselinePath).startsWith("..")) return undefined;
   let base;
   try {
     const top = git("rev-parse", "--show-toplevel").trim();

@@ -15,9 +15,13 @@ import {
   SandboxError,
   SandboxNotFoundError,
 } from "e2b";
-import { Effect, Redacted, Schema, Semaphore } from "effect";
+import { Effect, Schema, Semaphore } from "effect";
 import { executionWorkspaceLogger } from "../../logging.js";
 import { observeExternal } from "../../observability/boundaries.js";
+import {
+  type E2BConnectionOptions,
+  requirementsConnection,
+} from "./account.js";
 import type { E2BRequirements } from "./requirements.js";
 
 const LIST_PAGE_LIMIT = 100;
@@ -385,7 +389,7 @@ export const makePauseExecutionWorkspace = (api: E2BResolverApi) =>
     const threadId = yield* Schema.decodeEffect(ThreadId)(id).pipe(
       Effect.mapError(unavailable),
     );
-    const apiKey = Redacted.value(requirements.apiKey);
+    const connection = requirementsConnection(requirements);
     const authorize =
       authorizePause === undefined
         ? Effect.void
@@ -405,7 +409,7 @@ export const makePauseExecutionWorkspace = (api: E2BResolverApi) =>
           yield* Effect.tryPromise({
             try: () =>
               api.pause(record.providerSandboxId as string, {
-                apiKey,
+                ...connection,
                 requestTimeoutMs: REQUEST_TIMEOUT_MS,
                 keepMemory: false,
               }),
@@ -473,7 +477,7 @@ export const makeDestroyExecutionWorkspace = (api: E2BResolverApi) =>
     const threadId = yield* Schema.decodeEffect(ThreadId)(id).pipe(
       Effect.mapError(unavailable),
     );
-    const apiKey = Redacted.value(requirements.apiKey);
+    const connection = requirementsConnection(requirements);
     const destroy = Effect.gen(function* () {
       const record = yield* readState(stateStore, threadId);
       if (record.state === "uninitialized" || record.state === "lost") return 0;
@@ -484,7 +488,7 @@ export const makeDestroyExecutionWorkspace = (api: E2BResolverApi) =>
       yield* Effect.tryPromise({
         try: () =>
           api.kill(record.providerSandboxId as string, {
-            apiKey,
+            ...connection,
             requestTimeoutMs: REQUEST_TIMEOUT_MS,
           }),
         catch: (cause) => cause,
@@ -519,12 +523,12 @@ export const destroyExecutionWorkspace =
 export const makeResolveExecutionWorkspace = (api: E2BResolverApi) => {
   const listMatches = Effect.fn("listExecutionWorkspaces")(function* (
     metadata: Record<string, string>,
-    apiKey: string,
+    connection: E2BConnectionOptions,
   ) {
     return yield* Effect.tryPromise({
       try: async () => {
         const paginator = api.list({
-          apiKey,
+          ...connection,
           requestTimeoutMs: REQUEST_TIMEOUT_MS,
           limit: LIST_PAGE_LIMIT,
           query: { metadata, state: ["running", "paused"] },
@@ -629,7 +633,7 @@ export const makeResolveExecutionWorkspace = (api: E2BResolverApi) => {
           ? info.memoryMB
           : null,
     });
-    const apiKey = Redacted.value(requirements.apiKey);
+    const connection = requirementsConnection(requirements);
     let decision: ExecutionWorkspaceResolution["decision"] = "connect";
     let observedInfo: SandboxInfo | undefined;
 
@@ -641,7 +645,7 @@ export const makeResolveExecutionWorkspace = (api: E2BResolverApi) => {
           residencyInfo = yield* Effect.tryPromise({
             try: () =>
               api.getInfo(record.providerSandboxId as string, {
-                apiKey,
+                ...connection,
                 requestTimeoutMs: REQUEST_TIMEOUT_MS,
               }),
             catch: (cause) => cause,
@@ -673,7 +677,7 @@ export const makeResolveExecutionWorkspace = (api: E2BResolverApi) => {
         const connect = Effect.tryPromise({
           try: () =>
             api.connect(sandboxId, {
-              apiKey,
+              ...connection,
               requestTimeoutMs: REQUEST_TIMEOUT_MS,
               timeoutMs: requirements.timeoutMs,
             }),
@@ -690,7 +694,7 @@ export const makeResolveExecutionWorkspace = (api: E2BResolverApi) => {
               : Effect.tryPromise({
                   try: () =>
                     api.pause(sandboxId, {
-                      apiKey,
+                      ...connection,
                       requestTimeoutMs: REQUEST_TIMEOUT_MS,
                       keepMemory: false,
                     }),
@@ -746,7 +750,7 @@ export const makeResolveExecutionWorkspace = (api: E2BResolverApi) => {
         if (delayMs > 0) yield* Effect.sleep(delayMs);
         const matches = yield* listMatches(
           identityMetadataFor(requirements.dxEnv, threadId),
-          apiKey,
+          connection,
         );
         if (matches.length > 1)
           return yield* markConflict(record, matches.length);
@@ -831,7 +835,7 @@ export const makeResolveExecutionWorkspace = (api: E2BResolverApi) => {
           const created = yield* Effect.tryPromise({
             try: () =>
               api.create({
-                apiKey,
+                ...connection,
                 requestTimeoutMs: REQUEST_TIMEOUT_MS,
                 template: requirements.template,
                 timeoutMs: requirements.timeoutMs,
@@ -906,7 +910,7 @@ export const makeResolveExecutionWorkspace = (api: E2BResolverApi) => {
               yield* Effect.tryPromise({
                 try: () =>
                   api.kill(created.sandboxId, {
-                    apiKey,
+                    ...connection,
                     requestTimeoutMs: REQUEST_TIMEOUT_MS,
                   }),
                 catch: unavailable,

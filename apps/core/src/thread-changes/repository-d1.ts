@@ -138,6 +138,31 @@ const decodeState = (raw: unknown): ThreadChangesState | undefined => {
   };
 };
 
+/**
+ * Sources read from a Thread's snapshot row, which migrations forbid changing
+ * (0067's triggers), so an isolate keeps them: every Changes batch would
+ * otherwise read the same row again. A scratch Thread's source is computed
+ * from its project and changes when the project is renamed or gains a
+ * repository, so it is never kept.
+ */
+const snapshotSources = new Map<ThreadId, ThreadChangesSource>();
+const SNAPSHOT_SOURCES_KEPT = 2_048;
+
+const keepSnapshotSource = (
+  threadId: ThreadId,
+  raw: unknown,
+  source: ThreadChangesSource | undefined,
+) => {
+  if (
+    source === undefined ||
+    (raw as { readonly from_snapshot?: unknown } | null)?.from_snapshot !== 1
+  )
+    return;
+  if (snapshotSources.size >= SNAPSHOT_SOURCES_KEPT)
+    snapshotSources.delete(snapshotSources.keys().next().value as ThreadId);
+  snapshotSources.set(threadId, source);
+};
+
 const decodeSource = (raw: unknown): ThreadChangesSource | undefined => {
   if (raw === undefined || raw === null) return undefined;
   const row = Schema.decodeUnknownSync(SourceRowSchema)(raw);
@@ -151,19 +176,29 @@ const decodeSource = (raw: unknown): ThreadChangesSource | undefined => {
 const optional = <K extends string, V>(key: K, value: V | undefined) =>
   (value === undefined ? {} : { [key]: value }) as { [P in K]?: V };
 
-export const makeThreadChangesRepository = (db: D1Database) => {
-  // Every reader counts only unexpired leases, so collecting expired ones is
-  // for the writers' batches (capture, mark dirty); a plain read stays a read
-  // and can be served by a D1 replica.
-  const stateStatements = (threadId: ThreadId, now: number) => [
-    db
+/**
+ * Deletes mutation leases that expired: a command that never settled, such as
+ * one whose isolate was evicted. Every reader already ignores them, so this
+ * only keeps the table small. The cron runs it once a minute on the expiry
+ * index, where every Changes batch used to run it for its own Thread.
+ */
+export const sweepExpiredMutationLeases = async (
+  db: D1Database,
+  now: number,
+): Promise<number> =>
+  (
+    await db
       .prepare(
-        "DELETE FROM thread_changes_mutation_lease WHERE thread_id = ? AND expires_at <= ?",
+        "DELETE FROM thread_changes_mutation_lease WHERE expires_at <= ?",
       )
-      .bind(threadId, now),
-    stateStatement(threadId, now),
-  ];
+      .bind(now)
+      .run()
+  ).meta.changes ?? 0;
 
+export const makeThreadChangesRepository = (db: D1Database) => {
+  // Every reader counts only unexpired leases, so expired ones are left for
+  // the cron's sweep (`sweepExpiredMutationLeases`) instead of being deleted
+  // in every batch.
   const stateStatement = (threadId: ThreadId, now: number) =>
     db
       .prepare(
@@ -180,11 +215,12 @@ export const makeThreadChangesRepository = (db: D1Database) => {
   const sourceStatement = (threadId: ThreadId) =>
     db
       .prepare(
-        `SELECT initial_commit_sha, default_branch, repository_full_name
+        `SELECT initial_commit_sha, default_branch, repository_full_name,
+                1 AS from_snapshot
            FROM thread_source_snapshot
           WHERE thread_id = ?
           UNION ALL
-         SELECT ?, 'main', project.name
+         SELECT ?, 'main', project.name, 0
            FROM threads AS thread
            JOIN projects AS project ON project.id = thread.project_id
           WHERE thread.id = ?
@@ -197,6 +233,62 @@ export const makeThreadChangesRepository = (db: D1Database) => {
           LIMIT 1`,
       )
       .bind(threadId, EMPTY_TREE_SHA, threadId);
+
+  /**
+   * The source read for a batch: none when the isolate keeps the Thread's
+   * snapshot source. Put last in a batch, so leaving it out moves no other
+   * result.
+   */
+  const sourceRead = (threadId: ThreadId) => {
+    const kept = snapshotSources.get(threadId);
+    return {
+      statements: kept === undefined ? [sourceStatement(threadId)] : [],
+      source: (raw: unknown) => {
+        if (kept !== undefined) return kept;
+        const decoded = decodeSource(raw);
+        keepSnapshotSource(threadId, raw, decoded);
+        return decoded;
+      },
+    };
+  };
+
+  /**
+   * Bumps the generation and marks the state dirty, creating the row when it
+   * is missing: one upsert, where an INSERT OR IGNORE and an UPDATE ran
+   * before. With `whenActive` it writes nothing for a Thread that is not
+   * active.
+   */
+  const bumpStatement = (
+    threadId: ThreadId,
+    now: string,
+    refreshToken: string,
+    options: { readonly whenActive?: boolean; readonly returning?: string },
+  ) =>
+    db
+      .prepare(
+        `INSERT INTO thread_changes_state (
+           thread_id, mutation_generation, dirty_since, shadow_refresh_token,
+           updated_at
+         )
+         SELECT ?1, 1, ?2, ?3, ?2
+          WHERE ${
+            options.whenActive
+              ? `EXISTS (SELECT 1 FROM threads
+                          WHERE id = ?1 AND lifecycle_state = 'active')`
+              : "true"
+          }
+         ON CONFLICT (thread_id) DO UPDATE SET
+           mutation_generation = mutation_generation + 1,
+           dirty_since = COALESCE(dirty_since, excluded.dirty_since),
+           shadow_refresh_token = excluded.shadow_refresh_token,
+           updated_at = excluded.updated_at${
+             options.returning === undefined
+               ? ""
+               : `
+         RETURNING ${options.returning}`
+}`,
+      )
+      .bind(threadId, now, refreshToken);
 
   const read = async (
     threadId: ThreadId,
@@ -212,7 +304,11 @@ export const makeThreadChangesRepository = (db: D1Database) => {
     threadId: ThreadId,
   ): Promise<ThreadChangesSource | undefined> => {
     try {
-      return decodeSource(await sourceStatement(threadId).first());
+      const read = sourceRead(threadId);
+      const [statement] = read.statements;
+      return read.source(
+        statement === undefined ? undefined : await statement.first(),
+      );
     } catch (cause) {
       throw unavailable("thread-changes.source.read", cause);
     }
@@ -242,26 +338,18 @@ export const makeThreadChangesRepository = (db: D1Database) => {
     const now = new Date(nowMs).toISOString();
     const leaseToken = hold?.held?.token ?? crypto.randomUUID();
     const expiresAt = nowMs + Math.max(1_000, hold?.holdCaptureMs ?? 0);
+    const sourceOf = sourceRead(threadId);
     try {
-      const [, marked, leased, , state, source] = await db.batch([
-        ensureStateStatement(db, threadId, now),
-        db
-          .prepare(
-            `UPDATE thread_changes_state
-                SET mutation_generation = mutation_generation + 1,
-                    dirty_since = COALESCE(dirty_since, ?),
-                    shadow_refresh_token = ?,
-                    updated_at = ?
-              WHERE thread_id = ?
-          RETURNING latest_fingerprint`,
-          )
-          .bind(now, refreshToken, now, threadId),
+      const [marked, leased, state, source] = await db.batch([
+        bumpStatement(threadId, now, refreshToken, {
+          returning: "latest_fingerprint",
+        }),
         ...(hold === undefined
           ? []
           : [
               captureLeaseStatement(threadId, leaseToken, expiresAt, nowMs),
-              ...stateStatements(threadId, nowMs),
-              sourceStatement(threadId),
+              stateStatement(threadId, nowMs),
+              ...sourceOf.statements,
             ]),
       ]);
       const row = marked?.results[0] as
@@ -280,7 +368,7 @@ export const makeThreadChangesRepository = (db: D1Database) => {
                 leaseToken,
                 expiresAt,
                 state?.results[0],
-                source?.results[0],
+                sourceOf.source(source?.results[0]),
               ),
             }
           : {}),
@@ -312,18 +400,11 @@ export const makeThreadChangesRepository = (db: D1Database) => {
                        WHERE id = ? AND lifecycle_state = 'active')`
       : "";
     const activeBinding = options.whenActive ? [threadId] : [];
+    const sourceOf = sourceRead(threadId);
     const statements = [
-      ensureStateStatement(db, threadId, now),
-      db
-        .prepare(
-          `UPDATE thread_changes_state
-              SET mutation_generation = mutation_generation + 1,
-                  dirty_since = COALESCE(dirty_since, ?),
-                  shadow_refresh_token = ?,
-                  updated_at = ?
-            WHERE thread_id = ?${active}`,
-        )
-        .bind(now, refreshToken, now, threadId, ...activeBinding),
+      bumpStatement(threadId, now, refreshToken, {
+        whenActive: options.whenActive === true,
+      }),
       db
         .prepare(
           `INSERT INTO thread_changes_mutation_lease (
@@ -335,18 +416,18 @@ export const makeThreadChangesRepository = (db: D1Database) => {
         RETURNING generation`,
         )
         .bind(leaseToken, expiresAt, now, threadId, ...activeBinding),
-      ...stateStatements(threadId, Date.now()),
-      sourceStatement(threadId),
+      stateStatement(threadId, Date.now()),
+      ...sourceOf.statements,
     ];
     const lease = (
       result: ReadonlyArray<D1Result | undefined>,
     ): ThreadChangesMutationLease => {
       // The insert returns the generation it took, and the reads see the
       // lease: they share the caller's transaction.
-      const rawLease = result[2]?.results[0];
+      const rawLease = result[1]?.results[0];
       if (
+        result[0]?.meta.changes !== 1 ||
         result[1]?.meta.changes !== 1 ||
-        result[2]?.meta.changes !== 1 ||
         rawLease === undefined
       )
         throw unavailable("thread-changes.mutation.begin");
@@ -360,11 +441,12 @@ export const makeThreadChangesRepository = (db: D1Database) => {
             WHERE thread_id = ? AND lease_token = ?`,
         )
         .bind(threadId, leaseToken);
+      const beganSource = sourceOf.source(result[3]?.results[0]);
       return {
         generation: leaseRow.generation,
         began: {
-          ...optional("state", decodeState(result[4]?.results[0])),
-          ...optional("source", decodeSource(result[5]?.results[0])),
+          ...optional("state", decodeState(result[2]?.results[0])),
+          ...optional("source", beganSource),
         },
         refreshToken,
         renew: async (nextDurationMs) => {
@@ -400,18 +482,27 @@ export const makeThreadChangesRepository = (db: D1Database) => {
           }
         },
         releaseAndRead: async () => {
+          // The source the lease began with is the source after it: a
+          // snapshot cannot change, and the start read it a command ago.
+          const after =
+            beganSource === undefined ? sourceRead(threadId) : undefined;
           try {
-            const [, , state, source] = await db.batch([
+            const [, state, source] = await db.batch([
               // Released already: the reads still run, and deleting no row
               // changes nothing.
               releaseStatement,
-              ...stateStatements(threadId, Date.now()),
-              sourceStatement(threadId),
+              stateStatement(threadId, Date.now()),
+              ...(after?.statements ?? []),
             ]);
             released = true;
             return {
               ...optional("state", decodeState(state?.results[0])),
-              ...optional("source", decodeSource(source?.results[0])),
+              ...optional(
+                "source",
+                after === undefined
+                  ? beganSource
+                  : after.source(source?.results[0]),
+              ),
             };
           } catch (cause) {
             throw unavailable("thread-changes.mutation.release", cause);
@@ -459,11 +550,10 @@ export const makeThreadChangesRepository = (db: D1Database) => {
     token: string,
     expiresAt: number,
     state: unknown,
-    source: unknown,
+    leasedSource: ThreadChangesSource | undefined,
   ): ThreadChangesCaptureLease => {
     let released = false;
     const leased = decodeState(state);
-    const leasedSource = decodeSource(source);
     return {
       token,
       expiresAt,
@@ -494,13 +584,14 @@ export const makeThreadChangesRepository = (db: D1Database) => {
     const token = crypto.randomUUID();
     const now = Date.now();
     const expiresAt = now + Math.max(1_000, durationMs);
+    const sourceOf = sourceRead(threadId);
     try {
       // One round trip: take the lease and read what the holder validates.
-      const [, result, , state, source] = await db.batch([
+      const [, result, state, source] = await db.batch([
         ensureStateStatement(db, threadId, new Date(now).toISOString()),
         captureLeaseStatement(threadId, token, expiresAt, now),
-        ...stateStatements(threadId, now),
-        sourceStatement(threadId),
+        stateStatement(threadId, now),
+        ...sourceOf.statements,
       ]);
       if (result?.meta.changes !== 1) return undefined;
       return captureLease(
@@ -508,7 +599,7 @@ export const makeThreadChangesRepository = (db: D1Database) => {
         token,
         expiresAt,
         state?.results[0],
-        source?.results[0],
+        sourceOf.source(source?.results[0]),
       );
     } catch (cause) {
       throw unavailable("thread-changes.capture.acquire", cause);

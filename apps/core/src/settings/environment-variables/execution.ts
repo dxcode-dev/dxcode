@@ -232,19 +232,19 @@ const threadFrom = (rows: ReadonlyArray<unknown>) => {
 /**
  * The statements of a revision read, for a caller that adds its own to the
  * same batch (one round trip); `environmentRevisionFrom` reads their results.
+ * The revision statement reads the Thread itself: a missing Thread leaves its
+ * personal and project targets NULL, which `revisionsFrom` refuses, so no
+ * separate read of the Thread's row runs beside it.
  */
 export const environmentRevisionStatements = (
   db: D1Database,
   threadId: ThreadId,
-) => [threadStatement(db, threadId), revisionStatement(db, threadId)] as const;
+) => [revisionStatement(db, threadId)] as const;
 
 /** The revision from `environmentRevisionStatements`' results, in order. */
 export const environmentRevisionFrom = (
   results: ReadonlyArray<D1Result | undefined>,
-) => {
-  threadFrom(results[0]?.results ?? []);
-  return revisionsFrom(results[1]?.results);
-};
+) => revisionsFrom(results[0]?.results);
 
 export const resolveExecutionEnvironmentRevision = Effect.fn(
   "resolveExecutionEnvironmentRevision",

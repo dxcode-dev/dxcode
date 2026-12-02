@@ -14,6 +14,7 @@ import orbInstall from "../../../../../deploy/orb/install.sh?raw";
 import orbTmuxConfig from "../../../../../deploy/orb/tmux.conf?raw";
 import terminalStub from "../../../../dxd/assets/dx-terminal-stub.sh?raw";
 import { sourceAssetsTemplateCommands } from "../../source-control/workspace-assets.js";
+import { type E2BAccount, e2bConnectionOptions } from "./account.js";
 
 /**
  * The standard Orb template built into a person's or workspace's own E2B
@@ -141,20 +142,20 @@ export interface ListedTeamTemplate {
 export interface E2BTeamApi {
   /** Rejects with E2BKeyRejected when E2B refuses the key. */
   readonly listTemplates: (
-    apiKey: string,
+    account: E2BAccount,
   ) => Promise<ReadonlyArray<ListedTeamTemplate>>;
   readonly buildBase: (
-    apiKey: string,
+    account: E2BAccount,
     name: string,
   ) => Promise<{ readonly templateId: string; readonly buildId: string }>;
   readonly buildProfile: (
-    apiKey: string,
+    account: E2BAccount,
     name: string,
     base: { readonly name: string; readonly buildId: string },
     profile: E2BOrbProfile,
   ) => Promise<{ readonly templateId: string; readonly buildId: string }>;
   readonly buildStatus: (
-    apiKey: string,
+    account: E2BAccount,
     build: { readonly templateId: string; readonly buildId: string },
   ) => Promise<TeamTemplateBuildStatus>;
 }
@@ -175,21 +176,35 @@ const REFUSED = /^(400|403|422): /;
  * The SDK refuses a key it can't parse (not `e2b_` and hex) while building
  * the client, before any request: that is a rejected key too, not an outage.
  */
-const api = (apiKey: string) => {
+const api = (account: E2BAccount) => {
   try {
-    return new ApiClient(new ConnectionConfig({ apiKey })).api;
+    return new ApiClient(new ConnectionConfig(e2bConnectionOptions(account)))
+      .api;
   } catch (cause) {
     if (cause instanceof AuthenticationError) throw new E2BKeyRejected();
     throw cause;
   }
 };
 
+/**
+ * The Orb from deploy/orb/Dockerfile, started by dx-orb-init. The image has
+ * no source assets: bake the current ones, so a new Orb's asset check
+ * installs nothing.
+ */
+const orbTemplate = () =>
+  sourceAssetsTemplateCommands()
+    .reduce(
+      (built, command) => built.runCmd(command, { user: "user" }),
+      Template({ fileContextPath: "." }).fromDockerfile(inlineOrbDockerfile()),
+    )
+    .setStartCmd(START_COMMAND, waitForFile(READY_FILE));
+
 const buildStatusOf = (status: string): TeamTemplateBuildStatus =>
   status === "ready" ? "ready" : status === "error" ? "error" : "building";
 
 export const liveE2BTeamApi: E2BTeamApi = {
-  listTemplates: async (apiKey) => {
-    const response = await api(apiKey).GET("/templates");
+  listTemplates: async (account) => {
+    const response = await api(account).GET("/templates");
     if (response.response.status === 401 || response.response.status === 403)
       throw new E2BKeyRejected();
     if (response.data === undefined)
@@ -204,29 +219,26 @@ export const liveE2BTeamApi: E2BTeamApi = {
       aliases: template.aliases ?? [],
     }));
   },
-  buildBase: async (apiKey, name) => {
-    // The image has no source assets: bake the current ones, so a new Orb's
-    // asset check installs nothing.
-    const template = sourceAssetsTemplateCommands()
-      .reduce(
-        (built, command) => built.runCmd(command, { user: "user" }),
-        Template({ fileContextPath: "." }).fromDockerfile(
-          inlineOrbDockerfile(),
-        ),
-      )
-      .setStartCmd(START_COMMAND, waitForFile(READY_FILE));
-    const build = await Template.buildInBackground(template, name, {
-      apiKey,
+  buildBase: async (account, name) => {
+    const build = await Template.buildInBackground(orbTemplate(), name, {
+      ...e2bConnectionOptions(account),
       ...BASE_RESOURCES,
     });
     return { templateId: build.templateId, buildId: build.buildId };
   },
-  buildProfile: async (apiKey, name, base, profile) => {
-    const template = Template({ fileContextPath: "." }).fromTemplate(
-      `${base.name}:${base.buildId}`,
-    );
+  buildProfile: async (account, name, base, profile) => {
+    // E2B Cloud resizes the base build, pinned as `<name>:<build>`. A
+    // self-hosted server such as AgentENV resumes a template's committed
+    // snapshot and cannot change its CPU or memory, so there each size
+    // builds from the Orb recipe itself (its build cache keeps that short).
+    const template =
+      account.apiUrl === undefined
+        ? Template({ fileContextPath: "." }).fromTemplate(
+            `${base.name}:${base.buildId}`,
+          )
+        : orbTemplate();
     const build = await Template.buildInBackground(template, name, {
-      apiKey,
+      ...e2bConnectionOptions(account),
       cpuCount: profile.resources.cpuCores,
       memoryMB: profile.resources.memoryMb,
     }).catch((cause: unknown) => {
@@ -236,8 +248,8 @@ export const liveE2BTeamApi: E2BTeamApi = {
     });
     return { templateId: build.templateId, buildId: build.buildId };
   },
-  buildStatus: async (apiKey, build) => {
-    const response = await api(apiKey).GET(
+  buildStatus: async (account, build) => {
+    const response = await api(account).GET(
       "/templates/{templateID}/builds/{buildID}/status",
       {
         params: {
@@ -289,11 +301,16 @@ const failed = (
  */
 export const startTeamTemplates = async (
   teamApi: E2BTeamApi,
-  apiKey: string,
+  account: E2BAccount,
   recipe: string,
   profiles: ReadonlyArray<E2BOrbProfile> = E2B_ORB_PROFILES,
 ): Promise<TeamTemplateState> => {
-  let templates = await teamApi.listTemplates(apiKey);
+  // A self-hosted server names templates without a team; its host names
+  // the account instead, so Threads pin to it as to an E2B team.
+  const accountOf = (templates: ReadonlyArray<ListedTeamTemplate>) =>
+    teamOf(templates) ??
+    (account.apiUrl === undefined ? null : new URL(account.apiUrl).host);
+  let templates = await teamApi.listTemplates(account);
   const builds: Array<TeamTemplateBuild> = [];
   for (const profile of [undefined, ...profiles]) {
     const name = teamTemplateName(recipe, profile);
@@ -309,15 +326,15 @@ export const startTeamTemplates = async (
   }
   const state = await advanceTeamTemplates(
     teamApi,
-    apiKey,
+    account,
     recipe,
-    { state: "building", account: teamOf(templates), builds, error: null },
+    { state: "building", account: accountOf(templates), builds, error: null },
     profiles,
   );
   if (state.account !== null || state.builds.length === 0) return state;
   // A team without templates names itself once the first build exists.
-  templates = await teamApi.listTemplates(apiKey);
-  return { ...state, account: teamOf(templates) };
+  templates = await teamApi.listTemplates(account);
+  return { ...state, account: accountOf(templates) };
 };
 
 /**
@@ -330,7 +347,7 @@ export const startTeamTemplates = async (
  */
 export const advanceTeamTemplates = async (
   teamApi: E2BTeamApi,
-  apiKey: string,
+  account: E2BAccount,
   recipe: string,
   current: TeamTemplateState,
   profiles: ReadonlyArray<E2BOrbProfile> = E2B_ORB_PROFILES,
@@ -341,7 +358,7 @@ export const advanceTeamTemplates = async (
   for (const build of current.builds) {
     const status =
       build.status === "building"
-        ? await teamApi.buildStatus(apiKey, build)
+        ? await teamApi.buildStatus(account, build)
         : build.status;
     builds.push(
       status === "error" &&
@@ -364,7 +381,7 @@ export const advanceTeamTemplates = async (
   const base = builds.find(({ profileId }) => profileId === null);
   if (base === undefined) {
     const name = teamTemplateName(recipe);
-    const started = await teamApi.buildBase(apiKey, name);
+    const started = await teamApi.buildBase(account, name);
     return {
       ...progress,
       state: "building",
@@ -381,7 +398,7 @@ export const advanceTeamTemplates = async (
   if (next === undefined) return { ...progress, state: "ready", error: null };
   const name = teamTemplateName(recipe, next);
   const started = await teamApi
-    .buildProfile(apiKey, name, base, next)
+    .buildProfile(account, name, base, next)
     .catch((cause: unknown) => {
       if (cause instanceof E2BSizeRefused && next.id !== smallest)
         return { refused: cause.message };

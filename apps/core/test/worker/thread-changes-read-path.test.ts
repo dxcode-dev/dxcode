@@ -10,7 +10,10 @@ import { Effect, Schema } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import app from "../../src/app.js";
 import type { Bindings } from "../../src/http/types.js";
-import { makeThreadChangesRepository } from "../../src/thread-changes/repository-d1.js";
+import {
+  makeThreadChangesRepository,
+  sweepExpiredMutationLeases,
+} from "../../src/thread-changes/repository-d1.js";
 import { publishThreadChangesResidentCandidate } from "../../src/thread-changes/resident-publisher.js";
 import { project, thread } from "./fixtures.js";
 import { runRepositories } from "./runtime.js";
@@ -272,7 +275,7 @@ describe("The Changes read path", () => {
     expect(await forged.response.text()).not.toContain("owner-notes.md");
   });
 
-  it("collects expired mutation leases on capture, not on reads, and never lets one block", async () => {
+  it("collects expired mutation leases in the cron's sweep, not in reads or Changes batches, and never lets one block", async () => {
     const owner = await signUp("leases");
     const threadId = await threadWithCapture(owner.userId, "lease-notes.md");
     const repository = makeThreadChangesRepository(env.DB);
@@ -308,10 +311,12 @@ describe("The Changes read path", () => {
     });
     await next.release();
 
-    // Taking the capture lease collects the expired row.
+    // Taking the capture lease leaves it; the cron's sweep collects it.
     const capture = await repository.acquireCapture(threadId, 60_000);
     expect(capture).toBeDefined();
     await capture?.release();
+    expect(await leaseRows()).toBe(1);
+    await sweepExpiredMutationLeases(env.DB, Date.now());
     expect(await leaseRows()).toBe(0);
   });
 });

@@ -3,7 +3,11 @@ import { Timestamp } from "../persistence/timestamp.js";
 import { UserId } from "../users/user-id.js";
 import { EnvironmentVariableConfigReference } from "./environment-variable.js";
 import { McpServerId } from "./mcp-server.js";
-import { PluginId } from "./plugin-id.js";
+import {
+  PLUGIN_CALL_ID_MAX_CHARS,
+  PluginCallId,
+  PluginId,
+} from "./plugin-id.js";
 import { WorkspaceId } from "./workspace.js";
 
 export const MAX_PLUGINS_PER_SCOPE = 20;
@@ -18,7 +22,7 @@ export const MAX_PLUGIN_SECRET_REFERENCES = 20;
 export const MAX_PLUGIN_MCP_REFERENCES = 10;
 export const MAX_PLUGIN_TRIGGERS = 20;
 
-export { PluginId };
+export { PLUGIN_CALL_ID_MAX_CHARS, PluginCallId, PluginId };
 
 /**
  * A plugin's portable name, by the Agent Plugins rule: lowercase letters,

@@ -30,6 +30,7 @@ import {
   loadDaemonRelease,
   loadDaemonReleaseMetadata,
 } from "../guest/daemon-release.js";
+import { parseE2BApiUrl } from "./account.js";
 import { e2b } from "./adapter.js";
 import { prefetchGuestBinaries } from "./guest-prefetch.js";
 import { loadE2BWorkspaceSettings } from "./requirements.js";
@@ -68,18 +69,26 @@ const e2bRequirements = async (
   context: ExecutionContext,
 ) => {
   const profile = e2bProfile(context.profile);
-  const apiKey =
+  const credentials =
     context.credentials === undefined
       ? undefined
-      : Redacted.value(context.credentials).apiKey;
+      : Redacted.value(context.credentials);
+  const apiKey = credentials?.apiKey;
   if (apiKey === undefined)
     throw new Error("E2B execution requires an account key.");
+  const apiUrl = parseE2BApiUrl(credentials?.apiUrl);
+  if (apiUrl === null)
+    throw new Error("The E2B connection's API URL is invalid.");
   const requirements = await Effect.runPromise(
     loadE2BWorkspaceSettings(bindings, profile.template),
   );
   return {
     profile,
-    requirements: { ...requirements, apiKey: Redacted.make(apiKey) },
+    requirements: {
+      ...requirements,
+      apiKey: Redacted.make(apiKey),
+      ...(apiUrl === undefined ? {} : { apiUrl }),
+    },
   };
 };
 

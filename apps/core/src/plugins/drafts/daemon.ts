@@ -1,6 +1,7 @@
 import {
   MAX_PLUGIN_ARCHIVE_BYTES,
   MAX_PLUGIN_ARCHIVE_ENTRIES,
+  PLUGIN_CALL_ID_MAX_CHARS,
   type ThreadId,
 } from "@dx/domain";
 import { getLogger } from "@logtape/logtape";
@@ -313,7 +314,7 @@ export const handlePluginDraftRequest = async (
     line(outcome, { plugin: name });
     input.waitUntil(
       insertPluginAudit(db, {
-        pluginId: `draft:${name}`.slice(0, 256),
+        pluginId: `draft:${name}`.slice(0, PLUGIN_CALL_ID_MAX_CHARS),
         pluginName: name,
         pluginVersion: manifest.version ?? "draft",
         scope: "personal",

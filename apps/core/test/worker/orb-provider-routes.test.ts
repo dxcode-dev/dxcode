@@ -80,15 +80,15 @@ let builds = 0;
 /** Keys E2B stops accepting after they were saved. */
 const revoked = new Set<string>();
 const teamApi: E2BTeamApi = {
-  listTemplates: async (apiKey) => {
+  listTemplates: async ({ apiKey }) => {
     if (apiKey === "rejected" || revoked.has(apiKey))
       throw new E2BKeyRejected();
     return teams.get(teamOfKey(apiKey)) ?? [];
   },
-  buildBase: async (apiKey, name) => start(apiKey, name),
-  buildProfile: async (apiKey, name) => start(apiKey, name),
+  buildBase: async ({ apiKey }, name) => start(apiKey, name),
+  buildProfile: async ({ apiKey }, name) => start(apiKey, name),
   // Every build finishes by the next step.
-  buildStatus: async (apiKey) => {
+  buildStatus: async ({ apiKey }) => {
     if (revoked.has(apiKey)) throw new E2BKeyRejected();
     return "ready";
   },
@@ -310,7 +310,10 @@ describe("Orb provider connections in workerd with real D1", () => {
     expect(e2bOf(listed.body.data)).toMatchObject({
       id: "e2b",
       displayName: "E2B",
-      fields: [{ id: "apiKey", label: "E2B API key", secret: true }],
+      fields: [
+        { id: "apiKey", label: "E2B API key", secret: true },
+        { id: "apiUrl", label: "API URL", secret: false, optional: true },
+      ],
       deployment: false,
       connection: null,
       workspaceConnection: null,

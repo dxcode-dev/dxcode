@@ -329,17 +329,68 @@ const send = async (route: (typeof routes)[number], cookie: string) => {
 
 const results: Record<string, unknown> = {};
 
+/**
+ * The most statements each route, action, and turn part may send, as last
+ * recorded. A change that sends more fails here; one that sends fewer lowers
+ * the number in the same pull request. Measured on 2026-12-02. The session
+ * revocation read is left out: the isolate refreshes its view on a timer, so
+ * whether a request makes it depends on when it runs.
+ */
+const PINNED = {
+  requests: {
+    "GET /v1/projects (cached)": 2,
+    "GET /v1/threads (cached)": 5,
+    "GET /v1/threads/:threadId (cached)": 11,
+    "POST /v1/dictation/:id (cached)": 13,
+    "POST /v1/agents/dx/:threadId (cached)": 6,
+    "GET /v1/projects (token only)": 4,
+    "GET /v1/threads (token only)": 7,
+    "GET /v1/threads/:threadId (token only)": 13,
+    "POST /v1/dictation/:id (token only)": 13,
+    "POST /v1/agents/dx/:threadId (token only)": 8,
+  } as Record<string, number>,
+  actions: {
+    "open Home": 41,
+    "open a Thread": 32,
+    "send a message": 6,
+    "start a Thread": 26,
+  } as Record<string, number>,
+  turn: { start: 34, "model call": 6, "tool call": 3, end: 21 } as Record<
+    string,
+    number
+  >,
+  pluginCall: 6,
+};
+
+/** Statements, less the session revocation read (see PINNED). */
+const pinnedStatements = (calls: ReadonlyArray<D1Call>) =>
+  calls
+    .flatMap((call) => call.sql)
+    .filter((sql) => purpose(sql) !== "session revocation").length;
+
+const pinned = (
+  kind: keyof Omit<typeof PINNED, "pluginCall">,
+  name: string,
+  statements: number,
+) =>
+  expect(
+    statements,
+    `${name}: ${statements} statements; lower PINNED.${kind} when it falls`,
+  ).toBeLessThanOrEqual(PINNED[kind][name] ?? 0);
+
 describe("D1 round trips per authenticated request", () => {
   describe.each(Object.keys(jars) as Array<keyof typeof jars>)("%s", (jar) => {
     it.each(routes)("$name", async (route) => {
       await send(route, jars[jar]);
       const { status, calls } = await send(route, jars[jar]);
       const counts = purposes(calls);
+      const summary = summarizeD1Calls(calls);
       results[`${route.name} (${jar})`] = {
         status,
-        ...summarizeD1Calls(calls),
+        ...summary,
         purposes: counts,
       };
+      pinned("requests", `${route.name} (${jar})`, pinnedStatements(calls));
       expect(status).toBe(route.status);
       expect(counts["schema introspection"]).toBeUndefined();
       expect(counts["better auth session"] ?? 0).toBeLessThanOrEqual(1);
@@ -597,6 +648,14 @@ describe("D1 calls per action of one active person", () => {
       withBackground: total(withBackground),
       byRequest: requests,
     };
+    pinned(
+      "actions",
+      action.name,
+      withBackground.reduce(
+        (sum, { calls }) => sum + pinnedStatements(calls),
+        0,
+      ),
+    );
   });
 });
 
@@ -791,6 +850,8 @@ describe("D1 calls in one agent turn with a tool call", () => {
         statements: sum.statements + statements,
       };
     }
+    for (const [part, { statements }] of Object.entries(parts))
+      pinned("turn", part, part === "model call" ? statements / 2 : statements);
     turnResults["one turn: two model calls, one bash command"] = {
       total: total(steps),
       byPart: parts,
@@ -798,6 +859,7 @@ describe("D1 calls in one agent turn with a tool call", () => {
         part,
         step: name,
         ...summarizeD1Calls(calls),
+        rowsRead: calls.reduce((sum, call) => sum + (call.rowsRead ?? 0), 0),
         writes: calls
           .flatMap((call) => call.sql)
           .filter((sql) => /^(insert|update|delete|replace)\b/i.test(sql))
@@ -825,6 +887,9 @@ describe("D1 calls in one agent turn with a tool call", () => {
       ...summarizeD1Calls(counter.calls),
       purposes: purposes(counter.calls),
     };
+    expect(summarizeD1Calls(counter.calls).statements).toBeLessThanOrEqual(
+      PINNED.pluginCall,
+    );
   });
 });
 

@@ -5,6 +5,7 @@ import {
   type OrbProviderConnector,
   OrbProviderCredentialsRejected,
 } from "../../plugins/execution/connector.js";
+import { type E2BAccount, parseE2BApiUrl } from "./account.js";
 import {
   advanceTeamTemplates,
   currentOrbTemplateRecipe,
@@ -21,11 +22,17 @@ import {
 /** How often preparation reads E2B's build status. */
 const BUILD_POLL_MS = 10_000;
 
-const apiKeyOf = (credentials: OrbProviderCredentials) => {
+/** The connection's account: its key, and its server when self-hosted. */
+const accountOf = (credentials: OrbProviderCredentials): E2BAccount => {
   const apiKey = credentials.apiKey;
   if (apiKey === undefined)
     throw new OrbProviderCredentialsRejected("Enter an E2B API key.");
-  return apiKey;
+  const apiUrl = parseE2BApiUrl(credentials.apiUrl);
+  if (apiUrl === null)
+    throw new OrbProviderCredentialsRejected(
+      "Enter the server's https:// URL, or leave API URL empty for E2B Cloud.",
+    );
+  return apiUrl === undefined ? { apiKey } : { apiKey, apiUrl };
 };
 
 const buildsOf = (
@@ -91,12 +98,20 @@ export const makeE2BConnector = (
       placeholder: "e2b_…",
       help: "Create one in the E2B dashboard under API Keys.",
     },
+    {
+      id: "apiUrl",
+      label: "API URL",
+      secret: false,
+      optional: true,
+      placeholder: "https://… (self-hosted only)",
+      help: "Only for a self-hosted server that speaks E2B's API, such as E2B Embed or AgentENV. Leave empty for E2B Cloud.",
+    },
   ],
   recipe: currentOrbTemplateRecipe,
   async start(credentials, recipe) {
     try {
       return preparationOf(
-        await startTeamTemplates(teamApi, apiKeyOf(credentials), recipe),
+        await startTeamTemplates(teamApi, accountOf(credentials), recipe),
       );
     } catch (cause) {
       if (cause instanceof E2BKeyRejected)
@@ -107,7 +122,7 @@ export const makeE2BConnector = (
   async advance(credentials, recipe, current) {
     try {
       return preparationOf(
-        await advanceTeamTemplates(teamApi, apiKeyOf(credentials), recipe, {
+        await advanceTeamTemplates(teamApi, accountOf(credentials), recipe, {
           state: "building",
           account: current.account,
           builds: buildsOf(current.state),

@@ -1,26 +1,26 @@
 {
   "version": 1,
-  "release": "v0.2.221",
+  "release": "v0.2.222",
   "dxd": "0.16.0",
   "platform": "linux-x64",
   "asset": "dxd-linux-x64",
-  "url": "https://github.com/dxcode-dev/dxcode/releases/download/v0.2.221/dxd-linux-x64",
+  "url": "https://github.com/dxcode-dev/dxcode/releases/download/v0.2.222/dxd-linux-x64",
   "sha256": "58813516e3df9fa38b5ecc53e29cc3bf4164fc1347dbad13abde583a289c807a",
   "runner": {
     "dxd-darwin-arm64": {
-      "url": "https://github.com/dxcode-dev/dxcode/releases/download/v0.2.221/dxd-darwin-arm64",
-      "sha256": "fc87175591433c8d7bb703de33cfbd8b0d0ee8d19c1b21ad381e1123b8011b9a"
+      "url": "https://github.com/dxcode-dev/dxcode/releases/download/v0.2.222/dxd-darwin-arm64",
+      "sha256": "39fc99c426b27611839992e4a148ab7b96cc290021d07bc8c8f0ae282c42e78a"
     },
     "dxd-linux-arm64": {
-      "url": "https://github.com/dxcode-dev/dxcode/releases/download/v0.2.221/dxd-linux-arm64",
+      "url": "https://github.com/dxcode-dev/dxcode/releases/download/v0.2.222/dxd-linux-arm64",
       "sha256": "9dd64a4ace22c3d43f07387ddeb431b2a6199999a8cd1602d5b5d1bc8f81dd96"
     },
     "voxl-darwin-arm64": {
-      "url": "https://github.com/dxcode-dev/dxcode/releases/download/v0.2.221/voxl-darwin-arm64",
+      "url": "https://github.com/dxcode-dev/dxcode/releases/download/v0.2.222/voxl-darwin-arm64",
       "sha256": "b0785d81bdeb5e0d6639bac4a9ca1533db4e669f3eea08a2579043bc96d706e9"
     },
     "dx-desktop-darwin-arm64": {
-      "url": "https://github.com/dxcode-dev/dxcode/releases/download/v0.2.221/dx-desktop-darwin-arm64",
+      "url": "https://github.com/dxcode-dev/dxcode/releases/download/v0.2.222/dx-desktop-darwin-arm64",
       "sha256": "2c3ec56d9317bfb3d7053b4189ce5804284cee702a96c53ca42b1402cf0769aa"
     }
   }

@@ -186,7 +186,8 @@ function OrbConnectionForm({
     provider.connection?.status === "ready" &&
     provider.connection.unavailableSizes.length > 0;
   const complete = provider.fields.every(
-    ({ id }) => (values[id] ?? "").trim().length > 0,
+    ({ id, optional }) =>
+      optional === true || (values[id] ?? "").trim().length > 0,
   );
   const edit = (id: string, value: string) => {
     const next = { ...values, [id]: value };
@@ -202,8 +203,12 @@ function OrbConnectionForm({
           {
             type: "connect",
             providerId: provider.id,
+            // An optional field left empty is not submitted.
             credentials: Object.fromEntries(
-              provider.fields.map(({ id }) => [id, (values[id] ?? "").trim()]),
+              provider.fields.flatMap(({ id }) => {
+                const value = (values[id] ?? "").trim();
+                return value.length > 0 ? [[id, value] as const] : [];
+              }),
             ),
           },
           `${provider.displayName} connected.`,

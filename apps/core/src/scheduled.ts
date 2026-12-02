@@ -205,6 +205,21 @@ export const scheduled = (
         }),
       ),
   );
+  // Changes mutation leases a command never released (thread-changes/).
+  context.waitUntil(
+    import("./thread-changes/repository-d1.js")
+      .then(({ sweepExpiredMutationLeases }) =>
+        bindings.DB === undefined
+          ? 0
+          : sweepExpiredMutationLeases(bindings.DB, controller.scheduledTime),
+      )
+      .catch((cause) =>
+        threadPersistenceLogger.error("Expired Changes lease sweep failed.", {
+          event: "thread_changes_lease_sweep_failed",
+          cause,
+        }),
+      ),
+  );
   // A turn whose settlement dx missed would show as running forever: the
   // header's Orb, the Space card and tab, the sidebar (threads/activity.ts).
   context.waitUntil(

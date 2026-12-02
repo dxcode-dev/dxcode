@@ -37,6 +37,8 @@ export class ExecutionWorkspaceConfigurationError extends Schema.TaggedError<Exe
 
 export interface E2BRequirements {
   readonly apiKey: Redacted.Redacted<string>;
+  /** A self-hosted E2B-compatible server; absent for E2B Cloud. */
+  readonly apiUrl?: string;
   readonly dxEnv: string;
   readonly template: string;
   readonly timeoutMs: number;

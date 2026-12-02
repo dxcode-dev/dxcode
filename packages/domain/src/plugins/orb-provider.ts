@@ -23,6 +23,8 @@ export const OrbProviderField = Schema.Struct({
   placeholder: Schema.optional(Schema.String.check(Schema.isMaxLength(120))),
   /** One sentence under the field: where to find or create the value. */
   help: Schema.optional(Schema.String.check(Schema.isMaxLength(240))),
+  /** The form may leave it empty; an empty field is not submitted. */
+  optional: Schema.optional(Schema.Boolean),
 });
 
 export type OrbProviderField = typeof OrbProviderField.Type;

@@ -439,10 +439,13 @@ describe("shell_command's Changes lease in workerd with real D1", () => {
     // leases, 2 refreshes, 26 statements in 4 round trips reading 42 rows,
     // and 13 statements in 5 round trips for the two captures.
     expect(measured.command.roundTrips).toBeLessThanOrEqual(3);
-    expect(measured.command.statements).toBeLessThanOrEqual(16);
-    expect(measured.command.rowsRead).toBeLessThanOrEqual(29);
+    // Then 16 statements reading 29 rows, and 7 for the capture, until the
+    // Changes batches stopped re-reading the source and deleting expired
+    // leases, and upserted the state row.
+    expect(measured.command.statements).toBeLessThanOrEqual(11);
+    expect(measured.command.rowsRead).toBeLessThanOrEqual(26);
     expect(measured.capture.roundTrips).toBeLessThanOrEqual(3);
-    expect(measured.capture.statements).toBeLessThanOrEqual(7);
+    expect(measured.capture.statements).toBeLessThanOrEqual(5);
   });
 
   it("refuses the wait of an archived Thread, and releases the start's lease", async () => {

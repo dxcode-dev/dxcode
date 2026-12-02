@@ -93,13 +93,13 @@ const fakeTeam = (initial: Array<ListedTeamTemplate> = []) => {
   };
   const api: E2BTeamApi = {
     listTemplates: vi.fn(async () => templates),
-    buildBase: vi.fn(async (_apiKey, name) => start(name)),
-    buildProfile: vi.fn(async (_apiKey, name, base) => {
+    buildBase: vi.fn(async (_account, name) => start(name)),
+    buildProfile: vi.fn(async (_account, name, base) => {
       expect(base.name).toBe(teamTemplateName(recipe));
       return start(name);
     }),
     buildStatus: vi.fn(
-      async (_apiKey, build) => statuses.get(build.buildId) ?? "error",
+      async (_account, build) => statuses.get(build.buildId) ?? "error",
     ),
   };
   return { api, statuses };
@@ -108,23 +108,23 @@ const fakeTeam = (initial: Array<ListedTeamTemplate> = []) => {
 describe("building the Orb templates into a key's team", () => {
   it("builds the base, then each size from it, one at a time, naming the team", async () => {
     const { api, statuses } = fakeTeam();
-    let state = await startTeamTemplates(api, "key", recipe);
+    let state = await startTeamTemplates(api, { apiKey: "key" }, recipe);
     expect(state).toMatchObject({ state: "building", account: "team-a" });
     expect(state.builds.map(({ name }) => name)).toEqual([
       teamTemplateName(recipe),
     ]);
     // Nothing more starts while the base builds.
-    state = await advanceTeamTemplates(api, "key", recipe, state);
+    state = await advanceTeamTemplates(api, { apiKey: "key" }, recipe, state);
     expect(state.builds).toHaveLength(1);
     for (const profile of E2B_ORB_PROFILES) {
       for (const build of state.builds) statuses.set(build.buildId, "ready");
-      state = await advanceTeamTemplates(api, "key", recipe, state);
+      state = await advanceTeamTemplates(api, { apiKey: "key" }, recipe, state);
       expect(state.builds.at(-1)?.profileId).toBe(profile.id);
       expect(state.state).toBe("building");
     }
     for (const build of state.builds) statuses.set(build.buildId, "ready");
-    state = await advanceTeamTemplates(api, "key", recipe, state);
-    state = await advanceTeamTemplates(api, "key", recipe, state);
+    state = await advanceTeamTemplates(api, { apiKey: "key" }, recipe, state);
+    state = await advanceTeamTemplates(api, { apiKey: "key" }, recipe, state);
     expect(state.state).toBe("ready");
     expect(api.buildBase).toHaveBeenCalledOnce();
     expect(api.buildProfile).toHaveBeenCalledTimes(E2B_ORB_PROFILES.length);
@@ -142,7 +142,7 @@ describe("building the Orb templates into a key's team", () => {
       aliases: [teamTemplateName(recipe, profile)],
     }));
     const { api } = fakeTeam(listed);
-    const state = await startTeamTemplates(api, "rotated", recipe);
+    const state = await startTeamTemplates(api, { apiKey: "rotated" }, recipe);
     expect(state).toMatchObject({ state: "ready", account: "team-a" });
     expect(api.buildBase).not.toHaveBeenCalled();
     expect(teamOf(listed)).toBe("team-a");
@@ -154,16 +154,16 @@ describe("building the Orb templates into a key's team", () => {
     const [tiny, small, medium] = E2B_ORB_PROFILES;
     const api: E2BTeamApi = {
       ...team.api,
-      buildProfile: vi.fn(async (apiKey, name, base, profile) => {
+      buildProfile: vi.fn(async (account, name, base, profile) => {
         // E2B refuses a template whose CPU and memory exceed the team's tier.
         if (profile.id === medium?.id)
           throw new E2BSizeRefused(
             "400: Template CPU count 4 exceeds the team's limit of 2",
           );
-        return team.api.buildProfile(apiKey, name, base, profile);
+        return team.api.buildProfile(account, name, base, profile);
       }),
     };
-    let state = await startTeamTemplates(api, "key", recipe);
+    let state = await startTeamTemplates(api, { apiKey: "key" }, recipe);
     for (let step = 0; step < 10 && state.state === "building"; step += 1) {
       for (const build of state.builds)
         if (statuses.get(build.buildId) === "building")
@@ -172,7 +172,7 @@ describe("building the Orb templates into a key's team", () => {
             build.buildId,
             build.profileId === small?.id ? "error" : "ready",
           );
-      state = await advanceTeamTemplates(api, "key", recipe, state);
+      state = await advanceTeamTemplates(api, { apiKey: "key" }, recipe, state);
     }
     expect(state.state).toBe("ready");
     expect([...(readyProfileTemplates(state)?.keys() ?? [])]).toEqual([
@@ -187,12 +187,12 @@ describe("building the Orb templates into a key's team", () => {
 
   it("fails the key when the smallest size cannot be built", async () => {
     const { api, statuses } = fakeTeam();
-    let state = await startTeamTemplates(api, "key", recipe);
+    let state = await startTeamTemplates(api, { apiKey: "key" }, recipe);
     for (const build of state.builds) statuses.set(build.buildId, "ready");
-    state = await advanceTeamTemplates(api, "key", recipe, state);
+    state = await advanceTeamTemplates(api, { apiKey: "key" }, recipe, state);
     for (const build of state.builds)
       if (build.profileId !== null) statuses.set(build.buildId, "error");
-    state = await advanceTeamTemplates(api, "key", recipe, state);
+    state = await advanceTeamTemplates(api, { apiKey: "key" }, recipe, state);
     expect(state).toMatchObject({
       state: "failed",
       error: `E2B could not build ${teamTemplateName(recipe, E2B_ORB_PROFILES[0])}.`,
@@ -201,9 +201,9 @@ describe("building the Orb templates into a key's team", () => {
 
   it("fails the key when a build fails, without trying other templates", async () => {
     const { api, statuses } = fakeTeam();
-    let state = await startTeamTemplates(api, "key", recipe);
+    let state = await startTeamTemplates(api, { apiKey: "key" }, recipe);
     for (const build of state.builds) statuses.set(build.buildId, "error");
-    state = await advanceTeamTemplates(api, "key", recipe, state);
+    state = await advanceTeamTemplates(api, { apiKey: "key" }, recipe, state);
     expect(state).toMatchObject({
       state: "failed",
       error: `E2B could not build ${teamTemplateName(recipe)}.`,
@@ -217,7 +217,7 @@ describe("liveE2BTeamApi", () => {
   // preview: a malformed key answered 503 instead of "E2B rejected this API key.").
   it("rejects a malformed key as a rejected key", async () => {
     await expect(
-      liveE2BTeamApi.listTemplates("e2b_not_a_real_key"),
+      liveE2BTeamApi.listTemplates({ apiKey: "e2b_not_a_real_key" }),
     ).rejects.toBeInstanceOf(E2BKeyRejected);
   });
 });

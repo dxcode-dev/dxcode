@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1072,4 +1074,57 @@ export const read = () => meter;`,
   );
 } finally {
   rmSync(root, { recursive: true, force: true });
+}
+
+// The workflow's step that runs main's copy of the check, run as CI runs it:
+// its own `run:` block from .github/workflows/architecture.yml, in a
+// worktree of this commit, beside origin/main. #2847's step could not pass
+// once merged, and no test ran it. Without git or origin/main (the public
+// export) there is nothing to run.
+const repository = dirname(dirname(script));
+const workflow = join(repository, ".github/workflows/architecture.yml");
+const inRepository = (...args) =>
+  spawnSync("git", ["-C", repository, ...args], { encoding: "utf8" });
+if (
+  existsSync(workflow) &&
+  inRepository("rev-parse", "--verify", "--quiet", "origin/main").status === 0
+) {
+  const lines = readFileSync(workflow, "utf8").split("\n");
+  const step = lines.findIndex((line) =>
+    line.includes("name: Check against main's rules and main's baseline"),
+  );
+  assert.ok(step >= 0, "architecture.yml has the main-copy step");
+  const run = lines.findIndex(
+    (line, index) => index > step && /^\s+run: \|$/.test(line),
+  );
+  const indent = lines[run + 1].match(/^\s*/)[0];
+  const block = [];
+  for (let index = run + 1; lines[index]?.startsWith(indent); index += 1)
+    block.push(lines[index].slice(indent.length));
+  const tree = mkdtempSync(join(tmpdir(), "dx-core-architecture-step-"));
+  const temp = mkdtempSync(join(tmpdir(), "dx-core-architecture-temp-"));
+  try {
+    assert.equal(
+      inRepository("worktree", "add", "--detach", "--force", tree, "HEAD")
+        .status,
+      0,
+      "a worktree of this commit",
+    );
+    symlinkSync(join(repository, "node_modules"), join(tree, "node_modules"));
+    const result = spawnSync("bash", ["-e", "-c", block.join("\n")], {
+      cwd: tree,
+      encoding: "utf8",
+      env: { ...process.env, RUNNER_TEMP: temp },
+    });
+    assert.equal(
+      result.status,
+      0,
+      `The workflow's main-copy step passes on this commit:\n${result.stdout}${result.stderr}`,
+    );
+  } finally {
+    inRepository("worktree", "remove", "--force", tree);
+    rmSync(tree, { recursive: true, force: true });
+    rmSync(temp, { recursive: true, force: true });
+  }
+  console.log("The workflow's main-copy step passes on this commit.");
 }

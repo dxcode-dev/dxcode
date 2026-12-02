@@ -504,6 +504,62 @@ const schemaIssueOf = (cause: Cause.Cause<unknown>) => {
     .slice(0, 500);
 };
 
+/**
+ * The input as an operation's schema reads it: an optional field set to
+ * `null` or `undefined` is absent, at any depth of nested objects, and a
+ * required field that takes anything (`unknown`) and is missing is
+ * `undefined`, since an `undefined` value does not survive the trip from
+ * plugin code. A required field set to `null` stays as it is, for the
+ * schema to refuse.
+ */
+export const withAbsentOptionals = (ast: unknown, value: unknown): unknown => {
+  if (value === null || typeof value !== "object" || Array.isArray(value))
+    return value;
+  const objects = objectsOf(ast);
+  if (objects === undefined) return value;
+  const out: Record<string, unknown> = {
+    ...(value as Record<string, unknown>),
+  };
+  for (const property of objects.propertySignatures) {
+    const name = property.name;
+    if (typeof name !== "string") continue;
+    const optional = property.type?.context?.isOptional === true;
+    if (!(name in out)) {
+      if (!optional && property.type?._tag === "Unknown") out[name] = undefined;
+      continue;
+    }
+    if (optional && (out[name] === null || out[name] === undefined))
+      delete out[name];
+    else out[name] = withAbsentOptionals(property.type, out[name]);
+  }
+  return out;
+};
+
+interface ObjectsAst {
+  readonly propertySignatures: ReadonlyArray<{
+    readonly name: unknown;
+    readonly type?: {
+      readonly _tag?: string;
+      readonly context?: { readonly isOptional?: boolean };
+    };
+  }>;
+}
+
+/** The object schema an AST is, or holds as an optional field's type. */
+const objectsOf = (ast: unknown): ObjectsAst | undefined => {
+  const node = ast as {
+    readonly _tag?: string;
+    readonly types?: ReadonlyArray<unknown>;
+  } | null;
+  if (node?._tag === "Objects") return node as unknown as ObjectsAst;
+  if (node?._tag === "Union")
+    for (const member of node.types ?? []) {
+      const found = objectsOf(member);
+      if (found !== undefined) return found;
+    }
+  return undefined;
+};
+
 /** Runs one operation for `call`, answering its value or a refusal. */
 export const dispatchPluginOperation = async (
   call: OperationCall,
@@ -527,10 +583,16 @@ export const dispatchPluginOperation = async (
   // a field the operation does not take is refused, not dropped.
   const check = call.input ?? "checked";
   if (check !== "paths") {
+    // An optional field set to null or undefined is absent, as plugin code
+    // means it; the binding gets the input as it was sent.
+    const given = withAbsentOptionals(
+      operation.input.ast,
+      check === "strict" ? (input ?? {}) : fields,
+    );
     const decoded = Schema.decodeUnknownExit(
       operation.input as Schema.Codec<unknown>,
       { onExcessProperty: check === "strict" ? "error" : "ignore" },
-    )(check === "strict" ? (input ?? {}) : fields);
+    )(given);
     if (Exit.isFailure(decoded)) {
       await auditRow(call, operation, record(fields)).refusedBefore(
         "bad_input",
