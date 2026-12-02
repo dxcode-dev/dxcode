@@ -5,6 +5,22 @@ import { projectPersistenceLogger } from "../logging.js";
 import { activeMemberSql } from "../settings/members/membership-sql.js";
 import { tombstoneStatements } from "../thread-deletion/tombstone.js";
 
+/**
+ * The statement that soft deletes a deleted workspace's live Projects, for
+ * the caller's D1 batch so it runs in the deletion's transaction.
+ */
+export const deleteWorkspaceProjects = (
+  db: D1Database,
+  workspaceId: string,
+  now: string,
+) =>
+  db
+    .prepare(
+      `UPDATE projects SET deleted_at = ?2
+        WHERE workspace_id = ?1 AND deleted_at IS NULL`,
+    )
+    .bind(workspaceId, now);
+
 /** The project is missing, already deleted, or not the user's to delete. */
 export class ProjectDeletionNotFound extends Error {}
 

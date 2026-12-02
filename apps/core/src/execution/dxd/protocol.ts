@@ -38,7 +38,7 @@ import {
 } from "../../thread-changes/candidate.js";
 
 export const DXD_PROTOCOL_MAJOR = 2;
-export const DXD_RELEASE = "0.15.0";
+export const DXD_RELEASE = "0.16.0";
 export const DXD_TERMINAL_VERSION = 1;
 export const DXD_WORKLOAD_IDENTITY_VERSION = 1;
 export const DXD_HEARTBEAT_INTERVAL_MS = 2_000;
@@ -294,6 +294,17 @@ export const DXD_LOWERCASE_ENVIRONMENT_RELEASE = "0.15.0";
 export const dxdAcceptsLowercaseEnvironmentNames = (
   release: string | undefined,
 ) => releaseAtLeast(release, DXD_LOWERCASE_ENVIRONMENT_RELEASE);
+
+/**
+ * The first release whose `environment.activate` accepts `git.hosts` and
+ * writes Git configuration from it. An earlier daemon rejects unknown fields
+ * and knows only github.com and `git.bitbucketGateway`, so it gets those.
+ */
+export const DXD_GIT_HOSTS_RELEASE = "0.16.0";
+
+/** Whether a daemon on `release` accepts `git.hosts`. */
+export const dxdAcceptsGitHosts = (release: string | undefined) =>
+  releaseAtLeast(release, DXD_GIT_HOSTS_RELEASE);
 
 /** Whether a daemon on `release` accepts `git.coAuthor`. */
 export const dxdAcceptsCoAuthor = (release: string | undefined) =>
@@ -870,6 +881,58 @@ const DxdCoAuthor = Schema.String.check(
 /** dx's commit identity as a co-author of the person's commits. */
 export const DX_CO_AUTHOR = "dxcodeagent <agent@dxcode.dev>";
 
+/** At most this many Git hosts in one activation. */
+export const DXD_GIT_HOSTS_MAX = 16;
+
+/**
+ * One Git host the daemon writes configuration for, from a source-control
+ * provider's `gitHosts`. Must match `GitHost` and `valid_git_host` in
+ * `apps/dxd/src/environment.rs`.
+ * Example: `{ host: "github.com", sshToHttps: true,
+ * runnerCredentialFallback: true }` writes, in an Orb, `[url
+ * "https://github.com/"] insteadOf = git@github.com:`, and on a runner,
+ * `[credential "https://github.com"] helper = <dx's helper>`.
+ */
+export const DxdGitHost = Schema.Struct({
+  host: Schema.String.check(
+    Schema.isMaxLength(253),
+    Schema.isPattern(/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/),
+  ),
+  sshToHttps: Schema.Boolean,
+  runnerCredentialFallback: Schema.Boolean,
+});
+export type DxdGitHost = typeof DxdGitHost.Type;
+
+const DxdBitbucketGateway = Schema.Struct({
+  origin: Schema.String.check(
+    Schema.isMinLength(9),
+    Schema.isMaxLength(255),
+    Schema.isPattern(/^https:\/\/[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/),
+  ),
+});
+
+/**
+ * The Git hosts field of an activation for a daemon on `release`. A daemon
+ * from `DXD_GIT_HOSTS_RELEASE` gets `hosts` as given. An earlier one always
+ * rewrites github.com and knows Bitbucket only as `bitbucketGateway`, whose
+ * origin it checks and otherwise ignores; it gets that field, exactly as
+ * before, when bitbucket.org is rewritten and Core's origin is HTTPS.
+ */
+export const dxdGitHostsField = (
+  hosts: ReadonlyArray<DxdGitHost>,
+  release: string | undefined,
+  coreOrigin: string,
+):
+  | { readonly hosts: ReadonlyArray<DxdGitHost> }
+  | { readonly bitbucketGateway?: typeof DxdBitbucketGateway.Type } => {
+  if (dxdAcceptsGitHosts(release)) return { hosts };
+  return hosts.some(
+    (host) => host.host === "bitbucket.org" && host.sshToHttps,
+  ) && coreOrigin.startsWith("https://")
+    ? { bitbucketGateway: { origin: coreOrigin } }
+    : {};
+};
+
 export const DxdEnvironmentActivateOperation = Schema.Struct({
   operation: Schema.Literal("environment.activate"),
   generation: Schema.Int.check(
@@ -884,18 +947,21 @@ export const DxdEnvironmentActivateOperation = Schema.Struct({
     threadUrl: DxdThreadUrl,
     signingEnabled: Schema.Boolean,
     coAuthor: Schema.optional(DxdCoAuthor),
-    bitbucketGateway: Schema.optional(
-      Schema.Struct({
-        origin: Schema.String.check(
-          Schema.isMinLength(9),
-          Schema.isMaxLength(255),
-          Schema.isPattern(/^https:\/\/[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/),
-        ),
-      }),
+    /** For a daemon before `DXD_GIT_HOSTS_RELEASE`; never with `hosts`. */
+    bitbucketGateway: Schema.optional(DxdBitbucketGateway),
+    hosts: Schema.optional(
+      Schema.Array(DxdGitHost).check(Schema.isMaxLength(DXD_GIT_HOSTS_MAX)),
     ),
   }),
 }).check(
   Schema.makeFilter((operation) => {
+    const hosts = operation.git.hosts;
+    if (
+      hosts !== undefined &&
+      (operation.git.bitbucketGateway !== undefined ||
+        new Set(hosts.map((host) => host.host)).size !== hosts.length)
+    )
+      return false;
     let previous: string | undefined;
     let total = 0;
     for (const entry of operation.entries) {
@@ -948,6 +1014,13 @@ export const environmentActivationDigest = async (
   // Absent when unset, so the digest matches an earlier daemon's.
   if (operation.git.coAuthor !== undefined)
     text += `git.coAuthor=${operation.git.coAuthor}\n`;
+  // Absent when unset, as `git.coAuthor`. The count keeps an empty list apart
+  // from no list, which a daemon reads as the hosts an earlier Core implied.
+  if (operation.git.hosts !== undefined) {
+    text += `git.hosts=${operation.git.hosts.length}\n`;
+    for (const host of operation.git.hosts)
+      text += `git.host=${host.host} sshToHttps=${host.sshToHttps ? "true" : "false"} runnerCredentialFallback=${host.runnerCredentialFallback ? "true" : "false"}\n`;
+  }
   const digest = await crypto.subtle.digest(
     "SHA-256",
     new TextEncoder().encode(text),

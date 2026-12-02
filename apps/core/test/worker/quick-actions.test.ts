@@ -23,6 +23,7 @@ import type {
   HistoryRead,
   SettlementOutcome,
 } from "../../src/thread-search/history.js";
+import { Threads } from "../../src/threads/threads.js";
 import {
   bindings,
   createProjectViaApi,
@@ -217,6 +218,7 @@ describe("Composer quick actions", () => {
     ) =>
       pickQuickActionsAtTurnEnd(
         on,
+        Threads.fromEnv(on),
         { threadId: thread, submissionId, outcome },
         clef.call,
         read,

@@ -33,6 +33,7 @@ import {
   TEST_CONFIG_ENCRYPTION_KEYS,
   TEST_RUNNER_PROFILE_CATALOG,
 } from "../../src/testing/bindings.js";
+import { Threads } from "../../src/threads/threads.js";
 
 /**
  * Plugin agents and model choice, through real Dynamic Workers. What can go
@@ -481,13 +482,15 @@ describe("plugin agents and model choice", () => {
     const [installed] = await listThreadCodePluginInstalls(env.DB, threadId);
     if (installed === undefined) throw new Error("Missing the install.");
     const firstLine = `Review the change that moves plugin triggers onto the shared membership check ${"and its tests ".repeat(8)}`;
+    // Thread creation as the product routes run it, with a model served.
+    const served = {
+      ...bindings,
+      AI: { run: async () => ({}) } as unknown as Ai,
+      DX_RUNNER_PROFILE_CATALOG: TEST_RUNNER_PROFILE_CATALOG,
+    };
     const started = await startAgentThread({
-      // Thread creation as the product routes run it, with a model served.
-      bindings: {
-        ...bindings,
-        AI: { run: async () => ({}) } as unknown as Ai,
-        DX_RUNNER_PROFILE_CATALOG: TEST_RUNNER_PROFILE_CATALOG,
-      },
+      bindings: served,
+      threads: Threads.fromEnv(served),
       db: env.DB,
       install: installed,
       ownerUserId: userId,

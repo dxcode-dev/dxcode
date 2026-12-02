@@ -11,6 +11,7 @@ import { readPluginBundle } from "../../settings/plugins/bundles/read-bundle.js"
 import { readZipArchive } from "../../settings/plugins/bundles/zip.js";
 import { writeZip } from "../../settings/plugins/bundles/zip-writer.js";
 import { ownerWorkspaceIdSql } from "../../settings/workspace-policy/repository-d1.js";
+import { Threads, type ThreadsLayer } from "../../threads/threads.js";
 import { insertPluginAudit } from "../audit/audit.js";
 import { postPluginThreadMessage } from "../worker-host/thread-access.js";
 import { draftShortName } from "./names.js";
@@ -139,7 +140,8 @@ const findDraft = (drafts: ReadonlyArray<StoredDraft>, name: string) =>
 
 /** A note in the Thread, so people see what the draft adds. */
 const noteInThread = (
-  env: Bindings,
+  /** The Threads service of the daemon request that changed the draft. */
+  threads: ThreadsLayer,
   input: {
     readonly threadId: string;
     readonly ownerUserId: string;
@@ -148,7 +150,7 @@ const noteInThread = (
     readonly revision: number;
   },
 ) =>
-  postPluginThreadMessage(env, {
+  postPluginThreadMessage(threads, {
     ownerUserId: input.ownerUserId,
     threadId: input.threadId,
     install: input.plugin,
@@ -175,6 +177,8 @@ export const handlePluginDraftRequest = async (
 ): Promise<Response> => {
   const started = Date.now();
   const { threadId, store } = input;
+  // The Threads service this daemon request's notes post with, built once.
+  const threads = Threads.fromEnv(env, { waitUntil: input.waitUntil });
   const db = env.DB;
   let request: typeof DraftRequest.Type;
   try {
@@ -227,7 +231,7 @@ export const handlePluginDraftRequest = async (
         }),
       );
     input.waitUntil(
-      noteInThread(env, {
+      noteInThread(threads, {
         threadId,
         ownerUserId: found.ownerUserId,
         plugin: found.plugin,
@@ -440,7 +444,7 @@ export const handlePluginDraftRequest = async (
     }),
   );
   input.waitUntil(
-    noteInThread(env, {
+    noteInThread(threads, {
       threadId,
       ownerUserId,
       plugin: draft.plugin,

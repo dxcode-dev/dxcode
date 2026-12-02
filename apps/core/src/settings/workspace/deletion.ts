@@ -1,7 +1,9 @@
 import type { DeleteWorkspaceData, DeleteWorkspaceRequest } from "@dx/api";
 import type { ThreadId } from "@dx/domain";
 import { deleteSchedulesOfThreads } from "../../automations/schedules.js";
+import { deleteWorkspaceVocabulary } from "../../dictation/vocabulary.js";
 import { settingsAuditLogger } from "../../logging.js";
+import { deleteWorkspaceProjects } from "../../projects/deletion.js";
 import { tombstoneStatements } from "../../thread-deletion/tombstone.js";
 import { pruneUnreadableDrafts } from "../../threads/thread-draft-store.js";
 import {
@@ -140,10 +142,7 @@ export const deleteWorkspace = async (
         WHERE thread_id IN (${workspaceThreads})
            OR project_id IN (${workspaceProjects})`,
     ),
-    statement(
-      `UPDATE projects SET deleted_at = ?2
-        WHERE workspace_id = ?1 AND deleted_at IS NULL`,
-    ),
+    deleteWorkspaceProjects(db, workspaceId, now),
     // Secrets and keys.
     statement(
       `DELETE FROM environment_variable
@@ -168,9 +167,7 @@ export const deleteWorkspace = async (
     statement(
       "DELETE FROM plugin_setting WHERE scope = 'workspace' AND target_id = ?1",
     ),
-    statement(
-      "DELETE FROM dictation_vocabulary WHERE scope = 'workspace' AND target_id = ?1",
-    ),
+    deleteWorkspaceVocabulary(db, workspaceId),
     // Connections. Each provider was asked to revoke its tokens first.
     statement(
       `UPDATE integration_connection

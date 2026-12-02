@@ -13,6 +13,12 @@ import { Effect, Option, Result, Schema } from "effect";
 import { loadAuthenticationRequirements } from "../../auth/requirements.js";
 import type { Bindings } from "../../http/types.js";
 import { ownerPrincipal } from "../../threads/owner-principal.js";
+import {
+  openRefusalText,
+  Threads,
+  type ThreadsLayer,
+  withThreads,
+} from "../../threads/threads.js";
 import { workloadIdentityBroker } from "../../workload-identity/broker.js";
 import { PluginStore } from "../store/store.js";
 import type { PluginInstallRecord } from "../worker-host/host.js";
@@ -177,7 +183,17 @@ export const handleServiceRequest = async (
   const url = new URL(request.path, "http://service.invalid");
   const segments = url.pathname.split("/").filter((part) => part !== "");
   const started = Date.now();
-  const result = await route(bindings, db, install, request, url, segments);
+  // The Threads service this program request uses, built once.
+  const threads = Threads.fromEnv(bindings);
+  const result = await route(
+    bindings,
+    threads,
+    db,
+    install,
+    request,
+    url,
+    segments,
+  );
   pluginServiceLogger.info("Plugin service request.", {
     event: "plugin_service_request",
     orbId: request.orbId,
@@ -229,6 +245,7 @@ const PATH_REFUSALS: Partial<
 
 const route = async (
   bindings: Bindings,
+  threads: ThreadsLayer,
   db: D1Database,
   install: ServiceInstall,
   request: { readonly method: string; readonly body: unknown },
@@ -251,6 +268,7 @@ const route = async (
     db,
     bindings,
     store: PluginStore.layer(db),
+    threads,
   } as const;
   // The operation form: POST /<operation> with the operation's input.
   const operation = head === undefined ? undefined : pluginOperation(head);
@@ -414,12 +432,12 @@ const threadUrl = async (bindings: Bindings, threadId: string) => {
  * so they create one Thread.
  */
 export const openInstallThread = async (
+  /** The Threads service of the call that opens it. */
+  threads: ThreadsLayer,
   bindings: Bindings,
   db: D1Database,
   install: ServiceInstall,
   body: Record<string, unknown>,
-  /** Keeps the first message's delivery running after the answer. */
-  waitUntil?: (promise: Promise<unknown>) => void,
 ): Promise<ServiceReply> => {
   if (
     !pluginThreadGrants(install.code.permissions.threads).includes("create")
@@ -526,28 +544,22 @@ export const openInstallThread = async (
     .first<{ owner_user_id: string }>();
   let created = false;
   if (existing === null) {
-    const { askThreads, openRefusalText } = await import(
-      "../../threads/threads.js"
-    );
-    const failure = await askThreads(
-      bindings,
-      (threads) =>
-        threads
-          .open({
-            actor: ownerPrincipal(owner),
-            // A program's text, not the person's own word.
-            attribution: { automation: "external" },
-            threadId,
-            ...(projectId === undefined ? {} : { projectId }),
-            ...(typeof title === "string"
-              ? { title: generateThreadTitle(title), keepTitle: true }
-              : {}),
-            message: {
-              text: `${prompt}\n\n(Opened by the ${install.displayName} plugin.)`,
-            },
-          })
-          .pipe(Effect.result),
-      waitUntil === undefined ? {} : { waitUntil },
+    const failure = await withThreads(threads, (service) =>
+      service
+        .open({
+          actor: ownerPrincipal(owner),
+          // A program's text, not the person's own word.
+          attribution: { automation: "external" },
+          threadId,
+          ...(projectId === undefined ? {} : { projectId }),
+          ...(typeof title === "string"
+            ? { title: generateThreadTitle(title), keepTitle: true }
+            : {}),
+          message: {
+            text: `${prompt}\n\n(Opened by the ${install.displayName} plugin.)`,
+          },
+        })
+        .pipe(Effect.result),
     ).then((opened) =>
       Result.isFailure(opened)
         ? openRefusalText(opened.failure)
@@ -592,7 +604,8 @@ export const openInstallThread = async (
  * with `wake: true` and the `post` grant, a message the agent answers.
  */
 export const postInstallThread = async (
-  bindings: Bindings,
+  /** The Threads service of the call that posts. */
+  threads: ThreadsLayer,
   db: D1Database,
   install: ServiceInstall,
   threadId: string,
@@ -642,7 +655,7 @@ export const postInstallThread = async (
     );
   }
   try {
-    await postPluginThreadMessage(bindings, {
+    await postPluginThreadMessage(threads, {
       ownerUserId: owner,
       threadId,
       install: installRecord(install),

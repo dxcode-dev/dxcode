@@ -8,6 +8,11 @@ import type { Bindings } from "../../http/types.js";
 import { askModels } from "../../models/models.js";
 import { listenForThreadHints } from "../../realtime/thread-hints.js";
 import { ownerPrincipal } from "../../threads/owner-principal.js";
+import {
+  openRefusalText,
+  type ThreadsLayer,
+  withThreads,
+} from "../../threads/threads.js";
 import { insertPluginAudit } from "../audit/audit.js";
 import type { PluginInstallRecord } from "../worker-host/host.js";
 import { agentSelection, type PluginAgentDefinition } from "./definition.js";
@@ -213,6 +218,8 @@ export const bindPluginAgentMode = async (input: {
 
 export interface StartAgentThreadInput {
   readonly bindings: Bindings;
+  /** The Threads service of the call that starts it. */
+  readonly threads: ThreadsLayer;
   readonly db: D1Database;
   readonly install: PluginInstallRecord;
   readonly ownerUserId: string;
@@ -330,36 +337,30 @@ export const startAgentThread = async (
       ? {}
       : { parentThreadId: input.parent.threadId }),
   });
-  const { askThreads, openRefusalText } = await import(
-    "../../threads/threads.js"
-  );
-  const opened = await askThreads(
-    bindings,
-    (threads) =>
-      threads
-        .open({
-          actor: ownerPrincipal(input.ownerUserId),
-          ...(input.parent === undefined
-            ? {}
-            : { attribution: { sourceThreadId: input.parent.threadId } }),
-          threadId,
-          ...(input.parent === undefined
-            ? {}
-            : { parentThreadId: input.parent.threadId }),
-          ...(input.parent?.projectId === undefined
-            ? {}
-            : { projectId: input.parent.projectId }),
-          // A Thread title is at most 80 characters; a longer one would refuse
-          // the whole open.
-          ...(input.title === undefined
-            ? {}
-            : { title: generateThreadTitle(input.title), keepTitle: true }),
-          ...(selection === undefined ? {} : { selection }),
-          ...(claudeConnectionId === undefined ? {} : { claudeConnectionId }),
-          message: { text: input.prompt },
-        })
-        .pipe(Effect.result),
-    input.waitUntil === undefined ? {} : { waitUntil: input.waitUntil },
+  const opened = await withThreads(input.threads, (service) =>
+    service
+      .open({
+        actor: ownerPrincipal(input.ownerUserId),
+        ...(input.parent === undefined
+          ? {}
+          : { attribution: { sourceThreadId: input.parent.threadId } }),
+        threadId,
+        ...(input.parent === undefined
+          ? {}
+          : { parentThreadId: input.parent.threadId }),
+        ...(input.parent?.projectId === undefined
+          ? {}
+          : { projectId: input.parent.projectId }),
+        // A Thread title is at most 80 characters; a longer one would refuse
+        // the whole open.
+        ...(input.title === undefined
+          ? {}
+          : { title: generateThreadTitle(input.title), keepTitle: true }),
+        ...(selection === undefined ? {} : { selection }),
+        ...(claudeConnectionId === undefined ? {} : { claudeConnectionId }),
+        message: { text: input.prompt },
+      })
+      .pipe(Effect.result),
   ).then((result) =>
     Result.isFailure(result)
       ? { ok: false as const, reason: openRefusalText(result.failure) }
@@ -421,13 +422,12 @@ interface TurnRow {
 
 /** The latest assistant text, read with `Threads.read`. */
 const lastAnswer = async (
-  bindings: Bindings,
+  threads: ThreadsLayer,
   ownerUserId: string,
   threadId: string,
 ) => {
-  const { askThreads } = await import("../../threads/threads.js");
-  const read = await askThreads(bindings, (threads) =>
-    threads.read({
+  const read = await withThreads(threads, (service) =>
+    service.read({
       actor: ownerPrincipal(ownerUserId),
       threadId,
       promptLimit: 1,
@@ -456,6 +456,8 @@ const lastAnswer = async (
  */
 export const waitForAgentAnswer = async (input: {
   readonly bindings: Bindings;
+  /** The Threads service of the call that waits. */
+  readonly threads: ThreadsLayer;
   readonly db: D1Database;
   readonly ownerUserId: string;
   readonly threadId: string;
@@ -525,7 +527,7 @@ export const waitForAgentAnswer = async (input: {
       `The agent did not answer within ${Math.round(input.timeoutMs / 1000)} seconds; its Thread ${input.threadId} keeps running.`,
     );
   const text = await lastAnswer(
-    input.bindings,
+    input.threads,
     input.ownerUserId,
     input.threadId,
   );

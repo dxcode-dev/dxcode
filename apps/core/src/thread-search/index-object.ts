@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import type { UserId } from "@dx/domain";
 import type { Bindings } from "../http/types.js";
 import { threadPersistenceLogger } from "../logging.js";
+import { Threads, type ThreadsLayer } from "../threads/threads.js";
 import {
   type IndexableMessage,
   indexableMessages,
@@ -69,6 +70,16 @@ interface Counter {
 }
 
 export class ThreadSearchIndexObject extends DurableObject<Bindings> {
+  #builtThreads: ThreadsLayer | undefined;
+
+  /** The Threads service, built once for this Durable Object. */
+  #threads() {
+    this.#builtThreads ??= Threads.fromEnv(this.env, {
+      waitUntil: (promise) => this.ctx.waitUntil(promise),
+    });
+    return this.#builtThreads;
+  }
+
   constructor(ctx: DurableObjectState, env: Bindings) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => this.#migrate());
@@ -226,7 +237,12 @@ export class ThreadSearchIndexObject extends DurableObject<Bindings> {
     let promptLimit: number | undefined =
       known === undefined || known === null ? undefined : 2;
     for (;;) {
-      const read = await readHistory(this.env, owner, threadId, promptLimit);
+      const read = await readHistory(
+        this.#threads(),
+        owner,
+        threadId,
+        promptLimit,
+      );
       if (read.kind === "busy") return "busy";
       if (read.kind === "empty") {
         this.indexMessages(threadId, title, []);

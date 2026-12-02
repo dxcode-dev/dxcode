@@ -391,6 +391,15 @@ export const githubSourceControlProvider: SourceControlProvider = {
       )?.full_name,
   },
   protectedEnvironment: githubProtectedEnvironment,
+  // SSH github.com remotes always use HTTPS in an Orb, where dx's credential
+  // helper answers; on a runner it answers after the person's own setup.
+  gitHosts: [
+    {
+      host: "github.com",
+      sshToHttps: "always",
+      runnerCredentialFallback: true,
+    },
+  ],
   credentialResidue: {
     files: [
       `${GITHUB_CONFIG_DIRECTORY}/hosts.yml`,

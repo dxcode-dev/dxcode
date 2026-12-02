@@ -290,3 +290,23 @@ export const resolveArtifactComment = async (
     comment: commentData(row, current),
   };
 };
+
+/**
+ * The statement that moves one comment's anchor to `start` and `end` in the
+ * same revision, or detaches it with null, for a caller that rewrote the
+ * body itself and keeps the row in its own D1 batch (the artifact move in
+ * artifact-library/moves.ts).
+ */
+export const setArtifactCommentAnchor = (
+  db: D1Database,
+  commentId: string,
+  start: number | null,
+  end: number | null,
+) =>
+  db
+    .prepare(
+      `UPDATE thread_artifact_comment
+          SET anchor_start = ?2, anchor_end = ?3
+        WHERE id = ?1`,
+    )
+    .bind(commentId, start, end);

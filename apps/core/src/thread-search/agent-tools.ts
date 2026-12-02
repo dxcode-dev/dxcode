@@ -8,7 +8,10 @@ import {
   type ToolDefinition,
 } from "@flue/runtime";
 import * as v from "valibot";
-import type { ThreadToolsContext } from "../threads/agent-tools.js";
+import {
+  type ThreadToolsContext,
+  toolThreads,
+} from "../threads/agent-tools.js";
 import { readCallingThread } from "../threads/calling-thread.js";
 import { readHistory } from "./history.js";
 import {
@@ -288,7 +291,7 @@ export const createThreadSearchTools = (
               : `Thread ${data.threadID} is not reachable from this shared Thread: it reaches only its parent and child Threads and Threads shared with the workspace.`,
           );
         const history = await loadHistory(
-          context.bindings,
+          toolThreads(context),
           calling.ownerUserId,
           row.id,
         );

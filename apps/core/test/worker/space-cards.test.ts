@@ -1128,7 +1128,11 @@ describe("Space thread cards in workerd with real D1", () => {
     agentSettlements.set(running, []);
     // The fourth's agent has no conversation at all: nothing can be running.
 
-    await reconcileStaleThreadActivity(bindings, Date.now());
+    await reconcileStaleThreadActivity(
+      bindings,
+      Date.now(),
+      Threads.fromEnv(bindings),
+    );
 
     expect((await card(spaceId, lost)).state).toBe("idle");
     expect((await card(spaceId, failed)).state).toBe("idle");

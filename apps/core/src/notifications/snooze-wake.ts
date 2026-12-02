@@ -1,6 +1,7 @@
 import type { ThreadId, UserId } from "@dx/domain";
 import type { Bindings } from "../http/types.js";
 import { notificationLogger } from "../logging.js";
+import { Threads, type ThreadsLayer } from "../threads/threads.js";
 import { latestAgentReply } from "./latest-reply.js";
 import { publishNotification } from "./publish.js";
 
@@ -66,6 +67,8 @@ export const dueSnoozedThreads = async (
 export const sweepSnoozeWakes = async (
   bindings: Bindings,
   now = new Date(),
+  /** The cron run's Threads service; a test's sweep builds its own. */
+  threads: ThreadsLayer = Threads.fromEnv(bindings),
 ): Promise<number> => {
   const db = bindings.DB;
   if (db === undefined) return 0;
@@ -76,7 +79,7 @@ export const sweepSnoozeWakes = async (
         const ownerUserId = thread.owner_user_id as UserId;
         // Where the Thread left off; a wake without it still notifies.
         const reply = await latestAgentReply(
-          bindings,
+          threads,
           ownerUserId,
           thread.id,
         ).catch((cause) => {

@@ -40,8 +40,6 @@ export interface OwnerRequestContext {
   readonly plugin?: { readonly plugin: MessagePlugin; readonly note: boolean };
   /** Keeps work a route starts, such as title generation, running. */
   readonly waitUntil?: (promise: Promise<unknown>) => void;
-  /** A Space's child Thread records the person it was started for. */
-  readonly requestedByUserId?: UserId;
 }
 
 /**
@@ -73,10 +71,6 @@ export const ownerRequest = async (
       honoContext.set("messageAutomation", context.automation);
     if (context.plugin !== undefined)
       honoContext.set("messagePlugin", context.plugin);
-    if (context.requestedByUserId !== undefined)
-      honoContext.set("threadCreation", {
-        requestedByUserId: context.requestedByUserId,
-      });
     await next();
   });
   app.route("/v1/threads", threadRoutes);

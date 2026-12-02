@@ -7,6 +7,7 @@ import { resolveExecutionEnvironment } from "../settings/environment-variables/e
 import { readThreadFileThroughDaemon } from "../thread-files/service.js";
 import { readHistory } from "../thread-search/history.js";
 import { requestThreadDaemon } from "../threads/daemon-client.js";
+import type { ThreadsLayer } from "../threads/threads.js";
 import { readThreadWorkerLogs } from "./worker-logs.js";
 
 /** Each source gets this long, so one slow source cannot stall a report. */
@@ -83,12 +84,12 @@ const executionState = async (bindings: Bindings, threadId: ThreadId) => {
 
 /** The agent Durable Object's recent prompts and how each one settled. */
 const agentState = async (
-  bindings: Bindings,
+  threads: ThreadsLayer,
   ownerUserId: UserId,
   threadId: ThreadId,
 ) => {
   const history = await readHistory(
-    bindings,
+    threads,
     ownerUserId,
     threadId,
     AGENT_PROMPT_LIMIT,
@@ -194,6 +195,8 @@ export interface ThreadServerDiagnostics {
  */
 export const collectThreadServerDiagnostics = async (
   bindings: Bindings,
+  /** The Threads service of the request that sends the report. */
+  threads: ThreadsLayer,
   ownerUserId: UserId,
   threadId: ThreadId,
   readOrb: boolean,
@@ -205,7 +208,7 @@ export const collectThreadServerDiagnostics = async (
   const [secrets, execution, agent, workerLogs] = await Promise.all([
     threadSecretValues(bindings, threadId).catch(() => []),
     readOrb ? settle(() => executionState(bindings, threadId)) : viewOnly,
-    settle(() => agentState(bindings, ownerUserId, threadId)),
+    settle(() => agentState(threads, ownerUserId, threadId)),
     readOrb ? settle(() => readThreadWorkerLogs(bindings, threadId)) : viewOnly,
   ]);
   const connected =

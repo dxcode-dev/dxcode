@@ -1,11 +1,13 @@
 import { threadStoragePath } from "@dx/api";
 import { moveQuote } from "../thread-artifacts/anchors.js";
+import { setArtifactCommentAnchor } from "../thread-artifacts/comments.js";
 import { standaloneImagePath } from "../thread-artifacts/standalone-images.js";
 import {
   type ArtifactBindings,
   artifactRevisionKey,
   artifactThreadPrefix,
   deletePrefix,
+  setArtifactRevisionBody,
   standaloneArtifactImageKey,
 } from "../thread-artifacts/store.js";
 import { deleteThreadStorageRows } from "../thread-storage/store.js";
@@ -104,12 +106,13 @@ const moveOne = async (db: D1Database, bucket: R2Bucket, move: MoveRow) => {
       );
       if (hash !== sha256)
         statements.push(
-          db
-            .prepare(
-              `UPDATE thread_artifact_revision SET sha256 = ?3, size_bytes = ?4
-                WHERE artifact_id = ?1 AND revision = ?2`,
-            )
-            .bind(artifactId, revision, hash, bytes.byteLength),
+          setArtifactRevisionBody(
+            db,
+            artifactId,
+            revision,
+            hash,
+            bytes.byteLength,
+          ),
         );
       if (revision === current) {
         before = text;
@@ -134,13 +137,12 @@ const moveOne = async (db: D1Database, bucket: R2Bucket, move: MoveRow) => {
           comment.anchor_start,
         );
         statements.push(
-          db
-            .prepare(
-              `UPDATE thread_artifact_comment
-                  SET anchor_start = ?2, anchor_end = ?3
-                WHERE id = ?1`,
-            )
-            .bind(comment.id, found?.start ?? null, found?.end ?? null),
+          setArtifactCommentAnchor(
+            db,
+            comment.id,
+            found?.start ?? null,
+            found?.end ?? null,
+          ),
         );
       }
     }

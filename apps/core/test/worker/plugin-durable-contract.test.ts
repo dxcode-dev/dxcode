@@ -35,6 +35,7 @@ import {
   TEST_RUNNER_PROFILE_CATALOG,
   TEST_WORKLOAD_IDENTITY_SIGNING_KEYS,
 } from "../../src/testing/bindings.js";
+import { Threads } from "../../src/threads/threads.js";
 import { project, thread } from "./fixtures.js";
 import { runRepositories } from "./runtime.js";
 
@@ -543,7 +544,7 @@ describe("install actions in function code", () => {
     // owner's Thread; manage_dx must still ask the owner on a card.
     const owner = await person();
     const delivered = flue.delivered.length;
-    await postPluginThreadMessage(bindings, {
+    await postPluginThreadMessage(Threads.fromEnv(bindings), {
       ownerUserId: owner.userId,
       threadId: owner.threadId,
       install: {

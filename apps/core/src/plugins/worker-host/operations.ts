@@ -11,6 +11,7 @@ import {
 } from "@dxcode/plugin-api";
 import { Effect, Exit, type Layer, Schema } from "effect";
 import type { Bindings } from "../../http/types.js";
+import type { ThreadsLayer } from "../../threads/threads.js";
 import { pluginMcpServerEntries } from "../services/mcp-server-list.js";
 import { PluginStore, type PluginStoreShape } from "../store/store.js";
 import type { PromptKind } from "../thread-ui/store.js";
@@ -55,6 +56,8 @@ export interface OperationCall {
   readonly waitUntil?: (promise: Promise<unknown>) => void;
   /** The install's storage and settings, built once from the environment. */
   readonly store: Layer.Layer<PluginStore>;
+  /** The Threads service, built once where the call entered Core. */
+  readonly threads: ThreadsLayer;
   /**
    * The plugin call's own host, for operations that keep state per call
    * (prompts, commands, posts per call); absent for a program.
@@ -258,11 +261,11 @@ const BINDINGS: { readonly [Name in PluginOperationName]: Binding<Name> } = {
     const { requests, install } = await actingInstall(call);
     return fromReply(
       requests.openInstallThread(
+        call.threads,
         call.bindings,
         call.db,
         install,
         { ...input },
-        call.waitUntil,
       ),
       (body) => ({
         threadId: String(body.threadId),
@@ -275,7 +278,7 @@ const BINDINGS: { readonly [Name in PluginOperationName]: Binding<Name> } = {
     const { requests, install } = await actingInstall(call);
     await fromReply(
       requests.postInstallThread(
-        call.bindings,
+        call.threads,
         call.db,
         install,
         text(threadId),

@@ -8,6 +8,7 @@ import type {
 import { Context, Effect, Layer, Result, Schema } from "effect";
 import type { Context as HonoContext, MiddlewareHandler } from "hono";
 import type { AppEnv, Bindings } from "../http/types.js";
+import { threadPersistenceLogger } from "../logging.js";
 import type { MessageAttribution } from "../thread-sharing/admission.js";
 import { threadOpenRefusalReply } from "./open-reply.js";
 import { ThreadOpenRequest } from "./open-request.js";
@@ -198,6 +199,18 @@ const openRequest = (input: ThreadOpenOptions) => ({
     : { pluginThreadType: input.pluginThreadType }),
 });
 
+/**
+ * Work an open starts after its answer (the first message's delivery, the
+ * title, startup records, the Orb) that failed: logged, never thrown.
+ */
+const logOpenWork = (cause: unknown) => {
+  threadPersistenceLogger.warn("Work a Thread's open started failed.", {
+    event: "thread_open_work_failed",
+    code: cause instanceof Error ? cause.name : "UNKNOWN",
+    cause,
+  });
+};
+
 const open =
   (bindings: Bindings, run: ThreadsRun) => (input: ThreadOpenOptions) =>
     Effect.promise(async () => {
@@ -212,7 +225,7 @@ const open =
       const waitUntil =
         run.waitUntil ??
         ((promise: Promise<unknown>) => {
-          void promise.catch(() => undefined);
+          void promise.catch(logOpenWork);
         });
       return openThread(
         {
@@ -231,7 +244,7 @@ const open =
         {
           env: bindings,
           executionCtx: () => ({
-            waitUntil: (promise) => waitUntil(promise.catch(() => undefined)),
+            waitUntil: (promise) => waitUntil(promise.catch(logOpenWork)),
           }),
           ...(run.openRuntime === undefined
             ? {}
@@ -359,17 +372,6 @@ export const withThreads = <A, E>(
       return yield* question(yield* Threads);
     }).pipe(Effect.provide(threads)),
   );
-
-/**
- * `withThreads` on a service built for this one call. Only the plugin
- * callers #2764 is changing still use it; they take the service from their
- * host once that lands.
- */
-export const askThreads = <A, E>(
-  bindings: Bindings,
-  question: (threads: ThreadsShape) => Effect.Effect<A, E>,
-  run: ThreadsRun = {},
-): Promise<A> => withThreads(Threads.fromEnv(bindings, run), question);
 
 /**
  * An open as `POST /v1/threads` answers it, status and body: for callers

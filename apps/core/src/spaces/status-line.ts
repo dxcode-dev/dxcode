@@ -728,7 +728,7 @@ export const recordSpaceStatusLine = async (
         : await settledHistory(
             () =>
               readTurnHistory(
-                bindings,
+                threads,
                 owner.owner_user_id,
                 threadId,
                 TURN_PROMPT_LIMIT,

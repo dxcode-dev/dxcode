@@ -203,6 +203,13 @@ beforeEach(async () => {
       fakeEnvelope.wrappedNonce,
       fakeEnvelope.wrappedKey,
     ),
+    // Dictation terms for this workspace, and for another, which must survive.
+    env.DB.prepare(
+      `INSERT INTO dictation_vocabulary (scope, target_id, terms, updated_by, updated_at)
+       VALUES ('workspace', ?1, '["Durable Objects"]', ?3, 'now'),
+              ('workspace', ?2, '["Durable Objects"]', ?3, 'now')
+       ON CONFLICT DO NOTHING`,
+    ).bind(workspaceId, otherWorkspaceId, owner),
     env.DB.prepare(
       `INSERT INTO integration_credential (id, owner_scope, owner_id, purpose,
          envelope_version, key_version, value_nonce, ciphertext,
@@ -350,6 +357,13 @@ describe("deleting a workspace in workerd with real D1", () => {
         workspaceProject.id,
       ),
     ).toBe(1);
+    // The member's own Project, outside the workspace, stays.
+    expect(
+      await count(
+        "SELECT count(*) AS n FROM projects WHERE id = ? AND deleted_at IS NULL",
+        memberPersonalProject.id,
+      ),
+    ).toBe(1);
 
     // Each owner keeps their own Thread, archived; nobody reaches another's.
     expect(await lifecycle(memberThread.id)).toMatchObject({
@@ -427,6 +441,10 @@ describe("deleting a workspace in workerd with real D1", () => {
         "SELECT count(*) AS n FROM thread_schedule WHERE thread_id = ?",
         memberThread.id,
       ],
+      [
+        "SELECT count(*) AS n FROM dictation_vocabulary WHERE scope = 'workspace' AND target_id = ?",
+        workspaceId,
+      ],
     ] as const)
       expect(await count(sql, value), sql).toBe(0);
     expect(
@@ -444,6 +462,12 @@ describe("deleting a workspace in workerd with real D1", () => {
       await count(
         "SELECT count(*) AS n FROM thread_schedule WHERE thread_id = ?",
         memberPrivateThread.id,
+      ),
+    ).toBe(1);
+    expect(
+      await count(
+        "SELECT count(*) AS n FROM dictation_vocabulary WHERE scope = 'workspace' AND target_id = ?",
+        otherWorkspaceId,
       ),
     ).toBe(1);
     expect(

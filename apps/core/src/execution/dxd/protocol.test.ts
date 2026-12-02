@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import {
   DxdClientTerminalControl,
   DxdCoreTerminalControl,
+  DxdEnvironmentActivateOperation,
   DxdFilesListOperation,
   DxdFilesListResult,
   DxdFilesReadResult,
@@ -15,7 +16,9 @@ import {
   DxdU64,
   decodeDxdSandboxChunkFrame,
   decodeDxdTerminalFrame,
+  dxdGitHostsField,
   encodeDxdTerminalFrame,
+  environmentActivationDigest,
   isDxdSandboxChunkFrame,
   TerminalGeneration,
 } from "./protocol.js";
@@ -380,4 +383,129 @@ describe("dxd sandbox chunk frames", () => {
   ])("rejects a frame with %s", (_name, bytes) =>
     expect(() => decodeDxdSandboxChunkFrame(bytes)).toThrow(),
   );
+});
+
+describe("dxd environment Git hosts", () => {
+  const git = {
+    authorName: "Ada",
+    authorEmail: "ada@example.com",
+    threadUrl:
+      "https://dx.example/threads/thr_0123abcd-4567-4abc-8def-0123456789ab",
+    signingEnabled: false,
+  };
+  const github = {
+    host: "github.com",
+    sshToHttps: true,
+    runnerCredentialFallback: true,
+  };
+  const bitbucket = {
+    host: "bitbucket.org",
+    sshToHttps: true,
+    runnerCredentialFallback: false,
+  };
+  const operation = (extra: Record<string, unknown>) => ({
+    operation: "environment.activate",
+    generation: 1,
+    entries: [{ name: "A", valueBase64Url: "MQ" }],
+    git: { ...git, ...extra },
+  });
+
+  // dxd's `digest_matches_cores_with_and_without_git_hosts` pins the same
+  // values, so the two sides cannot drift apart.
+  it("digests as dxd does, with and without hosts", async () => {
+    const digest = (extra: Record<string, unknown>) =>
+      environmentActivationDigest(
+        Schema.decodeUnknownSync(DxdEnvironmentActivateOperation)(
+          operation(extra),
+        ),
+      );
+    await expect(digest({})).resolves.toBe(
+      "658d13dd2a3176ccac569289884f672be757dc2108e83fdfd44f8af0006821a2",
+    );
+    await expect(
+      digest({ bitbucketGateway: { origin: "https://dx.example" } }),
+    ).resolves.toBe(
+      "3f7084387941aad183916ce2b00a2f040412be66eb035495f7edf1249c8b5c0a",
+    );
+    await expect(digest({ hosts: [github, bitbucket] })).resolves.toBe(
+      "9a6fa88fe6d26d22d2da31f3ff36dee5c90cf371c84110ffe9e22cfc1daf88e2",
+    );
+    await expect(
+      digest({ hosts: [], coAuthor: "dxcodeagent <agent@dxcode.dev>" }),
+    ).resolves.toBe(
+      "67bb56d044249efa697ebf2b7118c49c783f2c097265865f1e606abc7658c820",
+    );
+  });
+
+  it("gives a daemon before the Git hosts release only what it accepts", () => {
+    for (const release of ["0.15.0", "0.16.0-rc.1", undefined]) {
+      expect(dxdGitHostsField([github], release, "https://dx.example")).toEqual(
+        {},
+      );
+      expect(
+        dxdGitHostsField([github, bitbucket], release, "https://dx.example"),
+      ).toEqual({ bitbucketGateway: { origin: "https://dx.example" } });
+      // As before, a local Core on HTTP sends no gateway.
+      expect(
+        dxdGitHostsField([github, bitbucket], release, "http://localhost:8787"),
+      ).toEqual({});
+      expect(
+        dxdGitHostsField(
+          [github, { ...bitbucket, sshToHttps: false }],
+          release,
+          "https://dx.example",
+        ),
+      ).toEqual({});
+    }
+    for (const release of ["0.16.0", "0.16.3", "1.0.0"]) {
+      const hosts = [github, { ...bitbucket, host: "gitlab.example.com" }];
+      expect(dxdGitHostsField(hosts, release, "https://dx.example")).toEqual({
+        hosts,
+      });
+    }
+  });
+
+  it("rejects hosts dxd would reject", () => {
+    const decode = (extra: Record<string, unknown>) =>
+      Schema.decodeUnknownSync(DxdEnvironmentActivateOperation)(
+        operation(extra),
+      );
+    expect(() => decode({ hosts: [github, bitbucket] })).not.toThrow();
+    expect(() =>
+      decode({
+        hosts: Array.from({ length: 16 }, (_, index) => ({
+          ...bitbucket,
+          host: `h${index}.example`,
+        })),
+      }),
+    ).not.toThrow();
+    for (const host of [
+      "",
+      "GitHub.com",
+      "github.com\n[core]",
+      'github.com"',
+      "git hub.com",
+      "github.com:22",
+      "user@github.com",
+      ".github.com",
+      "github.com-",
+      "a".repeat(254),
+    ])
+      expect(() => decode({ hosts: [{ ...github, host }] }), host).toThrow();
+    expect(() => decode({ hosts: [github, github] })).toThrow();
+    expect(() =>
+      decode({
+        hosts: Array.from({ length: 17 }, (_, index) => ({
+          ...bitbucket,
+          host: `h${index}.example`,
+        })),
+      }),
+    ).toThrow();
+    expect(() =>
+      decode({
+        hosts: [github],
+        bitbucketGateway: { origin: "https://dx.example" },
+      }),
+    ).toThrow();
+  });
 });

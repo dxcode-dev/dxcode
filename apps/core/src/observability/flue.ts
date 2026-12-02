@@ -202,7 +202,7 @@ export const observeFlueEvent = (
   // ready when the person looks, whichever runtime ran the turn.
   const quickActions =
     event.type === "submission_settled" && event.instanceId !== undefined
-      ? pickQuickActionsAtTurnEnd(bindings, {
+      ? pickQuickActionsAtTurnEnd(bindings, threads, {
           threadId: event.instanceId as ThreadId,
           submissionId: event.submissionId,
           outcome: event.outcome,

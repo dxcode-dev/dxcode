@@ -1,12 +1,19 @@
+import { Effect, Layer } from "effect";
 import { describe, expect, it, vi } from "vitest";
+import { Threads } from "../threads/threads.js";
+import { readHistory } from "./history.js";
 
 // Threads.read's answer: Flue's history page as it read it.
-const threadRead = vi.hoisted(() => vi.fn());
-vi.mock("../threads/threads.js", () => ({
-  askThreads: () => threadRead(),
-}));
-
-const { readHistory } = await import("./history.js");
+const threadRead = vi.fn();
+const threads = Layer.succeed(
+  Threads,
+  Threads.of({
+    open: () => Effect.die("not read here"),
+    post: () => Effect.die("not read here"),
+    resume: () => Effect.die("not read here"),
+    read: () => Effect.promise(() => threadRead()),
+  }),
+);
 
 describe("readHistory", () => {
   it("keeps why each failed submission failed, as Flue settled it", async () => {
@@ -41,7 +48,7 @@ describe("readHistory", () => {
       },
     });
 
-    const read = await readHistory({} as never, "usr_1" as never, "thr_1", 20);
+    const read = await readHistory(threads, "usr_1" as never, "thr_1", 20);
 
     if (read.kind !== "page") throw new Error(read.kind);
     expect(read.page.settled.get("sub_read_only")).toBe("failed");

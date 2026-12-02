@@ -465,7 +465,6 @@ export const createThreadTools = (
     method: "GET" | "POST" | "PATCH",
     path: string,
     body?: unknown,
-    requestedByUserId?: UserId,
   ) =>
     requestAsOwner(
       {
@@ -476,7 +475,6 @@ export const createThreadTools = (
         ...(context.waitUntil === undefined
           ? {}
           : { waitUntil: context.waitUntil }),
-        ...(requestedByUserId === undefined ? {} : { requestedByUserId }),
       },
       method,
       path,
@@ -636,6 +634,7 @@ export const createThreadTools = (
     );
     const started = await startAgentThread({
       bindings: context.bindings,
+      threads: toolThreads(context),
       db: context.db,
       install: mode.install,
       ownerUserId: owner.ownerUserId,

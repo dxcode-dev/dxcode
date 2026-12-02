@@ -408,6 +408,17 @@ fn digest_of(operation: &Value) -> String {
         }
     ));
     text.push_str("git.bitbucketGateway=\n");
+    if let Some(hosts) = git["hosts"].as_array() {
+        text.push_str(&format!("git.hosts={}\n", hosts.len()));
+        for host in hosts {
+            text.push_str(&format!(
+                "git.host={} sshToHttps={} runnerCredentialFallback={}\n",
+                host["host"].as_str().unwrap(),
+                host["sshToHttps"].as_bool().unwrap(),
+                host["runnerCredentialFallback"].as_bool().unwrap()
+            ));
+        }
+    }
     format!("{:x}", sha2::Sha256::digest(text.as_bytes()))
 }
 
@@ -793,6 +804,93 @@ async fn real_daemon_serves_every_feature_over_protocol_v2() {
     .await;
     assert_eq!(later_check["kind"], "unchanged");
     assert_eq!(later_check["generation"], 3);
+
+    // Git hosts as data: a Core sends each provider's hosts, dxd writes Git
+    // configuration for every one, a host it has never named included.
+    let gitconfig = fixture.state.join("dx-terminal/gitconfig");
+    let get_url = |remote: &str| {
+        let output = std::process::Command::new("git")
+            .args(["ls-remote", "--get-url", remote])
+            .env_clear()
+            .env("GIT_CONFIG_GLOBAL", &gitconfig)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    assert_eq!(
+        get_url("git@github.com:acme/app.git"),
+        "https://github.com/acme/app.git"
+    );
+    assert_eq!(
+        get_url("git@gitlab.example.com:acme/app.git"),
+        "git@gitlab.example.com:acme/app.git"
+    );
+    let mut with_hosts = environment_operation(4);
+    with_hosts["git"]["hosts"] = json!([
+        {"host": "github.com", "sshToHttps": true, "runnerCredentialFallback": true},
+        {"host": "gitlab.example.com", "sshToHttps": true, "runnerCredentialFallback": false},
+    ]);
+    let hosts_digest = digest_of(&with_hosts);
+    assert_ne!(hosts_digest, digest);
+    let check = request(
+        &mut socket,
+        &generation,
+        "env-check-hosts",
+        json!({"operation": "environment.check", "generation": 4, "digest": hosts_digest}),
+    )
+    .await;
+    assert_eq!(check["kind"], "missing");
+    // `applied` reports a changed `.env` (the shell restarts); Git
+    // configuration alone answers `unchanged`, once written.
+    let applied = request(&mut socket, &generation, "env-hosts", with_hosts.clone()).await;
+    assert_eq!(applied["kind"], "unchanged");
+    assert_eq!(
+        get_url("git@gitlab.example.com:acme/app.git"),
+        "https://gitlab.example.com/acme/app.git"
+    );
+    assert_eq!(
+        get_url("git@github.com:acme/app.git"),
+        "https://github.com/acme/app.git"
+    );
+    let check = request(
+        &mut socket,
+        &generation,
+        "env-check-hosts-2",
+        json!({"operation": "environment.check", "generation": 5, "digest": hosts_digest}),
+    )
+    .await;
+    assert_eq!(check["kind"], "unchanged");
+    // A host Git configuration would read specially fails the activation and
+    // leaves the applied configuration in place.
+    let mut invalid = environment_operation(6);
+    invalid["git"]["hosts"] = json!([
+        {"host": "evil.example\n[core]", "sshToHttps": true, "runnerCredentialFallback": false},
+    ]);
+    let rejected = request(&mut socket, &generation, "env-hosts-invalid", invalid).await;
+    assert_eq!(rejected["kind"], "unavailable");
+    assert_eq!(
+        get_url("git@gitlab.example.com:acme/app.git"),
+        "https://gitlab.example.com/acme/app.git"
+    );
+    // An earlier Core sends no hosts: github.com is rewritten as before.
+    let applied = request(
+        &mut socket,
+        &generation,
+        "env-hosts-legacy",
+        environment_operation(7),
+    )
+    .await;
+    assert_eq!(applied["kind"], "unchanged");
+    assert_eq!(
+        get_url("git@github.com:acme/app.git"),
+        "https://github.com/acme/app.git"
+    );
+    assert_eq!(
+        get_url("git@gitlab.example.com:acme/app.git"),
+        "git@gitlab.example.com:acme/app.git"
+    );
 
     // Terminal: open, ready, attach, echo, resize, detach.
     let open_started = Instant::now();

@@ -101,6 +101,20 @@ export const loadDictationVocabulary = async (
   return mergeDictationVocabularies(terms("personal"), terms("workspace"));
 };
 
+/**
+ * The statement that erases a deleted workspace's vocabulary, for the
+ * caller's D1 batch so it runs in the deletion's transaction.
+ */
+export const deleteWorkspaceVocabulary = (
+  db: D1Database,
+  workspaceId: string,
+) =>
+  db
+    .prepare(
+      "DELETE FROM dictation_vocabulary WHERE scope = 'workspace' AND target_id = ?1",
+    )
+    .bind(workspaceId);
+
 const read = async (db: D1Database, target: Target) => {
   const row = await db
     .prepare(

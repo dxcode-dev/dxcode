@@ -331,28 +331,6 @@ export interface Variables {
    * the person sent earlier, after the conversation was rewound to it.
    */
   readonly messageEdit?: true;
-  /**
-   * Set only in-process: what a Thread creation records beyond its request.
-   * Spaces create their root Thread as a Space, and a Space's agent records
-   * whose message made it start a child.
-   */
-  readonly threadCreation?: {
-    readonly kind?: "space";
-    /** Set only by server logic, such as Space creation; never a client. */
-    readonly executionMode?: "executor";
-    /**
-     * A Space coordinator's Orb (server logic only): it runs no repository,
-     * so its Orb starts without a clone or the Project's scripts.
-     */
-    readonly coordinatorOrb?: true;
-    /**
-     * The coordinator's size is the deployment's own default, which may be
-     * one it keeps out of the Orb picker (server logic only). A person's or
-     * workspace's choice never is.
-     */
-    readonly unofferedOrb?: true;
-    readonly requestedByUserId?: string;
-  };
 }
 
 export interface AppEnv {

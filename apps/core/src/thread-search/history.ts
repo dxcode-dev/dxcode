@@ -1,7 +1,7 @@
 import { stripMessageAuthorTags } from "@dx/api";
 import type { UserId } from "@dx/domain";
-import type { Bindings } from "../http/types.js";
 import { ownerPrincipal } from "../threads/owner-principal.js";
+import { type ThreadsLayer, withThreads } from "../threads/threads.js";
 
 /** One message of Flue's history read, as the web client receives it. */
 export interface HistoryMessage {
@@ -138,15 +138,15 @@ const settlementFailure = (error: unknown): SettlementFailure | undefined => {
  * settlements to a limited page.
  */
 export const readHistory = async (
-  bindings: Bindings,
+  /** The Threads service where the read's work entered Core. */
+  threads: ThreadsLayer,
   ownerUserId: UserId,
   threadId: string,
   promptLimit?: number,
   settlementIds?: ReadonlyArray<string>,
 ): Promise<HistoryRead> => {
-  const { askThreads } = await import("../threads/threads.js");
-  const read = await askThreads(bindings, (threads) =>
-    threads.read({
+  const read = await withThreads(threads, (service) =>
+    service.read({
       actor: ownerPrincipal(ownerUserId),
       threadId,
       ...(promptLimit === undefined ? {} : { promptLimit }),

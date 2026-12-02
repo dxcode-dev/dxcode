@@ -105,6 +105,7 @@ import {
   DxdWorkloadIdentityRequestMessage,
   decodeDxdSandboxChunkFrame,
   dxdAcceptsCoAuthor,
+  dxdGitHostsField,
   dxdAcceptsCurrentEnvironment,
   dxdAcceptsLowercaseEnvironmentNames,
   dxdOperationAnswersChunks,
@@ -176,6 +177,11 @@ import {
 } from "../settings/environment-variables/execution.js";
 import { resolveExecutionSigningPlan } from "../settings/keys/execution.js";
 import { signGitPayload } from "../settings/keys/ssh-ed25519.js";
+import {
+  ownerlessGitHosts,
+  type ThreadGitHost,
+  threadGitHosts,
+} from "../source-control/git-hosts.js";
 import {
   describeSourceControlError,
   sourceControlProviders,
@@ -553,11 +559,11 @@ interface EnvironmentReads {
   readonly signing: Effect.Success<
     ReturnType<typeof resolveExecutionSigningPlan>
   >;
-  readonly bitbucketConnection: { connected: number } | null;
+  readonly gitHosts: ReadonlyArray<ThreadGitHost>;
   readonly times: {
     readonly environmentMs: number;
     readonly signingMs: number;
-    readonly bitbucketMs: number;
+    readonly gitHostsMs: number;
   };
 }
 
@@ -4086,12 +4092,12 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
         (reads): EnvironmentReads => ({
           snapshot: reads.snapshot as EnvironmentReads["snapshot"],
           signing: reads.signing as EnvironmentReads["signing"],
-          bitbucketConnection: null,
-          times: { environmentMs: 0, signingMs: 0, bitbucketMs: 0 },
+          gitHosts: ownerlessGitHosts(),
+          times: { environmentMs: 0, signingMs: 0, gitHostsMs: 0 },
         }),
       );
     const startedAt = Date.now();
-    const times = { environmentMs: 0, signingMs: 0, bitbucketMs: 0 };
+    const times = { environmentMs: 0, signingMs: 0, gitHostsMs: 0 };
     const timed = <A>(name: keyof typeof times, read: Promise<A>) =>
       read.finally(() => {
         times[name] = Date.now() - startedAt;
@@ -4107,24 +4113,12 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
           "signingMs",
           Effect.runPromise(resolveExecutionSigningPlan(this.env, threadId)),
         ),
-        // While the Thread owner has an active Bitbucket connection, SSH
-        // bitbucket.org remotes use HTTPS so the native credential helper
-        // applies.
-        timed(
-          "bitbucketMs",
-          db
-            .prepare(
-              `SELECT 1 AS connected FROM threads t
-                 JOIN bitbucket_connection c ON c.user_id = t.owner_user_id
-                WHERE t.id = ? AND c.status = 'active' LIMIT 1`,
-            )
-            .bind(threadId)
-            .first<{ connected: number }>(),
-        ),
-      ]).then(([snapshot, signing, bitbucketConnection]) => ({
+        // Each provider's Git hosts, as they apply to the Thread's owner.
+        timed("gitHostsMs", threadGitHosts(db, threadId)),
+      ]).then(([snapshot, signing, gitHosts]) => ({
         snapshot,
         signing,
-        bitbucketConnection,
+        gitHosts,
         times,
       })),
     );
@@ -4167,16 +4161,11 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
         ? this.#environmentReads
         : undefined;
     this.#environmentReads = undefined;
-    const { snapshot, signing, bitbucketConnection, times } =
+    const { snapshot, signing, gitHosts, times } =
       prefetched === undefined
         ? await this.#readEnvironment(threadId)
         : await prefetched.reads.catch(() => this.#readEnvironment(threadId));
     const readsFinishedAt = Date.now();
-    const gatewayOrigin = new URL(this.env.DX_AUTH_URL as string).origin;
-    const bitbucketGateway =
-      bitbucketConnection !== null && gatewayOrigin.startsWith("https://")
-        ? { origin: gatewayOrigin }
-        : undefined;
     const legacyDefaultAuthor =
       signing.author.name === "dx" &&
       signing.author.email === "noreply@dx.local";
@@ -4199,7 +4188,7 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
         ...(signing.dxCoAuthor && dxdAcceptsCoAuthor(authority.daemonRelease)
           ? { coAuthor: DX_CO_AUTHOR }
           : {}),
-        ...(bitbucketGateway === undefined ? {} : { bitbucketGateway }),
+        ...dxdGitHostsField(gitHosts, authority.daemonRelease, origin),
       },
       {
         current: dxdAcceptsCurrentEnvironment(authority.daemonRelease),

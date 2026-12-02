@@ -1,6 +1,5 @@
 import { parseMessageAttachments, parseMessageAuthor } from "@dx/api";
 import type { UserId } from "@dx/domain";
-import type { Bindings } from "../../http/types.js";
 import {
   activeMemberSql,
   threadProjectReachableSql,
@@ -15,6 +14,11 @@ import {
   sharedThreadVisibleSql,
 } from "../../thread-sharing/access.js";
 import { ownerPrincipal } from "../../threads/owner-principal.js";
+import {
+  ThreadPostRefused,
+  type ThreadsLayer,
+  withThreads,
+} from "../../threads/threads.js";
 import type { PluginInstallRecord } from "./host.js";
 import { refused, THREAD_POST_REFUSAL } from "./refusal.js";
 
@@ -439,7 +443,8 @@ const select = (
  * a role filter leaves too few; from the start it reads the whole history.
  */
 export const readPluginThreadMessages = async (
-  bindings: Bindings,
+  /** The Threads service of the call that reads. */
+  threads: ThreadsLayer,
   ownerUserId: string,
   threadId: string,
   options: ThreadMessagesOptions,
@@ -450,7 +455,7 @@ export const readPluginThreadMessages = async (
     options.from === "start" ? undefined : needed;
   for (;;) {
     const read = await readHistory(
-      bindings,
+      threads,
       ownerUserId as UserId,
       threadId,
       promptLimit,
@@ -483,7 +488,8 @@ export const readPluginThreadMessages = async (
  * as background with its next message.
  */
 export const postPluginThreadMessage = async (
-  bindings: Bindings,
+  /** The Threads service of the call that posts. */
+  threads: ThreadsLayer,
   input: {
     readonly ownerUserId: string;
     readonly threadId: string;
@@ -491,40 +497,33 @@ export const postPluginThreadMessage = async (
     readonly body: string;
     readonly note: boolean;
     readonly idempotencyKey: string;
-    readonly waitUntil?: (promise: Promise<unknown>) => void;
   },
 ) => {
-  const { askThreads, ThreadPostRefused } = await import(
-    "../../threads/threads.js"
-  );
-  const posted = await askThreads(
-    bindings,
-    (threads) =>
-      threads.post({
-        actor: ownerPrincipal(input.ownerUserId),
-        threadId: input.threadId,
-        text: input.body,
-        key: input.idempotencyKey,
-        attribution: {
+  const posted = await withThreads(threads, (service) =>
+    service.post({
+      actor: ownerPrincipal(input.ownerUserId),
+      threadId: input.threadId,
+      text: input.body,
+      key: input.idempotencyKey,
+      attribution: {
+        plugin: {
           plugin: {
-            plugin: {
-              id: input.install.pluginId,
-              name: input.install.displayName,
-              scope: input.install.scope,
-              // The posting version's icon, kept with the message.
-              ...((input.install.iconSet?.src ??
-                input.install.iconSet?.monochrome) === undefined
-                ? {}
-                : {
-                    iconHash: (input.install.iconSet?.src ??
-                      input.install.iconSet?.monochrome) as string,
-                  }),
-            },
-            note: input.note,
+            id: input.install.pluginId,
+            name: input.install.displayName,
+            scope: input.install.scope,
+            // The posting version's icon, kept with the message.
+            ...((input.install.iconSet?.src ??
+              input.install.iconSet?.monochrome) === undefined
+              ? {}
+              : {
+                  iconHash: (input.install.iconSet?.src ??
+                    input.install.iconSet?.monochrome) as string,
+                }),
           },
+          note: input.note,
         },
-      }),
-    input.waitUntil === undefined ? {} : { waitUntil: input.waitUntil },
+      },
+    }),
   ).catch((cause: unknown) => {
     if (!(cause instanceof ThreadPostRefused)) throw cause;
     throw refused(

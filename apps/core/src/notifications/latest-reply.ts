@@ -1,11 +1,11 @@
 import type { UserId } from "@dx/domain";
-import type { Bindings } from "../http/types.js";
 import {
   finalReplyText,
   type HistoryMessage,
   type HistoryPage,
   readHistory,
 } from "../thread-search/history.js";
+import type { ThreadsLayer } from "../threads/threads.js";
 import { plainPreview } from "./plain-preview.js";
 
 /**
@@ -52,11 +52,12 @@ const replyRow = (reply: HistoryMessage) => {
  * call.
  */
 export const latestAgentReply = async (
-  bindings: Bindings,
+  /** The Threads service where the work entered Core. */
+  threads: ThreadsLayer,
   ownerUserId: UserId,
   threadId: string,
 ) => {
-  const history = await readHistory(bindings, ownerUserId, threadId, 1);
+  const history = await readHistory(threads, ownerUserId, threadId, 1);
   return history.kind === "page"
     ? replyPreview(finalReply(history.page))
     : undefined;
@@ -69,7 +70,8 @@ export const latestAgentReply = async (
  * names the turn by the submission itself.
  */
 export const settledTurn = async (
-  bindings: Bindings,
+  /** The Threads service where the work entered Core. */
+  threads: ThreadsLayer,
   ownerUserId: UserId,
   threadId: string,
   submissionId: string,
@@ -79,7 +81,7 @@ export const settledTurn = async (
   /** The reply's transcript row, to open the Thread at. */
   readonly replyRow?: string;
 }> => {
-  const history = await readHistory(bindings, ownerUserId, threadId, 1, [
+  const history = await readHistory(threads, ownerUserId, threadId, 1, [
     submissionId,
   ]);
   if (history.kind !== "page") return { submissionId };

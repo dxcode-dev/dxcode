@@ -420,6 +420,7 @@ export const threadBugReportRoutes = new Hono<AppEnv>().post(
       diagnostics.push("thread-and-app");
       const server = await collectThreadServerDiagnostics(
         context.env,
+        threadsOf(context),
         context.get("principal").userId,
         threadId as ThreadId,
         // The reporter reads the report back: a View-only member's report

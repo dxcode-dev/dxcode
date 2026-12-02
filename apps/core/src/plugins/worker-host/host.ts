@@ -27,6 +27,12 @@ import { redactTriggerCapabilities } from "../../settings/triggers/direct.js";
 import { readCallingThread } from "../../threads/calling-thread.js";
 import { ownerPrincipal } from "../../threads/owner-principal.js";
 import {
+  openRefusalText,
+  Threads,
+  type ThreadsLayer,
+  withThreads,
+} from "../../threads/threads.js";
+import {
   modelGranted,
   pluginAgentDefinitionOf,
   REASONING_EFFORTS,
@@ -187,6 +193,12 @@ export interface PluginCallInfo {
 export interface PluginHostDependencies {
   readonly db: D1Database;
   readonly bindings: Bindings;
+  /**
+   * The Threads service of the request or agent turn that made the call.
+   * A call that is its own entry into Core (an event, a trigger, a
+   * schedule) has none, and the call builds one (`hostThreads`).
+   */
+  readonly threads?: ThreadsLayer;
   readonly install: PluginInstallRecord;
   /** The Thread the call runs in; absent for a webhook trigger. */
   readonly threadId?: string;
@@ -263,6 +275,16 @@ export interface PluginHostDependencies {
    */
   readonly store?: Layer.Layer<PluginStore>;
 }
+
+/** The Threads service a plugin call uses: its caller's, or one for it. */
+export const hostThreads = (dependencies: PluginHostDependencies) =>
+  dependencies.threads ??
+  Threads.fromEnv(
+    dependencies.bindings,
+    dependencies.waitUntil === undefined
+      ? {}
+      : { waitUntil: dependencies.waitUntil },
+  );
 
 /** The time one call gets: the install's (`pluginCallLimitMs`). */
 export const pluginCallMs = (
@@ -423,6 +445,7 @@ export class PluginHost extends RpcTarget {
         db: dependencies.db,
         bindings: dependencies.bindings,
         store: dependencies.store ?? PluginStore.layer(dependencies.db),
+        threads: hostThreads(dependencies),
         ...(dependencies.waitUntil === undefined
           ? {}
           : { waitUntil: dependencies.waitUntil }),
@@ -1069,6 +1092,7 @@ export class PluginHost extends RpcTarget {
       throw refused("thread_not_found", "This Thread is unavailable.");
     const started = await startAgentThread({
       bindings,
+      threads: hostThreads(this.#dependencies),
       db,
       install,
       ownerUserId,
@@ -1105,6 +1129,7 @@ export class PluginHost extends RpcTarget {
     try {
       const text = await waitForAgentAnswer({
         bindings,
+        threads: hostThreads(dependencies),
         db,
         ownerUserId,
         threadId: started.threadId,
@@ -1225,44 +1250,43 @@ export class PluginHost extends RpcTarget {
         throw refused("conflict", "dx could not start the Thread (HTTP 409).");
     }
     const outliving: Array<Promise<unknown>> = [];
-    const { askThreads, openRefusalText } = await import(
-      "../../threads/threads.js"
-    );
-    // A webhook's text, not the owner's: tools that act only on the
-    // owner's own word (manage_dx) refuse it.
-    const opened = await askThreads(
-      bindings,
-      (threads) =>
-        threads
-          .open({
-            actor: ownerPrincipal(ownerUserId),
-            attribution: { automation: "external" },
-            threadId,
-            ...(options.projectId === undefined
-              ? {}
-              : { projectId: options.projectId as string }),
-            // Shortened as a Thread title is, so a long one never fails creation.
-            ...(options.title === undefined
-              ? {}
-              : {
-                  title: generateThreadTitle(options.title as string),
-                  keepTitle: true,
-                }),
-            ...(typeof options.type === "string"
-              ? { pluginThreadType: `${install.name}/${options.type}` }
-              : {}),
-            message: {
-              text: `${options.prompt}\n\n(Started by the ${install.displayName} plugin.)`,
-            },
-          })
-          .pipe(Effect.result),
-      {
+    // The caller's service; a call that entered Core on its own builds
+    // one whose follow-up work it keeps here.
+    const threads =
+      this.#dependencies.threads ??
+      Threads.fromEnv(bindings, {
         waitUntil:
           this.#dependencies.waitUntil ??
           ((promise) => {
             outliving.push(promise);
           }),
-      },
+      });
+    // A webhook's text, not the owner's: tools that act only on the
+    // owner's own word (manage_dx) refuse it.
+    const opened = await withThreads(threads, (service) =>
+      service
+        .open({
+          actor: ownerPrincipal(ownerUserId),
+          attribution: { automation: "external" },
+          threadId,
+          ...(options.projectId === undefined
+            ? {}
+            : { projectId: options.projectId as string }),
+          // Shortened as a Thread title is, so a long one never fails creation.
+          ...(options.title === undefined
+            ? {}
+            : {
+                title: generateThreadTitle(options.title as string),
+                keepTitle: true,
+              }),
+          ...(typeof options.type === "string"
+            ? { pluginThreadType: `${install.name}/${options.type}` }
+            : {}),
+          message: {
+            text: `${options.prompt}\n\n(Started by the ${install.displayName} plugin.)`,
+          },
+        })
+        .pipe(Effect.result),
     );
     if (Result.isFailure(opened))
       throw refused(
@@ -1433,7 +1457,7 @@ export class PluginHost extends RpcTarget {
   /** A page of a Thread's messages: at most 20. */
   async threadMessages(targetId: unknown, options: unknown) {
     return this.#audited("thread.messages", targetId, async (target) => {
-      const { bindings } = this.#threadGrant("read");
+      this.#threadGrant("read");
       let checked: ReturnType<typeof threadMessagesOptionsOf>;
       try {
         checked = threadMessagesOptionsOf(options);
@@ -1445,7 +1469,7 @@ export class PluginHost extends RpcTarget {
       }
       const reach = await this.#reach(target, "read");
       const messages = await readPluginThreadMessages(
-        bindings,
+        hostThreads(this.#check()),
         this.#check().ownerUserId,
         reach.id,
         checked,
@@ -1476,7 +1500,7 @@ export class PluginHost extends RpcTarget {
           "The Thread is archived; plugins may not post from it.",
           "archived",
         );
-      const { bindings, db, install, ownerUserId, threadId } = dependencies;
+      const { db, install, ownerUserId, threadId } = dependencies;
       if (typeof body !== "string" || body.trim() === "")
         throw new ThreadAccessRefused("A post needs text.", "invalid_body");
       if (body.length > THREAD_POST_MAX_CHARS)
@@ -1550,7 +1574,7 @@ export class PluginHost extends RpcTarget {
         outcome: "success",
         detail: { chars: body.length },
       });
-      const posted = await postPluginThreadMessage(bindings, {
+      const posted = await postPluginThreadMessage(hostThreads(this.#check()), {
         ownerUserId,
         threadId: reach.id,
         install,

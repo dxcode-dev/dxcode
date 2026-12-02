@@ -3,6 +3,7 @@ import type { ThreadId, UserId } from "@dx/domain";
 import type { Bindings } from "../http/types.js";
 import { agentModelLogger } from "../logging.js";
 import { readHistory } from "../thread-search/history.js";
+import type { ThreadsLayer } from "../threads/threads.js";
 import { clefAvailable } from "../workers-ai/clef.js";
 import {
   chooseQuickActions,
@@ -36,6 +37,8 @@ export interface SettledSubmission {
  */
 export const pickQuickActionsAtTurnEnd = async (
   bindings: Bindings,
+  /** The Threads service where the settled turn's observation entered Core. */
+  threads: ThreadsLayer,
   settled: SettledSubmission,
   call: QuickActionsCaller = workersAiQuickActions,
   readTurnHistory: typeof readHistory = readHistory,
@@ -58,7 +61,7 @@ export const pickQuickActionsAtTurnEnd = async (
       .first<{ owner_user_id: string; parent_thread_id: string | null }>();
     if (thread === null) return;
     const history = await readTurnHistory(
-      bindings,
+      threads,
       thread.owner_user_id as UserId,
       settled.threadId,
       1,

@@ -139,7 +139,62 @@ pub struct GitConfiguration {
     /// `Name <email>` for a `Co-authored-by` trailer on every commit, when
     /// the project credits dx and the person is the author.
     pub co_author: Option<String>,
+    /// Sent only by a Core before `hosts`; never together with `hosts`.
     pub bitbucket_gateway: Option<GitBitbucketGateway>,
+    /// The Git hosts source-control providers serve, as Core sends them.
+    /// Absent from an earlier Core; see `GitConfiguration::hosts`.
+    pub hosts: Option<Vec<GitHost>>,
+}
+
+/// At most this many Git hosts in one activation (Core's `DXD_GIT_HOSTS_MAX`).
+const GIT_HOSTS_MAX: usize = 16;
+
+/// One Git host, from a source-control provider's declaration in Core
+/// (`DxdGitHost`). dxd names no provider: it writes configuration for each.
+/// Example: `github.com` with `ssh_to_https` makes `git@github.com:a/b.git`
+/// fetch over HTTPS in an Orb, where dx's credential helper answers.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GitHost {
+    pub host: String,
+    /// In an Orb, SSH remotes on the host use HTTPS.
+    pub ssh_to_https: bool,
+    /// On a runner, dx's credential helper answers the host after the
+    /// person's own Git setup.
+    pub runner_credential_fallback: bool,
+}
+
+impl GitConfiguration {
+    /// The hosts to write configuration for. An activation without `hosts`
+    /// comes from a Core before them, which implied github.com always and
+    /// bitbucket.org with `bitbucketGateway`; it keeps that configuration.
+    fn hosts(&self) -> Vec<GitHost> {
+        if let Some(hosts) = &self.hosts {
+            return hosts.clone();
+        }
+        let legacy = |host: &str, runner_credential_fallback| GitHost {
+            host: host.into(),
+            ssh_to_https: true,
+            runner_credential_fallback,
+        };
+        let mut hosts = vec![legacy("github.com", true)];
+        if self.bitbucket_gateway.is_some() {
+            hosts.push(legacy("bitbucket.org", false));
+        }
+        hosts
+    }
+}
+
+/// Core's `DxdGitHost.host`: a lowercase host name, which Git configuration
+/// and a URL take without quoting.
+fn valid_git_host(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 253
+        && host.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'-')
+        })
+        && !host.starts_with(['.', '-'])
+        && !host.ends_with(['.', '-'])
 }
 
 fn git_config_value(value: &str) -> String {
@@ -530,6 +585,20 @@ pub fn activation_digest(operation: &EnvironmentActivate) -> String {
         hasher.update(co_author.as_bytes());
         hasher.update(b"\n");
     }
+    // Absent when unset, as `git.coAuthor`. The count keeps an empty list
+    // apart from no list.
+    if let Some(hosts) = &operation.git.hosts {
+        hasher.update(format!("git.hosts={}\n", hosts.len()).as_bytes());
+        for host in hosts {
+            hasher.update(
+                format!(
+                    "git.host={} sshToHttps={} runnerCredentialFallback={}\n",
+                    host.host, host.ssh_to_https, host.runner_credential_fallback
+                )
+                .as_bytes(),
+            );
+        }
+    }
     format!("{:x}", hasher.finalize())
 }
 
@@ -667,6 +736,15 @@ pub fn install_git_config(state_directory: &Path, git: &GitConfiguration) -> io:
                     byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'/' | b'.' | b'-')
                 })
         })
+        || git.hosts.as_ref().is_some_and(|hosts| {
+            git.bitbucket_gateway.is_some()
+                || hosts.len() > GIT_HOSTS_MAX
+                || !hosts.iter().all(|host| valid_git_host(&host.host))
+                || hosts
+                    .iter()
+                    .enumerate()
+                    .any(|(index, host)| hosts[..index].iter().any(|other| other.host == host.host))
+        })
     {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -728,35 +806,44 @@ pub fn install_git_config(state_directory: &Path, git: &GitConfiguration) -> io:
             0o700,
         )?;
     }
-    // The owner's Bitbucket connection answers HTTPS credential requests, so
-    // SSH remotes use HTTPS; HTTPS remotes go straight to bitbucket.org.
-    let bitbucket = if git.bitbucket_gateway.is_some() {
-        "[url \"https://bitbucket.org/\"]\n\tinsteadOf = git@bitbucket.org:\n\tinsteadOf = ssh://git@bitbucket.org/\n"
-    } else {
-        ""
-    };
+    let content = git_config_text(state_directory, git, runner_own_home().as_deref());
+    write_private(&path, content.as_bytes(), 0o600)
+}
+
+/// The global Git configuration for `git`, on a runner when `own` is the
+/// person's own home.
+fn git_config_text(state_directory: &Path, git: &GitConfiguration, own: Option<&Path>) -> String {
+    let signing_helper = state_directory.join("git-sign");
+    let credential_helper = state_directory.join("git-credential");
+    let hosts = git.hosts();
     let co_author = git
         .co_author
         .as_deref()
         .map(|value| format!("\tcoAuthor = {}\n", git_config_value(value)))
         .unwrap_or_default();
-    if let Some(own) = runner_own_home() {
+    if let Some(own) = own {
         // Full access on the person's own machine: their Git setup (identity,
-        // signing, SSH remotes, credential helpers) first, dx's GitHub
-        // credentials only as a fallback for github.com, and dx's Thread
-        // trailer.
-        let content = format!(
-            "# Generated by dx; do not edit.\n[include]\n\tpath = {}\n[include]\n\tpath = {}\n[core]\n\thooksPath = {}\n[dx]\n\tthreadUrl = {}\n{co_author}[credential \"https://github.com\"]\n\thelper = {}\n\tuseHttpPath = true\n",
+        // signing, SSH remotes, credential helpers) first, dx's credentials
+        // only as a fallback for the hosts that ask for it (github.com), and
+        // dx's Thread trailer.
+        let mut content = format!(
+            "# Generated by dx; do not edit.\n[include]\n\tpath = {}\n[include]\n\tpath = {}\n[core]\n\thooksPath = {}\n[dx]\n\tthreadUrl = {}\n{co_author}",
             git_config_value(&own.join(".gitconfig").to_string_lossy()),
             git_config_value(&own.join(".config/git/config").to_string_lossy()),
             git_config_value(&state_directory.to_string_lossy()),
             git_config_value(&git.thread_url),
-            credential_helper.display(),
         );
-        return write_private(&path, content.as_bytes(), 0o600);
+        for host in hosts.iter().filter(|host| host.runner_credential_fallback) {
+            content.push_str(&format!(
+                "[credential \"https://{}\"]\n\thelper = {}\n\tuseHttpPath = true\n",
+                host.host,
+                credential_helper.display(),
+            ));
+        }
+        return content;
     }
-    let content = format!(
-        "# Generated by dx; do not edit.\n[commit]\n\tgpgsign = {}\n[core]\n\thooksPath = {}\n[dx]\n\tthreadUrl = {}\n{co_author}[gpg]\n\tformat = ssh\n[gpg \"ssh\"]\n\tprogram = {}\n[user]\n\tname = {}\n\temail = {}\n\tsigningkey = dx-managed\n[credential]\n\thelper =\n\thelper = {}\n\tuseHttpPath = true\n\tinteractive = false\n[url \"https://github.com/\"]\n\tinsteadOf = git@github.com:\n\tinsteadOf = ssh://git@github.com/\n",
+    let mut content = format!(
+        "# Generated by dx; do not edit.\n[commit]\n\tgpgsign = {}\n[core]\n\thooksPath = {}\n[dx]\n\tthreadUrl = {}\n{co_author}[gpg]\n\tformat = ssh\n[gpg \"ssh\"]\n\tprogram = {}\n[user]\n\tname = {}\n\temail = {}\n\tsigningkey = dx-managed\n[credential]\n\thelper =\n\thelper = {}\n\tuseHttpPath = true\n\tinteractive = false\n",
         git.signing_enabled,
         git_config_value(&state_directory.to_string_lossy()),
         git_config_value(&git.thread_url),
@@ -765,7 +852,15 @@ pub fn install_git_config(state_directory: &Path, git: &GitConfiguration) -> io:
         git_config_value(&git.author_email),
         credential_helper.display(),
     );
-    write_private(&path, format!("{content}{bitbucket}").as_bytes(), 0o600)
+    // dx's credential helper answers HTTPS requests, so SSH remotes on these
+    // hosts use HTTPS. Example: Bitbucket's while the owner is connected.
+    for host in hosts.iter().filter(|host| host.ssh_to_https) {
+        content.push_str(&format!(
+            "[url \"https://{0}/\"]\n\tinsteadOf = git@{0}:\n\tinsteadOf = ssh://git@{0}/\n",
+            host.host
+        ));
+    }
+    content
 }
 
 fn write_private(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
@@ -1380,7 +1475,65 @@ mod tests {
             signing_enabled: false,
             co_author: None,
             bitbucket_gateway: None,
+            hosts: None,
         }
+    }
+
+    fn host(name: &str, ssh_to_https: bool, runner_credential_fallback: bool) -> GitHost {
+        GitHost {
+            host: name.into(),
+            ssh_to_https,
+            runner_credential_fallback,
+        }
+    }
+
+    /// What Core sends from GitHub's and Bitbucket's `gitHosts`.
+    fn provider_hosts(bitbucket_connected: bool) -> Vec<GitHost> {
+        let mut hosts = vec![host("github.com", true, true)];
+        if bitbucket_connected {
+            hosts.push(host("bitbucket.org", true, false));
+        }
+        hosts
+    }
+
+    /// The configuration dxd 0.15.0 wrote, copied from its templates, which
+    /// named github.com and bitbucket.org.
+    fn configuration_before_git_hosts(
+        state: &Path,
+        git: &GitConfiguration,
+        own: Option<&Path>,
+    ) -> String {
+        let co_author = git
+            .co_author
+            .as_deref()
+            .map(|value| format!("\tcoAuthor = {}\n", git_config_value(value)))
+            .unwrap_or_default();
+        let credential_helper = state.join("git-credential");
+        if let Some(own) = own {
+            return format!(
+                "# Generated by dx; do not edit.\n[include]\n\tpath = {}\n[include]\n\tpath = {}\n[core]\n\thooksPath = {}\n[dx]\n\tthreadUrl = {}\n{co_author}[credential \"https://github.com\"]\n\thelper = {}\n\tuseHttpPath = true\n",
+                git_config_value(&own.join(".gitconfig").to_string_lossy()),
+                git_config_value(&own.join(".config/git/config").to_string_lossy()),
+                git_config_value(&state.to_string_lossy()),
+                git_config_value(&git.thread_url),
+                credential_helper.display(),
+            );
+        }
+        let bitbucket = if git.bitbucket_gateway.is_some() {
+            "[url \"https://bitbucket.org/\"]\n\tinsteadOf = git@bitbucket.org:\n\tinsteadOf = ssh://git@bitbucket.org/\n"
+        } else {
+            ""
+        };
+        format!(
+            "# Generated by dx; do not edit.\n[commit]\n\tgpgsign = {}\n[core]\n\thooksPath = {}\n[dx]\n\tthreadUrl = {}\n{co_author}[gpg]\n\tformat = ssh\n[gpg \"ssh\"]\n\tprogram = {}\n[user]\n\tname = {}\n\temail = {}\n\tsigningkey = dx-managed\n[credential]\n\thelper =\n\thelper = {}\n\tuseHttpPath = true\n\tinteractive = false\n[url \"https://github.com/\"]\n\tinsteadOf = git@github.com:\n\tinsteadOf = ssh://git@github.com/\n{bitbucket}",
+            git.signing_enabled,
+            git_config_value(&state.to_string_lossy()),
+            git_config_value(&git.thread_url),
+            state.join("git-sign").display(),
+            git_config_value(&git.author_name),
+            git_config_value(&git.author_email),
+            credential_helper.display(),
+        )
     }
 
     fn prepare(root: &Path) -> EnvironmentPaths {
@@ -1658,6 +1811,14 @@ mod tests {
         other.git.signing_enabled = false;
         other.git.co_author = Some("dxcodeagent <agent@dxcode.dev>".into());
         assert_ne!(first, activation_digest(&other));
+        other.git.co_author = None;
+        other.git.hosts = Some(Vec::new());
+        let empty = activation_digest(&other);
+        assert_ne!(first, empty, "an empty list is not an absent one");
+        other.git.hosts = Some(vec![host("github.com", true, true)]);
+        assert_ne!(empty, activation_digest(&other));
+        other.git.hosts = Some(vec![host("github.com", true, false)]);
+        assert_ne!(empty, activation_digest(&other));
     }
 
     #[test]
@@ -2136,6 +2297,204 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn git_hosts_from_core_write_the_configuration_dxd_wrote_before() {
+        let state = Path::new("/home/user/.local/state/dxd/dx-terminal");
+        let own = Path::new("/Users/ada");
+        for bitbucket_connected in [false, true] {
+            for co_author in [None, Some("dxcodeagent <agent@dxcode.dev>".to_owned())] {
+                for runner in [None, Some(own)] {
+                    let legacy = GitConfiguration {
+                        co_author: co_author.clone(),
+                        signing_enabled: bitbucket_connected,
+                        bitbucket_gateway: bitbucket_connected.then(|| GitBitbucketGateway {
+                            origin: "https://dx.example".into(),
+                        }),
+                        ..git()
+                    };
+                    let before = configuration_before_git_hosts(state, &legacy, runner);
+                    let case = format!(
+                        "bitbucket {bitbucket_connected}, runner {}",
+                        runner.is_some()
+                    );
+                    // An earlier Core, which sends no `hosts`.
+                    assert_eq!(git_config_text(state, &legacy, runner), before, "{case}");
+                    // This Core, which sends each provider's hosts.
+                    let current = GitConfiguration {
+                        bitbucket_gateway: None,
+                        hosts: Some(provider_hosts(bitbucket_connected)),
+                        ..legacy
+                    };
+                    assert_eq!(git_config_text(state, &current, runner), before, "{case}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_host_dxd_has_never_named_gets_the_same_configuration() {
+        let directory = tempfile::tempdir().unwrap();
+        let configuration = GitConfiguration {
+            hosts: Some(vec![
+                host("github.com", true, true),
+                host("gitlab.example.com", true, true),
+                host("git.example.org", false, false),
+            ]),
+            ..git()
+        };
+        install_git_config(directory.path(), &configuration).unwrap();
+        for (remote, url) in [
+            (
+                "git@gitlab.example.com:group/app.git",
+                "https://gitlab.example.com/group/app.git",
+            ),
+            (
+                "ssh://git@gitlab.example.com/group/app.git",
+                "https://gitlab.example.com/group/app.git",
+            ),
+            (
+                "git@github.com:acme/app.git",
+                "https://github.com/acme/app.git",
+            ),
+            (
+                "git@git.example.org:acme/app.git",
+                "git@git.example.org:acme/app.git",
+            ),
+            (
+                "git@bitbucket.org:acme/app.git",
+                "git@bitbucket.org:acme/app.git",
+            ),
+        ] {
+            let output = Command::new("git")
+                .args(["ls-remote", "--get-url", remote])
+                .env_clear()
+                .env("GIT_CONFIG_GLOBAL", directory.path().join(GIT_CONFIG_FILE))
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("PATH", "/usr/bin:/bin")
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap().trim(),
+                url,
+                "{remote}"
+            );
+        }
+        let runner = git_config_text(
+            directory.path(),
+            &configuration,
+            Some(Path::new("/Users/ada")),
+        );
+        assert!(runner.contains("[credential \"https://gitlab.example.com\"]\n"));
+        assert!(runner.contains("[credential \"https://github.com\"]\n"));
+        assert!(!runner.contains("git.example.org"));
+        assert!(!runner.contains("insteadOf"));
+        // An empty list is no host at all, not the hosts an earlier Core implied.
+        let none = GitConfiguration {
+            hosts: Some(Vec::new()),
+            ..git()
+        };
+        assert!(!git_config_text(directory.path(), &none, None).contains("[url"));
+    }
+
+    #[test]
+    fn rejects_git_hosts_that_could_break_the_configuration() {
+        let root = tempfile::tempdir().unwrap();
+        let mut invalid = [
+            "",
+            "GitHub.com",
+            "github.com\n[core]",
+            "github.com\"",
+            "git hub.com",
+            "github.com:22",
+            "user@github.com",
+            ".github.com",
+            "github.com-",
+        ]
+        .map(|name| vec![host(name, true, false)])
+        .to_vec();
+        invalid.push(vec![
+            host("github.com", true, true),
+            host("github.com", false, false),
+        ]);
+        invalid.push(
+            (0..=GIT_HOSTS_MAX)
+                .map(|index| host(&format!("h{index}.example"), true, false))
+                .collect(),
+        );
+        invalid.push(vec![host(&"a".repeat(254), true, false)]);
+        for hosts in invalid {
+            let configuration = GitConfiguration {
+                hosts: Some(hosts.clone()),
+                ..git()
+            };
+            assert!(
+                install_git_config(root.path(), &configuration).is_err(),
+                "{hosts:?}"
+            );
+        }
+        let both = GitConfiguration {
+            hosts: Some(provider_hosts(true)),
+            bitbucket_gateway: Some(GitBitbucketGateway {
+                origin: "https://dx.example".into(),
+            }),
+            ..git()
+        };
+        assert!(install_git_config(root.path(), &both).is_err());
+        let most = GitConfiguration {
+            hosts: Some(
+                (0..GIT_HOSTS_MAX)
+                    .map(|index| host(&format!("h{index}.example"), true, false))
+                    .collect(),
+            ),
+            ..git()
+        };
+        install_git_config(root.path(), &most).unwrap();
+    }
+
+    /// Core's `environmentActivationDigest` pins the same values
+    /// (`apps/core/src/execution/dxd/protocol.test.ts`).
+    #[test]
+    fn digest_matches_cores_with_and_without_git_hosts() {
+        let digest = |git: GitConfiguration| {
+            activation_digest(&EnvironmentActivate {
+                generation: 1,
+                entries: entries(&[("A", "1")]),
+                git,
+            })
+        };
+        let gateway = || {
+            Some(GitBitbucketGateway {
+                origin: "https://dx.example".into(),
+            })
+        };
+        assert_eq!(
+            digest(git()),
+            "658d13dd2a3176ccac569289884f672be757dc2108e83fdfd44f8af0006821a2"
+        );
+        assert_eq!(
+            digest(GitConfiguration {
+                bitbucket_gateway: gateway(),
+                ..git()
+            }),
+            "3f7084387941aad183916ce2b00a2f040412be66eb035495f7edf1249c8b5c0a"
+        );
+        assert_eq!(
+            digest(GitConfiguration {
+                hosts: Some(provider_hosts(true)),
+                ..git()
+            }),
+            "9a6fa88fe6d26d22d2da31f3ff36dee5c90cf371c84110ffe9e22cfc1daf88e2"
+        );
+        assert_eq!(
+            digest(GitConfiguration {
+                hosts: Some(Vec::new()),
+                co_author: Some("dxcodeagent <agent@dxcode.dev>".into()),
+                ..git()
+            }),
+            "67bb56d044249efa697ebf2b7118c49c783f2c097265865f1e606abc7658c820"
+        );
     }
 
     #[test]

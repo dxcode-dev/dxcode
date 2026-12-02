@@ -1,6 +1,6 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
-import { askThreads } from "../../src/threads/threads.js";
+import { Threads, withThreads } from "../../src/threads/threads.js";
 import {
   bindings,
   createProjectViaApi,
@@ -137,7 +137,7 @@ const post = (
   key: string,
   options: { actor?: typeof principal; note?: boolean } = {},
 ) =>
-  askThreads(bindings, (threads) =>
+  withThreads(Threads.fromEnv(bindings), (threads) =>
     threads.post({
       actor: options.actor ?? principal,
       threadId,
@@ -197,7 +197,7 @@ describe("Threads.post and Threads.read", () => {
     const threadId = await newThread("threads-read-wait");
     flue.unreadable.set(threadId, 3);
     expect(
-      await askThreads(bindings, (threads) =>
+      await withThreads(Threads.fromEnv(bindings), (threads) =>
         threads.read({ actor: principal, threadId }),
       ),
     ).toMatchObject({ kind: "history" });
@@ -213,7 +213,7 @@ describe("Threads.post and Threads.read", () => {
     ).data.id;
     const started = Date.now();
     expect(
-      await askThreads(bindings, (threads) =>
+      await withThreads(Threads.fromEnv(bindings), (threads) =>
         threads.read({ actor: principal, threadId: empty }),
       ),
     ).toEqual({ kind: "empty" });
@@ -239,7 +239,7 @@ describe("Threads.post and Threads.read", () => {
       await post(threadId, "Hi.", "k4", { actor: otherPrincipal }),
     ).toEqual({ ok: false, refusal: "thread_not_found" });
     expect(
-      await askThreads(bindings, (threads) =>
+      await withThreads(Threads.fromEnv(bindings), (threads) =>
         threads.read({ actor: otherPrincipal, threadId }),
       ),
     ).toEqual({ kind: "not_found" });
@@ -256,7 +256,7 @@ describe("Threads.post and Threads.read", () => {
     expect(flue.requests).toBe(before);
     // Its history stays readable.
     expect(
-      await askThreads(bindings, (threads) =>
+      await withThreads(Threads.fromEnv(bindings), (threads) =>
         threads.read({ actor: principal, threadId }),
       ),
     ).toMatchObject({ kind: "history" });

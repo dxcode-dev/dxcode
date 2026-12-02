@@ -149,7 +149,7 @@ export const notifyTurnCompleted = async (
     const watching = await threadPresentUsers(bindings, completion.threadId);
     if (watching.has(ownerUserId)) return;
     const turn = await settledTurn(
-      bindings,
+      threads,
       ownerUserId,
       completion.threadId,
       completion.submissionId,

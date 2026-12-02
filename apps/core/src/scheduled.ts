@@ -55,15 +55,17 @@ export const scheduled = (
   // Telling someone their snoozed Thread is back cannot wait for a daily
   // pass, so it runs on every tick; the heavy retention work does not.
   context.waitUntil(
-    sweepSnoozeWakes(bindings, new Date(controller.scheduledTime)).then(
-      (notified) => {
-        if (notified > 0)
-          notificationLogger.info("Snoozed Threads woke their owners.", {
-            event: "snooze_wake_notified",
-            notified,
-          });
-      },
-    ),
+    sweepSnoozeWakes(
+      bindings,
+      new Date(controller.scheduledTime),
+      threads,
+    ).then((notified) => {
+      if (notified > 0)
+        notificationLogger.info("Snoozed Threads woke their owners.", {
+          event: "snooze_wake_notified",
+          notified,
+        });
+    }),
   );
   // An ask's deadline is minutes away, and an on-call page waits on it.
   context.waitUntil(
@@ -207,7 +209,11 @@ export const scheduled = (
   context.waitUntil(
     import("./threads/activity.js")
       .then(({ reconcileStaleThreadActivity }) =>
-        reconcileStaleThreadActivity(bindings, controller.scheduledTime),
+        reconcileStaleThreadActivity(
+          bindings,
+          controller.scheduledTime,
+          threads,
+        ),
       )
       .then((settled) => {
         if (settled > 0)

@@ -213,6 +213,15 @@ export interface SourceControlProvider {
    */
   readonly protectedEnvironment: Readonly<Record<string, string>>;
   /**
+   * The Git hosts this provider serves, which Core sends dxd as data when it
+   * writes an Orb's Git configuration. dxd names no provider, so a new
+   * provider needs no dxd release.
+   * Example: GitHub's `{ host: "github.com", sshToHttps: "always",
+   * runnerCredentialFallback: true }` makes `git@github.com:acme/app.git`
+   * fetch over HTTPS, where dx's credential helper answers.
+   */
+  readonly gitHosts: ReadonlyArray<GitHost>;
+  /**
    * Where a credential for this provider could be left behind in an Orb, which
    * dx checks after a protected source command: files to read, and a pattern
    * (a JavaScript regular expression source) no file may match.
@@ -221,6 +230,25 @@ export interface SourceControlProvider {
     readonly files: ReadonlyArray<string>;
     readonly pattern: string;
   };
+}
+
+export interface GitHost {
+  /** The host as Git names it in a remote, lowercase. Example: `github.com`. */
+  readonly host: string;
+  /**
+   * When SSH remotes on the host are rewritten to HTTPS in an Orb, so dx's
+   * credential helper answers them: always, or only while the Thread owner's
+   * connection holds. `whileConnectedSql` is SQL that holds when the user in
+   * column `userId` connected the provider, as `ProviderCli.connectedSql`.
+   */
+  readonly sshToHttps:
+    | "always"
+    | { readonly whileConnectedSql: (userId: string) => string };
+  /**
+   * On a runner (the person's own machine), dx's credential helper answers
+   * the host after the person's own Git setup.
+   */
+  readonly runnerCredentialFallback: boolean;
 }
 
 export interface GitCredential {

@@ -12,6 +12,7 @@ import {
   threadPresentUsers,
 } from "../realtime/publication.js";
 import { markThreadSeen } from "./attention-d1.js";
+import type { ThreadsLayer } from "./threads.js";
 
 const ThreadActivityInput = Schema.Struct({
   threadId: ThreadId,
@@ -343,6 +344,8 @@ const STALE_ACTIVITY_BATCH = 20;
 export const reconcileStaleThreadActivity = async (
   bindings: Bindings,
   now: number,
+  /** The cron run's Threads service. */
+  service: ThreadsLayer,
 ): Promise<number> => {
   const { readHistory } = await import("../thread-search/history.js");
   const db = await Effect.runPromise(decodeD1Binding(bindings.DB));
@@ -389,7 +392,7 @@ export const reconcileStaleThreadActivity = async (
   let settled = 0;
   for (const [threadId, { owner, submissions }] of threads) {
     const history = await readHistory(
-      bindings,
+      service,
       owner as never,
       threadId,
       1,

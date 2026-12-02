@@ -745,6 +745,25 @@ const moveCommentAnchors = async (
   });
 };
 
+/**
+ * The statement that points one revision at a rewritten body of `sizeBytes`
+ * under `sha256`, for a caller that stored the body itself and keeps the row
+ * in its own D1 batch (the artifact move in artifact-library/moves.ts).
+ */
+export const setArtifactRevisionBody = (
+  db: D1Database,
+  artifactId: string,
+  revision: number,
+  sha256: string,
+  sizeBytes: number,
+) =>
+  db
+    .prepare(
+      `UPDATE thread_artifact_revision SET sha256 = ?3, size_bytes = ?4
+        WHERE artifact_id = ?1 AND revision = ?2`,
+    )
+    .bind(artifactId, revision, sha256, sizeBytes);
+
 const revisionExists = async (
   db: D1Database,
   artifactId: string,

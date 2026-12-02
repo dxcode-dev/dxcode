@@ -104,4 +104,19 @@ export const bitbucketSourceControlProvider: SourceControlProvider = {
     lfsBeforePush: true,
   },
   protectedEnvironment: bitbucketProtectedEnvironment,
+  // While the Thread owner has an active Bitbucket connection, SSH
+  // bitbucket.org remotes use HTTPS so the native credential helper applies.
+  gitHosts: [
+    {
+      host: "bitbucket.org",
+      sshToHttps: {
+        whileConnectedSql: (userId) => `EXISTS (
+          SELECT 1 FROM bitbucket_connection bitbucket_git
+           WHERE bitbucket_git.user_id = ${userId}
+             AND bitbucket_git.status = 'active'
+        )`,
+      },
+      runnerCredentialFallback: false,
+    },
+  ],
 };
