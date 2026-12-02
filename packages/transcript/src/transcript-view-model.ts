@@ -17,7 +17,7 @@ import type {
   FlueConversationSettlement,
 } from "@flue/sdk";
 import { isArtifactCardPart } from "./artifact-tool-part.js";
-import { presentableToolPart } from "./claude-code-tools.js";
+import { presentableToolPart, toolSearchLoaded } from "./claude-code-tools.js";
 import { isMcpAppPart } from "./mcp-app-part.js";
 import { isSkillActivationTool } from "./skill-activation.js";
 import { terminalToolActivityRowIds } from "./transcript-activity-projection.js";
@@ -378,12 +378,23 @@ const isFollowUpTool = (name: string): boolean =>
   agentToolEntry(name)?.followUp === true;
 
 /**
+ * A follow-up call, or a Claude Code ToolSearch that loaded only follow-up
+ * tools: the lookup before a deferred tool such as
+ * create_github_subscription is part of that follow-up.
+ */
+const isFollowUpCall = (part: TranscriptToolRow["part"]): boolean => {
+  if (isFollowUpTool(part.toolName)) return true;
+  const loaded = toolSearchLoaded(part);
+  return loaded.length > 0 && loaded.every(isFollowUpTool);
+};
+
+/**
  * The ids of a completed turn's answer: what the agent wrote after its last
  * work. Follow-up tool calls among it fold into the work.
  */
 const answerTail = (rows: ReadonlyArray<TranscriptRow>) => {
   const lastWork = rows.findLastIndex(
-    (row) => isToolRow(row) && !isFollowUpTool(row.part.toolName),
+    (row) => isToolRow(row) && !isFollowUpCall(row.part),
   );
   return rows
     .slice(lastWork + 1)

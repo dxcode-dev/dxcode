@@ -2,10 +2,7 @@ import { createAgentRouter } from "@flue/runtime/routing";
 import { createFlueClient, type FlueClient } from "@flue/sdk";
 import { Hono } from "hono";
 import type { AppEnv, Bindings } from "../http/types.js";
-import {
-  answerReadsWhileFirstMessagePending,
-  answerSendsWhileFirstMessagePending,
-} from "../threads/initial-dispatch-delivery.js";
+import { answerReadsWhileFirstMessagePending } from "../threads/initial-dispatch-delivery.js";
 import { useAgentAdmission } from "./admission.js";
 import { DxAgent } from "./dx-agent.js";
 
@@ -21,9 +18,6 @@ export const dxAgentRoutes = useAgentAdmission(new Hono<AppEnv>());
 const pendingReads = answerReadsWhileFirstMessagePending(flue);
 dxAgentRoutes.use("/:threadId", pendingReads);
 dxAgentRoutes.use("/:threadId/:subpath{.+}", pendingReads);
-// A send that reaches a new Thread before its agent has the first message
-// (a plugin's post right after threads.open) delivers that message first.
-dxAgentRoutes.use("/:threadId", answerSendsWhileFirstMessagePending(flue));
 dxAgentRoutes.route("/", flue);
 
 /**
@@ -40,22 +34,30 @@ export const threadFlueClient = (threadId: string, env: Bindings): FlueClient =>
   });
 
 /**
+ * Flue's router at the agent route's own path, so the stream URL an
+ * admission answers with is the one a browser reads: `/v1/agents/dx/<id>`.
+ */
+const flueAtAgentPath = new Hono<AppEnv>().route("/v1/agents/dx", flue);
+
+/**
  * Sends one delivery to a Thread's agent through Flue's router, without
  * dx's admission: `Threads.post` authorized and admitted it first.
+ * `origin` is where the admission's stream URL points.
  */
 export const sendThreadAgent = (
   threadId: string,
   delivery: unknown,
   env: Bindings,
   executionContext?: ExecutionContext,
+  origin = "http://localhost",
 ) =>
-  flue.request(
-    `/${encodeURIComponent(threadId)}`,
-    {
+  flueAtAgentPath.request(
+    new Request(`${origin}/v1/agents/dx/${encodeURIComponent(threadId)}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(delivery),
-    },
+    }),
+    undefined,
     env,
     executionContext,
   );

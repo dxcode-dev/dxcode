@@ -110,6 +110,8 @@ export const THREAD_OPEN_REFUSAL = {
  */
 export const THREAD_POST_REFUSAL = {
   thread_not_found: "thread_not_found",
+  // A plugin never learns a Thread was deleted; it is simply not there.
+  thread_deleted: "thread_not_found",
   read_only: "read_only",
   thread_archived: "thread_archived",
   // Admission refused what the message holds: too long for a chat message,

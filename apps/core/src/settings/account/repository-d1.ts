@@ -52,6 +52,23 @@ const ComposerDefaultsRow = Schema.Struct({
   files_autosave: Schema.Literals([0, 1]),
 });
 
+/**
+ * The statement that gives a nameless account the name a sign-in provider
+ * reports, for the caller's D1 batch. 'User' is the placeholder migration
+ * 0004 gives a nameless user; a name the person set stays.
+ */
+export const fillPlaceholderDisplayName = (
+  db: D1Database,
+  userId: string,
+  name: string,
+  now: string,
+) =>
+  db
+    .prepare(
+      "UPDATE personal_account SET display_name = ?, updated_at = ? WHERE user_id = ? AND display_name = 'User'",
+    )
+    .bind(name, now, userId);
+
 export const PersonalAccountRepositoryD1 = Layer.effect(
   PersonalAccountRepository,
   Effect.gen(function* () {

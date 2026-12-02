@@ -1,3 +1,4 @@
+import type { ThreadSelection } from "../thread-deletion/thread-selection.js";
 import {
   nextOccurrence,
   parseRecurrence,
@@ -239,23 +240,16 @@ export const deleteSchedule = async (db: D1Database, threadId: string) =>
 
 /**
  * The statement that removes the schedules of the Threads `threads` selects,
- * for the caller's D1 batch. `threads` is a SELECT of Thread IDs and `only`
- * an optional further condition; both may use the caller's placeholders,
- * which `params` binds. Example: a project's deletion passes
- * `SELECT id FROM threads WHERE project_id = ?1` with `[projectId, now]`.
+ * for the caller's D1 batch. Example: Thread deletion passes
+ * `tombstonedThreads(ids, ownerUserId)`.
  */
 export const deleteSchedulesOfThreads = (
   db: D1Database,
-  threads: string,
-  params: ReadonlyArray<unknown>,
-  only?: string,
+  threads: ThreadSelection,
 ) =>
   db
-    .prepare(
-      `DELETE FROM thread_schedule
-        WHERE thread_id IN (${threads})${only === undefined ? "" : ` AND ${only}`}`,
-    )
-    .bind(...params);
+    .prepare(`DELETE FROM thread_schedule WHERE thread_id IN (${threads.sql})`)
+    .bind(...threads.params);
 
 /**
  * Schedules whose next firing has come, taken in turns across owners: each

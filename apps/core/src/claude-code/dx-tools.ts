@@ -518,6 +518,9 @@ export const claudeCodeDxToolList = (threadId: string): ClaudeCodeDxTool[] =>
       name: tool.name,
       description: tool.description,
       inputSchema: schema,
+      ...(agentToolEntry(tool.name)?.loading === "named"
+        ? { deferred: true as const }
+        : {}),
     };
   });
 

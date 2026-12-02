@@ -13,6 +13,7 @@
 export const PLUGIN_LIMITS = {
   "storage.set": { keys: 1_000, keyChars: 256, valueBytes: 65_536 },
   "storage.list": { keys: 1_000 },
+  "tools.call": { perCall: 32 },
   fetch: { responseBytes: 1_048_576, timeoutMs: 15_000 },
   "ai.generate": {
     maxTokens: 4_096,
@@ -53,6 +54,12 @@ export const PLUGIN_LIMITS = {
     orbOutputBytes: 1_048_576,
   },
   "plugins.call": { depth: 3 },
+  "notifications.send": {
+    people: 20,
+    subjectChars: 100,
+    messageChars: 300,
+    keyChars: 128,
+  },
   "agents.run": {
     messageChars: 32_000,
     titleChars: 200,

@@ -12,6 +12,7 @@ import {
 import { getLogger } from "@logtape/logtape";
 import { Option, Schema } from "effect";
 import type { Bindings } from "../../http/types.js";
+import { LinkedAccounts } from "../../notifications/accounts.js";
 import { resolveItemIcon } from "../../settings/plugins/bundles/plugin-icon.js";
 import { pluginAgentDefinitionOf } from "../agents/definition.js";
 import { retryOnDynamicWorkerLimit } from "./concurrency.js";
@@ -562,6 +563,10 @@ export const withHost = async <A>(
     ...dependencies,
     // Built once per call from the environment, beside the call's database.
     store: dependencies.store ?? PluginStore.layer(dependencies.db),
+    // The caller's linked accounts, or built here once for a call that is
+    // its own entry into Core (a trigger, an event, a schedule).
+    accounts:
+      dependencies.accounts ?? LinkedAccounts.fromEnv(dependencies.bindings),
     humanWait: {
       start() {
         if (waiting++ > 0) return;

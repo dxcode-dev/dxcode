@@ -1,4 +1,5 @@
 import type { ThreadId, UserId } from "@dx/domain";
+import { PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
 import type { Bindings } from "../http/types.js";
 import { activeMemberSql } from "../settings/members/membership-sql.js";
 import {
@@ -84,6 +85,9 @@ const sha256Hex = async (value: string) =>
     .map((byte) => byte.toString(16).padStart(2, "0"))
     .join("");
 
+/** `notifications.send`'s limits, from the operation table. */
+const LIMITS = PLUGIN_OPERATIONS["notifications.send"].limits;
+
 export const readPluginSendInput = (raw: unknown): PluginSendInput => {
   const input = (raw ?? {}) as Record<string, unknown>;
   const text = (name: string, max: number) => {
@@ -102,25 +106,29 @@ export const readPluginSendInput = (raw: unknown): PluginSendInput => {
   if (
     to !== undefined &&
     (!Array.isArray(to) ||
-      to.length > 20 ||
+      to.length > LIMITS.people ||
       to.some((item) => typeof item !== "string"))
   )
     throw new PluginSendError(
-      "to lists at most 20 people, by user id or @handle.",
+      `to lists at most ${LIMITS.people} people, by user id or @handle.`,
     );
   if (input.urgent !== undefined && typeof input.urgent !== "boolean")
     throw new PluginSendError("urgent must be true or false.");
   if (
     input.key !== undefined &&
-    (typeof input.key !== "string" || !/^[\w.:-]{1,128}$/.test(input.key))
+    (typeof input.key !== "string" ||
+      input.key.length > LIMITS.keyChars ||
+      !/^[\w.:-]+$/.test(input.key))
   )
-    throw new PluginSendError("key is up to 128 letters, digits, and . _ : -.");
+    throw new PluginSendError(
+      `key is up to ${LIMITS.keyChars} letters, digits, and . _ : -.`,
+    );
   const ask = readAsk(input.ask);
   return {
     threadId,
     ...(to === undefined ? {} : { to: to as ReadonlyArray<string> }),
-    subject: text("subject", 100),
-    message: text("message", 300),
+    subject: text("subject", LIMITS.subjectChars),
+    message: text("message", LIMITS.messageChars),
     ...(input.urgent === true ? { urgent: true } : {}),
     ...(typeof input.key === "string" ? { key: input.key } : {}),
     ...(ask === undefined ? {} : { ask }),

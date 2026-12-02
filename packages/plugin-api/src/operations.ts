@@ -228,6 +228,7 @@ export const PLUGIN_OPERATIONS = {
     permission: "tools",
     runtimes: IN_DX,
     review: REVIEW.tools,
+    limits: PLUGIN_LIMITS["tools.call"],
     refusals: [
       "not_granted",
       "wrong_context",
@@ -804,10 +805,16 @@ export const PLUGIN_OPERATIONS = {
       threadId: Str,
       to: optional(
         Schema.Array(Str),
-        "User ids or `@handles`; a personal install may leave it out.",
+        `User ids or \`@handles\`, at most ${PLUGIN_LIMITS["notifications.send"].people}; a personal install may leave it out.`,
       ),
-      subject: described(Str, "At most 100 characters."),
-      message: described(Str, "At most 300 characters."),
+      subject: described(
+        Str,
+        `At most ${PLUGIN_LIMITS["notifications.send"].subjectChars} characters.`,
+      ),
+      message: described(
+        Str,
+        `At most ${PLUGIN_LIMITS["notifications.send"].messageChars} characters.`,
+      ),
       urgent: optional(Bool),
       key: optional(Str),
       ask: optional(
@@ -831,6 +838,7 @@ export const PLUGIN_OPERATIONS = {
     permission: "notifications",
     runtimes: WORKER,
     review: REVIEW.notifications,
+    limits: PLUGIN_LIMITS["notifications.send"],
     refusals: [
       "not_granted",
       "bad_input",

@@ -121,7 +121,12 @@ const standInThreads = Layer.succeed(
     post: (input) =>
       Effect.sync(() => {
         service.calls.push({ op: "post", input: { ...input } });
-        return { submissionId: "sub_sent", deduplicated: false };
+        return {
+          submissionId: "sub_sent",
+          deduplicated: false,
+          chat: false,
+          flue: { status: 202, body: {}, headers: {} },
+        };
       }),
     resume: () => Effect.die("resume is not a Thread tool"),
     read: (input) =>

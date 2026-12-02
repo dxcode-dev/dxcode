@@ -1,3 +1,4 @@
+import { agentTool } from "@dx/domain";
 import type { ToolPart } from "./transcript-activity-projection.js";
 
 /**
@@ -28,7 +29,7 @@ const projections: Record<
   (input: Input) => { readonly toolName: string; readonly input: Input }
 > = {
   Bash: (input) => ({
-    toolName: "shell_command",
+    toolName: agentTool("shell_command"),
     input: defined({ command: input.command, description: input.description }),
   }),
   Read: (input) => ({
@@ -40,11 +41,11 @@ const projections: Record<
     }),
   }),
   Write: (input) => ({
-    toolName: "create_file",
+    toolName: agentTool("create_file"),
     input: defined({ path: input.file_path, content: input.content }),
   }),
   Edit: (input) => ({
-    toolName: "edit_file",
+    toolName: agentTool("edit_file"),
     input: defined({
       path: input.file_path,
       old_str: input.old_string,
@@ -54,7 +55,7 @@ const projections: Record<
   MultiEdit: (input) => {
     const edits = Array.isArray(input.edits) ? input.edits.map(record) : [];
     return {
-      toolName: "edit_file",
+      toolName: agentTool("edit_file"),
       input: defined({
         path: input.file_path,
         old_str: edits.map(({ old_string }) => text(old_string)).join("\n…\n"),
@@ -63,11 +64,11 @@ const projections: Record<
     };
   },
   WebFetch: (input) => ({
-    toolName: "read_web_page",
+    toolName: agentTool("read_web_page"),
     input: defined({ url: input.url, objective: input.prompt }),
   }),
   WebSearch: (input) => ({
-    toolName: "web_search",
+    toolName: agentTool("web_search"),
     input: defined({ objective: input.query }),
   }),
   Glob: (input) => ({
@@ -123,3 +124,26 @@ export const presentableToolPart = (part: ToolPart): ToolPart => {
   presented.set(part, next);
   return next;
 };
+
+/**
+ * Claude Code's ToolSearch answers with `tool_reference` blocks, one per
+ * tool it loaded. dx records each as a line of this form, so the call shows
+ * what it loaded and the transcript can read it back.
+ */
+const TOOL_SEARCH_LOADED = "Loaded ";
+
+/** A ToolSearch result's text for the tools it loaded. */
+export const toolSearchLoadedText = (names: ReadonlyArray<string>): string =>
+  names.map((name) => `${TOOL_SEARCH_LOADED}${name}`).join("\n");
+
+/** The tools a finished Claude Code ToolSearch call loaded, by name. */
+export const toolSearchLoaded = (part: ToolPart): ReadonlyArray<string> =>
+  part.toolName === "ToolSearch" &&
+  part.state === "output-available" &&
+  typeof part.output === "string"
+    ? part.output
+        .split("\n")
+        .filter((line) => line.startsWith(TOOL_SEARCH_LOADED))
+        .map((line) => line.slice(TOOL_SEARCH_LOADED.length).trim())
+        .filter((name) => name !== "")
+    : [];

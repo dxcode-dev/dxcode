@@ -1082,7 +1082,7 @@ export type TriggersUrlOutput = string;
 /** What `notifications.send` takes. */
 export interface NotificationsSendInput {
   readonly threadId: string;
-  /** User ids or `@handles`; a personal install may leave it out. */
+  /** User ids or `@handles`, at most 20; a personal install may leave it out. */
   readonly to?: ReadonlyArray<string>;
   /** At most 100 characters. */
   readonly subject: string;
@@ -1826,6 +1826,7 @@ export const PLUGIN_OPERATION_LIMITS = {
   "storage.set": { keys: 1000, keyChars: 256, valueBytes: 65536 },
   "storage.list": { keys: 1000 },
   fetch: { responseBytes: 1048576, timeoutMs: 15000 },
+  "tools.call": { perCall: 32 },
   "ai.generate": { maxTokens: 4096, defaultMaxTokens: 1024, timeoutMs: 60000 },
   "views.set": { stateBytes: 524288 },
   "threads.create": { perDelivery: 5, promptChars: 32000, titleChars: 200 },
@@ -1864,6 +1865,12 @@ export const PLUGIN_OPERATION_LIMITS = {
     titleChars: 200,
     defaultTimeoutMs: 600000,
     maxTimeoutMs: 1800000,
+  },
+  "notifications.send": {
+    people: 20,
+    subjectChars: 100,
+    messageChars: 300,
+    keyChars: 128,
   },
 } as const;
 
@@ -1942,6 +1949,8 @@ export interface PluginTools {
   /**
    * `tools.call`: Calls a dx tool the manifest's permissions.tools lists. Tool
    * policy still applies.
+   *
+   * Limits: perCall 32.
    * Install review, when the manifest grants `tools`: "Uses dx's web_search
    * tools".
    * Refusals: `not_granted`, `wrong_context`, `not_found`, `limit_reached`,
@@ -2089,6 +2098,8 @@ export interface PluginNotifications {
    * them chose: a workspace install reaches its workspace's members about its
    * workspace's Threads, a personal install only its person. `urgent` may ring
    * a confirmed phone. The same `key` again notifies nobody twice.
+   *
+   * Limits: people 20, subjectChars 100, messageChars 300, keyChars 128.
    * Install review, when the manifest grants `notifications`: "Notifies people
    * about Threads, and may ask them to acknowledge an alert by phone, push,
    * email, or in dx: your workspace's members for a workspace install, you for
@@ -2098,7 +2109,7 @@ export interface PluginNotifications {
    */
   send?(options: {
     readonly threadId: string;
-    /** User ids or `@handles`; a personal install may leave it out. */
+    /** User ids or `@handles`, at most 20; a personal install may leave it out. */
     readonly to?: ReadonlyArray<string>;
     /** At most 100 characters. */
     readonly subject: string;

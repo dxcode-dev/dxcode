@@ -775,6 +775,16 @@ describe("Claude Pro/Max plan usage", () => {
       (await call(`${base}/connections/${second}`, cookie, "DELETE")).status,
     ).toBe(200);
     expect(await boundTo(two)).toBeNull();
+    // Its plan state goes with it; the first plan's stays.
+    expect(
+      (
+        await env.DB.prepare(
+          "SELECT connection_id FROM claude_code_plan WHERE connection_id IN (?, ?)",
+        )
+          .bind(first, second)
+          .all<{ connection_id: string }>()
+      ).results,
+    ).toEqual([{ connection_id: first }]);
     const removed = await submit(two);
     expect(removed.resolved.status).toBe(400);
     expect(removed.resolved.body).toEqual({

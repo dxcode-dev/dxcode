@@ -130,6 +130,7 @@ import { createThreadMessageEditRoutes } from "./threads/message-edit-route.js";
 import { createThreadMessageQueueRoutes } from "./threads/message-queue-routes.js";
 import { threadPaneLayoutRoutes } from "./threads/pane-layout-route.js";
 import { threadRoutes } from "./threads/routes.js";
+import { threadSendRoutes } from "./threads/send-route.js";
 import { threadTerminalRoutes } from "./threads/terminal-route.js";
 import {
   threadDraftRoutes,
@@ -383,6 +384,9 @@ app.route("/v1/threads", mcpAppViewRoutes);
 // Per person too: each member of a shared Thread has their own draft.
 app.route("/v1/threads", threadDraftRoutes);
 app.route("/v1/drafts", workspaceDraftRoutes);
+// A send is `Threads.post` (threads/send-route.ts), never the agent route's
+// middleware; reads and the rest stay on DxAgent's routes behind admission.
+app.route("/v1/agents/dx", threadSendRoutes);
 app.route("/v1/agents/dx", dxAgentRoutes);
 
 app.notFound(pageNotFound(notFoundHandler));

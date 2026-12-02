@@ -4,6 +4,7 @@ import { deleteSchedulesOfThreads } from "../automations/schedules.js";
 import { projectPersistenceLogger } from "../logging.js";
 import { deleteProjectVariables } from "../settings/environment-variables/repository-d1.js";
 import { activeMemberSql } from "../settings/members/membership-sql.js";
+import { threadsOfDeletedProject } from "../thread-deletion/thread-selection.js";
 import { tombstoneStatements } from "../thread-deletion/tombstone.js";
 
 /**
@@ -158,7 +159,7 @@ export const deleteProject = async (
           AND ${deletedNow}`,
     ),
     // Nothing wakes a kept Thread or starts one in the deleted project.
-    deleteSchedulesOfThreads(db, projectThreads, [projectId, now], deletedNow),
+    deleteSchedulesOfThreads(db, threadsOfDeletedProject(projectId, now)),
     statement(
       `DELETE FROM github_subscription
         WHERE (thread_id IN (${projectThreads}) OR project_id = ?1)

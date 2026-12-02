@@ -3,6 +3,7 @@ import { Effect, Option, Schema } from "effect";
 import { authorizeThreadRequest } from "../auth/authorize-thread.js";
 import type { Bindings } from "../http/types.js";
 import { isSpaceThread, spacesEnabled } from "../spaces/availability.js";
+import { isDeletedThread } from "../thread-deletion/tombstone.js";
 import {
   admitThreadMessage,
   type MessageAttribution,
@@ -12,6 +13,7 @@ import {
   conversationOnItsWay,
   deliverPendingFirstMessage,
   firstMessageFailed,
+  settleFirstMessageBeforeCreatingSend,
 } from "./initial-dispatch-delivery.js";
 
 /**
@@ -49,8 +51,11 @@ export interface ThreadPostInput {
   readonly actor: Principal;
   readonly threadId: string;
   readonly text: string;
-  /** Names this delivery: the same key again converges on the first. */
-  readonly key: string;
+  /**
+   * Names this delivery: the same key again converges on the first. Every
+   * Core caller names it; a person's send may leave it out.
+   */
+  readonly key?: string;
   readonly attribution?: MessageAttribution;
   /**
    * Creates the Thread's agent when it has none, such as a Space's whose
@@ -59,6 +64,16 @@ export interface ThreadPostInput {
    * instead, which admission reads.
    */
   readonly initialData?: unknown;
+  /** Images that travel with the message, as Flue's message attachments. */
+  readonly images?: ReadonlyArray<unknown>;
+  /**
+   * Which incarnation of the Thread's agent the post is for, as Flue's send
+   * condition: a uid continues only that incarnation; `null` creates the
+   * agent only when it has none, as a browser's first send does with
+   * `initialData`. Such a creating send replaces a first message that
+   * failed to start, and does not wait for one still on its way.
+   */
+  readonly uid?: string | null;
 }
 
 export interface ThreadPostRun {
@@ -69,17 +84,48 @@ export interface ThreadPostRun {
   readonly origin?: string;
 }
 
+/** Flue's own answer, as its router gave it. */
+export interface FlueAnswer {
+  readonly status: number;
+  readonly body: unknown;
+  /** The stream coordinates of an admission: `Location`, `Stream-Next-Offset`. */
+  readonly headers: Readonly<Record<string, string>>;
+}
+
 export type ThreadPosted =
   | {
       readonly ok: true;
       readonly submissionId: string;
       readonly deduplicated: boolean;
+      /** Recorded as chat, with no model call. */
+      readonly chat: boolean;
+      /** Flue's 202, for a caller that answers with it, such as the web send. */
+      readonly flue: FlueAnswer;
     }
   | {
       readonly ok: false;
       readonly refusal: ThreadPostRefusal;
       readonly message: string;
+      /** Flue's refusal, when Flue refused it. */
+      readonly flue?: FlueAnswer;
     };
+
+/** Flue's answer as data: its status, its JSON body, and its stream headers. */
+const flueAnswer = async (response: Response): Promise<FlueAnswer> => {
+  const headers: Record<string, string> = {};
+  for (const name of ["Location", "Stream-Next-Offset"]) {
+    const value = response.headers.get(name);
+    if (value !== null) headers[name] = value;
+  }
+  return {
+    status: response.status,
+    body: await response
+      .clone()
+      .json()
+      .catch(() => undefined),
+    headers,
+  };
+};
 
 interface Reach {
   readonly threadId: ThreadId;
@@ -90,12 +136,15 @@ interface Reach {
   readonly snoozed: boolean;
 }
 
-/** The Thread as this actor may reach it, or undefined. */
+/**
+ * The Thread as this actor may reach it; `deleted` when it was the
+ * actor's own Thread and is deleted; undefined otherwise.
+ */
 const reach = async (
   env: Bindings,
   actor: Principal,
   rawThreadId: string,
-): Promise<Reach | undefined> => {
+): Promise<Reach | "deleted" | undefined> => {
   const threadId = Option.getOrUndefined(
     Schema.decodeUnknownOption(ThreadId)(rawThreadId),
   );
@@ -105,7 +154,10 @@ const reach = async (
   const found = await Effect.runPromise(
     authorizeThreadRequest(threadId, actor, env.DB),
   );
-  if (!found.authorized) return undefined;
+  if (!found.authorized)
+    return (await isDeletedThread(env.DB, threadId, actor.userId))
+      ? "deleted"
+      : undefined;
   return {
     threadId,
     access: found.access ?? "owner",
@@ -144,6 +196,7 @@ type Delivery =
       readonly kind: "user";
       readonly text: string;
       readonly initialData?: unknown;
+      readonly images?: ReadonlyArray<unknown>;
     }
   | { readonly kind: "resume" };
 
@@ -155,14 +208,18 @@ const deliver = async (
   input: {
     readonly actor: Principal;
     readonly threadId: string;
-    readonly key: string;
+    /** Absent, Flue admits the delivery unkeyed. */
+    readonly key?: string;
     readonly attribution?: MessageAttribution;
+    readonly uid?: string | null;
   },
   delivery: Delivery,
   run: ThreadPostRun,
 ): Promise<ThreadPosted> => {
   const { env } = run;
   const thread = await reach(env, input.actor, input.threadId);
+  if (thread === "deleted")
+    return refuse("thread_deleted", "This Thread was deleted.");
   if (thread === undefined)
     return refuse("thread_not_found", "Thread not found.");
   if (thread.access === "view")
@@ -176,8 +233,15 @@ const deliver = async (
       "Thread is archived. Unarchive it before continuing.",
     );
   // The first message goes first, before admission records anything
-  // (such as a Space post) for this one.
-  const first = await deliverPendingFirstMessage(env, thread.threadId);
+  // (such as a Space post) for this one. A send that would create the
+  // agent replaces a first message that failed (the person sent this
+  // instead of Retry), and goes on whatever became of one on its way.
+  if (input.uid === null)
+    await settleFirstMessageBeforeCreatingSend(env, thread.threadId);
+  const first =
+    input.uid === null
+      ? "none"
+      : await deliverPendingFirstMessage(env, thread.threadId);
   if (first === "pending")
     return refuse(
       "unavailable",
@@ -199,12 +263,20 @@ const deliver = async (
       ? {
           kind: "user",
           body: delivery.text,
-          idempotencyKey: input.key,
+          ...(input.key === undefined ? {} : { idempotencyKey: input.key }),
+          ...(input.uid === undefined ? {} : { uid: input.uid }),
           ...(delivery.initialData === undefined
             ? {}
             : { initialData: delivery.initialData }),
+          ...(delivery.images === undefined || delivery.images.length === 0
+            ? {}
+            : { attachments: delivery.images }),
         }
-      : { kind: "resume", idempotencyKey: input.key };
+      : {
+          kind: "resume",
+          ...(input.key === undefined ? {} : { idempotencyKey: input.key }),
+          ...(input.uid === undefined ? {} : { uid: input.uid }),
+        };
   const admission = await admitThreadMessage({
     env,
     threadId: thread.threadId,
@@ -238,23 +310,27 @@ const deliver = async (
           passThroughOnException: () => undefined,
           props: {},
         } as unknown as ExecutionContext),
+    run.origin,
   );
   await admission.after(response);
-  const receipt = (await response
-    .clone()
-    .json()
-    .catch(() => undefined)) as
+  const answer = await flueAnswer(response);
+  const receipt = answer.body as
     | { readonly submissionId?: unknown; readonly deduplicated?: unknown }
     | undefined;
   if (response.status !== 202 || typeof receipt?.submissionId !== "string")
-    return refuse(
-      response.status === 400 ? "rejected" : "unavailable",
-      await flueMessage(response),
-    );
+    return {
+      ...refuse(
+        response.status === 400 ? "rejected" : "unavailable",
+        await flueMessage(response),
+      ),
+      flue: answer,
+    } as ThreadPosted;
   return {
     ok: true,
     submissionId: receipt.submissionId,
     deduplicated: receipt.deduplicated === true,
+    chat: admission.chat === true,
+    flue: answer,
   };
 };
 
@@ -273,6 +349,7 @@ const postThread = (input: ThreadPostInput, run: ThreadPostRun) =>
       ...(input.initialData === undefined
         ? {}
         : { initialData: input.initialData }),
+      ...(input.images === undefined ? {} : { images: input.images }),
     },
     run,
   );
@@ -282,8 +359,10 @@ export interface ThreadResumeInput {
   readonly actor: Principal;
   readonly threadId: string;
   /** Names what is retried: the same key again converges on the first. */
-  readonly key: string;
+  readonly key?: string;
   readonly attribution?: MessageAttribution;
+  /** The incarnation it resumes, as Flue's send condition. */
+  readonly uid?: string;
 }
 
 /**
@@ -327,7 +406,8 @@ const readThread = async (
 ): Promise<ThreadRead> => {
   const { env } = run;
   const thread = await reach(env, input.actor, input.threadId);
-  if (thread === undefined) return { kind: "not_found" };
+  if (thread === undefined || thread === "deleted")
+    return { kind: "not_found" };
   const search = `?view=history${
     input.promptLimit === undefined ? "" : `&promptLimit=${input.promptLimit}`
   }${

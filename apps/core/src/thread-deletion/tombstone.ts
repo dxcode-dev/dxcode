@@ -1,6 +1,11 @@
 import type { ThreadId, UserId } from "@dx/domain";
 import { deleteSchedulesOfThreads } from "../automations/schedules.js";
+import { deletePlanWaitsOfThreads } from "../claude-code/plan-wait.js";
 import { listedUnderParentSql } from "../threads/list-projection-d1.js";
+import {
+  TOMBSTONED_THREADS_SQL,
+  tombstonedThreads,
+} from "./thread-selection.js";
 
 /** The title a tombstone keeps: the real one is part of what was deleted. */
 export const DELETED_THREAD_TITLE = "Deleted thread";
@@ -8,15 +13,9 @@ export const DELETED_THREAD_TITLE = "Deleted thread";
 /** The JSON array of Thread IDs bound as `?1`. */
 const inThreads = "SELECT value FROM json_each(?1)";
 
-/** These deleted Threads, only the owner's when `?2` names one. */
-const tombstoned = `
-  SELECT id FROM threads
-   WHERE id IN (${inThreads}) AND (?2 IS NULL OR owner_user_id = ?2)
-     AND lifecycle_state = 'deleted'
-`;
-
-/** Whether the Thread `column` names is one of the `tombstoned` Threads. */
-const tombstoneOf = (column: string) => `${column} IN (${tombstoned})`;
+/** Whether the Thread `column` names is one of the tombstoned Threads. */
+const tombstoneOf = (column: string) =>
+  `${column} IN (${TOMBSTONED_THREADS_SQL})`;
 
 /**
  * The statements that turn live Threads into tombstones, for one D1
@@ -36,6 +35,7 @@ export const tombstoneStatements = (
   deletedAt: string,
 ): ReadonlyArray<D1PreparedStatement> => {
   const ids = JSON.stringify(threadIds);
+  const tombstoned = tombstonedThreads(threadIds, ownerUserId);
   return [
     db
       .prepare(
@@ -128,10 +128,8 @@ export const tombstoneStatements = (
       .bind(ids, ownerUserId),
     // A deleted Thread's schedule and GitHub subscriptions must stop waking
     // anything; a subscription's delivered events go with it.
-    deleteSchedulesOfThreads(db, tombstoned, [ids, ownerUserId]),
-    db
-      .prepare(`DELETE FROM thread_plan_wait WHERE ${tombstoneOf("thread_id")}`)
-      .bind(ids, ownerUserId),
+    deleteSchedulesOfThreads(db, tombstoned),
+    deletePlanWaitsOfThreads(db, tombstoned),
     db
       .prepare(
         `DELETE FROM github_subscription WHERE ${tombstoneOf("thread_id")}`,

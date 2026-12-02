@@ -14,6 +14,12 @@
 
 export interface AgentToolEntry {
   /**
+   * `named`: the agent sees the tool's name and looks up its description
+   * and parameters before it calls it (wiki/agent-tools.md). Left out, the
+   * tool is sent to the model in full.
+   */
+  readonly loading?: "named";
+  /**
    * Running the tool again only reads current state, so a call cut off by a
    * restart may be run again. Claude Code mode makes these `durable`.
    */
@@ -59,12 +65,12 @@ export const AGENT_TOOLS = {
   clear_schedule: { space: "kept" },
   notify_user: { space: "kept", followUp: true },
   // GitHub
-  create_github_subscription: { followUp: true },
-  list_github_subscriptions: {},
-  get_github_subscription: {},
-  update_github_subscription: { followUp: true },
-  delete_github_subscription: {},
-  link_github_issue: { followUp: true },
+  create_github_subscription: { loading: "named", followUp: true },
+  list_github_subscriptions: { loading: "named" },
+  get_github_subscription: { loading: "named" },
+  update_github_subscription: { loading: "named", followUp: true },
+  delete_github_subscription: { loading: "named" },
+  link_github_issue: { loading: "named", followUp: true },
   // Bug reports
   list_bug_reports: { space: "kept", repeatSafe: true },
   read_bug_report: { space: "kept", repeatSafe: true },

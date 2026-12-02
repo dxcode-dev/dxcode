@@ -35,7 +35,10 @@ import {
  * The runner starts Claude with `CLAUDE_AGENT_SDK_MCP_NO_PREFIX=1`, which
  * drops the `mcp__dx__` prefix for an SDK server's tools: Claude sees dx's
  * tools under the names dx's own loop uses. Each tool is listed with
- * `anthropic/alwaysLoad`, so Claude calls it without a tool search.
+ * `anthropic/alwaysLoad`, so Claude calls it without a tool search, except
+ * the tools the agent tool catalog lists by name (`deferred` in the tools
+ * file): those get `anthropic/alwaysLoad` false, Claude Code lists only
+ * their names, and Claude loads one with ToolSearch before calling it.
  *
  * When dx rewrites the tools file mid-turn (a draft plugin loaded, reloaded,
  * or kept), the bridge lists the new tools and sends Claude Code
@@ -78,7 +81,8 @@ RESULT_SECONDS = ${CLAUDE_CODE_RESULT_HOOK_WAIT_SECONDS}
 def load_tools():
     loaded = json.load(open(tools_path))
     for tool in loaded:
-        tool.setdefault("_meta", {})["anthropic/alwaysLoad"] = True
+        deferred = tool.pop("deferred", False) is True
+        tool.setdefault("_meta", {})["anthropic/alwaysLoad"] = not deferred
     return loaded
 
 

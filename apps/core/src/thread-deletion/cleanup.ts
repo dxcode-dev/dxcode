@@ -1,5 +1,5 @@
 import type { ThreadId, UserId } from "@dx/domain";
-import { unlinkThreadAttachments } from "../attachments/message.js";
+import { deleteThreadAttachments } from "../attachments/message.js";
 import type { Bindings } from "../http/types.js";
 import { threadDeletionLogger } from "../logging.js";
 import { deleteThreadMail } from "../mail/store.js";
@@ -50,38 +50,6 @@ const deleteChanges = async (bucket: R2Bucket, threadId: ThreadId) => {
 };
 
 /**
- * Files sent in the Thread's messages. A file no other Thread was sent goes,
- * bytes first, so a retry after a failure still finds its row; then the
- * Thread's links go.
- */
-const deleteAttachments = async (bindings: Bindings, threadId: ThreadId) => {
-  const db = bindings.DB;
-  const bucket = bindings.DX_STORAGE;
-  if (db === undefined || bucket === undefined) return;
-  const { results } = await db
-    .prepare(
-      `SELECT attachments.id, attachments.object_key FROM attachments
-         JOIN attachment_threads ON attachment_threads.attachment_id = attachments.id
-        WHERE attachment_threads.thread_id = ?1
-          AND NOT EXISTS (
-            SELECT 1 FROM attachment_threads AS other
-             WHERE other.attachment_id = attachments.id
-               AND other.thread_id != ?1
-          )`,
-    )
-    .bind(threadId)
-    .all<{ id: string; object_key: string }>();
-  if (results.length > 0)
-    await bucket.delete(results.map(({ object_key }) => object_key));
-  await db.batch([
-    ...results.map(({ id }) =>
-      db.prepare("DELETE FROM attachments WHERE id = ?").bind(id),
-    ),
-    unlinkThreadAttachments(db, threadId),
-  ]);
-};
-
-/**
  * Removes everything a deleted Thread left outside its tombstone, then
  * records the attempt: complete, or the steps a later retry repeats. The
  * agent history goes first, which also stops a run in progress, and the
@@ -118,7 +86,18 @@ export const purgeDeletedThread = async (
           await deleteChanges(bindings.DX_STORAGE, threadId);
       },
     ],
-    ["attachments", () => deleteAttachments(bindings, threadId)],
+    [
+      "attachments",
+      async () => {
+        if (bindings.DB === undefined || bindings.DX_STORAGE === undefined)
+          return;
+        await deleteThreadAttachments(
+          bindings.DB,
+          bindings.DX_STORAGE,
+          threadId,
+        );
+      },
+    ],
     ["storage", () => deleteThreadStorage(bindings, threadId)],
     ["artifacts", () => deleteThreadArtifacts(bindings, threadId)],
     // The Thread's Inbox: its messages' rows and bodies. The retired alias

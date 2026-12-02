@@ -157,9 +157,7 @@
   },
   "table-writes-outside-owner": {
     "apikey": 1,
-    "attachments": 1,
     "auth_waitlist": 1,
-    "claude_code_plan": 1,
     "execution_workspace": 2,
     "github_owner_grant": 1,
     "github_owner_repository_selection": 1,
@@ -167,7 +165,6 @@
     "integration_credential": 1,
     "notification": 1,
     "orb_connection": 1,
-    "personal_account": 1,
     "plugin_setting": 1,
     "project_source_authority": 1,
     "sidebar_layout_entry": 1,
@@ -180,7 +177,6 @@
     "thread_open_ask": 1,
     "thread_pane_layout": 1,
     "thread_participant": 1,
-    "thread_plan_wait": 1,
     "thread_reaction": 1,
     "thread_seen": 1,
     "thread_slot_draft": 2,
@@ -335,7 +331,7 @@
     "apps/core/src/spaces/status-line.ts": 2,
     "apps/core/src/spaces/suggestions.ts": 1,
     "apps/core/src/thread-artifacts/ask-effects.ts": 8,
-    "apps/core/src/thread-deletion/cleanup.ts": 3,
+    "apps/core/src/thread-deletion/cleanup.ts": 2,
     "apps/core/src/thread-deletion/routes.ts": 1,
     "apps/core/src/thread-search/enqueue.ts": 3,
     "apps/core/src/thread-search/index-client.ts": 1,
@@ -356,7 +352,6 @@
   "tool-name-literals": {
     "apps/core/src/agents/dx-agent-prompt.ts": 25,
     "apps/core/src/agents/dx-agent.ts": 4,
-    "apps/core/src/claude-code/restart-fixture.ts": 1,
     "apps/core/src/plugins/drafts/plugin-tool.ts": 1,
     "apps/core/src/plugins/execution/media/view-media.ts": 1,
     "apps/core/src/plugins/worker-host/agent.ts": 11,
@@ -373,7 +368,6 @@
     "apps/web/src/features/threads/transcript-activities.tsx": 14,
     "apps/web/src/features/threads/transcript-activity-summary.ts": 7,
     "apps/web/src/features/threads/transcript-code-preview-model.ts": 4,
-    "packages/transcript/src/claude-code-tools.ts": 6,
     "packages/transcript/src/mcp-app-part.ts": 1
   }
 }

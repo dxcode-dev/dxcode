@@ -130,15 +130,44 @@ export const linkMessageAttachments = async (
   }
 };
 
-/**
- * The statement that removes every record of files sent in one Thread, for
- * a deleted Thread's cleanup, which keeps it in its own D1 batch with the
- * files only that Thread was sent (thread-deletion/cleanup.ts).
- */
-export const unlinkThreadAttachments = (db: D1Database, threadId: string) =>
+/** The statement that removes every record of files sent in one Thread. */
+const unlinkThreadAttachments = (db: D1Database, threadId: string) =>
   db
     .prepare("DELETE FROM attachment_threads WHERE thread_id = ?")
     .bind(threadId);
+
+/**
+ * Remove the files sent in a deleted Thread's messages (thread-deletion's
+ * cleanup). A file no other Thread was sent goes, bytes first, so a retry
+ * after a failure still finds its row; then the Thread's links go.
+ */
+export const deleteThreadAttachments = async (
+  db: D1Database,
+  bucket: R2Bucket,
+  threadId: string,
+) => {
+  const { results } = await db
+    .prepare(
+      `SELECT attachments.id, attachments.object_key FROM attachments
+         JOIN attachment_threads ON attachment_threads.attachment_id = attachments.id
+        WHERE attachment_threads.thread_id = ?1
+          AND NOT EXISTS (
+            SELECT 1 FROM attachment_threads AS other
+             WHERE other.attachment_id = attachments.id
+               AND other.thread_id != ?1
+          )`,
+    )
+    .bind(threadId)
+    .all<{ id: string; object_key: string }>();
+  if (results.length > 0)
+    await bucket.delete(results.map(({ object_key }) => object_key));
+  await db.batch([
+    ...results.map(({ id }) =>
+      db.prepare("DELETE FROM attachments WHERE id = ?").bind(id),
+    ),
+    unlinkThreadAttachments(db, threadId),
+  ]);
+};
 
 /** Records the message's files in the Thread, then rewrites its block. */
 export const admitMessageAttachments = async (

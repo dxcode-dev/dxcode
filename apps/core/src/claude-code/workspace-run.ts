@@ -246,6 +246,12 @@ export interface ClaudeCodeDxTool {
   readonly name: string;
   readonly description: string;
   readonly inputSchema: unknown;
+  /**
+   * Claude Code defers the tool: Claude sees its name and loads it with
+   * ToolSearch before calling it. The bridge lists every other dx tool with
+   * `anthropic/alwaysLoad`.
+   */
+  readonly deferred?: true;
 }
 
 /** A skill of a repository plugin, by its folder in the workspace. */

@@ -773,6 +773,30 @@ describe("sign-in providers", () => {
         .bind(linked)
         .first(),
     ).resolves.toEqual({ name: "Linked Person", displayName: "Linked Person" });
+
+    // A name the person set stays when Google links later.
+    const named = "named-already@example.com";
+    await requestMagicLink(auth, named);
+    const namedUrl = /https?:\/\/\S+/.exec(sentEmails.at(-1)?.text ?? "")?.[0];
+    await auth.handler(new Request(namedUrl as string));
+    await env.DB.prepare(
+      `UPDATE personal_account SET display_name = 'Chosen Name'
+        WHERE user_id = (SELECT id FROM "user" WHERE email = ?)`,
+    )
+      .bind(named)
+      .run();
+    await signInWithGoogle(auth, {
+      email: named,
+      email_verified: true,
+      name: "Google Name",
+    });
+    await expect(
+      env.DB.prepare(
+        'SELECT personal_account.display_name AS displayName FROM "user" JOIN personal_account ON personal_account.user_id = "user".id WHERE email = ?',
+      )
+        .bind(named)
+        .first(),
+    ).resolves.toEqual({ displayName: "Chosen Name" });
   });
 
   for (const admission of ["waitlist", "invite"] as const)

@@ -7,6 +7,7 @@
  * the same file, which recovers the submission once the killed attempt's
  * lease lapses (about 45 seconds), and prints the reply.
  */
+import { agentTool } from "@dx/domain";
 import {
   fauxAssistantMessage,
   fauxProvider,
@@ -69,7 +70,7 @@ faux.setResponses(
         fauxAssistantMessage(
           [
             fauxToolCall(
-              "wait_for_threads",
+              agentTool("wait_for_threads"),
               { threads: ["thr_child"] },
               { id: "toolu_wait" },
             ),

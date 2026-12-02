@@ -226,6 +226,10 @@ const seedThreadData = async () => {
        VALUES (?, ?, 'Nightly', 'Run it', 'FREQ=DAILY', 'UTC', 'Daily', 'existing', 1, ?, ?, ?)`,
     ).bind(parent.id, owner, now, now, now),
     env.DB.prepare(
+      `INSERT INTO thread_plan_wait (thread_id, submission_id, resets_at, recorded_at, limit_text)
+       VALUES (?, 'sub_plan_wait', 1, ?, 'limit')`,
+    ).bind(parent.id, now),
+    env.DB.prepare(
       `INSERT INTO github_subscription (id, owner_user_id, thread_id, title, repository, filter_kind, filter_json, destination, automatic, enabled, state, equivalence_key, next_poll_at, created_at, updated_at)
        VALUES (?, ?, ?, 'CI', 'o/r', 'ci', '{}', 'this-thread', 0, 1, 'active', ?, ?, ?, ?)`,
     ).bind(
@@ -401,6 +405,7 @@ describe("Thread deletion in workerd with real D1, R2, and Durable Objects", () 
       "thread_participant",
       "thread_seen",
       "thread_schedule",
+      "thread_plan_wait",
       "github_subscription",
     ])
       expect(

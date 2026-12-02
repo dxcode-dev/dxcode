@@ -314,6 +314,15 @@ export const setClaudePlanExtraUsage = async (
     .run();
 };
 
+/**
+ * The statement that deletes a removed connection's plan state, for the
+ * caller's D1 batch so it runs in the removal's transaction.
+ */
+export const deleteClaudePlan = (db: D1Database, connectionId: string) =>
+  db
+    .prepare("DELETE FROM claude_code_plan WHERE connection_id = ?")
+    .bind(connectionId);
+
 /** A new token may be another account: its limits are not known yet. */
 export const forgetClaudePlanUsage = async (
   db: D1Database,

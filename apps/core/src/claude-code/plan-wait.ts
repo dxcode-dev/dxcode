@@ -1,5 +1,6 @@
 import { claudePlanLimitText, parseClaudePlanLimit } from "@dx/domain";
 import { automationLogger } from "../logging.js";
+import type { ThreadSelection } from "../thread-deletion/thread-selection.js";
 
 /**
  * A Thread whose submission fails on its Claude plan's limit waits for the
@@ -46,6 +47,19 @@ interface ClaudePlanWaitActivity {
   readonly planLimitText?: string;
   readonly recordedAt: string;
 }
+
+/**
+ * The statement that ends the waits of the Threads `threads` selects, for the
+ * caller's D1 batch. Example: Thread deletion passes
+ * `tombstonedThreads(ids, ownerUserId)`.
+ */
+export const deletePlanWaitsOfThreads = (
+  db: D1Database,
+  threads: ThreadSelection,
+) =>
+  db
+    .prepare(`DELETE FROM thread_plan_wait WHERE thread_id IN (${threads.sql})`)
+    .bind(...threads.params);
 
 /**
  * The statement Thread activity runs in its batch for one observation: a

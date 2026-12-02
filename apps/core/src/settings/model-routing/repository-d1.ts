@@ -10,6 +10,7 @@ import {
   Timestamp,
 } from "@dx/domain";
 import { Effect, Layer, Schema } from "effect";
+import { deleteClaudePlan } from "../../claude-code/plan.js";
 import { settingsPersistenceLogger } from "../../logging.js";
 
 const ConnectionRow = Schema.Struct({
@@ -454,11 +455,7 @@ export const ModelRoutingRepositoryD1 = (db: D1Database) =>
                       "DELETE FROM model_connection_header WHERE connection_id = ?",
                     )
                     .bind(id),
-                  db
-                    .prepare(
-                      "DELETE FROM claude_code_plan WHERE connection_id = ?",
-                    )
-                    .bind(id),
+                  deleteClaudePlan(db, id),
                   // The FK clears the binding too; `claude_connection_bound_at`
                   // stays, so its Threads take no other plan.
                   db

@@ -1,4 +1,5 @@
 import type { ClaudePlanReading } from "@dx/domain";
+import { toolSearchLoadedText } from "@dx/transcript";
 import {
   type SecretMasker,
   secretMasker,
@@ -175,7 +176,10 @@ const text = (value: unknown) => (typeof value === "string" ? value : "");
 const count = (value: unknown) =>
   typeof value === "number" && Number.isFinite(value) ? value : 0;
 
-/** Tool result content is a string or Anthropic content blocks. */
+/**
+ * Tool result content is a string or Anthropic content blocks. ToolSearch
+ * answers with a `tool_reference` block per tool it loaded.
+ */
 const toolResultText = (content: unknown): string => {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
@@ -184,6 +188,8 @@ const toolResultText = (content: unknown): string => {
       const item = record(block);
       if (item?.type === "text") return text(item.text);
       if (item?.type === "image") return "[image]";
+      if (item?.type === "tool_reference" && text(item.tool_name) !== "")
+        return toolSearchLoadedText([text(item.tool_name)]);
       return "";
     })
     .filter((part) => part !== "")

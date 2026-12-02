@@ -1,5 +1,6 @@
 import { parseMessageAuthor } from "@dx/api";
 import type { PluginCodeEvent } from "@dx/domain";
+import { PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
 import {
   type AgentFinishContext,
   type AgentStartContext,
@@ -15,6 +16,10 @@ import { refused } from "./refusal.js";
 import type { ResolvedCodePlugin } from "./resolve.js";
 import type { PluginShellGate } from "./shell.js";
 import { messageAuthorOf } from "./thread-access.js";
+
+/** How many dx tools one plugin tool call may call, from the table. */
+const TOOL_CALLS = PLUGIN_OPERATIONS["tools.call"].limits.perCall;
+
 import {
   callPluginTool,
   dispatchPluginEvent,
@@ -663,10 +668,10 @@ export const createPluginTools = (
                 `This Thread has no tool named ${name}.`,
               );
             calls += 1;
-            if (calls > 32)
+            if (calls > TOOL_CALLS)
               throw refused(
                 "limit_reached",
-                "A plugin tool call may call at most 32 tools.",
+                `A plugin tool call may call at most ${TOOL_CALLS} tools.`,
               );
             try {
               const result = await target.run({

@@ -435,7 +435,17 @@ describe("archive's Orb stop through the real route and Orb object", () => {
             accept: "application/json",
             "content-type": "application/json",
           },
-          ...(method === "POST" ? { body: "{}" } : {}),
+          // A send as the browser makes it: the Thread refuses it before
+          // anything reaches the agent.
+          ...(method === "POST"
+            ? {
+                body: JSON.stringify({
+                  kind: "user",
+                  body: "Wake up.",
+                  idempotencyKey: "archived-wake",
+                }),
+              }
+            : {}),
         },
         bindings,
       );

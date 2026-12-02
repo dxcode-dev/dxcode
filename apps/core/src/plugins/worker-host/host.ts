@@ -201,8 +201,8 @@ export interface PluginHostDependencies {
   readonly threads?: ThreadsLayer;
   /**
    * Linked accounts (`LinkedAccounts`) of the request or agent turn that
-   * made the call, built where it entered Core; a call that is its own
-   * entry has none, and `ctx.accounts.complete` builds one for it.
+   * made the call, built where it entered Core; `withHost` builds one for
+   * a call that is its own entry (a trigger, an event, a schedule).
    */
   readonly accounts?: Layer.Layer<LinkedAccounts>;
   readonly install: PluginInstallRecord;
@@ -1841,15 +1841,18 @@ export class PluginHost extends RpcTarget {
         "bad_input",
         "ctx.accounts.complete takes { linkId, externalId, label? } as strings.",
       );
-    const accounts = await import("../../notifications/accounts.js");
-    return accounts.askLinkedAccounts(
-      dependencies.accounts ??
-        accounts.LinkedAccounts.fromEnv(dependencies.bindings),
-      (accounts) =>
-        accounts.complete({
-          pluginId: dependencies.install.pluginId,
-          ...input.value,
-        }),
+    // Handed in by the call's entry (withHost builds it for one that has
+    // none), never built here per call.
+    if (dependencies.accounts === undefined)
+      throw new Error("This plugin call has no linked accounts.");
+    const { askLinkedAccounts } = await import(
+      "../../notifications/accounts.js"
+    );
+    return askLinkedAccounts(dependencies.accounts, (accounts) =>
+      accounts.complete({
+        pluginId: dependencies.install.pluginId,
+        ...input.value,
+      }),
     );
   }
 

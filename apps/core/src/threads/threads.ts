@@ -13,6 +13,7 @@ import type { MessageAttribution } from "../thread-sharing/admission.js";
 import { threadOpenRefusalReply } from "./open-reply.js";
 import { ThreadOpenRequest } from "./open-request.js";
 import type {
+  FlueAnswer,
   ThreadPosted,
   ThreadPostInput,
   ThreadPostRefusal,
@@ -114,24 +115,41 @@ export interface ThreadOpenOptions {
 export const postRefusalStatus = (refusal: string) =>
   refusal === "thread_not_found"
     ? 404
-    : refusal === "read_only"
-      ? 403
-      : refusal === "thread_archived" || refusal === "first_message_failed"
-        ? 409
-        : refusal === "rejected"
-          ? 400
-          : 503;
+    : refusal === "thread_deleted"
+      ? 410
+      : refusal === "read_only"
+        ? 403
+        : refusal === "thread_archived" || refusal === "first_message_failed"
+          ? 409
+          : refusal === "rejected"
+            ? 400
+            : 503;
 
 /** A refused post: why, from a closed list, and the sentence to show. */
 export class ThreadPostRefused extends Schema.TaggedError<ThreadPostRefused>()(
   "ThreadPostRefused",
-  { refusal: Schema.Literals(THREAD_POST_REFUSALS), message: Schema.String },
+  {
+    refusal: Schema.Literals(THREAD_POST_REFUSALS),
+    message: Schema.String,
+    /** Flue's own refusal, when Flue refused it. */
+    flue: Schema.optional(
+      Schema.Struct({
+        status: Schema.Number,
+        body: Schema.Unknown,
+        headers: Schema.Record(Schema.String, Schema.String),
+      }),
+    ),
+  },
 ) {}
 
 /** Flue's receipt for an admitted post or resume. */
 export interface ThreadPostReceipt {
   readonly submissionId: string;
   readonly deduplicated: boolean;
+  /** Recorded as chat, with no model call. */
+  readonly chat: boolean;
+  /** Flue's 202, for a caller that answers with it, such as the web send. */
+  readonly flue: FlueAnswer;
 }
 
 export interface ThreadsShape {
@@ -270,11 +288,14 @@ const posted = (outcome: () => Promise<ThreadPosted>) =>
         ? Effect.succeed({
             submissionId: result.submissionId,
             deduplicated: result.deduplicated,
+            chat: result.chat,
+            flue: result.flue,
           })
         : Effect.fail(
             new ThreadPostRefused({
               refusal: result.refusal,
               message: result.message,
+              ...(result.flue === undefined ? {} : { flue: result.flue }),
             }),
           ),
     ),
