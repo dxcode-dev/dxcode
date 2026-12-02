@@ -1,5 +1,6 @@
 import { PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
 import type { SandboxFactory } from "@flue/runtime";
+import { Schema } from "effect";
 import { environmentMaskerOf } from "../../settings/environment-variables/sandbox.js";
 import { insertPluginAudit, type PluginAuditOutcome } from "../audit/audit.js";
 import type { PluginInstallRecord } from "./host.js";
@@ -18,6 +19,10 @@ import { PluginRefused } from "./refusal.js";
 
 type Sandbox = Awaited<ReturnType<SandboxFactory["createSandbox"]>>;
 
+/** The shortest time limit a command may ask for. */
+const SHELL_MIN_TIMEOUT_MS: number = PLUGIN_OPERATIONS.exec.limits.minTimeoutMs;
+/** Whether a value fits `exec`'s input schema in the operation table. */
+const fitsExecInput = Schema.is(PLUGIN_OPERATIONS.exec.input);
 /** How long a command runs when the plugin does not say. */
 export const SHELL_DEFAULT_TIMEOUT_MS: number =
   PLUGIN_OPERATIONS.exec.limits.defaultTimeoutMs;
@@ -87,14 +92,18 @@ export class PluginShellRefused extends PluginRefused {
   override readonly name = "PluginShellRefused";
 }
 
-/** `cwd` as a clean path inside the checkout, or "." for the checkout. */
+/**
+ * `cwd` as a clean path inside the checkout, or "." for the checkout. Its
+ * length is the operation table's: Core's dispatcher checked a plugin's own
+ * `cwd` against `exec`'s input schema, and `gateWorkdirOf` checks a gate's.
+ */
 export const shellWorkdirOf = (cwd: unknown): string => {
   if (cwd === undefined || cwd === null || cwd === "" || cwd === ".")
     return ".";
-  if (typeof cwd !== "string" || cwd.length > 512)
+  if (typeof cwd !== "string")
     throw new PluginShellRefused(
       "bad_input",
-      "cwd is a folder inside the Thread's checkout, at most 512 characters.",
+      "cwd is a folder inside the Thread's checkout.",
     );
   const parts = cwd.split("/").filter((part) => part !== "" && part !== ".");
   if (cwd.startsWith("/") || cwd.startsWith("~") || parts.includes(".."))
@@ -112,10 +121,14 @@ export const shellWorkdirOf = (cwd: unknown): string => {
 
 export const shellTimeoutOf = (value: unknown): number => {
   if (value === undefined || value === null) return SHELL_DEFAULT_TIMEOUT_MS;
-  if (typeof value !== "number" || !Number.isFinite(value) || value < 1_000)
+  if (
+    typeof value !== "number" ||
+    !Number.isFinite(value) ||
+    value < SHELL_MIN_TIMEOUT_MS
+  )
     throw new PluginShellRefused(
       "bad_input",
-      `timeoutMs is a number of milliseconds from 1,000 to ${SHELL_MAX_TIMEOUT_MS.toLocaleString("en-US")}.`,
+      `timeoutMs is a number of milliseconds from ${SHELL_MIN_TIMEOUT_MS.toLocaleString("en-US")} to ${SHELL_MAX_TIMEOUT_MS.toLocaleString("en-US")}.`,
     );
   return Math.min(Math.floor(value), SHELL_MAX_TIMEOUT_MS);
 };
@@ -138,13 +151,23 @@ export const shellCommandOf = (value: unknown): string => {
 
 /** A folder the gate named: absolute inside the checkout, or relative. */
 export const gateWorkdirOf = (checkout: string, value: unknown): string => {
+  let relative = value;
   if (typeof value === "string" && value.startsWith("/")) {
     const root = checkout.replace(/\/+$/, "");
     if (value === root) return ".";
-    if (value.startsWith(`${root}/`))
-      return shellWorkdirOf(value.slice(root.length + 1));
+    if (value.startsWith(`${root}/`)) relative = value.slice(root.length + 1);
   }
-  return shellWorkdirOf(value);
+  // Another plugin's tool.call answer named it, so the dispatcher did not
+  // check it: `exec`'s input schema does here.
+  if (
+    typeof relative === "string" &&
+    !fitsExecInput({ command: "", cwd: relative })
+  )
+    throw new PluginShellRefused(
+      "bad_input",
+      "A tool.call plugin answered a cwd that does not fit exec's input.",
+    );
+  return shellWorkdirOf(relative);
 };
 
 /** Where the guest keeps each running command's process group. */

@@ -2,6 +2,9 @@ import type { ThreadId, UserId } from "@dx/domain";
 import { deleteLinksOfThreads } from "../automations/links.js";
 import { deleteSchedulesOfThreads } from "../automations/schedules.js";
 import { deletePlanWaitsOfThreads } from "../claude-code/plan-wait.js";
+import { deleteVisitsOfSpaces } from "../spaces/catch-up.js";
+import { deleteCommentsOfThreads } from "../spaces/message-comments/store.js";
+import { deleteOpenAsksOfThreads } from "../thread-artifacts/ask-effects.js";
 import { deleteFollowersOfThreads } from "../thread-sharing/members.js";
 import { deleteReactionsOfThreads } from "../thread-sharing/message-reactions.js";
 import { deleteParticipantsOfThreads } from "../thread-sharing/service.js";
@@ -134,18 +137,10 @@ export const tombstoneStatements = (
       )
       .bind(ids, ownerUserId),
     deleteLinksOfThreads(db, tombstoned),
-    db
-      .prepare(`DELETE FROM thread_open_ask WHERE ${tombstoneOf("thread_id")}`)
-      .bind(ids, ownerUserId),
-    db
-      .prepare(
-        `DELETE FROM space_visit WHERE ${tombstoneOf("space_thread_id")}`,
-      )
-      .bind(ids, ownerUserId),
+    deleteOpenAsksOfThreads(db, tombstoned),
+    deleteVisitsOfSpaces(db, tombstoned),
     // What people wrote about a deleted Space's messages goes with them.
-    db
-      .prepare(`DELETE FROM space_comment WHERE ${tombstoneOf("thread_id")}`)
-      .bind(ids, ownerUserId),
+    deleteCommentsOfThreads(db, tombstoned),
     deleteReactionsOfThreads(db, tombstoned),
   ];
 };

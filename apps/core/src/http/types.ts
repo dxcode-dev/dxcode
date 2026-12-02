@@ -8,6 +8,7 @@ import type { DxAuth } from "../auth/better-auth.js";
 import type { BrowserSessionLookup } from "../auth/request-auth.js";
 import type { BrowserSessionBinding } from "../auth/session-sockets.js";
 import type { OrbContainerObject } from "../execution/cloudflare/orb-container-object.js";
+import type { SourceControlShape } from "../source-control/source-control.js";
 import type { ThreadsLayer } from "../threads/threads.js";
 
 export interface Bindings {
@@ -258,6 +259,11 @@ export interface Variables {
    * request enters the Worker (`provideThreads`).
    */
   readonly threads: ThreadsLayer;
+  /**
+   * The source-control service for this request, built from `env` on its
+   * first use, after the request's D1 session (`requestSourceControl`).
+   */
+  readonly sourceControl?: SourceControlShape;
   /**
    * The response answers a caller outside dx on dx's origin (a direct
    * trigger): no cookie is set on it, a D1 bookmark included.

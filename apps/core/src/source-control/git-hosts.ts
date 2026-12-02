@@ -1,4 +1,9 @@
-import { sourceControlProviders } from "./provider-registry.js";
+import { connectedProviders, readThreadOwner } from "./connected.js";
+import { sourceControlFacts } from "./descriptors.js";
+import {
+  createSourceControlRegistry,
+  type SourceControlRegistry,
+} from "./provider-registry.js";
 
 /**
  * One Git host as it applies to one Thread, the data dxd writes Git
@@ -13,9 +18,6 @@ export interface ThreadGitHost {
   readonly runnerCredentialFallback: boolean;
 }
 
-const declaredHosts = () =>
-  sourceControlProviders().flatMap((adapter) => adapter.gitHosts);
-
 const applied = (
   hosts: ReadonlyArray<ThreadGitHost>,
 ): ReadonlyArray<ThreadGitHost> =>
@@ -28,54 +30,51 @@ const applied = (
  */
 export const ownerlessGitHosts = (): ReadonlyArray<ThreadGitHost> =>
   applied(
-    declaredHosts().map((host) => ({
-      host: host.host,
-      sshToHttps: host.sshToHttps === "always",
-      runnerCredentialFallback: host.runnerCredentialFallback,
-    })),
+    sourceControlFacts.flatMap((facts) =>
+      facts.gitHosts.map((host) => ({
+        host: host.host,
+        sshToHttps: host.sshToHttps === "always",
+        runnerCredentialFallback: host.runnerCredentialFallback,
+      })),
+    ),
   );
 
 /**
  * Every enabled provider's Git hosts as they apply to the Thread, in registry
- * order, with one D1 read for the hosts whose SSH rewrite holds only while the
- * Thread owner is connected.
+ * order: the providers whose SSH rewrite holds only while the Thread's owner
+ * is `connected` are asked at once, after the owner is read (`owner`).
  */
 export const threadGitHosts = async (
   db: D1Database,
   threadId: string,
+  // `connected` reads D1 alone.
+  registry: SourceControlRegistry = createSourceControlRegistry({
+    db,
+    env: {},
+  }),
+  owner: () => Promise<string | undefined> = () =>
+    readThreadOwner(db, threadId),
 ): Promise<ReadonlyArray<ThreadGitHost>> => {
-  const hosts = declaredHosts();
-  // Each conditional host's column in the one row read below.
-  const conditional = hosts.flatMap((host) =>
-    host.sshToHttps === "always" ? [] : [{ host, rule: host.sshToHttps }],
+  const conditional = registry.adapters.flatMap((adapter) =>
+    adapter.gitHosts.some((host) => host.sshToHttps === "while-connected")
+      ? [adapter.descriptor.provider]
+      : [],
   );
-  const columns = new Map(
-    conditional.map(({ host }, index) => [host, `host_${index}`] as const),
+  const ownerUserId = conditional.length === 0 ? undefined : await owner();
+  const connected = new Set(
+    ownerUserId === undefined
+      ? []
+      : await connectedProviders(registry, ownerUserId, conditional),
   );
-  const row =
-    conditional.length === 0
-      ? null
-      : await db
-          .prepare(
-            `SELECT ${conditional
-              .map(
-                ({ host, rule }) =>
-                  `${rule.whileConnectedSql("t.owner_user_id")} AS ${columns.get(host)}`,
-              )
-              .join(", ")}
-               FROM threads t
-              WHERE t.id = ?`,
-          )
-          .bind(threadId)
-          .first<Record<string, number>>();
   return applied(
-    hosts.map((host) => {
-      const column = columns.get(host);
-      return {
+    registry.adapters.flatMap((adapter) =>
+      adapter.gitHosts.map((host) => ({
         host: host.host,
-        sshToHttps: column === undefined ? true : row?.[column] === 1,
+        sshToHttps:
+          host.sshToHttps === "always" ||
+          connected.has(adapter.descriptor.provider),
         runnerCredentialFallback: host.runnerCredentialFallback,
-      };
-    }),
+      })),
+    ),
   );
 };

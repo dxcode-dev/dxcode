@@ -4,7 +4,11 @@ import type {
   LiveSourceGrant,
   SourceControlProvider,
 } from "./provider.js";
-import { sourceControlProvider } from "./provider-registry.js";
+
+/** The adapter a stored provider id names, as far as healing asks it. */
+export type HealingAdapterFor = (
+  provider: string,
+) => Pick<SourceControlProvider, "liveGrant" | "isWorkspaceGrant"> | undefined;
 
 /**
  * The member's own connection that can reach a workspace Project's
@@ -13,9 +17,8 @@ import { sourceControlProvider } from "./provider-registry.js";
  * (Bitbucket decides repository access).
  */
 export const memberSourceGrant = (
-  db: D1Database,
   input: GrantLookup & { readonly provider: SourceControlProvider },
-) => input.provider.memberGrant(db, input);
+) => input.provider.memberGrant(input);
 
 const sameGrant = (
   live: LiveSourceGrant,
@@ -58,6 +61,7 @@ const moveProjectBinding = (
  */
 export const healProjectSourceAuthority = async (
   db: D1Database,
+  adapterFor: HealingAdapterFor,
   projectId: string,
   userId: string,
 ) => {
@@ -73,9 +77,9 @@ export const healProjectSourceAuthority = async (
     .bind(projectId, userId)
     .first<Record<string, string | number | null>>();
   if (row === null) return false;
-  const provider = sourceControlProvider(String(row.provider));
+  const provider = adapterFor(String(row.provider));
   if (provider === undefined) return false;
-  const live = await provider.liveGrant(db, {
+  const live = await provider.liveGrant({
     userId,
     repositoryId: String(row.provider_repository_id),
     preferredGrantId: String(row.owner_grant_id),
@@ -97,6 +101,7 @@ export const healProjectSourceAuthority = async (
  */
 export const healThreadSourceAuthority = async (
   db: D1Database,
+  adapterFor: HealingAdapterFor,
   threadId: string,
 ) => {
   const row = await db
@@ -113,13 +118,13 @@ export const healThreadSourceAuthority = async (
     .bind(threadId)
     .first<Record<string, string | number | null>>();
   if (row === null) return false;
-  const provider = sourceControlProvider(String(row.provider));
+  const provider = adapterFor(String(row.provider));
   if (provider === undefined) return false;
   const userId = String(row.owner_user_id);
   const from = String(row.owner_grant_id);
   // A workspace grant follows its workspace binding, never a person.
-  if (await provider.isWorkspaceGrant(db, from)) return false;
-  const live = await provider.liveGrant(db, {
+  if (await provider.isWorkspaceGrant(from)) return false;
+  const live = await provider.liveGrant({
     userId,
     repositoryId: String(row.provider_repository_id),
     preferredGrantId: from,

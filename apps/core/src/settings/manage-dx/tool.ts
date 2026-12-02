@@ -35,6 +35,11 @@ import {
   readProjectOrbScripts,
   writeProjectOrbScript,
 } from "../../projects/orb-script-store.js";
+import {
+  SourceControl,
+  type SourceControlShape,
+  sourceControlOf,
+} from "../../source-control/source-control.js";
 import type { ThreadToolsContext } from "../../threads/agent-tools.js";
 import { ownerRequest } from "../../threads/owner-request.js";
 import { readZipArchive } from "../plugins/bundles/zip.js";
@@ -358,6 +363,8 @@ const DESCRIPTION = [
 interface RunContext {
   readonly db: D1Database;
   readonly bindings: ThreadToolsContext["bindings"];
+  /** Source control for this call, built once from its env. */
+  readonly sourceControl: SourceControlShape;
   readonly threadId: string;
   readonly owner: UserId;
   readonly projectId: string;
@@ -385,7 +392,13 @@ const loadRunContext = async (
 ): Promise<
   Omit<
     RunContext,
-    "db" | "bindings" | "threadId" | "signal" | "ownerTurn" | "askedIn"
+    | "db"
+    | "bindings"
+    | "sourceControl"
+    | "threadId"
+    | "signal"
+    | "ownerTurn"
+    | "askedIn"
   >
 > => {
   const row = await db
@@ -2038,7 +2051,7 @@ const projectScripts = async (run: RunContext, input: InputData) => {
     );
   await ensureRepositoryOrbFilesImported({
     db: run.db,
-    bindings: run.bindings,
+    sourceControl: run.sourceControl,
     projectId,
     userId: run.owner,
   });
@@ -2254,6 +2267,7 @@ export const createManageDxTool = (
       const run: RunContext = {
         db,
         bindings,
+        sourceControl: sourceControlOf(SourceControl.fromEnv(bindings)),
         threadId,
         ...loaded,
         ...(signal === undefined ? {} : { signal }),

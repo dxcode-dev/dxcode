@@ -28,7 +28,7 @@ import {
   workspaceReadOnlyFailure,
 } from "../orb-disk/read-only.js";
 import { classifyRunFailure, markRunFailure } from "../runtime/run-failure.js";
-import { sourceControlProvider } from "./provider-registry.js";
+import { sourceControlFacts } from "./descriptors.js";
 import {
   SourceRuntimeBroker,
   type SourceRuntimeBrokerShape,
@@ -1183,8 +1183,9 @@ const makeSourceWorkspaceService = (
       // dx initializes only the private submodules the Project selected, and
       // only on a provider that supports them (GitHub). Every other submodule
       // stays the user's to manage.
-      for (const module of sourceControlProvider(provider)
-        ?.privateSubmodules === undefined
+      for (const module of sourceControlFacts.find(
+        (facts) => facts.descriptor.provider === provider,
+      )?.privateSubmodulesSupported !== true
         ? []
         : checkout.modules) {
         const selected = source.privateSubmodules.find(

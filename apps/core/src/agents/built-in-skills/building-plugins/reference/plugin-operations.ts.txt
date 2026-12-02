@@ -176,7 +176,7 @@ export interface PluginConfirmWithFieldsOptions {
 export interface PluginExecOptions {
   /**
    * A folder in the Thread's checkout, relative to it; the checkout by
-   * default.
+   * default. At most 512 characters.
    */
   readonly cwd?: string;
   /** 1,000 to `SHELL_MAX_TIMEOUT_MS`; `SHELL_DEFAULT_TIMEOUT_MS` by default. */
@@ -1035,7 +1035,7 @@ export interface ExecInput {
   readonly command: string;
   /**
    * A folder in the Thread's checkout, relative to it; the checkout by
-   * default.
+   * default. At most 512 characters.
    */
   readonly cwd?: string;
   /** 1,000 to `SHELL_MAX_TIMEOUT_MS`; `SHELL_DEFAULT_TIMEOUT_MS` by default. */
@@ -1081,6 +1081,7 @@ export type TriggersUrlOutput = string;
 
 /** What `notifications.send` takes. */
 export interface NotificationsSendInput {
+  /** At most 128 characters. */
   readonly threadId: string;
   /** User ids or `@handles`, at most 20; a personal install may leave it out. */
   readonly to?: ReadonlyArray<string>;
@@ -1097,6 +1098,7 @@ export interface NotificationsSendInput {
    * answered by then.
    */
   readonly ask?: {
+    /** At most 128 characters. */
     readonly id: string;
     readonly deadline?: string;
   };
@@ -1119,7 +1121,8 @@ export type NotificationsSendOutput = {
 /** What `notifications.outcome` takes. */
 export interface NotificationsOutcomeInput {
   readonly deliveryId: string;
-  readonly outcome: DeliveryOutcome;
+  /** `answered`, the name before asks, still means `picked_up`. */
+  readonly outcome: DeliveryOutcome | "answered";
 }
 /** What `notifications.outcome` returns. */
 export type NotificationsOutcomeOutput = {
@@ -1140,6 +1143,7 @@ export type NotificationsRespondOutput = {
 
 /** What `asks.get` takes. */
 export interface AsksGetInput {
+  /** At most 128 characters. */
   readonly id: string;
 }
 /** What `asks.get` returns. */
@@ -1147,6 +1151,7 @@ export type AsksGetOutput = AskInfo | null;
 
 /** What `asks.update` takes. */
 export interface AsksUpdateInput {
+  /** At most 128 characters. */
   readonly id: string;
   readonly deadline: string | null;
 }
@@ -1155,6 +1160,7 @@ export type AsksUpdateOutput = AskInfo | null;
 
 /** What `asks.answer` takes. */
 export interface AsksAnswerInput {
+  /** At most 128 characters. */
   readonly id: string;
   readonly choice?: string;
   readonly userId?: string;
@@ -1167,6 +1173,7 @@ export type AsksAnswerOutput = {
 
 /** What `asks.close` takes. */
 export interface AsksCloseInput {
+  /** At most 128 characters. */
   readonly id: string;
 }
 /** What `asks.close` returns. */
@@ -1849,6 +1856,7 @@ export const PLUGIN_OPERATION_LIMITS = {
   "ui.prompt": { waiting: 8, defaultSeconds: 300, maxSeconds: 1800 },
   "ui.notify": { perMinute: 10, messageChars: 500 },
   exec: {
+    minTimeoutMs: 1000,
     defaultTimeoutMs: 30000,
     maxTimeoutMs: 60000,
     outputBytes: 131072,
@@ -2108,6 +2116,7 @@ export interface PluginNotifications {
    * `conflict`, `failed`, `call_ended`, `not_found`.
    */
   send?(options: {
+    /** At most 128 characters. */
     readonly threadId: string;
     /** User ids or `@handles`, at most 20; a personal install may leave it out. */
     readonly to?: ReadonlyArray<string>;
@@ -2124,6 +2133,7 @@ export interface PluginNotifications {
      * nobody answered by then.
      */
     readonly ask?: {
+      /** At most 128 characters. */
       readonly id: string;
       readonly deadline?: string;
     };
@@ -2149,7 +2159,8 @@ export interface PluginNotifications {
    */
   outcome?(options: {
     readonly deliveryId: string;
-    readonly outcome: DeliveryOutcome;
+    /** `answered`, the name before asks, still means `picked_up`. */
+    readonly outcome: DeliveryOutcome | "answered";
   }): Promise<{
     readonly recorded: boolean;
   }>;
@@ -2181,6 +2192,8 @@ export interface PluginAsks {
    * email, or in dx: your workspace's members for a workspace install, you for
    * your own".
    * Refusals: `not_granted`, `bad_input`, `call_ended`, `not_found`.
+   *
+   * @param id At most 128 characters.
    */
   get(id: string): Promise<AskInfo | null>;
   /**
@@ -2190,6 +2203,8 @@ export interface PluginAsks {
    * email, or in dx: your workspace's members for a workspace install, you for
    * your own".
    * Refusals: `not_granted`, `bad_input`, `call_ended`, `not_found`.
+   *
+   * @param id At most 128 characters.
    */
   update(
     id: string,
@@ -2206,6 +2221,8 @@ export interface PluginAsks {
    * email, or in dx: your workspace's members for a workspace install, you for
    * your own".
    * Refusals: `not_granted`, `bad_input`, `call_ended`, `not_found`.
+   *
+   * @param id At most 128 characters.
    */
   answer(
     id: string,
@@ -2224,6 +2241,8 @@ export interface PluginAsks {
    * email, or in dx: your workspace's members for a workspace install, you for
    * your own".
    * Refusals: `not_granted`, `bad_input`, `call_ended`, `not_found`.
+   *
+   * @param id At most 128 characters.
    */
   close(id: string): Promise<AskInfo | null>;
 }

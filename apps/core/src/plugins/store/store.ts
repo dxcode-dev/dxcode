@@ -51,6 +51,7 @@ export interface PluginStoreShape {
 }
 
 const limits = PLUGIN_OPERATIONS["storage.set"].limits;
+const listLimits = PLUGIN_OPERATIONS["storage.list"].limits;
 const tableOf = (owner: StoreOwner) =>
   owner.repository ? "repository_plugin_storage" : "plugin_install_storage";
 const number = (value: number) => value.toLocaleString("en-US");
@@ -133,7 +134,7 @@ export class PluginStore extends Context.Service<
                   WHERE plugin_id = ? AND substr(key, 1, length(?2)) = ?2
                   ORDER BY key LIMIT ?3`,
               )
-              .bind(owner.pluginId, prefix, limits.keys)
+              .bind(owner.pluginId, prefix, listLimits.keys)
               .all<{ key: string }>();
             return rows.results.map(({ key }) => key);
           }),

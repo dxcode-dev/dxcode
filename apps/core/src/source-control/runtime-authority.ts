@@ -6,10 +6,15 @@ import {
 import { Context, Effect, Layer } from "effect";
 import { sourceAccessDenied } from "./authority.js";
 import {
+  githubHealing,
   readLiveGrantAuthority,
   validateLiveGrantAuthority,
 } from "./github/grants.js";
-import { healThreadSourceAuthority, withHealedSource } from "./heal.js";
+import {
+  type HealingAdapterFor,
+  healThreadSourceAuthority,
+  withHealedSource,
+} from "./heal.js";
 
 export interface RuntimeSourceAuthority {
   readonly threadId: string;
@@ -62,7 +67,15 @@ const number = (value: unknown) =>
 const string = (value: unknown) =>
   typeof value === "string" ? value : undefined;
 
-export const SourceAuthorityRepositoryD1 = (db: D1Database) =>
+/**
+ * GitHub's runtime authority from D1. A refused check heals onto the owner's
+ * live grant through `adapterFor` (GitHub's grants unless given).
+ */
+export const SourceAuthorityRepositoryD1 = (
+  db: D1Database,
+  adapterFor: HealingAdapterFor = (provider) =>
+    provider === "github" ? githubHealing(db) : undefined,
+) =>
   Layer.succeed(
     SourceAuthorityRepository,
     SourceAuthorityRepository.of({
@@ -70,7 +83,7 @@ export const SourceAuthorityRepositoryD1 = (db: D1Database) =>
         Effect.tryPromise({
           try: () =>
             withHealedSource(
-              () => healThreadSourceAuthority(db, threadId),
+              () => healThreadSourceAuthority(db, adapterFor, threadId),
               async (): Promise<RuntimeSourceAuthority> => {
                 const row = await db
                   .prepare(`

@@ -24,6 +24,8 @@ import {
   IntegrationCredentialVaultD1,
 } from "../../settings/integrations/credential-vault.js";
 import { authorizeProjectSource, authorizeRunStart } from "../admission.js";
+import { createSourceControlRegistry } from "../provider-registry.js";
+import { SourceControl, sourceControlOf } from "../source-control.js";
 import {
   createBitbucketControlPlane,
   disconnectBitbucket,
@@ -857,7 +859,6 @@ describe("Bitbucket OAuth and source lifecycle with migrated SQLite", () => {
     await Effect.runPromise(
       bitbucketRuntimeBroker(f.db, {
         ...bindings,
-        DB: f.db,
       }).withCommandEnvironment(
         threadId,
         userId,
@@ -924,18 +925,21 @@ describe("Bitbucket OAuth and source lifecycle with migrated SQLite", () => {
         .get()?.owner_grant_id,
     });
     const createThread = () =>
-      authorizeProjectSource({
-        db: f.db,
-        bindings: { ...bindings, DB: f.db } as never,
-        projectId,
-        ownerUserId: userId,
-        fetcher: f.fetcher,
-      });
+      authorizeProjectSource(
+        {
+          db: f.db,
+          registry: createSourceControlRegistry({ db: f.db, env: bindings }),
+        },
+        {
+          projectId,
+          ownerUserId: userId,
+          fetcher: f.fetcher,
+        },
+      );
     const runCommand = () =>
       Effect.runPromise(
         bitbucketRuntimeBroker(f.db, {
           ...bindings,
-          DB: f.db,
         }).withCommandEnvironment(
           threadId,
           userId,
@@ -1038,7 +1042,9 @@ describe("Bitbucket OAuth and source lifecycle with migrated SQLite", () => {
 
       const result = await ensureRepositoryOrbFilesImported({
         db: f.db,
-        bindings: { ...bindings, DB: f.db } as never,
+        sourceControl: sourceControlOf(
+          SourceControl.fromEnv({ ...bindings, DB: f.db }),
+        ),
         projectId,
         userId,
         fetcher: f.fetcher,
@@ -1117,7 +1123,6 @@ describe("Bitbucket OAuth and source lifecycle with migrated SQLite", () => {
       Effect.runPromise(
         bitbucketRuntimeBroker(f.db, {
           ...bindings,
-          DB: f.db,
         }).withCommandEnvironment(
           threadId,
           userId,
@@ -1179,7 +1184,6 @@ describe("Bitbucket OAuth and source lifecycle with migrated SQLite", () => {
     await Effect.runPromise(
       bitbucketRuntimeBroker(f.db, {
         ...bindings,
-        DB: f.db,
       }).withCommandEnvironment(
         threadId,
         userId,
@@ -1275,7 +1279,6 @@ describe("Bitbucket OAuth and source lifecycle with migrated SQLite", () => {
     await Effect.runPromise(
       bitbucketRuntimeBroker(f.db, {
         ...bindings,
-        DB: f.db,
       }).withCommandEnvironment(
         threadId,
         userId,

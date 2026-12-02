@@ -1,15 +1,43 @@
 import { env } from "cloudflare:test";
-import { ProjectRepository, ThreadRepository, type UserId } from "@dx/domain";
-import { Effect } from "effect";
+import {
+  ProjectRepository,
+  ThreadId,
+  ThreadRepository,
+  type UserId,
+} from "@dx/domain";
+import type { FlueEventContext, FlueObservation, Sandbox } from "@flue/runtime";
+import { Effect, Schema } from "effect";
 import { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAgentAdmission } from "../../src/agents/admission.js";
 import app from "../../src/app.js";
 import { authenticate } from "../../src/auth/authenticate.js";
 import { authorizeApiTokenScope } from "../../src/auth/authorize-api-token-scope.js";
+import {
+  authorizeActiveThread,
+  commandEnvironmentRevision,
+} from "../../src/execution/command-preflight.js";
 import { errorHandler } from "../../src/http/http-errors.js";
 import { requestId } from "../../src/http/request-id.js";
 import type { AppEnv, Bindings } from "../../src/http/types.js";
+import { observeFlueEvent } from "../../src/observability/flue.js";
+import {
+  resolveAgentAdditionalRepositories,
+  resolveAgentBugReportReader,
+  resolveAgentCodePlugins,
+  resolveAgentMailbox,
+  resolveAgentOrbThreadState,
+  resolveAgentPluginTools,
+  resolveAgentRunner,
+  resolveAgentStartingSpace,
+  resolveAgentWorkspaceInstructions,
+} from "../../src/plugins/agent-context.js";
+import { createCodeTools } from "../../src/plugins/code/tools.js";
+import { composeExecutionWorkspaces } from "../../src/plugins/execution/provider.js";
+import { TEST_RUNNER_PROFILE_CATALOG } from "../../src/testing/bindings.js";
+import { initialSubmissionId } from "../../src/threads/initial-dispatch.js";
+import { createThreadRoutes } from "../../src/threads/routes.js";
+import { provideThreads } from "../../src/threads/threads.js";
 import {
   countD1Calls,
   type D1Call,
@@ -29,7 +57,17 @@ import { runRepositories } from "./runtime.js";
  * - token only: the session token alone, so every session lookup reads D1.
  *
  * A request may read the session from D1 at most once and never introspects
- * the schema. DX_RECORD_D1_CALLS=<name> writes the counts to
+ * the schema.
+ *
+ * The same counting then prices what one active person does (measure 1 of
+ * wiki/architecture-direction.md, "What to measure before choosing"): open
+ * Home, open a Thread, send a message, start a Thread, one agent turn with
+ * a tool call, and one plugin call. A web action is the requests the web app
+ * sends for it; a turn is the D1 work its Durable Object and Flue's
+ * observations make. Each is counted to the response and again with the
+ * work it leaves running (waitUntil).
+ *
+ * DX_RECORD_D1_CALLS=<name> writes the counts to
  * artifacts/request-d1-calls/<name>.json:
  *
  *   DX_RECORD_D1_CALLS=after pnpm exec vitest run \
@@ -48,6 +86,9 @@ const bindings: Bindings = {
   DX_AUTH_TRUSTED_ORIGINS: origin,
   BETTER_AUTH_SECRET: "request-d1-calls-secret-0000000000000",
   DX_INSTALLED_PLUGINS: "speech",
+  DX_RUNNER_PROFILE_CATALOG: TEST_RUNNER_PROFILE_CATALOG,
+  // Workers AI, which serves a new Thread's default model.
+  AI: { run: async () => ({}) } as unknown as Ai,
   DX_STORAGE: env.DX_STORAGE,
   REALTIME_HUB: env.REALTIME_HUB,
 };
@@ -168,11 +209,44 @@ messageApp.use("/v1/*", authenticate);
 messageApp.use("/v1/*", authorizeApiTokenScope);
 messageApp.route(
   "/v1/agents/dx",
-  useAgentAdmission(new Hono<AppEnv>()).post("/:threadId", (context) =>
-    context.json({ submissionId: "accepted" }, 202),
-  ),
+  useAgentAdmission(new Hono<AppEnv>())
+    .post("/:threadId", (context) =>
+      context.json({ submissionId: "accepted" }, 202),
+    )
+    // The Thread page's history read: Flue answers it from its Durable
+    // Object's storage, so only the admission reads D1.
+    .get("/:threadId", (context) =>
+      context.json({ messages: [], settlements: [] }),
+    ),
 );
 messageApp.onError(errorHandler);
+
+/**
+ * Thread creation as app.ts mounts it, with what the route starts outside
+ * D1 replaced: Flue's admission of the first message (answered with the
+ * receipt Flue would give), the title model, the agent's warm-up, and the
+ * Thread's Durable Objects.
+ */
+const startApp = new Hono<AppEnv>();
+startApp.use("*", requestId);
+startApp.use("*", provideThreads);
+startApp.use("/v1/*", authenticate);
+startApp.use("/v1/*", authorizeApiTokenScope);
+startApp.route(
+  "/v1/threads",
+  createThreadRoutes(
+    async (request) =>
+      ({
+        submissionId: await initialSubmissionId(request.id as never),
+      }) as never,
+    async () => undefined,
+    async () => null,
+    undefined,
+    undefined,
+    async () => undefined,
+  ),
+);
+startApp.onError(errorHandler);
 
 const routes: ReadonlyArray<{
   readonly app?: Hono<AppEnv>;
@@ -249,7 +323,8 @@ const send = async (route: (typeof routes)[number], cookie: string) => {
   const calls = [...counter.calls];
   await response.arrayBuffer();
   await Promise.allSettled(pending);
-  return { status: response.status, calls };
+  // And with the work the request left running.
+  return { status: response.status, calls, all: [...counter.calls] };
 };
 
 const results: Record<string, unknown> = {};
@@ -270,28 +345,6 @@ describe("D1 round trips per authenticated request", () => {
       expect(counts["better auth session"] ?? 0).toBeLessThanOrEqual(1);
       expect(counts["better auth user"] ?? 0).toBeLessThanOrEqual(1);
     });
-  });
-
-  it("records the counts when asked", async () => {
-    if (__DX_RECORD_D1_CALLS__ === "") return;
-    await expect(
-      `${JSON.stringify(
-        {
-          source:
-            "apps/core/test/worker/request-d1-calls.test.ts (local workerd, real D1)",
-          notes: [
-            "Counted up to the response, on the second request per route and cookie jar.",
-            "roundTrips: D1 calls (a batch is one); statements: each batched statement; sequential: longest chain of non-overlapping calls.",
-            "purposes: statements by what they are for; route is the route's own work.",
-          ],
-          requests: results,
-        },
-        null,
-        2,
-      )}\n`,
-    ).toMatchFileSnapshot(
-      `../../../../artifacts/request-d1-calls/${__DX_RECORD_D1_CALLS__}.json`,
-    );
   });
 });
 
@@ -363,4 +416,442 @@ describe("Sharing the request's session lookup", () => {
       expect(after.status).toBe(401);
     },
   );
+});
+
+/** A request the web app sends, as `send` takes it. */
+const request = (
+  name: string,
+  path: () => string,
+  init: () => RequestInit = () => ({}),
+  routeApp?: Hono<AppEnv>,
+) => ({
+  name,
+  status: 0,
+  path,
+  init,
+  ...(routeApp === undefined ? {} : { app: routeApp }),
+});
+
+const json = (method: string, body: unknown) => () => ({
+  method,
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+/**
+ * What the web app sends for each action (apps/web: bootstrap.ts,
+ * same-origin-fetch.ts, router.tsx, home-route.tsx, thread-workspace.tsx,
+ * thread-mutations.ts). Requests only some people send, such as Spaces,
+ * the mailbox, or a Thread shared with them, are left out; so are the
+ * realtime socket and Flue's live stream, which hold a connection open.
+ */
+const actions: ReadonlyArray<{
+  readonly name: string;
+  readonly requests: ReadonlyArray<ReturnType<typeof request>>;
+}> = [
+  {
+    // A cold load of / once signed in, with the desktop composer mounted.
+    name: "open Home",
+    requests: [
+      request("GET /api/auth/get-session", () => "/api/auth/get-session"),
+      request("GET /v1/shell", () => "/v1/shell"),
+      request(
+        "GET /v1/settings/personal/account",
+        () => "/v1/settings/personal/account",
+      ),
+      request("GET /v1/sidebar-layout", () => "/v1/sidebar-layout"),
+      request(
+        "GET /v1/deployment/cloud/status",
+        () => "/v1/deployment/cloud/status",
+      ),
+      request("GET /v1/onboarding", () => "/v1/onboarding"),
+      request("GET /v1/bug-reports/access", () => "/v1/bug-reports/access"),
+      request(
+        "PUT /v1/settings/personal/time-zone",
+        () => "/v1/settings/personal/time-zone",
+        json("PUT", { timeZone: "Asia/Kolkata" }),
+      ),
+      request(
+        "GET /v1/settings/personal/feedback-widget",
+        () => "/v1/settings/personal/feedback-widget",
+      ),
+      request("GET /v1/plugin-agents/modes", () => "/v1/plugin-agents/modes"),
+      request("GET /v1/plugins/views", () => "/v1/plugins/views"),
+      request(
+        "GET /v1/settings/personal/orb-providers",
+        () => "/v1/settings/personal/orb-providers",
+      ),
+      request(
+        "GET /v1/drafts/workspaces/personal/new-thread",
+        () => "/v1/drafts/workspaces/personal/new-thread",
+      ),
+    ],
+  },
+  {
+    // From Home: what the Thread page adds to the app shell.
+    name: "open a Thread",
+    requests: [
+      request("GET /v1/threads/:threadId", () => `/v1/threads/${threadId}`),
+      request(
+        "GET /v1/threads/:threadId/layout",
+        () => `/v1/threads/${threadId}/layout`,
+      ),
+      request(
+        "GET /v1/agents/dx/:threadId?view=history",
+        () =>
+          `/v1/agents/dx/${threadId}?view=history&promptLimit=5&maxBytes=1048576`,
+        undefined,
+        messageApp,
+      ),
+      request(
+        "GET /v1/threads/:threadId/draft",
+        () => `/v1/threads/${threadId}/draft`,
+      ),
+      request("GET /v1/projects/:projectId", () => `/v1/projects/${projectId}`),
+      request(
+        "GET /v1/threads/:threadId/plugin-ui",
+        () => `/v1/threads/${threadId}/plugin-ui`,
+      ),
+      request(
+        "GET /v1/threads/:threadId/message-reactions",
+        () => `/v1/threads/${threadId}/message-reactions`,
+      ),
+      request("GET /v1/asks?threadId", () => `/v1/asks?threadId=${threadId}`),
+      request(
+        "GET /v1/threads/:threadId/automations",
+        () => `/v1/threads/${threadId}/automations`,
+      ),
+      request(
+        "POST /v1/threads/:threadId/seen",
+        () => `/v1/threads/${threadId}/seen`,
+        json("POST", {}),
+      ),
+    ],
+  },
+  {
+    // The message reaches Flue's Durable Object; the turn it starts is
+    // counted below.
+    name: "send a message",
+    requests: [
+      routes.find((route) => route.name === "POST /v1/agents/dx/:threadId") ??
+        request("missing", () => "/"),
+    ],
+  },
+  {
+    // The composer's send: the Thread and its first message in one request.
+    // The Thread page it opens is "open a Thread".
+    name: "start a Thread",
+    requests: [
+      request(
+        "POST /v1/threads",
+        () => "/v1/threads",
+        () =>
+          json("POST", {
+            threadId: `thr_${crypto.randomUUID()}`,
+            projectId,
+            initialMessage: { body: "Fix the flaky test", attachments: [] },
+          })(),
+        startApp,
+      ),
+    ],
+  },
+];
+
+const actionResults: Record<string, unknown> = {};
+const total = (
+  counted: ReadonlyArray<{ calls: ReadonlyArray<D1Call> }>,
+): { roundTrips: number; statements: number } =>
+  counted.reduce(
+    (sum, { calls }) => {
+      const { roundTrips, statements } = summarizeD1Calls(calls);
+      return {
+        roundTrips: sum.roundTrips + roundTrips,
+        statements: sum.statements + statements,
+      };
+    },
+    { roundTrips: 0, statements: 0 },
+  );
+
+describe("D1 calls per action of one active person", () => {
+  it.each(actions)("$name", async (action) => {
+    const requests: Record<string, unknown> = {};
+    const toResponse: Array<{ calls: ReadonlyArray<D1Call> }> = [];
+    const withBackground: Array<{ calls: ReadonlyArray<D1Call> }> = [];
+    for (const route of action.requests) {
+      // Warm, as in the per-route counts: the isolate has served the person.
+      await send(route, jars.cached);
+      const { status, calls, all } = await send(route, jars.cached);
+      expect(status, route.name).toBeLessThan(300);
+      toResponse.push({ calls });
+      withBackground.push({ calls: all });
+      requests[route.name] = {
+        status,
+        ...summarizeD1Calls(calls),
+        withBackground: summarizeD1Calls(all),
+        purposes: purposes(all),
+      };
+    }
+    actionResults[action.name] = {
+      requests: action.requests.length,
+      toResponse: total(toResponse),
+      withBackground: total(withBackground),
+      byRequest: requests,
+    };
+  });
+});
+
+/**
+ * Reads with `env.DB` counted: the agent's Durable Object reads D1 through
+ * the Worker's own `env`, not a binding handed to it.
+ */
+const withCountedEnv = async <T>(run: () => Promise<T>) => {
+  const real = env.DB;
+  (env as { DB: D1Database }).DB = counter.db;
+  try {
+    return await run();
+  } finally {
+    (env as { DB: D1Database }).DB = real;
+  }
+};
+
+const turnResults: Record<string, unknown> = {};
+
+describe("D1 calls in one agent turn with a tool call", () => {
+  it("counts the turn's start, each model call, the tool call, and its end", async () => {
+    const submissionId = `sub-${crypto.randomUUID()}`;
+    const typedThreadId = Schema.decodeSync(ThreadId)(threadId);
+    const steps: Array<{
+      readonly step: string;
+      readonly part: string;
+      readonly calls: ReadonlyArray<D1Call>;
+    }> = [];
+    const step = async (
+      part: string,
+      name: string,
+      run: () => Promise<unknown>,
+    ) => {
+      counter.reset();
+      await run();
+      steps.push({ step: name, part, calls: [...counter.calls] });
+    };
+
+    // Turn start: DxAgent.resolvePromptData's reads for a workspace Thread
+    // (agents/dx-agent.ts). Model routing runs in the BYOK coordinator's
+    // Durable Object, not here.
+    await step("start", "resolvePromptData reads", () =>
+      withCountedEnv(async () => {
+        await resolveAgentOrbThreadState(threadId);
+        await Promise.all([
+          resolveAgentPluginTools(threadId, submissionId),
+          resolveAgentBugReportReader(threadId),
+          resolveAgentMailbox(threadId),
+          resolveAgentWorkspaceInstructions(threadId),
+          resolveAgentStartingSpace(threadId),
+          resolveAgentCodePlugins(threadId),
+          resolveAgentAdditionalRepositories(threadId),
+          resolveAgentRunner(threadId),
+        ]);
+      }),
+    );
+    // The Orb's activation, up to the provider's start, as
+    // agent-turn-d1-rounds.test.ts runs it.
+    await step("start", "Orb activation before the provider", () =>
+      composeExecutionWorkspaces(
+        {
+          ...bindings,
+          DX_RUNTIME_MODE: "deployed",
+          E2B_API_KEY: "key",
+          DX_RUNNER_PROFILE_CATALOG: TEST_RUNNER_PROFILE_CATALOG,
+        },
+        {
+          e2b: {
+            workspace: { create: vi.fn(), connect: vi.fn(), release: vi.fn() },
+          },
+        },
+        () => ({
+          activate: async () => ({}) as Sandbox,
+          reconnect: vi.fn(),
+          ensureDaemon: vi.fn(),
+          recordResidentTerminalInput: vi.fn(),
+          recordResidentTerminalHeartbeat: vi.fn(),
+        }),
+        [{ providerId: "e2b", capabilities: ["execution.workspace"] }],
+      ).sandboxFactory.createSandbox({ id: threadId }),
+    );
+
+    // What Flue reports as the turn runs, each delivered to Core's observer
+    // with the counted binding (observability/flue.ts).
+    const context = {
+      env: {
+        ...bindings,
+        BYOK_CREDENTIAL_COORDINATOR: env.BYOK_CREDENTIAL_COORDINATOR,
+      },
+    } as unknown as FlueEventContext;
+    let eventIndex = 0;
+    const observe = (part: string, fields: Record<string, unknown>) =>
+      step(part, String(fields.type), () =>
+        observeFlueEvent(
+          {
+            v: 3,
+            eventIndex: eventIndex++,
+            timestamp: new Date().toISOString(),
+            instanceId: threadId,
+            submissionId,
+            ...fields,
+          } as unknown as FlueObservation,
+          context,
+        ),
+      );
+    const model = {
+      providerId: "anthropic",
+      providerName: "Anthropic",
+      requestedModel: "claude-opus-5-5",
+      api: "anthropic-messages",
+    };
+    const modelCall = async (turnId: string) => {
+      await observe("model call", {
+        type: "turn_request",
+        turnId,
+        purpose: "agent",
+        request: {
+          ...model,
+          input: { systemPrompt: "You are dx.", messages: [], tools: [] },
+        },
+      });
+      await observe("model call", { type: "turn_start", turnId });
+      await observe("model call", { type: "turn_first_output", turnId });
+      await observe("model call", {
+        type: "turn",
+        turnId,
+        purpose: "agent",
+        durationMs: 800,
+        request: model,
+        response: {
+          responseModel: "claude-opus-5-5",
+          usage: {
+            input: 300,
+            output: 120,
+            cacheRead: 9_000,
+            cacheWrite: 700,
+            totalTokens: 10_120,
+            cost: {
+              input: 0,
+              output: 0,
+              cacheRead: 0,
+              cacheWrite: 0,
+              total: 0,
+            },
+          },
+        },
+        isError: false,
+      });
+    };
+
+    await observe("start", { type: "submission_queued", kind: "user" });
+    await observe("start", {
+      type: "submission_running",
+      kind: "user",
+      attemptCount: 1,
+      maxAttempts: 3,
+    });
+    await modelCall("turn-1");
+    // One bash command: its preflight (execution/activation.ts) authorizes
+    // the Thread and reads the environment revision; then Flue reports it.
+    await observe("tool call", {
+      type: "tool_start",
+      toolCallId: "call-1",
+      toolName: "bash",
+    });
+    await step("tool call", "command preflight", async () => {
+      await authorizeActiveThread(counter.db, typedThreadId);
+      await commandEnvironmentRevision(bindings, typedThreadId);
+    });
+    await observe("tool call", {
+      type: "tool",
+      toolCallId: "call-1",
+      toolName: "bash",
+      origin: "model",
+      durationMs: 1_200,
+      isError: false,
+    });
+    await modelCall("turn-2");
+    await observe("end", {
+      type: "submission_settled",
+      outcome: "completed",
+    });
+    await observe("end", { type: "idle" });
+
+    const parts: Record<string, { roundTrips: number; statements: number }> =
+      {};
+    for (const { part, calls } of steps) {
+      const { roundTrips, statements } = summarizeD1Calls(calls);
+      const sum = parts[part] ?? { roundTrips: 0, statements: 0 };
+      parts[part] = {
+        roundTrips: sum.roundTrips + roundTrips,
+        statements: sum.statements + statements,
+      };
+    }
+    turnResults["one turn: two model calls, one bash command"] = {
+      total: total(steps),
+      byPart: parts,
+      bySteps: steps.map(({ step: name, part, calls }) => ({
+        part,
+        step: name,
+        ...summarizeD1Calls(calls),
+        writes: calls
+          .flatMap((call) => call.sql)
+          .filter((sql) => /^(insert|update|delete|replace)\b/i.test(sql))
+          .length,
+      })),
+    };
+  });
+
+  it("counts one plugin call: code_exec through the Code plugin", async () => {
+    counter.reset();
+    const [execute] = createCodeTools(
+      [],
+      { threadId, submissionId: "sub-plugin-call" },
+      { kind: "first-party", pluginId: "code", capabilities: ["code.execute"] },
+      () => ({ db: counter.db, bindings }),
+    );
+    if (execute === undefined) throw new Error("code_exec must mount");
+    expect(
+      await execute.run({
+        data: { code: 'text("ok")' },
+        signal: new AbortController().signal,
+      } as never),
+    ).toBe("ok");
+    turnResults["one plugin call: code_exec"] = {
+      ...summarizeD1Calls(counter.calls),
+      purposes: purposes(counter.calls),
+    };
+  });
+});
+
+describe("Recording", () => {
+  it("records the counts when asked", async () => {
+    if (__DX_RECORD_D1_CALLS__ === "") return;
+    await expect(
+      `${JSON.stringify(
+        {
+          source:
+            "apps/core/test/worker/request-d1-calls.test.ts (local workerd, real D1)",
+          notes: [
+            "Counted up to the response, on the second request per route and cookie jar.",
+            "roundTrips: D1 calls (a batch is one); statements: each batched statement; sequential: longest chain of non-overlapping calls.",
+            "purposes: statements by what they are for; route is the route's own work.",
+            "actions: the requests the web app sends for each action, each counted on its second send; toResponse stops at the response, withBackground adds the work it left running.",
+            "agent: one turn's D1 calls by step, through the agent's reads, Flue's observations, and the command preflight; model routing in the BYOK coordinator's Durable Object is not counted.",
+          ],
+          requests: results,
+          actions: actionResults,
+          agent: turnResults,
+        },
+        null,
+        2,
+      )}\n`,
+    ).toMatchFileSnapshot(
+      `../../../../artifacts/request-d1-calls/${__DX_RECORD_D1_CALLS__}.json`,
+    );
+  });
 });

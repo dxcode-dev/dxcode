@@ -311,7 +311,7 @@ export const createThreadRoutes = (
   warmInitialAgent?: InitialThreadAgentWarmer,
   initialOrb?: InitialThreadOrb,
   stopAgent: ThreadAgentStopper = async (threadId, env) =>
-    (await import("../agents/routes.js")).stopThreadAgent(threadId, env),
+    (await import("./agent-routes.js")).stopThreadAgent(threadId, env),
   warmThreadObjects?: InitialThreadObjectsWarmer,
 ) => {
   const threadRoutes = new Hono<AppEnv>();

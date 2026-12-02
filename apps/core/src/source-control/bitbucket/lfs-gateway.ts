@@ -1,12 +1,12 @@
 import { EnvironmentVariableEnvelope } from "@dx/domain";
 import { Effect, Schema } from "effect";
-import type { Bindings } from "../../http/types.js";
 import {
   decryptConfigValue,
   encryptConfigValue,
   loadConfigEncryptionKeyring,
 } from "../../settings/config-encryption.js";
 import { sourceAccessDenied } from "../authority.js";
+import type { BitbucketEnv } from "./configuration.js";
 import type { BitbucketGitLease } from "./git-gateway.js";
 import { BitbucketProviderError } from "./provider-http.js";
 
@@ -147,7 +147,7 @@ export const handleBitbucketLfs = async (input: {
   leaseToken: string;
   accessToken: string;
   db: D1Database;
-  bindings: Bindings;
+  bindings: BitbucketEnv;
   fetcher?: typeof fetch;
 }): Promise<Response> => {
   const fetcher = input.fetcher ?? globalThis.fetch;

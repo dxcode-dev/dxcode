@@ -32,10 +32,8 @@ import type { AppEnv } from "../http/types.js";
 import { decodeD1Binding } from "../persistence/d1-binding.js";
 import { applyChangesPromptPlugins } from "../plugins/worker-host/changes-prompt.js";
 import { SourceMutationRejected } from "../source-control/operations.js";
-import {
-  executeSourcePush,
-  SourcePushHeadChanged,
-} from "../source-control/tools.js";
+import { requestSourceControl } from "../source-control/source-control.js";
+import { SourcePushHeadChanged } from "../source-control/tools.js";
 import {
   loadThreadChangesIndex,
   loadThreadChangesPatch,
@@ -472,16 +470,13 @@ threadChangesRoutes.post("/:threadId/changes/push", async (context) => {
         .freshness !== "complete"
     )
       return error(context, "conflict");
-    const result = await executeSourcePush(
-      {
-        threadId: capture.threadId,
-        sandbox,
-        branch,
-        idempotencyKey: body.idempotencyKey,
-        expectedHead: capture.manifest.head,
-      },
-      { bindings: context.env },
-    );
+    const result = await requestSourceControl(context).push({
+      threadId: capture.threadId,
+      sandbox,
+      branch,
+      idempotencyKey: body.idempotencyKey,
+      expectedHead: capture.manifest.head,
+    });
     return success(context, PushThreadChangesResponseSchema, {
       kind: "pushed",
       status: result.status,

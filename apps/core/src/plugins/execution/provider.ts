@@ -108,6 +108,11 @@ export interface ExecutionContext {
   /** The Thread's runner profile; its adapter is this provider. */
   readonly profile: ExecutionProfile;
   /**
+   * The Thread's owner as the target read found them, so activation reads
+   * them no more; absent for a plugin Orb.
+   */
+  readonly owner?: ExecutionOwner;
+  /**
    * How long an idle Orb waits to stop, when the deployment set it for its
    * own account (`DeploymentOrbSettings`); else the provider's default.
    */
@@ -649,10 +654,18 @@ export interface ExecutionWorkspaces {
   ) => void;
 }
 
+/** A Thread's owner: who they are and their experimental features (JSON). */
+export interface ExecutionOwner {
+  readonly userId: string;
+  readonly experimentalFeatures: string | null;
+}
+
 /** What one D1 read per operation resolves for a Thread. */
 export interface ExecutionTarget {
   readonly profile: ExecutionProfile;
   readonly credential: ExecutionTargetCredential;
+  /** The Thread's owner; absent for a plugin Orb. */
+  readonly owner?: ExecutionOwner;
   /** The workspace policy check, in flight when the caller deferred it. */
   readonly policy?: Promise<void>;
 }
@@ -676,11 +689,17 @@ const executionTarget: ExecutionTargetResolver = async (
     resolveExecutionTarget(bindings, threadId, options),
   );
   const deferred = "policy" in target ? target.policy : undefined;
+  const owner = target.owner === undefined ? {} : { owner: target.owner };
   if (deferred === undefined)
-    return { profile: target.profile, credential: target.credential };
+    return { profile: target.profile, credential: target.credential, ...owner };
   const policy = Effect.runPromise(deferred);
   policy.catch(() => undefined);
-  return { profile: target.profile, credential: target.credential, policy };
+  return {
+    profile: target.profile,
+    credential: target.credential,
+    ...owner,
+    policy,
+  };
 };
 
 const skippedRelease = (
@@ -872,6 +891,15 @@ export const composeExecutionWorkspaces = (
     return { entry, target };
   };
   const contextFor = (
+    entry: Entry,
+    target: ExecutionTarget,
+  ): ExecutionContext => {
+    const context = contextOf(entry, target);
+    return target.owner === undefined
+      ? context
+      : { ...context, owner: target.owner };
+  };
+  const contextOf = (
     entry: Entry,
     { profile, credential }: ExecutionTarget,
   ): ExecutionContext => {

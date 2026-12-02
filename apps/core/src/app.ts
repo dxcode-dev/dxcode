@@ -1,13 +1,4 @@
 import { Hono } from "hono";
-import {
-  dxAgentRoutes,
-  listQueuedThreadMessages,
-  replaceQueuedThreadMessage,
-  rewindThreadAgent,
-  stopThreadAgent,
-  threadFlueClient,
-  withdrawThreadMessage,
-} from "./agents/routes.js";
 import { artifactLibraryRoutes } from "./artifact-library/routes.js";
 import { askAnswerRoutes, askRoutes } from "./asks/routes.js";
 import { LOCAL_R2_BUCKET, localR2Routes } from "./attachments/local-r2.js";
@@ -125,6 +116,14 @@ import {
 } from "./thread-sharing/routes.js";
 import { threadStorageRoutes } from "./thread-storage/routes.js";
 import { threadUsageRoutes } from "./thread-usage/routes.js";
+import {
+  dxAgentRoutes,
+  listQueuedThreadMessages,
+  replaceQueuedThreadMessage,
+  rewindThreadAgent,
+  stopThreadAgent,
+  withdrawThreadMessage,
+} from "./threads/agent-routes.js";
 import { threadDaemonRoutes } from "./threads/daemon-route.js";
 import { createThreadMessageEditRoutes } from "./threads/message-edit-route.js";
 import { createThreadMessageQueueRoutes } from "./threads/message-queue-routes.js";
@@ -356,8 +355,10 @@ app.use("/v1/threads/:threadId/transcript/*", authorizeThread);
 app.route(
   "/v1/threads",
   createTranscriptRoutes({
-    // Read at call time: worker tests replace the agent routes module.
-    flue: (threadId, env) => threadFlueClient(threadId, env),
+    observe: (context, threadId, options) =>
+      withThreads(threadsOf(context), (threads) =>
+        threads.observe(threadId, options),
+      ),
     read: (context, input) =>
       withThreads(threadsOf(context), (threads) => threads.read(input)),
     featureOn: serverTranscriptOn,

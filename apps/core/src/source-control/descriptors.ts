@@ -1,0 +1,117 @@
+import {
+  SOURCE_CONTROL_CONTRACT_VERSION,
+  SourceControlAdapterDescriptor,
+  type SourceControlAdapterDescriptorType,
+  type SourceControlProviderId,
+} from "@dx/domain";
+import { Schema } from "effect";
+import { bitbucketFacts } from "./bitbucket/facts.js";
+import { githubFacts } from "./github/facts.js";
+import type { SourceControlProviderFacts } from "./provider.js";
+
+class SourceControlRegistryInvalid extends Schema.TaggedError<SourceControlRegistryInvalid>()(
+  "SourceControlRegistryInvalid",
+  {
+    reason: Schema.Literals([
+      "duplicate-provider",
+      "duplicate-capability",
+      "provider-not-enabled",
+      "undeclared-capability",
+      "version-mismatch",
+    ]),
+  },
+) {}
+
+export { SourceControlRegistryInvalid };
+
+/**
+ * What every provider is and claims, read without building an adapter, so a
+ * settings page, a policy, or a log can name it. `provider-registry.ts` builds
+ * the adapters of the enabled ones.
+ */
+export interface SourceControlDescriptors {
+  readonly descriptors: ReadonlyArray<SourceControlAdapterDescriptorType>;
+  readonly enabledDescriptors: ReadonlyArray<SourceControlAdapterDescriptorType>;
+  readonly descriptorFor: (
+    provider: SourceControlProviderId,
+  ) => SourceControlAdapterDescriptorType | undefined;
+  readonly isEnabled: (provider: SourceControlProviderId) => boolean;
+}
+
+const unavailable = (
+  provider: SourceControlProviderId,
+  displayName: string,
+): SourceControlAdapterDescriptorType => ({
+  contractVersion: SOURCE_CONTROL_CONTRACT_VERSION,
+  provider,
+  availability: "unavailable",
+  displayName,
+  capabilities: [],
+});
+
+/** Decodes and checks the list: one entry per provider, as declared. */
+export const createSourceControlDescriptors = (
+  inputs: ReadonlyArray<unknown>,
+): SourceControlDescriptors => {
+  const descriptors: Array<SourceControlAdapterDescriptorType> = [];
+  const providers = new Set<SourceControlProviderId>();
+  for (const input of inputs) {
+    if (
+      typeof input === "object" &&
+      input !== null &&
+      "contractVersion" in input &&
+      input.contractVersion !== SOURCE_CONTROL_CONTRACT_VERSION
+    ) {
+      throw new SourceControlRegistryInvalid({ reason: "version-mismatch" });
+    }
+    let decoded: SourceControlAdapterDescriptorType;
+    try {
+      decoded = Schema.decodeUnknownSync(SourceControlAdapterDescriptor)(input);
+    } catch {
+      throw new SourceControlRegistryInvalid({
+        reason: "undeclared-capability",
+      });
+    }
+    if (providers.has(decoded.provider)) {
+      throw new SourceControlRegistryInvalid({ reason: "duplicate-provider" });
+    }
+    if (new Set(decoded.capabilities).size !== decoded.capabilities.length) {
+      throw new SourceControlRegistryInvalid({
+        reason: "duplicate-capability",
+      });
+    }
+    providers.add(decoded.provider);
+    descriptors.push(decoded);
+  }
+  const enabledDescriptors = descriptors.filter(
+    (item) => item.availability === "enabled",
+  );
+  return {
+    descriptors,
+    enabledDescriptors,
+    descriptorFor: (provider) =>
+      descriptors.find((item) => item.provider === provider),
+    isEnabled: (provider) =>
+      enabledDescriptors.some((item) => item.provider === provider),
+  };
+};
+
+// Privileged providers are linked here and in `provider-registry.ts` by Core.
+// The normal plugin registry has no registration path to this boundary or its
+// future credential-bearing layers.
+const providerFacts: ReadonlyArray<SourceControlProviderFacts> = [
+  githubFacts,
+  bitbucketFacts,
+];
+
+export const sourceControlDescriptors = createSourceControlDescriptors([
+  ...providerFacts.map((facts) => facts.descriptor),
+  unavailable("gitlab", "GitLab"),
+  unavailable("forgejo", "Forgejo"),
+]);
+
+/** Every enabled provider's facts, in registry order. */
+export const sourceControlFacts: ReadonlyArray<SourceControlProviderFacts> =
+  providerFacts.filter((facts) =>
+    sourceControlDescriptors.isEnabled(facts.descriptor.provider),
+  );

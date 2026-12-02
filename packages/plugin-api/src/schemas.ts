@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { PLUGIN_LIMITS } from "./limits.js";
 
 /**
  * The data shapes operations share, as Effect schemas. A schema with an
@@ -23,6 +24,18 @@ export const optional = <S extends Schema.Top>(
       ? schema
       : (schema.annotate({ description }) as S["Rebuild"]),
   );
+
+/**
+ * Text of at most `max` characters: Core's dispatcher refuses a longer one
+ * before dx acts on it, and the doc comment says so.
+ */
+export const textOfAtMost = (max: number, description?: string) =>
+  // Described before the check: a description given after it would land on
+  // the check, where the SDK's generator does not read it.
+  described(
+    Schema.String,
+    `${description === undefined ? "" : `${description} `}At most ${max.toLocaleString("en-US")} characters.`,
+  ).check(Schema.isMaxLength(max));
 
 const named = <S extends Schema.Top>(
   identifier: string,
@@ -197,9 +210,12 @@ export const ThreadMessagesOptions = named(
     ),
     offset: optional(
       Schema.Number,
-      "Messages to skip from `from`, at most 1,000. Defaults to 0.",
+      `Messages to skip from \`from\`, at most ${PLUGIN_LIMITS["threads.messages"].maxOffset.toLocaleString("en-US")}. Defaults to 0.`,
     ),
-    limit: optional(Schema.Number, "Defaults to 10, at most 20."),
+    limit: optional(
+      Schema.Number,
+      `Defaults to ${PLUGIN_LIMITS["threads.messages"].defaultMessages}, at most ${PLUGIN_LIMITS["threads.messages"].messages}.`,
+    ),
     roles: optional(Schema.Array(Schema.Literals(["user", "assistant"]))),
   }),
 );
@@ -226,12 +242,14 @@ export const PluginExecOptions = named(
   "PluginExecOptions",
   Schema.Struct({
     cwd: optional(
-      Schema.String,
-      "A folder in the Thread's checkout, relative to it; the checkout by default.",
+      textOfAtMost(
+        512,
+        "A folder in the Thread's checkout, relative to it; the checkout by default.",
+      ),
     ),
     timeoutMs: optional(
       Schema.Number,
-      "1,000 to `SHELL_MAX_TIMEOUT_MS`; `SHELL_DEFAULT_TIMEOUT_MS` by default.",
+      `${PLUGIN_LIMITS.exec.minTimeoutMs.toLocaleString("en-US")} to \`SHELL_MAX_TIMEOUT_MS\`; \`SHELL_DEFAULT_TIMEOUT_MS\` by default.`,
     ),
   }),
 );

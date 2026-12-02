@@ -1,4 +1,5 @@
 import { type SourceOwner, sourceAccessDenied } from "../authority.js";
+import type { GrantLookup, LiveSourceGrant, MemberGrant } from "../provider.js";
 
 export interface LiveGrantAuthority {
   readonly installation_id: string;
@@ -90,3 +91,80 @@ export const validateLiveGrantAuthority = (row: LiveGrantAuthority | null) => {
     throw sourceAccessDenied("repository-access-removed", "rebind");
   return row;
 };
+
+/**
+ * A live GitHub grant of the person's whose installation is entitled to the
+ * repository.
+ */
+export const githubMemberGrant = async (
+  db: D1Database,
+  input: GrantLookup,
+): Promise<MemberGrant | null> => {
+  const row = await db
+    .prepare(`
+      SELECT grant_row.id, grant_row.repository_scope
+        FROM github_owner_grant AS grant_row
+        JOIN github_installation AS installation
+          ON installation.installation_id = grant_row.installation_id
+        JOIN github_installation_repository AS entitlement
+          ON entitlement.installation_id = grant_row.installation_id
+         AND entitlement.provider_repository_id = ?
+       WHERE grant_row.owner_scope = 'personal' AND grant_row.owner_id = ?
+         AND grant_row.status = 'active' AND installation.status = 'active'
+         AND entitlement.entitled = 1
+         AND ${grantReachesRepositorySql()}
+       ORDER BY grant_row.id = ? DESC, grant_row.created_at, grant_row.id
+       LIMIT 1
+    `)
+    .bind(input.repositoryId, input.userId, input.preferredGrantId ?? "")
+    .first<{
+      id: string;
+      repository_scope: "installation" | "selected";
+    }>();
+  return row === null
+    ? null
+    : { id: row.id, repositoryScope: row.repository_scope };
+};
+
+const githubLiveGrant = async (
+  db: D1Database,
+  input: GrantLookup & { readonly preferredGrantId: string },
+) => {
+  const grant = await githubMemberGrant(db, input);
+  if (grant === null) return undefined;
+  const live = await readLiveGrantAuthority(
+    db,
+    { scope: "personal", id: input.userId },
+    grant.id,
+    input.repositoryId,
+  );
+  if (
+    live === null ||
+    live.grant_status !== "active" ||
+    live.installation_status !== "active" ||
+    live.entitled !== 1
+  )
+    return undefined;
+  return {
+    grantId: grant.id,
+    installationId: live.installation_id,
+    authorizationEpoch: Number(live.grant_epoch),
+    installationEpoch: Number(live.installation_epoch),
+  } satisfies LiveSourceGrant;
+};
+
+/**
+ * What healing asks GitHub, from D1 alone: the person's live grant to move a
+ * binding onto, and whether a grant belongs to a workspace.
+ */
+export const githubHealing = (db: D1Database) => ({
+  liveGrant: (input: GrantLookup & { readonly preferredGrantId: string }) =>
+    githubLiveGrant(db, input),
+  isWorkspaceGrant: async (grantId: string) =>
+    (await db
+      .prepare(
+        "SELECT 1 AS found FROM github_owner_grant WHERE id = ? AND owner_scope = 'workspace'",
+      )
+      .bind(grantId)
+      .first()) !== null,
+});

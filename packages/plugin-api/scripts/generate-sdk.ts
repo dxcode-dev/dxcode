@@ -18,7 +18,11 @@ import { resolve } from "node:path";
 import * as Hooks from "../src/hooks.js";
 import { PLUGIN_HOOKS } from "../src/hooks.js";
 import { PLUGIN_LIMITS } from "../src/limits.js";
-import { DISPATCHER_REFUSALS, PLUGIN_REFUSALS } from "../src/operation.js";
+import {
+  DISPATCHER_REFUSALS,
+  PLUGIN_REFUSALS,
+  type PluginOperationRate,
+} from "../src/operation.js";
 import { PLUGIN_OPERATIONS } from "../src/operations.js";
 import * as Shapes from "../src/schemas.js";
 
@@ -120,6 +124,96 @@ for (const [name, operation] of Object.entries(PLUGIN_OPERATIONS)) {
 for (const name of Object.keys(PLUGIN_LIMITS))
   if (!(name in PLUGIN_OPERATIONS))
     throw new Error(`limits.ts names ${name}, which is no operation.`);
+
+// Every count over time is counted by Core's dispatcher: each `perMinute`
+// or `perHour` limit is the `max` of one of its operation's own rates that
+// may refuse, over that window, and an operation a rate may refuse lists
+// `rate_limited`. A rate of one call counts the operation's `perCall`
+// limit. A rate per input field names a field the operation takes, so a
+// plugin cannot move its count to a value the operation ignores. A rate
+// that only counts shares a budget another operation's rate refuses.
+const WINDOWS = { perMinute: 60_000, perHour: 3_600_000 } as const;
+interface RateSpec {
+  readonly input: { readonly fields?: Readonly<Record<string, unknown>> };
+  readonly limits?: Readonly<Record<string, number>>;
+  readonly rates?: ReadonlyArray<PluginOperationRate>;
+  readonly refusals: ReadonlyArray<string>;
+}
+const specs = Object.entries(PLUGIN_OPERATIONS) as unknown as ReadonlyArray<
+  readonly [string, RateSpec]
+>;
+for (const [name, spec] of specs) {
+  const rates = spec.rates ?? [];
+  for (const [limit, windowMs] of Object.entries(WINDOWS)) {
+    const max = spec.limits?.[limit];
+    if (
+      max !== undefined &&
+      !rates.some(
+        (rate) =>
+          rate.countOnly !== true &&
+          rate.max === max &&
+          rate.windowMs === windowMs,
+      )
+    )
+      throw new Error(
+        `${name}'s ${limit} limit is counted by no rate: add it to the operation's rates, so Core's dispatcher counts it.`,
+      );
+  }
+  for (const rate of rates) {
+    if (
+      typeof rate.by === "object" &&
+      !Object.hasOwn(spec.input.fields ?? {}, rate.by.field)
+    )
+      throw new Error(
+        `${name}'s rate ${rate.rate} is per ${rate.by.field}, which its input does not take.`,
+      );
+    if (rate.by === "call") {
+      if (rate.windowMs !== undefined || spec.limits?.perCall !== rate.max)
+        throw new Error(
+          `${name}'s rate ${rate.rate} counts one call: its max is the operation's perCall limit, with no window.`,
+        );
+      if (!spec.refusals.includes("limit_reached"))
+        throw new Error(
+          `${name}'s rate ${rate.rate} may refuse it, but its refusals lack limit_reached.`,
+        );
+      continue;
+    }
+    const limit = Object.entries(WINDOWS).find(
+      ([, windowMs]) => windowMs === rate.windowMs,
+    )?.[0];
+    if (limit === undefined)
+      throw new Error(
+        `${name}'s rate ${rate.rate} counts over neither a minute nor an hour.`,
+      );
+    if (rate.countOnly === true) {
+      if (
+        !specs.some(
+          ([other, otherSpec]) =>
+            other !== name &&
+            (otherSpec.rates ?? []).some(
+              (shared) =>
+                shared.rate === rate.rate &&
+                shared.countOnly !== true &&
+                shared.max === rate.max &&
+                shared.windowMs === rate.windowMs,
+            ),
+        )
+      )
+        throw new Error(
+          `${name}'s rate ${rate.rate} only counts, but no other operation's rate of that name refuses.`,
+        );
+      continue;
+    }
+    if (spec.limits?.[limit] !== rate.max)
+      throw new Error(
+        `${name}'s rate ${rate.rate} is not its own ${limit} limit in limits.ts.`,
+      );
+    if (!spec.refusals.includes("rate_limited"))
+      throw new Error(
+        `${name}'s rate ${rate.rate} may refuse it, but its refusals lack rate_limited.`,
+      );
+  }
+}
 
 const print = (ast: Ast, indent: string, top = false): string => {
   const identifier = identifierOf(ast);

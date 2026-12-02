@@ -10,9 +10,9 @@ import {
   executeTrustedLocalCommand,
   executeTrustedSourceCommand,
 } from "../execution/guest/source-command-admission.js";
-import type { Bindings } from "../http/types.js";
 import { decodeD1Binding } from "../persistence/d1-binding.js";
 import { sourceAccessDenied } from "./authority.js";
+import { sourceControlFacts } from "./descriptors.js";
 import {
   type SourceMutationIntent,
   SourceMutationRejected,
@@ -21,7 +21,7 @@ import {
   SourceMutationServiceLive,
   type SourceReconciliation,
 } from "./operations.js";
-import { sourceControlProvider } from "./provider-registry.js";
+import type { SourceControlRegistry } from "./provider-registry.js";
 import { SourceWorkspaceRepositoryD1 } from "./source-workspace-repository-d1.js";
 
 export class SourceProviderUnavailable extends Schema.TaggedError<SourceProviderUnavailable>()(
@@ -110,13 +110,25 @@ const shellPushIdempotencyKey = async (
     `${threadId}\0${branch}\0${expectedRemoteSha ?? "absent"}\0${intendedSha}`,
   )}`;
 
-const sourceFor = async (bindings: Bindings, threadId: string) => {
-  const db = await Effect.runPromise(decodeD1Binding(bindings.DB));
+/** The D1 a call was handed, or the deployment's. */
+const databaseOf = (db: D1Database | undefined) =>
+  db === undefined
+    ? Effect.runPromise(
+        decodeD1Binding((env as { readonly DB?: D1Database }).DB),
+      )
+    : Promise.resolve(db);
+
+const sourceFor = async (
+  database: D1Database | undefined,
+  threadId: string,
+  registry?: SourceControlRegistry,
+) => {
+  const db = await databaseOf(database);
   const record = await Effect.runPromise(
     Effect.gen(function* () {
       const id = yield* Schema.decodeUnknownEffect(ThreadId)(threadId);
       return yield* (yield* SourceWorkspaceRepository).findByThreadId(id);
-    }).pipe(Effect.provide(SourceWorkspaceRepositoryD1(db))),
+    }).pipe(Effect.provide(SourceWorkspaceRepositoryD1(db, registry))),
   );
   if (record.snapshot === undefined || record.authority === undefined)
     throw new Error("This Thread has no connected source authority.");
@@ -129,7 +141,8 @@ const sourceFor = async (bindings: Bindings, threadId: string) => {
 };
 
 const mutate = async <A>(input: {
-  readonly bindings: Bindings;
+  readonly db: D1Database | undefined;
+  readonly registry: SourceControlRegistry | undefined;
   readonly threadId: string;
   readonly idempotencyKey: string;
   readonly kind: SourceMutationIntent["kind"];
@@ -142,7 +155,7 @@ const mutate = async <A>(input: {
     readonly providerId?: string;
   }>;
 }) => {
-  const source = await sourceFor(input.bindings, input.threadId);
+  const source = await sourceFor(input.db, input.threadId, input.registry);
   const serviceLayer = SourceMutationServiceLive.pipe(
     Layer.provide(SourceMutationRepositoryD1(source.db)),
   );
@@ -219,7 +232,10 @@ export interface SourceToolMutationInput<A> {
 }
 
 export interface SourceControlToolDependencies {
-  readonly bindings?: Bindings;
+  /** The deployment's D1 unless given. */
+  readonly db?: D1Database;
+  /** The adapters that name a captured private submodule. */
+  readonly registry?: SourceControlRegistry;
   readonly providerForThread?: (threadId: string) => Promise<string>;
   readonly execute?: SourceCommandExecutor;
   readonly performMutation?: <A>(
@@ -254,12 +270,14 @@ const pushPolicyForThread = async (
 ) => {
   const provider = dependencies.providerForThread
     ? await dependencies.providerForThread(threadId)
-    : (await sourceFor(dependencies.bindings ?? (env as Bindings), threadId))
+    : (await sourceFor(dependencies.db, threadId, dependencies.registry))
         .snapshot.provider;
-  const adapter = sourceControlProvider(provider);
-  if (adapter === undefined)
+  const facts = sourceControlFacts.find(
+    ({ descriptor }) => descriptor.provider === provider,
+  );
+  if (facts === undefined)
     throw sourceAccessDenied("unsupported-provider", "rebind");
-  return adapter.push;
+  return facts.push;
 };
 
 export const executeSourcePush = async (
@@ -279,7 +297,8 @@ export const executeSourcePush = async (
     dependencies.performMutation === undefined
       ? mutate({
           ...mutationInput,
-          bindings: dependencies.bindings ?? (env as Bindings),
+          db: dependencies.db,
+          registry: dependencies.registry,
         })
       : dependencies.performMutation(mutationInput);
   const intendedSha = (

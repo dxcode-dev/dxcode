@@ -1,10 +1,9 @@
 import { PersistenceUnavailable } from "@dx/domain";
 import { type Config, Effect, type Layer } from "effect";
-import type { Bindings } from "../http/types.js";
 import { sourceControlLogger } from "../logging.js";
 import { SourceAudit, SourceAuditD1 } from "./audit.js";
 import { sourceAccessDenied } from "./authority.js";
-import { sourceControlProvider } from "./provider-registry.js";
+import type { SourceControlRegistry } from "./provider-registry.js";
 import {
   type SourceAuthorizationPolicy,
   SourceRuntimeBroker,
@@ -18,7 +17,7 @@ import {
  */
 export const sourceRuntimeBroker = (input: {
   readonly db: D1Database;
-  readonly bindings: Bindings;
+  readonly registry: SourceControlRegistry;
   readonly authorizationPolicy: Layer.Layer<
     SourceAuthorizationPolicy,
     Config.ConfigError
@@ -49,7 +48,9 @@ export const sourceRuntimeBroker = (input: {
             ),
         });
         const adapter =
-          source === null ? undefined : sourceControlProvider(source.provider);
+          source === null
+            ? undefined
+            : input.registry.adapterFor(source.provider);
         if (adapter === undefined) {
           // A Thread without a connected source (none, or a public `git`
           // locator) has no authority to lease from. It is refused and
@@ -85,7 +86,7 @@ export const sourceRuntimeBroker = (input: {
         }
         let broker = brokers.get(adapter.descriptor.provider);
         if (broker === undefined) {
-          broker = adapter.runtimeBroker(input);
+          broker = adapter.runtimeBroker(input.authorizationPolicy);
           brokers.set(adapter.descriptor.provider, broker);
         }
         return yield* broker.withCommandEnvironment(

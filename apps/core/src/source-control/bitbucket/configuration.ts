@@ -16,8 +16,26 @@ const Configuration = Schema.Struct({
   callbackUrl: Schema.String,
 });
 
+/**
+ * What Bitbucket's adapter reads from a deployment's env: its OAuth client,
+ * the origin its callback and Git gateway answer on, the key that encrypts
+ * its tokens, and the token objects.
+ */
+export type BitbucketEnv = Pick<
+  Bindings,
+  | "DX_INTEGRATION_BITBUCKET_OAUTH"
+  | "DX_AUTH_URL"
+  | "DX_RUNTIME_MODE"
+  | "DX_CONFIG_ENCRYPTION_KEYS"
+  | "SOURCE_CONTROL_TOKEN_COORDINATOR"
+  | "BITBUCKET_TOKEN_COORDINATOR"
+>;
+
 export const loadBitbucketConfiguration = (
-  bindings: Bindings,
+  bindings: Pick<
+    Bindings,
+    "DX_INTEGRATION_BITBUCKET_OAUTH" | "DX_AUTH_URL" | "DX_RUNTIME_MODE"
+  >,
 ): Effect.Effect<BitbucketConfiguration, BitbucketConfigurationInvalid> =>
   Effect.try({
     try: () => {

@@ -4,10 +4,7 @@
 // Bitbucket clone that had stalled.
 
 import type { ThreadId } from "@dx/domain";
-import {
-  sourceControlProvider,
-  sourceControlProviderName,
-} from "../source-control/provider-registry.js";
+import { sourceControlDescriptors } from "../source-control/source-control.js";
 
 export const ADDITIONAL_REPOSITORIES_SIGNAL = "additional_repositories";
 
@@ -31,8 +28,14 @@ export interface AdditionalRepositoryFailure {
   readonly detail?: string;
 }
 
+/** An enabled provider's descriptor; `undefined` for any other value. */
+const enabledDescriptor = (provider: string) =>
+  sourceControlDescriptors.enabledDescriptors.find(
+    (descriptor) => descriptor.provider === provider,
+  );
+
 const providerName = (provider: string) =>
-  sourceControlProviderName(provider, "its Git host");
+  enabledDescriptor(provider)?.displayName ?? "its Git host";
 
 const reasonText = (failure: AdditionalRepositoryFailure) => {
   const name = providerName(failure.provider);
@@ -43,7 +46,7 @@ const reasonText = (failure: AdditionalRepositoryFailure) => {
       return "the clone did not finish within 5 minutes, so dx stopped it";
     case "authorization":
       // A connected provider answers a missing repository the same way.
-      if (sourceControlProvider(failure.provider) === undefined)
+      if (enabledDescriptor(failure.provider) === undefined)
         return `${name} asked for credentials dx does not have`;
       return failure.authenticated
         ? `${name} refused the Thread owner's authorization for it: the repository does not exist, is not shared with them, or their ${name} connection lapsed. If other ${name} repositories fail too, the person needs to reconnect ${name} in Settings → Integrations`

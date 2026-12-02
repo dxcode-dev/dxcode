@@ -5,82 +5,81 @@ import { SourceAuditD1 } from "../audit.js";
 import type { SourceControlProvider } from "../provider.js";
 import { SourceRuntimeBroker, SourceRuntimeBrokerLive } from "../runtime.js";
 import { SourceAuthorityRepositoryD1 } from "../runtime-authority.js";
-import {
-  GITHUB_CLI_WRAPPER_INSTALL_COMMAND,
-  githubCliWrapper,
-} from "./cli-wrapper.js";
+import type { GitHubEnv } from "./configuration.js";
 import {
   GitHubControlPlaneForbidden,
   readGitHubUserAccessToken,
 } from "./control-plane.js";
 import { GitHubProviderError } from "./provider-http.js";
-import {
-  GITHUB_CONFIG_DIRECTORY,
-  GitHubRuntimeAdapterLive,
-} from "./runtime-adapter.js";
+import { GitHubRuntimeAdapterLive } from "./runtime-adapter.js";
 import { threadToken } from "./thread-token-cache.js";
+
+/** What GitHub's adapter is built with: its D1 and its part of the env. */
+export interface GitHubHandles {
+  readonly db: D1Database;
+  readonly env: GitHubEnv;
+}
 
 /**
  * Every command gets a one-repository installation token with the least
  * permissions its operation needs, rechecked before and after and audited.
  */
-export const githubRuntimeBroker: SourceControlProvider["runtimeBroker"] = ({
-  db,
-  bindings,
-  authorizationPolicy,
-}) => {
-  const failure = () =>
-    Layer.effect(
-      SourceRuntimeBroker,
-      Effect.fail(
-        new SourceControlProviderFailure({
-          provider: "github",
-          retryable: false,
-        }),
+export const githubRuntimeBroker =
+  ({ db, env }: GitHubHandles): SourceControlProvider["runtimeBroker"] =>
+  (authorizationPolicy) => {
+    const failure = () =>
+      Layer.effect(
+        SourceRuntimeBroker,
+        Effect.fail(
+          new SourceControlProviderFailure({
+            provider: "github",
+            retryable: false,
+          }),
+        ),
+      );
+    const layer = SourceRuntimeBrokerLive().pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          SourceAuthorityRepositoryD1(db),
+          authorizationPolicy,
+          GitHubRuntimeAdapterLive({ bindings: env }),
+          SourceAuditD1(db),
+        ),
       ),
+      Layer.catchTag("ConfigError", failure),
+      Layer.catchTag("GitHubAppConfigurationInvalid", failure),
     );
-  const layer = SourceRuntimeBrokerLive().pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        SourceAuthorityRepositoryD1(db),
-        authorizationPolicy,
-        GitHubRuntimeAdapterLive({ bindings }),
-        SourceAuditD1(db),
-      ),
-    ),
-    Layer.catchTag("ConfigError", failure),
-    Layer.catchTag("GitHubAppConfigurationInvalid", failure),
-  );
-  return SourceRuntimeBroker.of({
-    withCommandEnvironment: (
-      threadId,
-      actorUserId,
-      request,
-      callback,
-      targetProviderRepositoryId,
-    ) =>
-      Effect.gen(function* () {
-        return yield* (yield* SourceRuntimeBroker).withCommandEnvironment(
-          threadId,
-          actorUserId,
-          request,
-          callback,
-          targetProviderRepositoryId,
-        );
-      }).pipe(Effect.provide(layer)),
-  });
-};
+    return SourceRuntimeBroker.of({
+      withCommandEnvironment: (
+        threadId,
+        actorUserId,
+        request,
+        callback,
+        targetProviderRepositoryId,
+      ) =>
+        Effect.gen(function* () {
+          return yield* (yield* SourceRuntimeBroker).withCommandEnvironment(
+            threadId,
+            actorUserId,
+            request,
+            callback,
+            targetProviderRepositoryId,
+          );
+        }).pipe(Effect.provide(layer)),
+    });
+  };
 
 /** github.com receives the Thread owner's GitHub App user token. */
-export const githubNativeGitCredential: SourceControlProvider["nativeGitCredential"] =
-  async ({ db, bindings, threadId, host }) => {
+export const githubNativeGitCredential =
+  ({ db, env }: GitHubHandles): SourceControlProvider["nativeGitCredential"] =>
+  async ({ threadId, host }) => {
     if (host !== "github.com") return undefined;
     // One D1 round trip while the token resolved moments ago still stands.
     const issued = await threadToken(
       db,
       threadId,
       "connection",
-      (ownerUserId) => readGitHubUserAccessToken(bindings, db, ownerUserId),
+      (ownerUserId) => readGitHubUserAccessToken(env, db, ownerUserId),
       { activeOnly: true },
     );
     if (issued?.token === undefined) return undefined;
@@ -94,9 +93,11 @@ export const githubNativeGitCredential: SourceControlProvider["nativeGitCredenti
     return { username: "x-access-token", password: issued.token };
   };
 
-export const githubOwnerClone: SourceControlProvider["ownerClone"] = {
-  token: ({ bindings, db, userId }) =>
-    readGitHubUserAccessToken(bindings, db, userId),
+export const githubOwnerClone = ({
+  db,
+  env,
+}: GitHubHandles): SourceControlProvider["ownerClone"] => ({
+  token: (userId) => readGitHubUserAccessToken(env, db, userId),
   unavailable: () => false,
   // The template's exact-repository helper hands the token to Git.
   environment: (token, repository) => ({
@@ -104,7 +105,7 @@ export const githubOwnerClone: SourceControlProvider["ownerClone"] = {
     DX_GIT_ALLOWED_PATH: repository.fullName,
     GH_TOKEN: token,
   }),
-};
+});
 
 export const describeGitHubError: SourceControlProvider["describeError"] = (
   cause,
@@ -119,24 +120,16 @@ export const describeGitHubError: SourceControlProvider["describeError"] = (
         }
       : undefined;
 
-export const githubCli: NonNullable<SourceControlProvider["cli"]> = {
-  connectedSql: (userId) => `EXISTS (
-    SELECT 1 FROM github_user_authorization github_cli
-     WHERE github_cli.user_id = ${userId} AND github_cli.status = 'active'
-       AND github_cli.access_token_reference_id IS NOT NULL
-  )`,
-  installCommand: GITHUB_CLI_WRAPPER_INSTALL_COMMAND,
-  installEnvironment: () => ({ DX_GH_WRAPPER: githubCliWrapper() }),
-};
-
-export const githubProtectedEnvironment = {
-  GH_TOKEN: "",
-  GITHUB_TOKEN: "",
-  GH_ENTERPRISE_TOKEN: "",
-  GITHUB_ENTERPRISE_TOKEN: "",
-  GH_DEBUG: "",
-  GH_HOST: "github.com",
-  GH_REPO: "",
-  GH_CONFIG_DIR: GITHUB_CONFIG_DIRECTORY,
-  GH_PROMPT_DISABLED: "1",
-} as const;
+/** Whether the user has an active GitHub sign-in that holds a user token. */
+export const githubConnected =
+  ({ db }: Pick<GitHubHandles, "db">): SourceControlProvider["connected"] =>
+  async (userId) =>
+    (await db
+      .prepare(`
+        SELECT 1 AS connected FROM github_user_authorization
+         WHERE user_id = ? AND status = 'active'
+           AND access_token_reference_id IS NOT NULL
+         LIMIT 1
+      `)
+      .bind(userId)
+      .first()) !== null;

@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Bindings } from "../http/types.js";
-import { sourceControlProvider } from "./provider-registry.js";
+import { createSourceControlRegistry } from "./provider-registry.js";
 import type {
   RenewalJournal,
   TokenRenewalOutcome,
@@ -20,6 +20,19 @@ const LEGACY_TAKEN_KEY = "legacy-journal-taken";
  */
 export class SourceControlTokenCoordinatorObject extends DurableObject<Bindings> {
   #chain: Promise<unknown> = Promise.resolve();
+  #registry: ReturnType<typeof createSourceControlRegistry> | undefined;
+
+  /**
+   * The provider's renewal, from the adapters this object builds once from
+   * its env; `undefined` without D1 or for a provider whose tokens do not
+   * rotate.
+   */
+  #renewal(provider: string) {
+    const db = this.env.DB;
+    if (db === undefined) return undefined;
+    this.#registry ??= createSourceControlRegistry({ db, env: this.env });
+    return this.#registry.adapterFor(provider)?.tokenRenewal;
+  }
 
   renew(
     provider: string,
@@ -37,10 +50,8 @@ export class SourceControlTokenCoordinatorObject extends DurableObject<Bindings>
     provider: string,
     request: TokenRenewalRequest,
   ): Promise<TokenRenewalOutcome> {
-    const db = this.env.DB;
-    const renewal = sourceControlProvider(provider)?.tokenRenewal;
-    if (db === undefined || renewal === undefined)
-      return { outcome: "unavailable" };
+    const renewal = this.#renewal(provider);
+    if (renewal === undefined) return { outcome: "unavailable" };
     const storage = this.ctx.storage;
     const journal: RenewalJournal = {
       read: () => storage.get(JOURNAL_KEY),
@@ -57,10 +68,7 @@ export class SourceControlTokenCoordinatorObject extends DurableObject<Bindings>
       (await storage.get(LEGACY_TAKEN_KEY)) === undefined
     ) {
       try {
-        const legacy = await renewal.takeLegacyJournal(
-          this.env,
-          request.subjectId,
-        );
+        const legacy = await renewal.takeLegacyJournal(request.subjectId);
         if (legacy !== undefined && (await journal.read()) === undefined)
           await journal.write(legacy);
         await storage.put(LEGACY_TAKEN_KEY, true);
@@ -70,11 +78,7 @@ export class SourceControlTokenCoordinatorObject extends DurableObject<Bindings>
     }
     let renewer: Awaited<ReturnType<typeof renewal.renewal>>;
     try {
-      renewer = await renewal.renewal({
-        bindings: this.env,
-        db,
-        journalFor: () => journal,
-      });
+      renewer = await renewal.renewal({ journalFor: () => journal });
     } catch {
       renewal.configurationFailure(request);
       return { outcome: "unavailable" };

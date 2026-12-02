@@ -1,10 +1,10 @@
 import { createAgentRouter } from "@flue/runtime/routing";
 import { createFlueClient, type FlueClient } from "@flue/sdk";
 import { Hono } from "hono";
+import { useAgentAdmission } from "../agents/admission.js";
+import { DxAgent } from "../agents/dx-agent.js";
 import type { AppEnv, Bindings } from "../http/types.js";
-import { answerReadsWhileFirstMessagePending } from "../threads/initial-dispatch-delivery.js";
-import { useAgentAdmission } from "./admission.js";
-import { DxAgent } from "./dx-agent.js";
+import { answerReadsWhileFirstMessagePending } from "./initial-dispatch-delivery.js";
 
 /**
  * DxAgent's native Flue routes behind dx's Thread admission, mounted at

@@ -23,6 +23,7 @@ import {
 } from "../http/request-decoding.js";
 import type { AppEnv } from "../http/types.js";
 import { decodeD1Binding } from "../persistence/d1-binding.js";
+import { requestSourceControl } from "../source-control/source-control.js";
 import { ensureRepositoryOrbFilesImported } from "./orb-script-import.js";
 import {
   canManageProject,
@@ -124,7 +125,7 @@ const importRepositoryFiles = (
   Effect.promise(() =>
     ensureRepositoryOrbFilesImported({
       db,
-      bindings: context.env,
+      sourceControl: requestSourceControl(context),
       projectId,
       userId: context.get("principal").userId,
       requestId: context.get("requestId"),

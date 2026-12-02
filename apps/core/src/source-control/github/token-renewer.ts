@@ -12,7 +12,7 @@ import {
   type TokenRenewalRequest,
   tokenRenewerFor,
 } from "../token-renewal.js";
-import { loadGitHubAppConfiguration } from "./configuration.js";
+import { type GitHubEnv, loadGitHubAppConfiguration } from "./configuration.js";
 import { createGitHubProvider } from "./provider-http.js";
 import {
   createGitHubRenewal,
@@ -22,17 +22,15 @@ import {
   type RenewalRequest,
 } from "./token-renewal.js";
 
-/** The renewal for one authorization, built from a deployment's bindings. */
+/** The renewal for one authorization, built from a deployment's env. */
 export const renewalFor = async (
-  bindings: Bindings,
+  env: GitHubEnv,
   db: D1Database,
   journalFor: (authorizationId: string) => RenewalJournal,
   fetcher?: typeof fetch,
 ) => {
-  const config = await Effect.runPromise(loadGitHubAppConfiguration(bindings));
-  const keyring = await Effect.runPromise(
-    loadConfigEncryptionKeyring(bindings),
-  );
+  const config = await Effect.runPromise(loadGitHubAppConfiguration(env));
+  const keyring = await Effect.runPromise(loadConfigEncryptionKeyring(env));
   const vault = await Effect.runPromise(
     Effect.gen(function* () {
       return yield* IntegrationCredentialVault;
@@ -47,43 +45,51 @@ export const renewalFor = async (
   });
 };
 
+const due = async (db: D1Database, scheduledTime: number, limit: number) =>
+  (
+    await db
+      .prepare(
+        `SELECT id, user_id FROM github_user_authorization
+      WHERE status = 'active'
+        AND refresh_token_reference_id IS NOT NULL
+        AND expires_at IS NOT NULL
+        AND ((next_renewal_at IS NOT NULL AND next_renewal_at <= ?1)
+             OR (next_renewal_at IS NULL AND expires_at <= ?2))
+      ORDER BY COALESCE(next_renewal_at, expires_at)
+      LIMIT ${limit}`,
+      )
+      .bind(
+        new Date(scheduledTime).toISOString(),
+        new Date(scheduledTime + RENEW_BEFORE_MS).toISOString(),
+      )
+      .all<{ id: string; user_id: string }>()
+  ).results.map((row) => ({ subjectId: row.id, userId: row.user_id }));
+
+const configured = (env: GitHubEnv) =>
+  Boolean(env.DX_INTEGRATION_GITHUB_APP?.trim());
+
 /**
- * GitHub's part of token renewal (`../token-renewal.ts`): its renewal,
- * which subjects are due, and the journal its former coordinator object may
- * still hold.
+ * GitHub's part of token renewal (`../token-renewal.ts`) for one
+ * deployment: its renewal, which subjects are due, and the journal its former
+ * coordinator object may still hold.
  */
-export const githubTokenRenewal: ProviderTokenRenewal = {
-  configured: (bindings) => Boolean(bindings.DX_INTEGRATION_GITHUB_APP?.trim()),
-  due: async (db, scheduledTime, limit) =>
-    (
-      await db
-        .prepare(
-          `SELECT id, user_id FROM github_user_authorization
-        WHERE status = 'active'
-          AND refresh_token_reference_id IS NOT NULL
-          AND expires_at IS NOT NULL
-          AND ((next_renewal_at IS NOT NULL AND next_renewal_at <= ?1)
-               OR (next_renewal_at IS NULL AND expires_at <= ?2))
-        ORDER BY COALESCE(next_renewal_at, expires_at)
-        LIMIT ${limit}`,
-        )
-        .bind(
-          new Date(scheduledTime).toISOString(),
-          new Date(scheduledTime + RENEW_BEFORE_MS).toISOString(),
-        )
-        .all<{ id: string; user_id: string }>()
-    ).results.map((row) => ({ subjectId: row.id, userId: row.user_id })),
-  renewal: async ({ bindings, db, journalFor, fetcher }) => {
+export const githubTokenRenewal = (
+  env: GitHubEnv,
+  db: D1Database,
+): ProviderTokenRenewal => ({
+  configured: configured(env),
+  due: (scheduledTime, limit) => due(db, scheduledTime, limit),
+  renewal: async ({ journalFor, fetcher }) => {
     const renewal = await renewalFor(
-      bindings,
+      env,
       db,
       journalFor as (subjectId: string) => RenewalJournal,
       fetcher,
     );
     return { renew: (request) => renewal.renew(toProviderRequest(request)) };
   },
-  takeLegacyJournal: async (bindings, subjectId) => {
-    const namespace = bindings.GITHUB_TOKEN_COORDINATOR;
+  takeLegacyJournal: async (subjectId) => {
+    const namespace = env.GITHUB_TOKEN_COORDINATOR;
     return namespace === undefined
       ? undefined
       : namespace.get(namespace.idFromName(subjectId)).takeJournal();
@@ -96,9 +102,8 @@ export const githubTokenRenewal: ProviderTokenRenewal = {
       outcome: "retryable",
       reason: "configuration",
     }),
-  sweep: (bindings, scheduledTime) =>
-    sweepGitHubRenewals(bindings, scheduledTime),
-};
+  sweep: (scheduledTime) => sweep(env, db, scheduledTime),
+});
 
 const toProviderRequest = (request: TokenRenewalRequest): RenewalRequest => ({
   authorizationId: request.subjectId,
@@ -106,28 +111,30 @@ const toProviderRequest = (request: TokenRenewalRequest): RenewalRequest => ({
   trigger: request.trigger,
 });
 
+/** Who renews GitHub's subjects: the shared object, or this isolate. */
+const renewerFor = (env: GitHubEnv, db: D1Database, fetcher?: typeof fetch) =>
+  tokenRenewerFor("github", {
+    db,
+    coordinator: env.SOURCE_CONTROL_TOKEN_COORDINATOR,
+    renewHere: (journalFor) =>
+      githubTokenRenewal(env, db).renewal({
+        journalFor,
+        ...(fetcher === undefined ? {} : { fetcher }),
+      }),
+    isolated: fetcher !== undefined,
+  });
+
 /**
  * Who renews a GitHub subject's tokens: the shared coordinator object
  * where the deployment binds one, otherwise this isolate, one renewal per
  * subject at a time.
  */
 export const githubRenewerFor = (
-  bindings: Bindings,
+  env: GitHubEnv,
   db: D1Database,
   fetcher?: typeof fetch,
 ): GitHubRenewer => {
-  const renewer = tokenRenewerFor("github", {
-    db,
-    coordinator: bindings.SOURCE_CONTROL_TOKEN_COORDINATOR,
-    renewHere: (journalFor) =>
-      githubTokenRenewal.renewal({
-        bindings,
-        db,
-        journalFor,
-        ...(fetcher === undefined ? {} : { fetcher }),
-      }),
-    isolated: fetcher !== undefined,
-  });
+  const renewer = renewerFor(env, db, fetcher);
   return {
     renew: (request) =>
       renewer.renew({
@@ -138,38 +145,30 @@ export const githubRenewerFor = (
   };
 };
 
-/**
- * The cron's part: every active subject whose renewal is due is renewed,
- * whether or not anyone is using dx.
- */
-export const sweepGitHubRenewals = (
-  bindings: Bindings,
+const sweep = (
+  env: GitHubEnv,
+  db: D1Database,
   scheduledTime: number,
   fetcher?: typeof fetch,
 ) =>
   sweepTokenRenewals(
     { id: "github", displayName: "GitHub" },
-    githubTokenRenewal,
+    { due: (at, limit) => due(db, at, limit) },
     {
-      db: bindings.DB,
-      enabled:
-        bindings.DX_RUNTIME_MODE !== "local" &&
-        githubTokenRenewal.configured(bindings),
-      renewer: () =>
-        bindings.DB === undefined
-          ? { renew: async () => ({ outcome: "unavailable" as const }) }
-          : tokenRenewerFor("github", {
-              db: bindings.DB,
-              coordinator: bindings.SOURCE_CONTROL_TOKEN_COORDINATOR,
-              renewHere: (journalFor) =>
-                githubTokenRenewal.renewal({
-                  bindings,
-                  db: bindings.DB as D1Database,
-                  journalFor,
-                  ...(fetcher === undefined ? {} : { fetcher }),
-                }),
-              isolated: fetcher !== undefined,
-            }),
+      enabled: env.DX_RUNTIME_MODE !== "local" && configured(env),
+      renewer: () => renewerFor(env, db, fetcher),
     },
     scheduledTime,
   );
+
+/**
+ * The cron's part: every active subject whose renewal is due is renewed,
+ * whether or not anyone is using dx. Without D1 there is nothing to renew.
+ */
+export const sweepGitHubRenewals = async (
+  env: GitHubEnv & Pick<Bindings, "DB">,
+  scheduledTime: number,
+  fetcher?: typeof fetch,
+) => {
+  if (env.DB !== undefined) await sweep(env, env.DB, scheduledTime, fetcher);
+};

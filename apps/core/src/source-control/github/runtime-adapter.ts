@@ -6,11 +6,11 @@ import {
   type SourceOperationType,
 } from "@dx/domain";
 import { Context, Effect, Layer, Redacted } from "effect";
-import type { Bindings } from "../../http/types.js";
 import { sourceAccessDenied } from "../authority.js";
 import type { RuntimeSourceAuthority } from "../runtime-authority.js";
 import { GIT_CREDENTIAL_HELPER_PATH } from "../workspace-assets.js";
 import { createGitHubAppJwt } from "./app-auth.js";
+import type { GitHubEnv } from "./configuration.js";
 import { loadGitHubAppConfiguration } from "./configuration.js";
 import { createGitHubProvider, GitHubProviderError } from "./provider-http.js";
 
@@ -209,7 +209,7 @@ export const githubInstallationHasApprovedEnvelope = (
 };
 
 export const GitHubRuntimeAdapterLive = (input: {
-  readonly bindings: Bindings;
+  readonly bindings: GitHubEnv;
   readonly fetcher?: typeof fetch;
   readonly clock?: () => Date;
 }) =>

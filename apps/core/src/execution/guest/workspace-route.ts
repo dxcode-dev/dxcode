@@ -4,7 +4,6 @@ import {
   type ThreadId,
 } from "@dx/domain";
 import type { Bindings } from "../../http/types.js";
-import { sourceControlProviders } from "../../source-control/provider-registry.js";
 import { threadSandboxReadiness } from "../../threads/daemon-client.js";
 import type { WorkspaceSandboxRoute } from "./dxd-guest-client.js";
 
@@ -34,43 +33,49 @@ const routeOn = (stored: string | null) => {
 
 /**
  * What activation needs to know about the Thread's owner, in one D1 read:
- * which providers they connected that bring a command-line tool (so GitHub's
- * `gh` gets dx's wrapper) and whether they turned the dxd workspace route on
- * (their `dxd-workspace-route` experimental feature, else its default). The
- * agent acts without the person's session, so both come from D1.
+ * who they are, so source control can say which providers with a
+ * command-line tool they connected (GitHub's `gh` gets dx's wrapper), and
+ * whether they turned the dxd workspace route on (their `dxd-workspace-route`
+ * experimental feature, else its default). The agent acts without the
+ * person's session, so both come from D1.
  */
 export const readOwnerActivationSettings = async (
   db: D1Database,
   threadId: string,
 ): Promise<{
-  readonly connectedClis: ReadonlyArray<string>;
+  readonly ownerUserId: string | undefined;
   readonly dxdWorkspaceRoute: boolean;
 }> => {
-  const withCli = sourceControlProviders().flatMap((adapter) =>
-    adapter.cli === undefined ? [] : [{ adapter, cli: adapter.cli }],
-  );
   const row = await db
     .prepare(
-      `SELECT
-         ${withCli.map(({ cli }, index) => `${cli.connectedSql("t.owner_user_id")} AS cli_${index},`).join("\n         ")}
-         (
-           SELECT p.preferences FROM personal_experimental_feature_preferences p
-            WHERE p.user_id = t.owner_user_id
-         ) AS preferences
+      `SELECT t.owner_user_id, (
+         SELECT p.preferences FROM personal_experimental_feature_preferences p
+          WHERE p.user_id = t.owner_user_id
+       ) AS preferences
          FROM threads t
         WHERE t.id = ?`,
     )
     .bind(threadId)
-    .first<Record<string, number | string | null>>();
+    .first<{ owner_user_id: string; preferences: string | null }>();
   return {
-    connectedClis: withCli.flatMap(({ adapter }, index) =>
-      row?.[`cli_${index}`] === 1 ? [adapter.descriptor.provider] : [],
-    ),
+    ownerUserId: row?.owner_user_id,
     dxdWorkspaceRoute: routeOn(
       typeof row?.preferences === "string" ? row.preferences : null,
     ),
   };
 };
+
+/**
+ * The same settings from an owner the caller already read: no D1 read.
+ * Example: activation's target read found the owner and their features.
+ */
+export const ownerActivationSettings = (owner: {
+  readonly userId: string;
+  readonly experimentalFeatures: string | null;
+}) => ({
+  ownerUserId: owner.userId,
+  dxdWorkspaceRoute: routeOn(owner.experimentalFeatures),
+});
 
 /** Whether the Thread's owner turned the dxd workspace route on. */
 export const dxdWorkspaceRouteOn = async (

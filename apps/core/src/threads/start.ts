@@ -98,7 +98,11 @@ import {
 } from "../settings/project-defaults/service.js";
 import { WorkspaceRepositoryD1 } from "../settings/workspace/repository-d1.js";
 import { WorkspacePolicyService } from "../settings/workspace-policy/service.js";
-import { authorizeProjectSource } from "../source-control/admission.js";
+import {
+  SourceControl,
+  type SourceControlShape,
+  sourceControlOf,
+} from "../source-control/source-control.js";
 import { isDeletedThread } from "../thread-deletion/tombstone.js";
 import { canUseSharedThreads } from "../thread-sharing/access.js";
 import {
@@ -314,6 +318,8 @@ export interface ThreadOpenRun {
   readonly marks?: ThreadOpenMarks;
   /** Replaces these parts of the runtime; tests stand in for Flue here. */
   readonly runtime?: Partial<ThreadOpenRuntime>;
+  /** Source control, as the caller built it; else built from `env`. */
+  readonly sourceControl?: SourceControlShape;
 }
 
 type CreateThreadResponse = typeof CreateThreadResponseSchema.Encoded;
@@ -471,7 +477,7 @@ const resolveCreationResponseDetail = <
 };
 
 type AuthorizedProjectSource = NonNullable<
-  Awaited<ReturnType<typeof authorizeProjectSource>>
+  Awaited<ReturnType<SourceControlShape["authorizeProjectSource"]>>
 >;
 
 /** The source a new Thread freezes: an exact snapshot, or anonymous intent. */
@@ -607,6 +613,8 @@ const startThread = async (
   run: ThreadOpenRun,
 ): Promise<Result.Result<ThreadStarted, ThreadOpenRefusal>> => {
   const { env } = run;
+  const sourceControl =
+    run.sourceControl ?? sourceControlOf(SourceControl.fromEnv(env));
   const startedAt = run.startedAt ?? Date.now();
   const {
     dispatchInitialMessage,
@@ -922,9 +930,7 @@ const startThread = async (
                 ? Effect.succeed(undefined)
                 : Effect.tryPromise({
                     try: () =>
-                      authorizeProjectSource({
-                        db,
-                        bindings: env,
+                      sourceControl.authorizeProjectSource({
                         projectId,
                         ownerUserId: principal.userId,
                         waitUntil: (promise) =>

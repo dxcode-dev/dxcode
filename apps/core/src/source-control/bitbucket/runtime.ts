@@ -1,5 +1,4 @@
 import { Effect } from "effect";
-import type { Bindings } from "../../http/types.js";
 import { threadDaemonLogger } from "../../logging.js";
 import { hashOAuthState } from "../../settings/integrations/provider-registry.js";
 import { sourceAccessDenied } from "../authority.js";
@@ -10,8 +9,10 @@ import {
   SourceRuntimeBroker,
   type SourceRuntimeBrokerShape,
 } from "../runtime.js";
+import type { BitbucketEnv } from "./configuration.js";
 import {
   bitbucketControlPlaneFor,
+  bitbucketLiveGrant,
   mapBitbucketSourceError,
   readBitbucketThreadAuthority,
 } from "./control-plane.js";
@@ -47,7 +48,7 @@ export const bitbucketCommandEnvironment = (
  */
 export const bitbucketRuntimeBroker = (
   db: D1Database,
-  bindings: Bindings,
+  bindings: BitbucketEnv,
 ): SourceRuntimeBrokerShape =>
   SourceRuntimeBroker.of({
     withCommandEnvironment: (
@@ -72,7 +73,18 @@ export const bitbucketRuntimeBroker = (
           const authority = native
             ? undefined
             : await withHealedSource(
-                () => healThreadSourceAuthority(db, threadId),
+                () =>
+                  healThreadSourceAuthority(
+                    db,
+                    (provider) =>
+                      provider === "bitbucket"
+                        ? {
+                            isWorkspaceGrant: async () => false,
+                            liveGrant: (input) => bitbucketLiveGrant(db, input),
+                          }
+                        : undefined,
+                    threadId,
+                  ),
                 () => readBitbucketThreadAuthority(db, threadId, actorUserId),
               );
           if (
@@ -178,8 +190,12 @@ export const bitbucketRuntimeBroker = (
  * releases that still rewrite bitbucket.org remotes to dx's gateway receive a
  * short-lived lease for the same connection instead.
  */
-export const bitbucketNativeGitCredential: SourceControlProvider["nativeGitCredential"] =
-  async ({ db, bindings, threadId, host, path }) => {
+export const bitbucketNativeGitCredential =
+  (
+    db: D1Database,
+    bindings: BitbucketEnv,
+  ): SourceControlProvider["nativeGitCredential"] =>
+  async ({ threadId, host, path }) => {
     const legacy =
       host !== "bitbucket.org" &&
       `/${path ?? ""}`.startsWith(`${BITBUCKET_GIT_PATH}/`) &&
@@ -219,8 +235,11 @@ export const bitbucketNativeGitCredential: SourceControlProvider["nativeGitCrede
     return password === undefined ? undefined : { username: "dx", password };
   };
 
-export const bitbucketOwnerClone: SourceControlProvider["ownerClone"] = {
-  token: ({ db, bindings, userId }) =>
+export const bitbucketOwnerClone = (
+  db: D1Database,
+  bindings: BitbucketEnv,
+): SourceControlProvider["ownerClone"] => ({
+  token: (userId) =>
     bitbucketControlPlaneFor(db, bindings).then((control) =>
       control.withConnection(userId, undefined, async (token) => token),
     ),
@@ -232,7 +251,7 @@ export const bitbucketOwnerClone: SourceControlProvider["ownerClone"] = {
     GIT_CONFIG_KEY_0: `http.${repository.cloneUrl}.extraHeader`,
     GIT_CONFIG_VALUE_0: `Authorization: Basic ${btoa(`x-token-auth:${token}`)}`,
   }),
-};
+});
 
 export const describeBitbucketError: SourceControlProvider["describeError"] = (
   cause,
@@ -242,9 +261,3 @@ export const describeBitbucketError: SourceControlProvider["describeError"] = (
       // with a reconnect action, not as a provider error.
       { category: cause.category, reconnect: false }
     : undefined;
-
-export const bitbucketProtectedEnvironment = {
-  DX_BITBUCKET_GIT_TOKEN: "",
-  DX_BITBUCKET_GIT_ORIGIN: "",
-  DX_BITBUCKET_GIT_PATH: "",
-} as const;

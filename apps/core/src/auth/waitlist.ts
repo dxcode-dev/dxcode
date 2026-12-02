@@ -44,3 +44,25 @@ export const waitlistApproved = async (db: D1Database, input: string) => {
       .first("status")) === "approved"
   );
 };
+
+/**
+ * Approves the account's email past the waitlist, keeping the first approval
+ * time. Example: joining a workspace by invite link approves the person, so
+ * later sign-ins keep working after they leave the workspace.
+ */
+export const approveUserOnWaitlist = async (
+  db: D1Database,
+  userId: string,
+  now: Date,
+) => {
+  await db
+    .prepare(
+      `INSERT INTO auth_waitlist (email, status, created_at, updated_at, approved_at)
+       SELECT lower(trim(email)), 'approved', ?1, ?1, ?1 FROM "user" WHERE id = ?2
+       ON CONFLICT(email) DO UPDATE SET status = 'approved',
+         updated_at = excluded.updated_at,
+         approved_at = COALESCE(auth_waitlist.approved_at, excluded.approved_at)`,
+    )
+    .bind(now.toISOString(), userId)
+    .run();
+};

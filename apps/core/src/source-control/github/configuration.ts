@@ -23,9 +23,31 @@ export interface GitHubAppConfiguration
 
 const encodedConfiguration = Config.Redacted("DX_INTEGRATION_GITHUB_APP");
 
+/** What the GitHub App configuration is read from. */
+export type GitHubAppEnv = Pick<
+  Bindings,
+  | "DX_INTEGRATION_GITHUB_APP"
+  | "DX_AUTH_URL"
+  | "DX_ENV"
+  | "DX_DEPLOYMENT_TARGET"
+>;
+
+/**
+ * What GitHub's adapter reads from a deployment's env: the App
+ * configuration, the key that encrypts its tokens, and the token objects.
+ */
+export type GitHubEnv = GitHubAppEnv &
+  Pick<
+    Bindings,
+    | "DX_CONFIG_ENCRYPTION_KEYS"
+    | "DX_RUNTIME_MODE"
+    | "SOURCE_CONTROL_TOKEN_COORDINATOR"
+    | "GITHUB_TOKEN_COORDINATOR"
+  >;
+
 export const loadGitHubAppConfiguration = Effect.fn(
   "loadGitHubAppConfiguration",
-)(function* (bindings: Bindings) {
+)(function* (bindings: GitHubAppEnv) {
   const encoded = yield* encodedConfiguration
     .parse(ConfigProvider.fromUnknown(bindings))
     .pipe(Effect.mapError(() => new GitHubAppConfigurationInvalid()));
@@ -54,7 +76,7 @@ export const loadGitHubAppConfiguration = Effect.fn(
 });
 
 export const loadGitHubAppConfigurationSync = (
-  bindings: Bindings,
+  bindings: GitHubAppEnv,
 ): GitHubAppConfiguration | undefined =>
   Option.getOrUndefined(
     Effect.runSync(Effect.option(loadGitHubAppConfiguration(bindings))),

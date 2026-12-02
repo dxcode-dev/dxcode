@@ -149,6 +149,7 @@ import type { McpAgentConnectionData } from "../settings/mcp-servers/execution.j
 import { createSkillFileTool } from "../settings/skills/skill-file-tool.js";
 import {
   SPACE_CLAUDE_CODE_PREFACE,
+  SPACE_KEPT_DX_TOOLS,
   spaceAgentProfile,
   spaceProfileTools,
 } from "../spaces/agent/profile.js";
@@ -535,9 +536,19 @@ const dxTools = (
   withoutPlugins: ReadonlyArray<string> = [],
   /** The person whose message this turn answers; see `deliveryRequester`. */
   requesterUserId?: UserId,
+  /**
+   * The tools the caller will mount of this list: a plugin agent's own
+   * filter. A named tool is sent as one line only when the agent is sent
+   * both it and tool_search.
+   */
+  agentKeeps: (name: string) => boolean = () => true,
 ): ToolDefinition[] => {
   const tools: ToolDefinition[] = [];
   const space = promptData?.space !== undefined;
+  // What the model is sent of this list: the agent's filter, and in a
+  // Space the Space's own filter (spaceProfileTools).
+  const sendable = (name: string) =>
+    agentKeeps(name) && (!space || SPACE_KEPT_DX_TOOLS.has(name));
   // Built in, not a plugin: the owner's other Threads are always in reach.
   const threadToolArguments = [
     threadId,
@@ -607,7 +618,10 @@ const dxTools = (
   const claudeCode =
     promptData?.route !== undefined &&
     isClaudeCodeModel(promptData.route.model);
-  const named = claudeCode ? [] : tools.filter(isNamedDxTool);
+  // Only named tools the model is sent: tool_search lists each one by name.
+  const named = claudeCode
+    ? []
+    : tools.filter((tool) => isNamedDxTool(tool) && sendable(tool.name));
   const pluginTools = promptData?.plugins;
   if (pluginTools !== undefined)
     for (const tool of firstPartyPluginTools(
@@ -684,6 +698,7 @@ const dxTools = (
   // agent without Code still gets it in full.
   const describable =
     named.length > 0 &&
+    sendable(agentTool("tool_search")) &&
     mounted.some(({ name }) => name === agentTool("tool_search"));
   const sent = describable
     ? gated.map((tool) => (isNamedDxTool(tool) ? listedByName(tool) : tool))
@@ -1390,7 +1405,15 @@ export function DxAgent(props: AgentProps) {
       );
       return prompt;
     }
-    for (const tool of keep(dxTools(props.id, promptData, [], requesterUserId)))
+    for (const tool of keep(
+      dxTools(
+        props.id,
+        promptData,
+        [],
+        requesterUserId,
+        (name) => keep([{ name }]).length > 0,
+      ),
+    ))
       useTool(tool);
     // Flue lists every skill in the Available Skills catalog and loads each
     // on demand through activate_skill. dx's built-in and the Thread's

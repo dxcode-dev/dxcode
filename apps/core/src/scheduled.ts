@@ -19,6 +19,7 @@ import {
 import { THREAD_SWEEP_CRON } from "./notifications/snooze-cron.js";
 import { sweepSnoozeWakes } from "./notifications/snooze-wake.js";
 import { sweepPluginServices } from "./plugins/services/lifecycle.js";
+import { pruneRateAdmissions } from "./plugins/rates/admission.js";
 import { pluginServiceLogger } from "./plugins/services/log.js";
 import { sweepServiceSchedules } from "./plugins/services/schedules.js";
 import { refreshModelsDev } from "./settings/model-routing/live-catalog.js";
@@ -40,7 +41,8 @@ import { Threads } from "./threads/threads.js";
  * whose settlement was missed, deletes expired Thread storage files, fires
  * due schedules, polls GitHub subscriptions, renews Bitbucket and GitHub user
  * tokens, charges metered Orb time, and retries bug reports still
- * to forward to the central deployment; the daily tick also runs
+ * to forward to the central deployment, and deletes plugin rate rows past
+ * every window; the daily tick also runs
  * usage and attachment retention.
  */
 export const scheduled = (
@@ -91,22 +93,10 @@ export const scheduled = (
   // Every source-control provider with rotating tokens renews them here,
   // whether or not anyone uses dx (#1952, #1953).
   context.waitUntil(
-    import("./source-control/provider-registry.js")
-      .then(({ sourceControlProviders }) =>
-        Promise.all(
-          sourceControlProviders().map((adapter) =>
-            adapter.tokenRenewal
-              ?.sweep(bindings, controller.scheduledTime)
-              .catch((cause) =>
-                sourceControlLogger.error(
-                  `${adapter.descriptor.displayName} renewal sweep failed.`,
-                  {
-                    event: `${adapter.descriptor.provider}_token_renewal_sweep_failed`,
-                    cause,
-                  },
-                ),
-              ),
-          ),
+    import("./source-control/source-control.js")
+      .then(({ SourceControl, sourceControlOf }) =>
+        sourceControlOf(SourceControl.fromEnv(bindings)).renewTokens(
+          controller.scheduledTime,
         ),
       )
       .catch((cause) =>
@@ -163,6 +153,17 @@ export const scheduled = (
       }),
     ),
   );
+  // Plugin rates' rows older than every window (plugins/rates/admission.ts).
+  if (bindings.DB !== undefined)
+    context.waitUntil(
+      pruneRateAdmissions(bindings.DB, controller.scheduledTime).catch(
+        (cause) =>
+          pluginServiceLogger.error("Plugin rate sweep failed.", {
+            event: "plugin_rate_sweep_failed",
+            cause,
+          }),
+      ),
+    );
   // Plugins' URL listeners: open what runs, empty what no longer does.
   context.waitUntil(
     import("./plugins/hosts/durable/listeners.js")

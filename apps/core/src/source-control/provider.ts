@@ -4,7 +4,6 @@ import type {
   ThreadSourceSnapshot,
 } from "@dx/domain";
 import type { Config, Layer } from "effect";
-import type { Bindings } from "../http/types.js";
 import type { SourceOwner } from "./authority.js";
 import type { RepositoryReader } from "./repository-reader.js";
 import type {
@@ -14,186 +13,19 @@ import type {
 import type { ProviderTokenRenewal } from "./token-renewal.js";
 
 /**
- * What one source-control provider implements. The registry
- * (`provider-registry.ts`) lists one adapter per provider and the rest of
- * `source-control/` asks it; no shared file names a provider.
- *
- * Example: `authorizeSource` reads the Project's provider id from D1 and calls
- * `sourceControlProvider(id).authorize(...)`. GitHub answers through an App
- * installation token, Bitbucket through the person's OAuth connection.
- *
- * Every call takes ids and plain data and answers plain data, as a plugin
- * extension point does ([architecture direction](../../../../wiki/architecture-direction.md#the-source-control-example)).
- * The D1 handle and bindings are passed in because GitHub and Bitbucket keep
- * their grants in their own tables today.
+ * What a provider is and declares, as data: read without building its
+ * adapter, so a policy, a settings page, or a protected command's environment
+ * can use it. Each provider's folder exports one (`github/facts.ts`).
  */
-export interface SourceControlProvider {
+export interface SourceControlProviderFacts {
   readonly descriptor: SourceControlAdapterDescriptorType & {
     readonly provider: SourceControlProviderId;
   };
   /**
-   * Resolves the repository's default branch to a commit through the grant,
-   * and reads the requested files at that commit. Refuses with
-   * `SourceControlAccessDenied` or `SourceControlProviderFailure`.
-   */
-  readonly authorize: (
-    input: AuthorizeSourceInput,
-  ) => Promise<AuthorizedSource>;
-  /**
-   * Runs `read` with a read-only reader of the repository through the grant.
-   * Provider errors pass through unmapped.
-   */
-  readonly readRepository: <A>(
-    input: ReadRepositoryInput,
-    read: (reader: RepositoryReader) => Promise<A>,
-  ) => Promise<A>;
-  /**
-   * Rechecks a Thread's captured source with a provider call: still reachable,
-   * at the captured epochs. Without it, admission re-authorizes the Thread's
-   * Project source and compares it with the captured authority.
-   */
-  readonly recheckThreadSource?: (input: {
-    readonly db: D1Database;
-    readonly bindings: Bindings;
-    readonly threadId: string;
-    readonly ownerUserId: string;
-    readonly fetcher?: typeof fetch;
-  }) => Promise<void>;
-  /**
-   * Admits a run at Orb start from D1 alone: the grant the Thread captured is
-   * live, reaches the repository, and is at the captured epochs.
-   */
-  readonly checkRunStart: (
-    db: D1Database,
-    run: RunStartAuthority,
-  ) => Promise<void>;
-  /**
-   * The person's own live grant that can reach the repository, preferring
-   * `preferredGrantId`. `repositoryScope: "selected"` marks a grant that
-   * reaches only repositories chosen for it.
-   */
-  readonly memberGrant: (
-    db: D1Database,
-    input: GrantLookup,
-  ) => Promise<MemberGrant | null>;
-  /** `memberGrant` at its current epochs, for moving a binding onto it. */
-  readonly liveGrant: (
-    db: D1Database,
-    input: GrantLookup & { readonly preferredGrantId: string },
-  ) => Promise<LiveSourceGrant | undefined>;
-  /** Whether the grant belongs to a workspace, so it never follows a person. */
-  readonly isWorkspaceGrant: (
-    db: D1Database,
-    grantId: string,
-  ) => Promise<boolean>;
-  /**
-   * Refreshes the person's grants that come from someone else's connection,
-   * before `memberGrant` is asked. `missing` is true when the person has none.
-   */
-  readonly refreshMemberGrants?: (input: {
-    readonly db: D1Database;
-    readonly bindings: Bindings;
-    readonly userId: string;
-    readonly missing: boolean;
-  }) => Promise<void>;
-
-  /**
-   * The broker for credentialed source commands in a Thread whose source is
-   * this provider's: each command gets a short-lived credential for the
-   * Thread's repository, rechecked before and after.
-   */
-  readonly runtimeBroker: (input: {
-    readonly db: D1Database;
-    readonly bindings: Bindings;
-    readonly authorizationPolicy: Layer.Layer<
-      SourceAuthorizationPolicy,
-      Config.ConfigError
-    >;
-  }) => SourceRuntimeBrokerShape;
-  /**
-   * A Git credential for the Thread owner's own connection, when the Orb's Git
-   * asks for `host` (and `path`). `undefined` when the host is not this
-   * provider's or the owner has no connection.
-   * Example: Git in the Orb pushes to github.com and GitHub's adapter answers
-   * `{ username: "x-access-token", password }`.
-   */
-  readonly nativeGitCredential: (input: {
-    readonly db: D1Database;
-    readonly bindings: Bindings;
-    readonly threadId: string;
-    readonly host: string;
-    readonly path?: string;
-  }) => Promise<GitCredential | undefined>;
-  /**
-   * Cloning a Project's additional repository as the Thread's owner: their own
-   * token, and the environment that hands it to Git for exactly that
-   * repository. Without a token the repository clones anonymously.
-   */
-  readonly ownerClone: {
-    /** Rejects when the owner has no connection. */
-    readonly token: (input: {
-      readonly db: D1Database;
-      readonly bindings: Bindings;
-      readonly userId: string;
-    }) => Promise<string>;
-    /**
-     * Whether a rejected `token` means the connection stands but its token
-     * could not be had just now, so an anonymous clone would fail and
-     * misreport the connection as needing a reconnect.
-     */
-    readonly unavailable: (cause: unknown) => boolean;
-    readonly environment: (
-      token: string,
-      repository: { readonly fullName: string; readonly cloneUrl: string },
-    ) => Readonly<Record<string, string>>;
-  };
-  /**
-   * Reads a public repository on the provider's host through the viewer's own
-   * connection, which answers more than anonymous Git can. Example: a public
-   * github.com repository read through GitHub's REST API with the viewer's
-   * GitHub user token.
-   */
-  readonly viewerReader?: {
-    readonly host: string;
-    readonly accepts: (fullName: string) => boolean;
-    readonly token: (input: {
-      readonly db: D1Database;
-      readonly bindings: Bindings;
-      readonly userId: string;
-    }) => Promise<string | undefined>;
-    readonly reader: (input: {
-      readonly fullName: string;
-      readonly token: string;
-      readonly fetcher?: typeof fetch;
-    }) => RepositoryReader;
-  };
-  /**
-   * This provider's own error, described for callers outside the adapter;
-   * `undefined` for any other value.
-   */
-  readonly describeError: (
-    cause: unknown,
-  ) => ProviderErrorDescription | undefined;
-  /**
    * The provider's command-line tool, which dx installs in an Orb whose owner
-   * connected the provider. Example: GitHub's `gh` wrapper.
+   * `connected` the provider. Example: GitHub's `gh` wrapper.
    */
   readonly cli?: ProviderCli;
-  /**
-   * Private submodules a Project selected, which dx initializes with the
-   * Thread's own source credential. Absent, dx initializes none and every
-   * submodule stays the user's to manage.
-   */
-  readonly privateSubmodules?: {
-    /** The full name of a repository the grant's installation is entitled to. */
-    readonly repositoryName: (
-      db: D1Database,
-      input: {
-        readonly installationId: string | null;
-        readonly repositoryId: string;
-      },
-    ) => Promise<string | undefined>;
-  };
   /**
    * How dx pushes a commit for the agent. Before pushing, dx lists the paths
    * under `workflowPaths` the push changes, which also proves the remote head
@@ -207,12 +39,6 @@ export interface SourceControlProvider {
     readonly workflowOperation: "workflow-write" | "contents-push";
     readonly lfsBeforePush: boolean;
   };
-  /**
-   * Renewal of the provider's rotating tokens, run one at a time per subject
-   * by the shared `SourceControlTokenCoordinatorObject` and by the minute
-   * cron. Absent for a provider whose tokens do not rotate.
-   */
-  readonly tokenRenewal?: ProviderTokenRenewal;
   /**
    * Values for this provider's variables in dx's protected source commands,
    * so none is inherited from the agent's environment. Example: GitHub's
@@ -237,6 +63,173 @@ export interface SourceControlProvider {
     readonly files: ReadonlyArray<string>;
     readonly pattern: string;
   };
+  /**
+   * Whether dx initializes the private submodules a Project selected, with
+   * the Thread's own source credential; the adapter's `privateSubmodules`
+   * names them. Absent, every submodule stays the user's to manage.
+   */
+  readonly privateSubmodulesSupported?: true;
+}
+
+/**
+ * What one source-control provider implements. The registry
+ * (`provider-registry.ts`) lists one adapter per provider and the rest of
+ * `source-control/` asks it; no shared file names a provider.
+ *
+ * Example: `authorizeSource` reads the Project's provider id from D1 and calls
+ * `sourceControlProvider(id).authorize(...)`. GitHub answers through an App
+ * installation token, Bitbucket through the person's OAuth connection.
+ *
+ * Every call takes ids and plain data and answers plain data, as a plugin
+ * extension point does ([architecture direction](../../../../wiki/architecture-direction.md#the-source-control-example)).
+ * The registry builds each adapter once from the handles it reads (its D1,
+ * its deployment configuration, the token objects), so no call takes a
+ * database or a deployment's bindings.
+ * Example: `githubSourceControlProvider({ db, env })` closes over the GitHub
+ * App configuration; `authorize` then takes only the grant and repository.
+ */
+export interface SourceControlProvider extends SourceControlProviderFacts {
+  /**
+   * Resolves the repository's default branch to a commit through the grant,
+   * and reads the requested files at that commit. Refuses with
+   * `SourceControlAccessDenied` or `SourceControlProviderFailure`.
+   */
+  readonly authorize: (
+    input: AuthorizeSourceInput,
+  ) => Promise<AuthorizedSource>;
+  /**
+   * Runs `read` with a read-only reader of the repository through the grant.
+   * Provider errors pass through unmapped.
+   */
+  readonly readRepository: <A>(
+    input: ReadRepositoryInput,
+    read: (reader: RepositoryReader) => Promise<A>,
+  ) => Promise<A>;
+  /**
+   * Rechecks a Thread's captured source with a provider call: still reachable,
+   * at the captured epochs. Without it, admission re-authorizes the Thread's
+   * Project source and compares it with the captured authority.
+   */
+  readonly recheckThreadSource?: (input: {
+    readonly threadId: string;
+    readonly ownerUserId: string;
+    readonly fetcher?: typeof fetch;
+  }) => Promise<void>;
+  /**
+   * Admits a run at Orb start from D1 alone: the grant the Thread captured is
+   * live, reaches the repository, and is at the captured epochs.
+   */
+  readonly checkRunStart: (run: RunStartAuthority) => Promise<void>;
+  /**
+   * The person's own live grant that can reach the repository, preferring
+   * `preferredGrantId`. `repositoryScope: "selected"` marks a grant that
+   * reaches only repositories chosen for it.
+   */
+  readonly memberGrant: (input: GrantLookup) => Promise<MemberGrant | null>;
+  /** `memberGrant` at its current epochs, for moving a binding onto it. */
+  readonly liveGrant: (
+    input: GrantLookup & { readonly preferredGrantId: string },
+  ) => Promise<LiveSourceGrant | undefined>;
+  /** Whether the grant belongs to a workspace, so it never follows a person. */
+  readonly isWorkspaceGrant: (grantId: string) => Promise<boolean>;
+  /**
+   * Refreshes the person's grants that come from someone else's connection,
+   * before `memberGrant` is asked. `missing` is true when the person has none.
+   */
+  readonly refreshMemberGrants?: (input: {
+    readonly userId: string;
+    readonly missing: boolean;
+  }) => Promise<void>;
+
+  /**
+   * The broker for credentialed source commands in a Thread whose source is
+   * this provider's: each command gets a short-lived credential for the
+   * Thread's repository, rechecked before and after.
+   */
+  readonly runtimeBroker: (
+    authorizationPolicy: Layer.Layer<
+      SourceAuthorizationPolicy,
+      Config.ConfigError
+    >,
+  ) => SourceRuntimeBrokerShape;
+  /**
+   * A Git credential for the Thread owner's own connection, when the Orb's Git
+   * asks for `host` (and `path`). `undefined` when the host is not this
+   * provider's or the owner has no connection.
+   * Example: Git in the Orb pushes to github.com and GitHub's adapter answers
+   * `{ username: "x-access-token", password }`.
+   */
+  readonly nativeGitCredential: (input: {
+    readonly threadId: string;
+    readonly host: string;
+    readonly path?: string;
+  }) => Promise<GitCredential | undefined>;
+  /**
+   * Cloning a Project's additional repository as the Thread's owner: their own
+   * token, and the environment that hands it to Git for exactly that
+   * repository. Without a token the repository clones anonymously.
+   */
+  readonly ownerClone: {
+    /** Rejects when the owner has no connection. */
+    readonly token: (userId: string) => Promise<string>;
+    /**
+     * Whether a rejected `token` means the connection stands but its token
+     * could not be had just now, so an anonymous clone would fail and
+     * misreport the connection as needing a reconnect.
+     */
+    readonly unavailable: (cause: unknown) => boolean;
+    readonly environment: (
+      token: string,
+      repository: { readonly fullName: string; readonly cloneUrl: string },
+    ) => Readonly<Record<string, string>>;
+  };
+  /**
+   * Reads a public repository on the provider's host through the viewer's own
+   * connection, which answers more than anonymous Git can. Example: a public
+   * github.com repository read through GitHub's REST API with the viewer's
+   * GitHub user token.
+   */
+  readonly viewerReader?: {
+    readonly host: string;
+    readonly accepts: (fullName: string) => boolean;
+    readonly token: (userId: string) => Promise<string | undefined>;
+    readonly reader: (input: {
+      readonly fullName: string;
+      readonly token: string;
+      readonly fetcher?: typeof fetch;
+    }) => RepositoryReader;
+  };
+  /**
+   * This provider's own error, described for callers outside the adapter;
+   * `undefined` for any other value.
+   */
+  readonly describeError: (
+    cause: unknown,
+  ) => ProviderErrorDescription | undefined;
+  /**
+   * Whether the user connected the provider, answered from the adapter's own
+   * tables. The service asks every provider at once.
+   * Example: Bitbucket's is true while the user has an active connection.
+   */
+  readonly connected: (userId: string) => Promise<boolean>;
+  /**
+   * Private submodules a Project selected, which dx initializes with the
+   * Thread's own source credential. Absent, dx initializes none and every
+   * submodule stays the user's to manage.
+   */
+  readonly privateSubmodules?: {
+    /** The full name of a repository the grant's installation is entitled to. */
+    readonly repositoryName: (input: {
+      readonly installationId: string | null;
+      readonly repositoryId: string;
+    }) => Promise<string | undefined>;
+  };
+  /**
+   * Renewal of the provider's rotating tokens, run one at a time per subject
+   * by the shared `SourceControlTokenCoordinatorObject` and by the minute
+   * cron. Absent for a provider whose tokens do not rotate.
+   */
+  readonly tokenRenewal?: ProviderTokenRenewal;
 }
 
 export interface GitHost {
@@ -244,13 +237,10 @@ export interface GitHost {
   readonly host: string;
   /**
    * When SSH remotes on the host are rewritten to HTTPS in an Orb, so dx's
-   * credential helper answers them: always, or only while the Thread owner's
-   * connection holds. `whileConnectedSql` is SQL that holds when the user in
-   * column `userId` connected the provider, as `ProviderCli.connectedSql`.
+   * credential helper answers them: always, or only while the Thread owner
+   * is `connected`.
    */
-  readonly sshToHttps:
-    | "always"
-    | { readonly whileConnectedSql: (userId: string) => string };
+  readonly sshToHttps: "always" | "while-connected";
   /**
    * On a runner (the person's own machine), dx's credential helper answers
    * the host after the person's own Git setup.
@@ -270,8 +260,6 @@ export interface ProviderErrorDescription {
 }
 
 export interface ProviderCli {
-  /** SQL that holds when the user in column `userId` connected the provider. */
-  readonly connectedSql: (userId: string) => string;
   readonly installCommand: string;
   readonly installEnvironment: () => Readonly<Record<string, string>>;
 }
@@ -312,8 +300,6 @@ export interface ReadFilesRequest {
 }
 
 export interface AuthorizeSourceInput {
-  readonly db: D1Database;
-  readonly bindings: Bindings;
   readonly owner: SourceOwner;
   readonly grantId: string;
   readonly repositoryId: string;
@@ -324,8 +310,6 @@ export interface AuthorizeSourceInput {
 }
 
 export interface ReadRepositoryInput {
-  readonly db: D1Database;
-  readonly bindings: Bindings;
   readonly owner: SourceOwner;
   readonly grantId: string;
   readonly repositoryId: string;

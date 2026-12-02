@@ -1,5 +1,4 @@
 import type { SourceControlAccessDenied, ThreadSourceIntent } from "@dx/domain";
-import type { Bindings } from "../http/types.js";
 import { type SourceOwner, sourceAccessDenied } from "./authority.js";
 import {
   healProjectSourceAuthority,
@@ -12,8 +11,24 @@ import type {
   ReadFilesRequest,
   SourceControlProvider,
 } from "./provider.js";
-import { sourceControlProvider } from "./provider-registry.js";
+import {
+  createSourceControlRegistry,
+  type SourceControlRegistry,
+} from "./provider-registry.js";
 import type { RepositoryReader } from "./repository-reader.js";
+
+/**
+ * The adapters as far as D1 alone answers them: admitting a run and healing
+ * read nothing else.
+ */
+const d1Registry = (db: D1Database) =>
+  createSourceControlRegistry({ db, env: {} });
+
+/** What admission reads: D1, and the adapters it asks. */
+export interface AdmissionHandles {
+  readonly db: D1Database;
+  readonly registry: SourceControlRegistry;
+}
 
 export type { SourceOwner } from "./authority.js";
 
@@ -25,32 +40,34 @@ const deny = (
 ) => sourceAccessDenied(reason, action);
 
 /** The enabled adapter for a stored provider id, or a refusal to rebind. */
-const adapterOf = (provider: unknown): SourceControlProvider => {
+const adapterOf = (
+  registry: SourceControlRegistry,
+  provider: unknown,
+): SourceControlProvider => {
   const adapter =
-    typeof provider === "string" ? sourceControlProvider(provider) : undefined;
+    typeof provider === "string" ? registry.adapterFor(provider) : undefined;
   if (adapter === undefined) throw deny("unsupported-provider", "rebind");
   return adapter;
 };
 
-export const authorizeSource = async (input: {
-  readonly db: D1Database;
-  readonly bindings: Bindings;
-  readonly owner: SourceOwner;
-  readonly grantId: string;
-  readonly repositoryId: string;
-  readonly provider: string;
-  readonly workspaceId?: string;
-  readonly readFiles?: ReadFilesRequest;
-  readonly fetcher?: typeof fetch;
-  readonly waitUntil?: (promise: Promise<unknown>) => void;
-}): Promise<AuthorizedSource> => {
+export const authorizeSource = async (
+  { registry }: AdmissionHandles,
+  input: {
+    readonly owner: SourceOwner;
+    readonly grantId: string;
+    readonly repositoryId: string;
+    readonly provider: string;
+    readonly workspaceId?: string;
+    readonly readFiles?: ReadFilesRequest;
+    readonly fetcher?: typeof fetch;
+    readonly waitUntil?: (promise: Promise<unknown>) => void;
+  },
+): Promise<AuthorizedSource> => {
   const { provider, ...rest } = input;
-  return adapterOf(provider).authorize(rest);
+  return adapterOf(registry, provider).authorize(rest);
 };
 
-interface ProjectSourceInput {
-  readonly db: D1Database;
-  readonly bindings: Bindings;
+export interface ProjectSourceInput {
   readonly projectId: string;
   readonly ownerUserId: string;
   readonly preferredGrantId?: string;
@@ -64,8 +81,12 @@ interface ProjectSourceInput {
  * locator, or a connected repository with the connection that user reaches it
  * through.
  */
-const resolveProjectSourceTarget = async (input: ProjectSourceInput) => {
-  const binding = await input.db
+const resolveProjectSourceTarget = async (
+  handles: AdmissionHandles,
+  input: ProjectSourceInput,
+) => {
+  const { registry } = handles;
+  const binding = await handles.db
     .prepare(`
       SELECT repository.provider, repository.binding_revision,
              repository.full_name, repository.clone_url,
@@ -99,7 +120,7 @@ const resolveProjectSourceTarget = async (input: ProjectSourceInput) => {
   if (binding.authority_project_id === null) {
     if (
       (binding.provider !== "git" &&
-        sourceControlProvider(String(binding.provider)) === undefined) ||
+        registry.adapterFor(String(binding.provider)) === undefined) ||
       typeof binding.clone_url !== "string" ||
       typeof binding.full_name !== "string"
     )
@@ -119,12 +140,12 @@ const resolveProjectSourceTarget = async (input: ProjectSourceInput) => {
     typeof binding.clone_url !== "string"
   )
     throw deny("stale-binding", "rebind");
-  const adapter = adapterOf(binding.provider);
+  const adapter = adapterOf(registry, binding.provider);
   // A Thread clones on behalf of its creator: a personal grant authorizes only
   // the user who holds it. Another member of a workspace Project's workspace
   // uses their own connection to the same repository.
   const findMemberGrant = () =>
-    memberSourceGrant(input.db, {
+    memberSourceGrant({
       provider: adapter,
       userId: input.ownerUserId,
       repositoryId: String(binding.provider_repository_id),
@@ -144,8 +165,6 @@ const resolveProjectSourceTarget = async (input: ProjectSourceInput) => {
     (memberGrant === null || memberGrant?.repositoryScope === "selected")
   ) {
     await adapter.refreshMemberGrants({
-      bindings: input.bindings,
-      db: input.db,
       userId: input.ownerUserId,
       missing: memberGrant === null,
     });
@@ -176,13 +195,12 @@ const resolveProjectSourceTarget = async (input: ProjectSourceInput) => {
 };
 
 const checkProjectSource = async (
+  handles: AdmissionHandles,
   input: ProjectSourceInput & { readonly readFiles?: ReadFilesRequest },
 ) => {
-  const target = await resolveProjectSourceTarget(input);
+  const target = await resolveProjectSourceTarget(handles, input);
   if (target === undefined || target.kind === "anonymous") return target;
-  const source = await authorizeSource({
-    db: input.db,
-    bindings: input.bindings,
+  const source = await authorizeSource(handles, {
     owner: target.owner,
     grantId: target.grantId,
     repositoryId: target.repositoryId,
@@ -201,15 +219,17 @@ const checkProjectSource = async (
   };
 };
 
-export const authorizeThreadSource = async (input: {
-  readonly db: D1Database;
-  readonly bindings: Bindings;
-  readonly threadId: string;
-  readonly ownerUserId: string;
-  readonly fetcher?: typeof fetch;
-  readonly waitUntil?: (promise: Promise<unknown>) => void;
-}) => {
-  const row = await input.db
+export const authorizeThreadSource = async (
+  handles: AdmissionHandles,
+  input: {
+    readonly threadId: string;
+    readonly ownerUserId: string;
+    readonly fetcher?: typeof fetch;
+    readonly waitUntil?: (promise: Promise<unknown>) => void;
+  },
+) => {
+  const { db, registry } = handles;
+  const row = await db
     .prepare(`
       SELECT thread.project_id, snapshot.binding_revision,
              authority.owner_grant_id, authority.installation_id,
@@ -228,24 +248,20 @@ export const authorizeThreadSource = async (input: {
     .first<Record<string, string | number | null>>();
   if (row === null || row.repository_project_id === null) return;
   if (row.owner_grant_id === null) return;
-  const provider = await input.db
+  const provider = await db
     .prepare("SELECT provider FROM thread_source_snapshot WHERE thread_id = ?")
     .bind(input.threadId)
     .first<{ provider: string }>();
-  const recheck = adapterOf(provider?.provider).recheckThreadSource;
+  const recheck = adapterOf(registry, provider?.provider).recheckThreadSource;
   if (recheck !== undefined) {
     await recheck({
-      db: input.db,
-      bindings: input.bindings,
       threadId: input.threadId,
       ownerUserId: input.ownerUserId,
       ...(input.fetcher === undefined ? {} : { fetcher: input.fetcher }),
     });
     return;
   }
-  const source = await authorizeProjectSource({
-    db: input.db,
-    bindings: input.bindings,
+  const source = await authorizeProjectSource(handles, {
     projectId: String(row.project_id),
     ownerUserId: input.ownerUserId,
     preferredGrantId: String(row.owner_grant_id),
@@ -274,7 +290,10 @@ export const authorizeThreadSource = async (input: {
  * source costs the lifecycle read it already made. Credentialed commands
  * still re-check through `SourceRuntimeBroker`.
  */
-const checkRunStart = async (db: D1Database, threadId: string) => {
+const checkRunStart = async (
+  { db, registry }: AdmissionHandles,
+  threadId: string,
+) => {
   const row = await db
     .prepare(`
       SELECT thread.lifecycle_state, thread.owner_user_id,
@@ -297,7 +316,7 @@ const checkRunStart = async (db: D1Database, threadId: string) => {
   if (row.provider == null || row.owner_grant_id == null) return;
   if (row.project_binding_revision !== row.binding_revision)
     throw deny("stale-snapshot", "rebind");
-  await adapterOf(row.provider).checkRunStart(db, {
+  await adapterOf(registry, row.provider).checkRunStart({
     threadId,
     ownerUserId: String(row.owner_user_id),
     grantId: String(row.owner_grant_id),
@@ -311,12 +330,18 @@ const checkRunStart = async (db: D1Database, threadId: string) => {
 };
 
 export const authorizeProjectSource = (
-  input: Parameters<typeof checkProjectSource>[0],
+  handles: AdmissionHandles,
+  input: Parameters<typeof checkProjectSource>[1],
 ) =>
   withHealedSource(
     () =>
-      healProjectSourceAuthority(input.db, input.projectId, input.ownerUserId),
-    () => checkProjectSource(input),
+      healProjectSourceAuthority(
+        handles.db,
+        handles.registry.adapterFor,
+        input.projectId,
+        input.ownerUserId,
+      ),
+    () => checkProjectSource(handles, input),
   );
 
 /**
@@ -324,10 +349,14 @@ export const authorizeProjectSource = (
  * connection was replaced moves to its owner's live connection to the same
  * repository first (`healThreadSourceAuthority`).
  */
-export const authorizeRunStart = (db: D1Database, threadId: string) =>
+export const authorizeRunStart = (
+  db: D1Database,
+  threadId: string,
+  registry: SourceControlRegistry = d1Registry(db),
+) =>
   withHealedSource(
-    () => healThreadSourceAuthority(db, threadId),
-    () => checkRunStart(db, threadId),
+    () => healThreadSourceAuthority(db, registry.adapterFor, threadId),
+    () => checkRunStart({ db, registry }, threadId),
   );
 
 /**
@@ -340,22 +369,26 @@ export const authorizeRunStart = (db: D1Database, threadId: string) =>
  * connection to the same repository.
  */
 export const readProjectRepository = <A>(
+  handles: AdmissionHandles,
   input: ProjectSourceInput & {
     readonly read: (reader: RepositoryReader) => Promise<A>;
   },
 ) =>
   withHealedSource(
     () =>
-      healProjectSourceAuthority(input.db, input.projectId, input.ownerUserId),
+      healProjectSourceAuthority(
+        handles.db,
+        handles.registry.adapterFor,
+        input.projectId,
+        input.ownerUserId,
+      ),
     async () => {
-      const target = await resolveProjectSourceTarget(input);
+      const target = await resolveProjectSourceTarget(handles, input);
       if (target === undefined || target.kind === "anonymous") return target;
       return {
         kind: "read" as const,
         value: await target.adapter.readRepository(
           {
-            db: input.db,
-            bindings: input.bindings,
             owner: target.owner,
             grantId: target.grantId,
             repositoryId: target.repositoryId,

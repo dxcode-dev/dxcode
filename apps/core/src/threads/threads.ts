@@ -5,6 +5,10 @@ import type {
   ThreadVisibility,
   UserId,
 } from "@dx/domain";
+import type {
+  AgentConversationObservation,
+  AgentConversationObserveOptions,
+} from "@flue/sdk";
 import { Context, Effect, Layer, Result, Schema } from "effect";
 import type { Context as HonoContext, MiddlewareHandler } from "hono";
 import type { AppEnv, Bindings } from "../http/types.js";
@@ -164,6 +168,15 @@ export interface ThreadsShape {
     input: ThreadResumeInput,
   ) => Effect.Effect<ThreadPostReceipt, ThreadPostRefused>;
   readonly read: (input: ThreadReadInput) => Effect.Effect<ThreadRead>;
+  /**
+   * Starts the live observation of a Thread's conversation, for a caller
+   * that authorized the Thread first (the server transcript). The Flue
+   * client stays in this module; the caller gets the observation only.
+   */
+  readonly observe: (
+    threadId: string,
+    options: AgentConversationObserveOptions,
+  ) => Effect.Effect<AgentConversationObservation>;
 }
 
 /** Keeps follow-up work running, as an ExecutionContext does. */
@@ -332,6 +345,14 @@ export class Threads extends Context.Service<Threads, ThreadsShape>()(
         read: (input) =>
           Effect.promise(async () =>
             (await postModule()).readThread(input, { env: bindings }),
+          ),
+        // Flue's router imports the agent, so it is imported at call time,
+        // as the functions above are.
+        observe: (threadId, options) =>
+          Effect.promise(async () =>
+            (await import("./agent-routes.js"))
+              .threadFlueClient(threadId, bindings)
+              .observe(options),
           ),
       }),
     );

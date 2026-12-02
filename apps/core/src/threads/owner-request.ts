@@ -7,7 +7,7 @@ let ownerRouteModules:
   | Promise<
       [
         typeof import("./routes.js"),
-        typeof import("../agents/routes.js"),
+        typeof import("./agent-routes.js"),
         typeof import("../settings/routes.js"),
       ]
     >
@@ -20,7 +20,7 @@ let ownerRouteModules:
 const ownerRoutes = () => {
   ownerRouteModules ??= Promise.all([
     import("./routes.js"),
-    import("../agents/routes.js"),
+    import("./agent-routes.js"),
     import("../settings/routes.js"),
   ]);
   return ownerRouteModules;

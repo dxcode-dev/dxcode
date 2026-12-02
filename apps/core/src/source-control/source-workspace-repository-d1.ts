@@ -6,7 +6,10 @@ import {
   ThreadSourceSnapshot,
 } from "@dx/domain";
 import { Effect, Layer, Schema } from "effect";
-import { sourceControlProvider } from "./provider-registry.js";
+import {
+  createSourceControlRegistry,
+  type SourceControlRegistry,
+} from "./provider-registry.js";
 
 const SourceRow = Schema.Struct({
   owner_user_id: Schema.String,
@@ -45,7 +48,11 @@ const SourceRow = Schema.Struct({
 const unavailable = (operation: string) => (cause: unknown) =>
   PersistenceUnavailable.new({ operation }, cause);
 
-const load = async (db: D1Database, threadId: string) => {
+const load = async (
+  db: D1Database,
+  registry: SourceControlRegistry,
+  threadId: string,
+) => {
   const raw = await db
     .prepare(`
       SELECT thread.owner_user_id,
@@ -149,9 +156,9 @@ const load = async (db: D1Database, threadId: string) => {
   const submodules =
     ids.length === 0
       ? undefined
-      : sourceControlProvider(String(row.snapshot_provider))?.privateSubmodules;
+      : registry.adapterFor(String(row.snapshot_provider))?.privateSubmodules;
   for (const repositoryId of ids) {
-    const repositoryName = await submodules?.repositoryName(db, {
+    const repositoryName = await submodules?.repositoryName({
       installationId: row.installation_id,
       repositoryId,
     });
@@ -190,13 +197,24 @@ const load = async (db: D1Database, threadId: string) => {
   };
 };
 
-export const SourceWorkspaceRepositoryD1 = (db: D1Database) =>
+/**
+ * The Thread's source from D1. `registry` names a captured private
+ * submodule; without one, the adapters are built from `db` alone, which is
+ * all that lookup reads.
+ */
+export const SourceWorkspaceRepositoryD1 = (
+  db: D1Database,
+  registry: SourceControlRegistry = createSourceControlRegistry({
+    db,
+    env: {},
+  }),
+) =>
   Layer.succeed(
     SourceWorkspaceRepository,
     SourceWorkspaceRepository.of({
       findByThreadId: (threadId) =>
         Effect.tryPromise({
-          try: () => load(db, threadId),
+          try: () => load(db, registry, threadId),
           catch: unavailable("source-workspace.findByThreadId"),
         }),
       finalizeAnonymous: (intent, finalization) =>
@@ -286,7 +304,7 @@ export const SourceWorkspaceRepositoryD1 = (db: D1Database) =>
                   )
                   .bind(encoded.threadId),
               ]);
-              const stored = await load(db, encoded.threadId);
+              const stored = await load(db, registry, encoded.threadId);
               if (stored.snapshot === undefined)
                 throw new Error("source-finalization-missing");
               return stored.snapshot;

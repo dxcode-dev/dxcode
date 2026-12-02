@@ -1,27 +1,14 @@
 import { SourceWorkspaceRepository, ThreadId } from "@dx/domain";
-import { D1Client } from "@effect/sql-d1";
 import type { SandboxFactory } from "@flue/runtime";
 import { Effect, Exit, Layer, Schema } from "effect";
-import type { Bindings } from "../http/types.js";
 import { executionWorkspaceLogger } from "../logging.js";
 import { prepareWithDiskRecovery } from "../orb-disk/recovery.js";
 import { ensureThreadProjectOrbFilesImported } from "../projects/orb-script-import.js";
-import { SettingsAudit } from "../settings/audit.js";
-import { SettingsService } from "../settings/service.js";
-import { WorkspaceRepositoryD1 } from "../settings/workspace/repository-d1.js";
-import { WorkspacePolicyRepositoryD1 } from "../settings/workspace-policy/repository-d1.js";
-import { WorkspacePolicyService } from "../settings/workspace-policy/service.js";
-import { loadSourceWorkspaceConfiguration } from "../source-control/configuration.js";
 import {
-  sourceControlProvider,
-  sourceControlProviders,
-} from "../source-control/provider-registry.js";
-import {
-  SourceAuthorizationPolicyLive,
   SourceRuntimeBroker,
   type SourceRuntimeBrokerShape,
 } from "../source-control/runtime.js";
-import { sourceRuntimeBroker } from "../source-control/runtime-broker.js";
+import type { SourceControlShape } from "../source-control/source-control.js";
 import {
   type SourceWorkspaceAssetVerification,
   type SourceWorkspaceDiskOptions,
@@ -29,7 +16,6 @@ import {
   SourceWorkspaceService,
   SourceWorkspaceServiceWithBroker,
 } from "../source-control/source-workspace.js";
-import { SourceWorkspaceRepositoryD1 } from "../source-control/source-workspace-repository-d1.js";
 import { GIT_CREDENTIAL_HELPER_PATH } from "../source-control/workspace-assets.js";
 import {
   type AdditionalRepositoryFailure,
@@ -52,30 +38,12 @@ export interface SourceWorkspaceRuntimeOptions {
 }
 
 export const sourceWorkspaceLayer = (
-  bindings: Bindings,
-  db: D1Database,
+  sourceControl: SourceControlShape,
   options?: SourceWorkspaceRuntimeOptions,
 ) => {
-  const d1 = D1Client.layer({ db });
-  const workspaces = WorkspaceRepositoryD1(db).pipe(Layer.provide(d1));
-  const settings = SettingsService.layer.pipe(Layer.provide(workspaces));
-  const workspacePolicy = WorkspacePolicyService.layer.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        workspaces,
-        settings,
-        WorkspacePolicyRepositoryD1(db),
-        SettingsAudit.layer,
-      ),
-    ),
-  );
-  const authorizationPolicy = SourceAuthorizationPolicyLive.pipe(
-    Layer.provide(workspacePolicy),
-  );
   const broker = Layer.succeed(
     SourceRuntimeBroker,
-    options?.broker ??
-      sourceRuntimeBroker({ db, bindings, authorizationPolicy }),
+    options?.broker ?? sourceControl.runtimeBroker(),
   );
   const deferredBroker = SourceRuntimeBroker.of({
     withCommandEnvironment: (
@@ -95,14 +63,14 @@ export const sourceWorkspaceLayer = (
         );
       }).pipe(Effect.provide(broker)),
   });
-  const repository = SourceWorkspaceRepositoryD1(db);
-  const configuration = loadSourceWorkspaceConfiguration(bindings);
+  const repository = sourceControl.sourceWorkspaceRepository;
+  const configuration = sourceControl.workspaceConfiguration;
   const workspace = SourceWorkspaceServiceWithBroker(
     deferredBroker,
     options?.program,
     options?.verifyAssets,
     configuration.shallowClone,
-  ).pipe(Layer.provide(SourceWorkspaceRepositoryD1(db)));
+  ).pipe(Layer.provide(sourceControl.sourceWorkspaceRepository));
   return {
     activation: Layer.mergeAll(workspace, repository),
     runtime: Layer.mergeAll(workspace, broker, repository),
@@ -111,8 +79,7 @@ export const sourceWorkspaceLayer = (
 
 /** dx's source programs on a new Orb, ahead of its first run. */
 export const installSourceWorkspaceAssets = (
-  bindings: Bindings,
-  db: D1Database,
+  sourceControl: SourceControlShape,
   threadId: string,
   sandbox: Parameters<typeof workspacePreparationFor>[0],
 ) =>
@@ -120,19 +87,22 @@ export const installSourceWorkspaceAssets = (
     Effect.gen(function* () {
       const service = yield* SourceWorkspaceService;
       yield* service.installAssets(threadId, workspacePreparationFor(sandbox));
-    }).pipe(Effect.provide(sourceWorkspaceLayer(bindings, db).activation)),
+    }).pipe(Effect.provide(sourceWorkspaceLayer(sourceControl).activation)),
   );
 
 /**
  * Reads the Thread's source, so an activation can read it while the Orb
  * opens. Settles with its outcome; never rejects.
  */
-export const readSourceWorkspace = (db: D1Database, threadId: string) =>
+export const readSourceWorkspace = (
+  sourceControl: Pick<SourceControlShape, "sourceWorkspaceRepository">,
+  threadId: string,
+) =>
   Effect.runPromiseExit(
     Effect.gen(function* () {
       const id = yield* Schema.decodeUnknownEffect(ThreadId)(threadId);
       return yield* (yield* SourceWorkspaceRepository).findByThreadId(id);
-    }).pipe(Effect.provide(SourceWorkspaceRepositoryD1(db))),
+    }).pipe(Effect.provide(sourceControl.sourceWorkspaceRepository)),
   );
 
 /**
@@ -143,7 +113,7 @@ export const readSourceWorkspace = (db: D1Database, threadId: string) =>
  * import never holds the Orb back.
  */
 export const activateSourceWorkspace = async (
-  bindings: Bindings,
+  sourceControl: SourceControlShape,
   db: D1Database,
   threadId: string,
   sandbox: Parameters<typeof workspacePreparationFor>[0],
@@ -159,12 +129,16 @@ export const activateSourceWorkspace = async (
   // need importing, so an imported Project costs activation nothing more.
   // A read from before an import that saved scripts lacks them: read again.
   if (runThreadHooks) {
-    const read = source ?? readSourceWorkspace(db, threadId);
+    const read = source ?? readSourceWorkspace(sourceControl, threadId);
     const exit = await read;
     source =
       Exit.isSuccess(exit) &&
       exit.value.orbImportPending === true &&
-      (await ensureThreadProjectOrbFilesImported({ db, bindings, threadId }))
+      (await ensureThreadProjectOrbFilesImported({
+        db,
+        sourceControl,
+        threadId,
+      }))
         ? undefined
         : read;
   }
@@ -180,39 +154,9 @@ export const activateSourceWorkspace = async (
             })
           : service.prepare(threadId, preparation, attemptDisk);
       }).pipe(
-        Effect.provide(sourceWorkspaceLayer(bindings, db, options).activation),
+        Effect.provide(sourceWorkspaceLayer(sourceControl, options).activation),
       ),
     ),
-  );
-};
-
-/**
- * The providers whose command-line tool dx installs for this Thread: those
- * the Thread owner has connected and whose adapter brings one.
- */
-export const connectedProviderClis = async (
-  db: D1Database,
-  threadId: string,
-) => {
-  const withCli = sourceControlProviders().flatMap((adapter) =>
-    adapter.cli === undefined ? [] : [{ adapter, cli: adapter.cli }],
-  );
-  if (withCli.length === 0) return [];
-  const row = await db
-    .prepare(
-      `SELECT ${withCli
-        .map(
-          ({ cli }, index) =>
-            `${cli.connectedSql("t.owner_user_id")} AS cli_${index}`,
-        )
-        .join(", ")}
-         FROM threads t
-        WHERE t.id = ?`,
-    )
-    .bind(threadId)
-    .first<Record<string, number>>();
-  return withCli.flatMap(({ adapter }, index) =>
-    row?.[`cli_${index}`] === 1 ? [adapter.descriptor.provider] : [],
   );
 };
 
@@ -224,7 +168,10 @@ export const connectedProviderClis = async (
  * is merely unauthenticated.
  */
 export const ensureProviderClis = async (
-  db: D1Database,
+  sourceControl: Pick<
+    SourceControlShape,
+    "cli" | "connectedClis" | "threadOwner"
+  >,
   threadId: string,
   sandbox: {
     readonly commands: {
@@ -238,10 +185,11 @@ export const ensureProviderClis = async (
     };
   },
   // Activation reads it beside the workspace open.
-  connected: Promise<ReadonlyArray<string>> = connectedProviderClis(
-    db,
-    threadId,
-  ),
+  connected: Promise<ReadonlyArray<string>> = sourceControl
+    .threadOwner(threadId)
+    .then((owner) =>
+      owner === undefined ? [] : sourceControl.connectedClis(owner),
+    ),
 ) => {
   let providers: ReadonlyArray<string>;
   try {
@@ -258,10 +206,9 @@ export const ensureProviderClis = async (
     return;
   }
   for (const provider of providers) {
-    const adapter = sourceControlProvider(provider);
-    const cli = adapter?.cli;
-    if (adapter === undefined || cli === undefined) continue;
-    const message = `${adapter.descriptor.displayName} CLI wrapper installation failed.`;
+    const cli = sourceControl.cli(provider);
+    if (cli === undefined) continue;
+    const message = `${cli.displayName} CLI wrapper installation failed.`;
     const event = `${provider}_cli_wrapper`;
     let failure: { readonly exitCode: number; readonly stderrTail: string };
     try {
@@ -431,7 +378,7 @@ export const readAdditionalRepositories = async (
  * left absent.
  */
 export const cloneAdditionalRepositories = async (
-  bindings: Bindings,
+  sourceControl: Pick<SourceControlShape, "ownerClone">,
   db: D1Database,
   threadId: string,
   sandbox: {
@@ -449,10 +396,10 @@ export const cloneAdditionalRepositories = async (
     provider,
     userId,
   ) => {
-    const adapter = sourceControlProvider(provider);
-    return adapter === undefined
+    const clone = sourceControl.ownerClone(provider);
+    return clone === undefined
       ? Promise.reject(new Error("Provider is not connected."))
-      : adapter.ownerClone.token({ db, bindings, userId });
+      : clone.token(userId);
   },
   // Activation reads them beside the workspace open.
   repositories: Promise<
@@ -480,7 +427,7 @@ export const cloneAdditionalRepositories = async (
     let token = ownerTokens.get(key);
     if (token === undefined) {
       token = readOwnerToken(provider, userId).catch((cause) =>
-        sourceControlProvider(provider)?.ownerClone.unavailable(cause) === true
+        sourceControl.ownerClone(provider)?.unavailable(cause) === true
           ? ("unavailable" as const)
           : ("absent" as const),
       );
@@ -512,9 +459,9 @@ export const cloneAdditionalRepositories = async (
         present.push(directory);
         continue;
       }
-      const adapter = sourceControlProvider(row.provider);
+      const clone = sourceControl.ownerClone(row.provider);
       const owned =
-        adapter === undefined
+        clone === undefined
           ? "absent"
           : await ownerToken(row.provider, row.owner_user_id);
       if (owned === "unavailable")
@@ -522,11 +469,11 @@ export const cloneAdditionalRepositories = async (
       token = owned === "absent" ? undefined : owned;
       const result = await sandbox.commands.run(ADDITIONAL_CLONE_COMMAND, {
         envs:
-          token === undefined || adapter === undefined
+          token === undefined || clone === undefined
             ? base
             : {
                 ...base,
-                ...adapter.ownerClone.environment(token, {
+                ...clone.environment(token, {
                   fullName: row.full_name,
                   cloneUrl: row.clone_url,
                 }),
@@ -601,11 +548,10 @@ class AdditionalCloneFailed extends Error {
  */
 export const withSourceRuntimeAdmission = (
   factory: SandboxFactory,
-  bindings: Bindings,
-  db: D1Database,
+  sourceControl: SourceControlShape,
   options?: SourceWorkspaceRuntimeOptions,
 ): SandboxFactory => {
-  const runtimeLayer = sourceWorkspaceLayer(bindings, db, options).runtime;
+  const runtimeLayer = sourceWorkspaceLayer(sourceControl, options).runtime;
   return withSourceCommandAdmission(
     factory,
     (threadId) =>

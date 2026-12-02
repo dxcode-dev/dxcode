@@ -19,7 +19,8 @@ import {
   transcriptPage,
 } from "@dx/transcript";
 import type {
-  FlueClient,
+  AgentConversationObservation,
+  AgentConversationObserveOptions,
   FlueConversationFinalOutput,
   FlueConversationMessage,
   FlueConversationSettlement,
@@ -27,7 +28,7 @@ import type {
 } from "@flue/sdk";
 import { Option, Schema } from "effect";
 import { type Context, Hono } from "hono";
-import type { AppEnv, Bindings } from "../http/types.js";
+import type { AppEnv } from "../http/types.js";
 import { transcriptLogger } from "../logging.js";
 import type { ThreadRead, ThreadReadInput } from "../threads/threads.js";
 
@@ -182,7 +183,16 @@ export const conversationModel = (
   );
 
 export interface TranscriptRouteDependencies {
-  readonly flue: (threadId: string, env: Bindings) => FlueClient;
+  /**
+   * `Threads.observe` on the request's Threads service: the live observation
+   * only. History reads go through `read`; no Flue client reaches this
+   * module.
+   */
+  readonly observe: (
+    context: Context<AppEnv>,
+    threadId: string,
+    options: AgentConversationObserveOptions,
+  ) => Promise<AgentConversationObservation>;
   /** `Threads.read` on the request's Threads service. */
   readonly read: (
     context: Context<AppEnv>,
@@ -256,12 +266,13 @@ export const createTranscriptRoutes = (
     .get("/:threadId/transcript/updates", async (context) => {
       const threadId = await admit(context, dependencies);
       if (threadId instanceof Response) return threadId;
-      const observation = dependencies
-        .flue(threadId, context.env)
-        // Long-poll: each wait is a new request to the agent's object. A
-        // long-lived SSE subrequest inside the Worker sometimes went quiet
-        // while still "live" (server-transcript journey, runs 4 and 5).
-        .observe({ live: "long-poll", ...PAGE });
+      // Long-poll: each wait is a new request to the agent's object. A
+      // long-lived SSE subrequest inside the Worker sometimes went quiet
+      // while still "live" (server-transcript journey, runs 4 and 5).
+      const observation = await dependencies.observe(context, threadId, {
+        live: "long-poll",
+        ...PAGE,
+      });
       context.req.raw.signal.addEventListener(
         "abort",
         () => observation.close(),

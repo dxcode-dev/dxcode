@@ -62,7 +62,7 @@ vi.mock("../plugins/agents/modes.js", () => ({
   },
 }));
 
-vi.mock("../agents/routes.js", async () => {
+vi.mock("./agent-routes.js", async () => {
   const { Hono } = await import("hono");
   const dxAgentRoutes = new Hono();
   dxAgentRoutes.all("*", async (context) => {
@@ -145,6 +145,7 @@ const standInThreads = Layer.succeed(
           },
         };
       }),
+    observe: () => Effect.die("the tools never observe"),
   }),
 );
 

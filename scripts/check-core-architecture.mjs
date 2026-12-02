@@ -1,5 +1,5 @@
-// Ratchet on Core's structure (wiki/code-ownership.md). It measures seven
-// counts in apps/core/src production files and compares each with
+// Ratchet on Core's structure (wiki/code-ownership.md). It measures the
+// counts below in apps/core/src production files and compares each with
 // scripts/core-architecture-baseline.json:
 //
 // - route-calls: in-process calls to Core's own HTTP routes.
@@ -14,6 +14,13 @@
 //   parameter.
 // - tool-name-literals: dx agent tool names written as bare strings in Core,
 //   the transcript package, and the web app, outside the tool catalog.
+// - contract-handles: Bindings, D1 handles, and members named …Sql in a
+//   contract a provider or plugin implements.
+// - service-built-outside-entry: services built from env (X.fromEnv, or
+//   X.layer of such a service) anywhere but where the Worker or a Durable
+//   Object starts.
+// - unread-plugin-limits: limits in PLUGIN_LIMITS that no code reads.
+// - plugin-limit-literals: numbers compared in plugins/worker-host/.
 //
 // The first six counts read apps/core/src; tool-name-literals also reads
 // packages/transcript/src and apps/web/src, which keep their own lists.
@@ -22,9 +29,11 @@
 // table above its own baseline entry, even when the total holds. A count
 // below its baseline, or the same total spread over other entries, fails
 // until the baseline is rewritten with --update, so the baseline only goes
-// down. Two rules fail whatever the baseline: a route call from a plugin
-// binding or a Threads function, and sendThreadAgent or readThreadAgent used
-// outside threads/.
+// down. contract-handles fails above zero whatever the baseline, as do
+// three rules: a route call from a plugin binding or a Threads function, a
+// Flue client (its type or constructor) outside threads/, and a plugin rate
+// counted outside plugins/rates/.
+import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -59,6 +68,14 @@ export const COUNTS = {
     "Writers of a table beyond its first: one for every top-level folder that writes (INSERT, REPLACE, UPDATE, DELETE) a table another folder also writes. Listed by table, with its writer folders less one. Call the owning module's function instead of writing its table.",
   "bindings-parameter":
     'Functions that take the whole Bindings record as a parameter (typed Bindings, Readonly<Bindings>, or a union or intersection with it). Take only what the function reads, such as Pick<Bindings, "DB"> or the one binding.',
+  "contract-handles":
+    'References to Bindings, D1Database, or D1PreparedStatement, and members whose name ends in Sql, in a contract a provider or plugin implements (CONTRACTS in this script) or any type it reaches in its own file or a relative import. A contract takes values: ids and plain data. Let the adapter build what it needs from handles it is given where the service is built, and replace an SQL fragment with a function that answers the question (wiki/architecture-direction.md, "An owner function takes values, not SQL text").',
+  "service-built-outside-entry":
+    "Calls that build a service outside the entry points. A build is any call of fromEnv (X.fromEnv, X[\"fromEnv\"], a namespace's, import()'s, or one destructured or aliased), and X.layer or X.make on a service class (a static fromEnv, or Context.Service, Context.Tag, Effect.Service) outside its own file, or a layer or make imported from one. The entry points: a class cloudflare.ts exports, where only a field's initialiser or ??= builds once; its scheduled and email handlers; and ENTRY_BUILDERS in this script. A call to an exported function that builds one counts at each caller. Build the service where the Worker or the Durable Object starts and hand it to the code that needs it (wiki/architecture-direction.md, decided 12-02: a module is handed what it needs through an Effect layer).",
+  "unread-plugin-limits":
+    "Limits in PLUGIN_LIMITS (packages/plugin-api/src/limits.ts) that no code in Core, packages/*/src, or the web app reads, listed as operation.limit. A limit nothing reads limits nothing, or is enforced by a number written elsewhere. Read it from the table: PLUGIN_OPERATIONS[op].limits.name, PLUGIN_LIMITS[op].name, or limit(op, name) in the runtime source.",
+  "plugin-limit-literals":
+    "Numbers other than 0 and 1 compared with <, <=, >, or >= in plugins/worker-host/. A limit is written once, in PLUGIN_LIMITS: add it there and read it from the operation table, or name the constant where its meaning is not a plugin limit.",
   "tool-name-literals":
     'Strings equal to a dx agent tool\'s name (one with an underscore, from packages/domain/src/agent-tools/catalog.ts) in Core, the transcript package, or the web app, other than a tool\'s own `name:` and agentTool("…") arguments. Derive the list from the catalog (agentToolsWhere, agentToolEntry) or write the name as agentTool("…").',
 };
@@ -93,6 +110,57 @@ export const PROVIDER_OWNERS = [
   },
 ];
 
+/**
+ * Contracts a provider or plugin implements: each file under apps/core/src
+ * and the types in it that make up the contract. The contract and every type
+ * it reaches take values, never a platform handle or SQL text
+ * (contract-handles). Code in the same file that is not part of the contract,
+ * such as the service built over it, is not measured.
+ */
+export const CONTRACTS = {
+  "source-control/provider.ts": ["SourceControlProvider"],
+  "source-control/token-renewal.ts": ["ProviderTokenRenewal"],
+};
+/** Counts at zero that may never rise again: --update cannot record them. */
+const ZERO_COUNTS = ["contract-handles"];
+const PLATFORM_HANDLES = new Set([
+  "Bindings",
+  "D1Database",
+  "D1DatabaseSession",
+  "D1PreparedStatement",
+  "R2Bucket",
+  "KVNamespace",
+  "DurableObjectNamespace",
+  "DurableObjectStub",
+  "Fetcher",
+  "Queue",
+  "Ai",
+]);
+
+/**
+ * Functions that build services from env where a request or an agent enters,
+ * outside a class or handler cloudflare.ts exports, by file under
+ * apps/core/src. Each is an entry point the Worker cannot export.
+ */
+export const ENTRY_BUILDERS = {
+  // provideThreads' per-request build: Hono middleware where a request
+  // enters the Worker (wiki/architecture-direction.md, Progress and drift).
+  "threads/threads.ts": ["requestThreads"],
+  // Flue generates the agent's Durable Object from agents/dx-agent.ts, so
+  // cloudflare.ts cannot export it; these build once where it starts.
+  "plugins/agent-context.ts": ["agentThreads", "agentAccounts"],
+  // A plugin call is its own entry: withHost builds LinkedAccounts once per
+  // call so the host never does (architecture direction, Progress and drift).
+  "plugins/worker-host/worker-calls.ts": ["withHost"],
+};
+/** The Worker's entry: what it exports is where a service may be built. */
+const WORKER_ENTRY = "cloudflare.ts";
+/** The one place plugin limits are written, and where its readers live. */
+const PLUGIN_LIMITS_FILE = "packages/plugin-api/src/limits.ts";
+const PLUGIN_LIMIT_READERS = [CORE_SOURCE, "apps/web/src"];
+/** Where plugin-limit-literals looks, under apps/core/src. */
+const PLUGIN_HOST = "plugins/worker-host/";
+
 /** The harness module, the one place that may read `claude-code` ids. */
 const HARNESS_OWNER = "claude-code";
 const HARNESS_IDENTIFIERS = new Set([
@@ -103,7 +171,20 @@ const isHarnessText = (text) =>
   text === "claude-code" || text.startsWith("claude-code/");
 
 /**
- * Modules with one way in: a folder under apps/core/src and its entry file.
+ * The files that compose the Worker: they mount each module's routes and
+ * export its Durable Objects, so they may import any file of a module.
+ */
+const COMPOSITION_ROOTS = ["app.ts", "cloudflare.ts"];
+/** The baseline's list of modules with an entry, beside the counts. */
+const ENTRY_MODULES = "entry-modules";
+/** Printed when a module listed in the baseline has lost its entry. */
+const LOST_MODULE =
+  "A module whose entry file is gone (a folder X/ that held X/X.ts, or one in MODULE_ENTRIES) loses the protection entry-bypass gives it, so it fails like a rise and --update refuses it: restore the entry file, or give the folder its new one in MODULE_ENTRIES.";
+
+/**
+ * Modules with one way in whose entry is not named after the folder: a
+ * folder under apps/core/src and its entry file. A folder X that holds X/X.ts
+ * has that entry without being listed.
  * Code outside the folder imports only the entry. Each listed module
  * complied when it was added; a later step that gives a module an entry
  * adds it here.
@@ -589,20 +670,18 @@ const bindingsParameters = (ast) => {
 };
 
 /**
- * The agent route helpers only the Threads module may call: everything else
- * calls Threads.post or Threads.read (wiki/plugin-api-design.md).
+ * A Flue client, by its type, its constructor, or threadFlueClient, is the
+ * Threads module's, app.ts included: a
+ * module handed one can read history around Threads.read (#2801's
+ * transcript read). The agent route helpers themselves live in
+ * threads/agent-routes.ts, which entry-bypass keeps inside threads/. The
+ * reference lifecycle is a development driver that talks to a deployed
+ * agent from outside, as any HTTP client does.
  */
 const THREAD_AGENT_HELPERS = [
   {
-    names: new Set(["sendThreadAgent", "readThreadAgent"]),
-    allowed: ["threads/", "agents/routes.ts"],
-  },
-  // A Flue client for a Thread's conversation reads around Threads too. Its
-  // one other user is app.ts: the server transcript's live observation,
-  // which Threads cannot serve yet.
-  {
-    names: new Set(["threadFlueClient"]),
-    allowed: ["threads/", "agents/routes.ts", "app.ts"],
+    names: new Set(["FlueClient", "createFlueClient", "threadFlueClient"]),
+    allowed: ["threads/", "dev/"],
   },
 ];
 
@@ -622,6 +701,33 @@ const usesThreadAgentHelpers = (ast, sourcePath) => {
     },
   });
   return uses;
+};
+
+/**
+ * Plugin operations' rates are counted only by Core's dispatcher, through
+ * plugins/rates/ (wiki/plugin-api-design.md, step 4): no other file counts a
+ * plugin table's rows over a window of time to admit a call, or reads or
+ * writes the rate table.
+ */
+const RATE_OWNER = "plugins/rates/";
+const WINDOW_COUNT =
+  /count\((?:\*|\w+)\)(?:\s+as\s+\w+)?\s+from\s+plugin_\w+[\s\S]*?\b(?:created|updated|admitted|sent|seen)_at\s*>|plugin_rate_admission/i;
+
+const countsPluginRates = (ast, sourcePath) => {
+  if (sourcePath.startsWith(RATE_OWNER)) return false;
+  let counts = false;
+  const check = (text) => {
+    if (WINDOW_COUNT.test(text)) counts = true;
+  };
+  traverse(ast, {
+    StringLiteral(node) {
+      check(node.node.value);
+    },
+    TemplateLiteral(node) {
+      check(node.node.quasis.map((quasi) => quasi.value.raw).join(" "));
+    },
+  });
+  return counts;
 };
 
 const readsHarness = (ast) => {
@@ -703,19 +809,49 @@ const namedProviders = (ast, providers) => {
   return named.size;
 };
 
-const entryBypasses = (specifiers, absolutePath, sourceRoot, entries) => {
-  const from = moduleOf(normalized(relative(sourceRoot, absolutePath)));
-  let count = 0;
+/**
+ * Every module with one way in, `Map<folder, entry>` relative to the source
+ * root: each folder in MODULE_ENTRIES, and each folder X, at any depth,
+ * that holds X/X.ts.
+ */
+const moduleEntries = (sourceRoot, listed) => {
+  const modules = new Map(
+    Object.entries(listed).map(([folder, entry]) => [
+      folder,
+      `${folder}/${entry}`,
+    ]),
+  );
+  for (const absolutePath of walk(sourceRoot)) {
+    const parts = normalized(relative(sourceRoot, absolutePath)).split("/");
+    if (parts.length < 2 || parts.at(-1) !== `${parts.at(-2)}.ts`) continue;
+    const folder = parts.slice(0, -1).join("/");
+    if (!modules.has(folder)) modules.set(folder, parts.join("/"));
+  }
+  return modules;
+};
+
+/**
+ * Imports past a module's entry, `{ module: count }`: an import from outside
+ * a module's folder of any file in it but its entry. The composition roots
+ * import what they mount and export.
+ */
+const entryBypasses = (specifiers, absolutePath, sourceRoot, modules) => {
+  const from = normalized(relative(sourceRoot, absolutePath));
+  if (COMPOSITION_ROOTS.includes(from)) return {};
+  const bypassed = {};
   for (const specifier of specifiers) {
     const target = resolveImport(absolutePath, specifier);
     if (target === undefined) continue;
     const targetPath = normalized(relative(sourceRoot, target));
-    const module = moduleOf(targetPath);
-    const entry = entries[module];
-    if (entry === undefined || module === from) continue;
-    if (targetPath !== `${module}/${entry}`) count += 1;
+    for (const [folder, entry] of modules)
+      if (
+        targetPath.startsWith(`${folder}/`) &&
+        !from.startsWith(`${folder}/`) &&
+        targetPath !== entry
+      )
+        bypassed[folder] = (bypassed[folder] ?? 0) + 1;
   }
-  return count;
+  return bypassed;
 };
 
 /**
@@ -779,6 +915,654 @@ const toolNameLiterals = (ast, names) => {
   return count;
 };
 
+/** The AST nodes directly under a node. */
+const childNodes = (node) =>
+  Object.entries(node).flatMap(([key, value]) => {
+    if (key.endsWith("Comments")) return [];
+    const values = Array.isArray(value) ? value : [value];
+    return values.filter((child) => typeof child?.type === "string");
+  });
+
+/**
+ * The interfaces and type aliases a file declares, its named imports, the
+ * names it re-exports from another file, and its `export *` sources.
+ */
+const typeScope = (ast) => {
+  const declared = new Map();
+  const imported = new Map();
+  const reexported = new Map();
+  const starred = [];
+  for (const statement of ast.program.body) {
+    const declaration =
+      statement.type === "ExportNamedDeclaration"
+        ? statement.declaration
+        : statement;
+    if (
+      declaration?.type === "TSInterfaceDeclaration" ||
+      declaration?.type === "TSTypeAliasDeclaration"
+    )
+      declared.set(declaration.id.name, declaration);
+    if (statement.type === "ImportDeclaration")
+      for (const specifier of statement.specifiers)
+        if (specifier.type === "ImportSpecifier")
+          imported.set(specifier.local.name, {
+            specifier: statement.source.value,
+            name: propertyName(specifier.imported),
+          });
+        else if (specifier.type === "ImportDefaultSpecifier")
+          imported.set(specifier.local.name, {
+            specifier: statement.source.value,
+            name: "default",
+          });
+    if (statement.type === "ExportNamedDeclaration" && statement.source)
+      for (const specifier of statement.specifiers)
+        reexported.set(propertyName(specifier.exported), {
+          specifier: statement.source.value,
+          name: propertyName(specifier.local ?? specifier.exported),
+        });
+    if (statement.type === "ExportAllDeclaration")
+      starred.push(statement.source.value);
+  }
+  return { declared, imported, reexported, starred };
+};
+
+/** Whether a statement carries the `@contract` marker in a leading comment. */
+const markedContract = (statement) =>
+  (statement.leadingComments ?? []).some((comment) =>
+    /(^|\s)@contract\b/.test(comment.value),
+  );
+
+/**
+ * Workspace packages by name: `{ dir, exports }`, from packages/* and apps/*.
+ * A contract that reaches a type through `@dx/domain` is followed into it.
+ */
+const workspacePackages = (root) => {
+  const packages = new Map();
+  for (const group of ["packages", "apps"]) {
+    const directory = join(root, group);
+    if (!existsSync(directory)) continue;
+    for (const name of readdirSync(directory)) {
+      const manifest = join(directory, name, "package.json");
+      if (!existsSync(manifest)) continue;
+      const json = JSON.parse(readFileSync(manifest, "utf8"));
+      if (json.name)
+        packages.set(json.name, {
+          dir: join(directory, name),
+          exports: json.exports,
+        });
+    }
+  }
+  return packages;
+};
+
+/** A workspace package specifier's source file, or undefined. */
+const resolvePackage = (packages, specifier) => {
+  const [scope, name, ...rest] = specifier.split("/");
+  const pkg = specifier.startsWith("@")
+    ? packages.get(`${scope}/${name}`)
+    : packages.get(scope);
+  if (pkg === undefined) return undefined;
+  const sub = specifier.startsWith("@") ? rest : [name, ...rest];
+  const key = sub.length === 0 ? "." : `./${sub.join("/")}`;
+  let target =
+    typeof pkg.exports === "string"
+      ? key === "."
+        ? pkg.exports
+        : undefined
+      : pkg.exports?.[key];
+  while (target && typeof target === "object")
+    target = target.types ?? target.import ?? target.default;
+  if (typeof target !== "string") return undefined;
+  const path = join(pkg.dir, target);
+  return existsSync(path) ? path : undefined;
+};
+
+/**
+ * contract-handles, by file: every contract (each type in CONTRACTS, and
+ * every exported type marked `@contract` in a Core production file) and each
+ * type it reaches, in its own file, through a relative import, or into a
+ * workspace package, read once. A reference to a PLATFORM_HANDLES type
+ * (under any local name), a qualified Cloudflare.Env, `typeof env`, and a
+ * member whose name ends in Sql each count one, in the file that holds it.
+ * A type CONTRACTS lists that is not found counts too, as
+ * `file#Type (not found)`, so renaming a contract cannot empty the rule.
+ */
+const contractHandles = (root, exported, sources, contracts = CONTRACTS) => {
+  const sourceRoot = join(root, CORE_SOURCE);
+  const packages = workspacePackages(root);
+  const scopes = new Map();
+  const scopeOf = (absolutePath) => {
+    if (!scopes.has(absolutePath))
+      scopes.set(
+        absolutePath,
+        typeScope(parsed(readFileSync(absolutePath, "utf8"), absolutePath)),
+      );
+    return scopes.get(absolutePath);
+  };
+  const resolveAny = (from, specifier) =>
+    specifier.startsWith(".")
+      ? resolveImport(from, specifier)
+      : resolvePackage(packages, specifier);
+  const found = {};
+  const count = (path, by = 1) => {
+    found[path] = (found[path] ?? 0) + by;
+  };
+  // Where a name a file can see is declared: here, imported, re-exported,
+  // or behind an `export *`, depth-first.
+  const locate = (absolutePath, name, seen = new Set()) => {
+    const key = `${absolutePath}#${name}`;
+    if (seen.has(key) || !existsSync(absolutePath)) return undefined;
+    seen.add(key);
+    const scope = scopeOf(absolutePath);
+    if (scope.declared.has(name)) return [absolutePath, name];
+    const from = scope.imported.get(name) ?? scope.reexported.get(name);
+    if (from) {
+      const target = resolveAny(absolutePath, from.specifier);
+      return target && locate(target, from.name, seen);
+    }
+    for (const specifier of scope.starred) {
+      const target = resolveAny(absolutePath, specifier);
+      const hit = target && locate(target, name, seen);
+      if (hit) return hit;
+    }
+    return undefined;
+  };
+  const queue = [];
+  for (const [file, names] of Object.entries(contracts))
+    for (const name of names) {
+      const absolutePath = join(sourceRoot, file);
+      if (existsSync(absolutePath) && scopeOf(absolutePath).declared.has(name))
+        queue.push([absolutePath, name]);
+      else count(`${CORE_SOURCE}/${file}#${name} (not found)`);
+    }
+  for (const { absolutePath, ast } of sources)
+    for (const statement of ast.program.body)
+      if (
+        statement.type === "ExportNamedDeclaration" &&
+        markedContract(statement) &&
+        statement.declaration?.id
+      )
+        queue.push([absolutePath, statement.declaration.id.name]);
+  const visited = new Set();
+  while (queue.length > 0) {
+    const located = locate(...queue.pop());
+    if (located === undefined) continue;
+    const [absolutePath, name] = located;
+    const key = `${absolutePath}#${name}`;
+    if (visited.has(key)) continue;
+    visited.add(key);
+    const path = normalized(relative(root, absolutePath));
+    if (!exported(path)) continue;
+    const { declared, imported } = scopeOf(absolutePath);
+    const isHandle = (typeName) =>
+      PLATFORM_HANDLES.has(typeName) ||
+      PLATFORM_HANDLES.has(imported.get(typeName)?.name);
+    // `typeof env`: the Worker's env from cloudflare:workers, or one so named.
+    const isEnv = (identifier) =>
+      identifier === "env" ||
+      imported.get(identifier)?.specifier === "cloudflare:workers";
+    const visit = (node) => {
+      // interface A extends B: B is part of A.
+      if (
+        (node.type === "TSExpressionWithTypeArguments" ||
+          node.type === "TSInterfaceHeritage") &&
+        node.expression.type === "Identifier"
+      ) {
+        if (isHandle(node.expression.name)) count(path);
+        else queue.push([absolutePath, node.expression.name]);
+      }
+      if (node.type === "TSTypeReference") {
+        const typeName = node.typeName;
+        if (typeName.type === "Identifier") {
+          if (isHandle(typeName.name)) count(path);
+          else queue.push([absolutePath, typeName.name]);
+        } else if (
+          isHandle(typeName.right?.name) ||
+          (typeName.left?.name === "Cloudflare" &&
+            typeName.right?.name === "Env")
+        )
+          count(path);
+      }
+      if (
+        node.type === "TSTypeQuery" &&
+        node.exprName.type === "Identifier" &&
+        isEnv(node.exprName.name)
+      )
+        count(path);
+      if (
+        (node.type === "TSPropertySignature" ||
+          node.type === "TSMethodSignature") &&
+        !node.computed &&
+        String(propertyName(node.key)).endsWith("Sql")
+      )
+        count(path);
+      for (const child of childNodes(node)) visit(child);
+    };
+    if (declared.has(name)) visit(declared.get(name));
+  }
+  return found;
+};
+
+/**
+ * The entry points cloudflare.ts names: classes it re-exports (Durable
+ * Objects and entrypoints) and the handlers in its default export, each as
+ * `Map<absolute file, Set<name>>`.
+ */
+const workerEntries = (sourceRoot) => {
+  const entries = new Map();
+  const add = (path, name) => {
+    if (path === undefined) return;
+    const names = entries.get(path) ?? new Set();
+    names.add(name);
+    entries.set(path, names);
+  };
+  const entry = join(sourceRoot, WORKER_ENTRY);
+  if (!existsSync(entry)) return entries;
+  const ast = parsed(readFileSync(entry, "utf8"), entry);
+  const imported = new Map();
+  for (const statement of ast.program.body) {
+    if (statement.type === "ImportDeclaration")
+      for (const specifier of statement.specifiers)
+        if (specifier.type === "ImportSpecifier")
+          imported.set(specifier.local.name, [
+            resolveImport(entry, statement.source.value),
+            propertyName(specifier.imported),
+          ]);
+    if (statement.type === "ExportNamedDeclaration" && statement.source)
+      for (const specifier of statement.specifiers)
+        add(
+          resolveImport(entry, statement.source.value),
+          propertyName(specifier.local),
+        );
+    if (statement.type !== "ExportDefaultDeclaration") continue;
+    let handlers = statement.declaration;
+    while (handlers?.type === "TSSatisfiesExpression")
+      handlers = handlers.expression;
+    for (const property of handlers?.properties ?? [])
+      if (property.value?.type === "Identifier") {
+        const [path, name] = imported.get(property.value.name) ?? [];
+        add(path, name);
+      }
+  }
+  return entries;
+};
+
+/** The name a function or class is declared under, if any. */
+const declaredName = (path) => {
+  if (path.node.id?.type === "Identifier") return path.node.id.name;
+  if (path.isClassMethod() || path.isClassProperty())
+    return propertyName(path.node.key);
+  const parent = path.parentPath;
+  if (parent?.isVariableDeclarator() && parent.node.id.type === "Identifier")
+    return parent.node.id.name;
+  return undefined;
+};
+
+/** Names a file exports: declarations and `export { … }` lists. */
+const exportedNames = (ast) => {
+  const names = new Set();
+  for (const statement of ast.program.body) {
+    if (statement.type !== "ExportNamedDeclaration" || statement.source)
+      continue;
+    const declaration = statement.declaration;
+    if (declaration?.id) names.add(declaration.id.name);
+    for (const declarator of declaration?.declarations ?? [])
+      if (declarator.id.type === "Identifier") names.add(declarator.id.name);
+    for (const specifier of statement.specifiers)
+      names.add(propertyName(specifier.exported));
+  }
+  return names;
+};
+
+/**
+ * service-built-outside-entry, by file. `files` is every production source:
+ * `{ path, absolutePath, sourcePath, ast }`.
+ */
+const servicesBuiltOutsideEntries = (files, sourceRoot) => {
+  // Service classes, by name, with the file each is defined in: a class with
+  // a static fromEnv, or one that extends an Effect service
+  // (Context.Service, Context.Tag, Effect.Service).
+  const effectService = (superClass) => {
+    let node = superClass;
+    while (node?.type === "CallExpression") node = node.callee;
+    return (
+      node?.type === "MemberExpression" &&
+      node.object.type === "Identifier" &&
+      ["Context", "Effect"].includes(node.object.name) &&
+      ["Service", "Tag"].includes(propertyName(node.property))
+    );
+  };
+  const services = new Map();
+  for (const { absolutePath, ast } of files)
+    traverse(ast, {
+      Class(node) {
+        const name = node.node.id?.name;
+        if (
+          name &&
+          (node.node.body.body.some(
+            (member) => member.static && propertyName(member.key) === "fromEnv",
+          ) ||
+            effectService(node.node.superClass))
+        )
+          services.set(name, absolutePath);
+      },
+    });
+  const serviceFiles = new Set(services.values());
+  const entries = workerEntries(sourceRoot);
+  // A member call's property name, dotted or bracketed with a string.
+  const memberName = (callee) =>
+    callee.type !== "MemberExpression" &&
+    callee.type !== "OptionalMemberExpression"
+      ? undefined
+      : !callee.computed
+        ? propertyName(callee.property)
+        : callee.property.type === "StringLiteral"
+          ? callee.property.value
+          : undefined;
+  // The service class a member call's object names: X, ns.X, or
+  // (await import(…)).X.
+  const serviceOf = (object) => {
+    if (object.type === "Identifier") return object.name;
+    if (object.type === "MemberExpression") return memberName(object);
+    return undefined;
+  };
+  // Each file's build calls and calls to imported or local functions, with
+  // whether an entry point holds them and the exported function they sit in.
+  const sites = files.map(({ path, absolutePath, sourcePath, ast }) => {
+    const entryNames = entries.get(absolutePath) ?? new Set();
+    const builders = new Set(ENTRY_BUILDERS[sourcePath] ?? []);
+    const exported = exportedNames(ast);
+    const imported = new Map();
+    // Local names bound to a builder: `const { fromEnv } = Threads`,
+    // `const build = Threads.fromEnv`, or `import { layer } from` a service
+    // file.
+    const builderNames = new Set();
+    traverse(ast, {
+      ImportDeclaration(node) {
+        const target = resolveImport(absolutePath, node.node.source.value);
+        if (target === undefined) return;
+        for (const specifier of node.node.specifiers)
+          if (specifier.type === "ImportSpecifier") {
+            const name = propertyName(specifier.imported);
+            imported.set(specifier.local.name, `${target}#${name}`);
+            if (
+              name === "fromEnv" ||
+              (["layer", "make"].includes(name) && serviceFiles.has(target))
+            )
+              builderNames.add(specifier.local.name);
+          }
+      },
+      VariableDeclarator(node) {
+        const { id, init } = node.node;
+        if (id.type === "ObjectPattern")
+          for (const property of id.properties)
+            if (
+              property.type === "ObjectProperty" &&
+              propertyName(property.key) === "fromEnv" &&
+              property.value.type === "Identifier"
+            )
+              builderNames.add(property.value.name);
+        if (id.type === "Identifier" && init && memberName(init) === "fromEnv")
+          builderNames.add(id.name);
+      },
+    });
+    const isBuild = (callee) => {
+      if (callee.type === "Identifier") return builderNames.has(callee.name);
+      const name = memberName(callee);
+      if (name === "fromEnv") return true;
+      if (name !== "layer" && name !== "make") return false;
+      const service = serviceOf(callee.object);
+      return (
+        service !== undefined &&
+        services.has(service) &&
+        services.get(service) !== absolutePath
+      );
+    };
+    const builds = [];
+    const calls = [];
+    traverse(ast, {
+      CallExpression(node) {
+        const callee = node.node.callee;
+        const build = isBuild(callee);
+        const target =
+          !build && callee.type === "Identifier"
+            ? (imported.get(callee.name) ?? `${absolutePath}#${callee.name}`)
+            : undefined;
+        if (!build && target === undefined) return;
+        // An entry class builds once: in a field's initialiser or with ??=.
+        // A build in any other method body runs on every call.
+        const once =
+          node.parentPath.isClassProperty() ||
+          node.parentPath.isClassPrivateProperty() ||
+          (node.parentPath.isAssignmentExpression() &&
+            node.parentPath.node.operator === "??=");
+        let entry = false;
+        for (let scope = node.parentPath; scope; scope = scope.parentPath) {
+          if (!scope.isFunction() && !scope.isClass()) continue;
+          const name = declaredName(scope);
+          if (
+            (scope.isClass() && entryNames.has(name) && (once || !build)) ||
+            (scope.isFunction() && (entryNames.has(name) || builders.has(name)))
+          )
+            entry = true;
+        }
+        // A wrapper builds in its own body: an exported function the call
+        // sits in directly. A factory whose returned closure builds (a route
+        // or tool set) builds nothing when it is called.
+        const own = node.getFunctionParent();
+        const ownName = own && declaredName(own);
+        const site = {
+          entry,
+          within:
+            ownName !== undefined &&
+            exported.has(ownName) &&
+            own.findParent((up) => up.isFunction() || up.isClass()) === null
+              ? `${absolutePath}#${ownName}`
+              : undefined,
+        };
+        if (build) builds.push(site);
+        else calls.push({ ...site, target });
+      },
+    });
+    return { path, builds, calls };
+  });
+  // Exported functions that build a service outside an entry point, directly
+  // or through another such function, until no more are found.
+  const wrappers = new Set();
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const { builds, calls } of sites)
+      for (const site of [
+        ...builds,
+        ...calls.filter(({ target }) => wrappers.has(target)),
+      ])
+        if (!site.entry && site.within && !wrappers.has(site.within)) {
+          wrappers.add(site.within);
+          grew = true;
+        }
+  }
+  const counted = {};
+  for (const { path, builds, calls } of sites) {
+    const count =
+      builds.filter(({ entry }) => !entry).length +
+      calls.filter(
+        ({ entry, target, within }) =>
+          !entry && wrappers.has(target) && target !== within,
+      ).length;
+    if (count > 0) counted[path] = count;
+  }
+  return counted;
+};
+
+/** `operation.limit` for every limit in PLUGIN_LIMITS. */
+const pluginLimits = (root) => {
+  const path = join(root, PLUGIN_LIMITS_FILE);
+  if (!existsSync(path)) return [];
+  const limits = [];
+  traverse(parsed(readFileSync(path, "utf8"), path), {
+    VariableDeclarator(node) {
+      if (node.node.id.name !== "PLUGIN_LIMITS") return;
+      let init = node.node.init;
+      while (
+        init?.type === "TSAsExpression" ||
+        init?.type === "TSSatisfiesExpression"
+      )
+        init = init.expression;
+      for (const operation of init?.properties ?? [])
+        for (const limit of operation.value?.properties ?? [])
+          limits.push(
+            `${propertyName(operation.key)}.${propertyName(limit.key)}`,
+          );
+    },
+  });
+  return limits;
+};
+
+/** Production sources that may read a plugin limit. */
+const pluginLimitReaders = (root) => {
+  const packages = join(root, "packages");
+  const roots = [
+    ...PLUGIN_LIMIT_READERS.map((source) => join(root, source)),
+    ...(existsSync(packages)
+      ? readdirSync(packages).map((name) => join(packages, name, "src"))
+      : []),
+  ];
+  return roots
+    .filter(existsSync)
+    .flatMap(walk)
+    .filter(
+      (path) =>
+        [".ts", ".tsx"].includes(extname(path)) &&
+        !path.endsWith(".d.ts") &&
+        !path.includes(".generated.") &&
+        !path.includes(".test.") &&
+        !path.includes(".spec.") &&
+        !path.includes(".stories.") &&
+        !normalized(path).split("/").includes("testing") &&
+        normalized(relative(root, path)) !== PLUGIN_LIMITS_FILE,
+    )
+    .sort();
+};
+
+/**
+ * The limits a file reads, as `operation.limit`: PLUGIN_LIMITS[op].name,
+ * PLUGIN_OPERATIONS[op].limits.name, either through a local alias or an
+ * object of aliases, a destructuring of one, and limit("op", "name").
+ */
+const pluginLimitReads = (ast) => {
+  const reads = new Set();
+  const aliases = new Map();
+  const groups = new Map();
+  const key = (node) =>
+    !node.computed
+      ? node.property.name
+      : node.property.type === "StringLiteral"
+        ? node.property.value
+        : undefined;
+  const unwrapped = (node) =>
+    node?.type === "TSAsExpression" || node?.type === "TSSatisfiesExpression"
+      ? unwrapped(node.expression)
+      : node;
+  const operationOf = (expression) => {
+    const node = unwrapped(expression);
+    if (node?.type === "Identifier") return aliases.get(node.name);
+    if (node?.type !== "MemberExpression") return undefined;
+    const name = key(node);
+    const object = node.object;
+    if (object.type === "Identifier") {
+      if (object.name === "PLUGIN_LIMITS") return name;
+      return groups.get(object.name)?.get(name);
+    }
+    if (
+      name === "limits" &&
+      object.type === "MemberExpression" &&
+      object.object.type === "Identifier" &&
+      object.object.name === "PLUGIN_OPERATIONS"
+    )
+      return key(object);
+    return undefined;
+  };
+  // Twice, so an alias of an alias resolves.
+  for (let pass = 0; pass < 2; pass += 1)
+    traverse(ast, {
+      VariableDeclarator(node) {
+        const { id } = node.node;
+        const init = unwrapped(node.node.init);
+        const operation = operationOf(init);
+        if (operation !== undefined && id.type === "Identifier")
+          aliases.set(id.name, operation);
+        if (operation !== undefined && id.type === "ObjectPattern")
+          for (const property of id.properties)
+            if (property.type === "ObjectProperty")
+              reads.add(`${operation}.${propertyName(property.key)}`);
+        if (init?.type === "ObjectExpression" && id.type === "Identifier") {
+          const group = new Map();
+          for (const property of init.properties) {
+            if (property.type !== "ObjectProperty") continue;
+            const member = operationOf(property.value);
+            if (member !== undefined)
+              group.set(propertyName(property.key), member);
+          }
+          if (group.size > 0) groups.set(id.name, group);
+        }
+      },
+    });
+  traverse(ast, {
+    MemberExpression(node) {
+      const operation = operationOf(node.node.object);
+      const name = key(node.node);
+      if (operation !== undefined && name !== undefined)
+        reads.add(`${operation}.${name}`);
+    },
+    CallExpression(node) {
+      const [operation, name] = node.node.arguments;
+      if (
+        node.node.callee.type === "Identifier" &&
+        node.node.callee.name === "limit" &&
+        operation?.type === "StringLiteral" &&
+        name?.type === "StringLiteral"
+      )
+        reads.add(`${operation.value}.${name.value}`);
+    },
+  });
+  return reads;
+};
+
+/** Limits in PLUGIN_LIMITS that nothing reads: `{ "op.name": 1 }`. */
+const unreadPluginLimits = (root, exported) => {
+  const limits = pluginLimits(root);
+  if (limits.length === 0) return {};
+  const read = new Set();
+  for (const absolutePath of pluginLimitReaders(root)) {
+    if (!exported(normalized(relative(root, absolutePath)))) continue;
+    const source = readFileSync(absolutePath, "utf8");
+    if (!/PLUGIN_LIMITS|PLUGIN_OPERATIONS|limit\(/.test(source)) continue;
+    for (const limit of pluginLimitReads(parsed(source, absolutePath)))
+      read.add(limit);
+  }
+  return Object.fromEntries(
+    limits.filter((limit) => !read.has(limit)).map((limit) => [limit, 1]),
+  );
+};
+
+/** Numbers other than 0 and 1 compared with <, <=, >, or >=. */
+const comparedNumbers = (ast) => {
+  let count = 0;
+  traverse(ast, {
+    BinaryExpression(node) {
+      if (!["<", "<=", ">", ">="].includes(node.node.operator)) return;
+      for (const side of [node.node.left, node.node.right])
+        if (
+          side.type === "NumericLiteral" &&
+          side.value !== 0 &&
+          side.value !== 1
+        )
+          count += 1;
+    },
+  });
+  return count;
+};
+
 /** Production sources of every tool-name root, .ts and .tsx. */
 const toolNameSources = (root) =>
   TOOL_NAME_ROOTS.map((source) => join(root, source))
@@ -813,10 +1597,13 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
     Object.keys(COUNTS).map((key) => [key, {}]),
   );
   const tables = migrationTables(root);
+  const modules = moduleEntries(sourceRoot, entries);
   const threadAgentUses = [];
+  const rateCounts = [];
   // Folder import graph and the folders that write each table.
   const imports = new Map();
   const writers = new Map();
+  const sources = [];
   for (const absolutePath of walk(sourceRoot)
     .filter(isProductionSource)
     .sort()) {
@@ -828,6 +1615,7 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
       absolutePath,
     );
     const module = moduleOf(sourcePath);
+    sources.push({ path, absolutePath, sourcePath, ast });
     const record = (key, value) => {
       if (value > 0) counts[key][path] = value;
     };
@@ -842,12 +1630,15 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
           !alsoAllowed.some((prefix) => sourcePath.startsWith(prefix)),
       ).reduce((sum, { providers }) => sum + namedProviders(ast, providers), 0),
     );
-    record(
-      "entry-bypass",
-      entryBypasses(importSpecifiers(ast), absolutePath, sourceRoot, entries),
-    );
+    for (const [folder, count] of Object.entries(
+      entryBypasses(importSpecifiers(ast), absolutePath, sourceRoot, modules),
+    ))
+      counts["entry-bypass"][`${path} > ${CORE_SOURCE}/${folder}`] = count;
     record("bindings-parameter", bindingsParameters(ast));
+    if (sourcePath.startsWith(PLUGIN_HOST))
+      record("plugin-limit-literals", comparedNumbers(ast));
     if (usesThreadAgentHelpers(ast, sourcePath)) threadAgentUses.push(path);
+    if (countsPluginRates(ast, sourcePath)) rateCounts.push(path);
     const targets = imports.get(module) ?? new Set();
     imports.set(module, targets);
     for (const specifier of runtimeImportSpecifiers(ast)) {
@@ -879,6 +1670,12 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
       );
       if (literals > 0) counts["tool-name-literals"][path] = literals;
     }
+  counts["contract-handles"] = contractHandles(root, exported, sources);
+  counts["service-built-outside-entry"] = servicesBuiltOutsideEntries(
+    sources,
+    sourceRoot,
+  );
+  counts["unread-plugin-limits"] = unreadPluginLimits(root, excluded);
   for (const module of nodesInCycles(imports).sort())
     counts["import-cycle"][`${CORE_SOURCE}/${module}`] = 1;
   for (const [table, folders] of [...writers].sort(([a], [b]) =>
@@ -886,7 +1683,12 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
   ))
     if (folders.size > 1)
       counts["table-writes-outside-owner"][table] = folders.size - 1;
-  return { counts, threadAgentUses };
+  return {
+    counts,
+    threadAgentUses,
+    rateCounts,
+    modules: [...modules.keys()].map((folder) => `${CORE_SOURCE}/${folder}`),
+  };
 };
 
 /**
@@ -895,7 +1697,7 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
  */
 export const measureCoreArchitecture = (options) => measure(options).counts;
 
-/** Files outside threads/ that use an agent route helper or a Thread's Flue client. */
+/** Files outside threads/ that hold a Flue client. */
 export const forbiddenThreadAgentUses = (options) =>
   measure(options).threadAgentUses;
 
@@ -907,11 +1709,19 @@ const total = (entries) =>
  * baseline, or with any entry above its own, with the entries that rose; `stale` lists counts whose baseline no longer
  * matches but did not rise, which --update rewrites.
  */
-export const compareWithBaseline = (counts, baseline) => {
+export const compareWithBaseline = (counts, baseline, modules = []) => {
   const risen = [];
   const stale = [];
+  // A module the baseline has not seen is new: imports past its entry that
+  // were there before it had one are recorded by --update, not refused.
+  const known = new Set(baseline[ENTRY_MODULES] ?? []);
+  const isNew = (key, path) =>
+    key === "entry-bypass" && !known.has(path.split(" > ")[1]);
   for (const key of Object.keys(COUNTS)) {
-    const now = counts[key] ?? {};
+    const all = counts[key] ?? {};
+    const now = Object.fromEntries(
+      Object.entries(all).filter(([path]) => !isNew(key, path)),
+    );
     const allowed = baseline[key] ?? {};
     const files = [...new Set([...Object.keys(now), ...Object.keys(allowed)])]
       .sort()
@@ -926,10 +1736,37 @@ export const compareWithBaseline = (counts, baseline) => {
     // Any one entry rising fails, even when another fell and the total
     // holds: a route call moved to a new file, or a folder joining the cycle
     // as another leaves it.
+    const recorded = Object.entries(all)
+      .filter(([path]) => isNew(key, path))
+      .map(([path, count]) => ({ path, count, allowed: 0 }));
     if (entry.count > entry.allowed || rose.length > 0)
       risen.push({ ...entry, files: rose });
-    else if (files.length > 0) stale.push(entry);
+    else if (files.length > 0 || recorded.length > 0)
+      stale.push({
+        ...entry,
+        count: total(all),
+        files: [...files, ...recorded],
+      });
   }
+  // A module that loses its entry (renamed, moved, deleted) loses its
+  // protection: that is a rise, which --update refuses. A new module is
+  // recorded.
+  const measured = new Set(modules);
+  const lost = [...known].filter((module) => !measured.has(module)).sort();
+  if (lost.length > 0)
+    risen.push({
+      key: ENTRY_MODULES,
+      count: measured.size,
+      allowed: known.size,
+      files: lost.map((path) => ({ path, count: 0, allowed: 1 })),
+    });
+  else if ([...measured].some((module) => !known.has(module)))
+    stale.push({
+      key: ENTRY_MODULES,
+      count: measured.size,
+      allowed: known.size,
+      files: [],
+    });
   return { risen, stale };
 };
 
@@ -952,6 +1789,77 @@ export const forbiddenRouteCalls = (counts) =>
     .filter((path) => ROUTE_FREE.some((prefix) => path.startsWith(prefix)))
     .sort();
 
+/**
+ * The baseline as it is at the merge base with origin/main, or undefined
+ * where git or origin/main is missing (a fixture tree, the public export).
+ */
+const mainBaseline = (root, baselinePath) => {
+  const git = (...args) =>
+    execFileSync("git", ["-C", root, ...args], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+  try {
+    const top = git("rev-parse", "--show-toplevel").trim();
+    if (resolve(top) !== resolve(root)) return undefined;
+    const base = git("merge-base", "HEAD", "origin/main").trim();
+    const path = normalized(relative(root, baselinePath));
+    // A change to this script changes what is measured, so a count may rise
+    // with it: the guard then reports instead of failing, and the change is
+    // reviewed as a change to the rules.
+    const script = normalized(relative(root, fileURLToPath(import.meta.url)));
+    let scriptChanged = false;
+    if (!script.startsWith("../"))
+      try {
+        git("diff", "--quiet", base, "--", script);
+      } catch {
+        scriptChanged = true;
+      }
+    return {
+      base: base.slice(0, 9),
+      counts: JSON.parse(git("show", `${base}:${path}`)),
+      scriptChanged,
+    };
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Counts whose baseline total is above main's: raised by hand, or by a merge
+ * that kept the higher number. Each lists its entries above main's. Entries
+ * may move between files at the same total (a file renamed); the ratchet
+ * itself refuses a violation moved to another file. A count main's baseline
+ * does not have yet is new and not compared, and so is a module main's
+ * baseline does not list.
+ */
+export const raisedBaselineCounts = (baseline, main) => {
+  // Imports past the entry of a module main has not seen were there before
+  // the module had one: --update records them, so they are not compared.
+  const known = new Set(main[ENTRY_MODULES] ?? []);
+  const compared = (key) =>
+    Object.fromEntries(
+      Object.entries(baseline[key] ?? {}).filter(
+        ([entry]) => key !== "entry-bypass" || known.has(entry.split(" > ")[1]),
+      ),
+    );
+  return Object.keys(COUNTS)
+    .filter((key) => main[key] !== undefined)
+    .map((key) => ({
+      key,
+      total: total(compared(key)),
+      main: total(main[key]),
+      entries: Object.entries(compared(key))
+        .filter(([entry, value]) => value > (main[key][entry] ?? 0))
+        .map(([entry, value]) => ({
+          entry,
+          value,
+          main: main[key][entry] ?? 0,
+        })),
+    }))
+    .filter(({ total: now, main: before }) => now > before);
+};
+
 const option = (name) => {
   const index = process.argv.indexOf(name);
   return index === -1 ? undefined : process.argv[index + 1];
@@ -961,12 +1869,28 @@ const main = () => {
   // --root and --baseline let the test run the check on a fixture tree.
   const root = resolve(option("--root") ?? repositoryRoot);
   const baselinePath = resolve(root, option("--baseline") ?? BASELINE);
-  const { counts, threadAgentUses } = measure({ root });
+  const { counts, threadAgentUses, rateCounts, modules } = measure({ root });
   const baseline = existsSync(baselinePath)
     ? JSON.parse(readFileSync(baselinePath, "utf8"))
     : {};
-  const { risen, stale } = compareWithBaseline(counts, baseline);
+  const { risen, stale } = compareWithBaseline(counts, baseline, modules);
   const command = "node scripts/check-core-architecture.mjs --update";
+  const onMain = mainBaseline(root, baselinePath);
+  const raised = onMain ? raisedBaselineCounts(baseline, onMain.counts) : [];
+  if (raised.length > 0) {
+    const report = onMain.scriptChanged ? console.warn : console.error;
+    report(
+      onMain.scriptChanged
+        ? `This change edits the check, and these counts rise above main's (merge base ${onMain.base}) with it. Say why in the pull request:`
+        : `The baseline only goes down, but it is above main's (merge base ${onMain.base}). Take main's numbers, fix the code, and rerun ${command} (wiki/code-ownership.md):`,
+    );
+    for (const { key, total: now, main: before, entries } of raised) {
+      report(`- ${key}: ${now} (main ${before})`);
+      for (const { entry, value, main: was } of entries)
+        report(`    ${entry}: ${value} (main ${was})`);
+    }
+    if (!onMain.scriptChanged) process.exit(1);
+  }
   const forbidden = forbiddenRouteCalls(counts);
   if (forbidden.length > 0) {
     console.error(
@@ -975,20 +1899,42 @@ const main = () => {
     for (const path of forbidden) console.error(`- ${path} calls a route.`);
     process.exit(1);
   }
+  const nonzero = ZERO_COUNTS.filter(
+    (key) => Object.keys(counts[key] ?? {}).length > 0,
+  );
+  if (nonzero.length > 0) {
+    console.error(
+      "These rules hold at zero, whatever the baseline (wiki/code-ownership.md):",
+    );
+    for (const key of nonzero) {
+      console.error(`- ${key}: ${COUNTS[key] ?? LOST_MODULE}`);
+      for (const [path, count] of Object.entries(counts[key]))
+        console.error(`    ${path}: ${count}`);
+    }
+    process.exit(1);
+  }
   if (threadAgentUses.length > 0) {
     console.error(
-      "sendThreadAgent, readThreadAgent, and threadFlueClient belong to the Threads module; call Threads.post or Threads.read instead (wiki/plugin-api-design.md):",
+      "A Flue client (FlueClient, createFlueClient, or threadFlueClient) belongs to the Threads module, app.ts included; call Threads.post or Threads.read, or take the one function you need, such as an observe function, as a dependency (wiki/code-ownership.md):",
     );
     for (const path of threadAgentUses)
-      console.error(`- ${path} uses an agent route helper.`);
+      console.error(`- ${path} holds a Flue client.`);
+    process.exit(1);
+  }
+  if (rateCounts.length > 0) {
+    console.error(
+      "Plugin operations' rates are counted by Core's dispatcher: declare the rate in the operation table's `rates` instead of counting rows (plugins/rates/admission.ts, wiki/plugin-api-design.md):",
+    );
+    for (const path of rateCounts)
+      console.error(`- ${path} counts a plugin rate.`);
     process.exit(1);
   }
   const printRisen = () => {
     for (const { key, count, allowed, files } of risen) {
       console.error(
         count > allowed
-          ? `- ${key}: ${count}, baseline allows ${allowed}. ${COUNTS[key]}`
-          : `- ${key}: ${count} (baseline ${allowed}), but an entry rose above its own baseline. ${COUNTS[key]}`,
+          ? `- ${key}: ${count}, baseline allows ${allowed}. ${COUNTS[key] ?? LOST_MODULE}`
+          : `- ${key}: ${count} (baseline ${allowed}), but an entry rose above its own baseline. ${COUNTS[key] ?? LOST_MODULE}`,
       );
       for (const file of files)
         console.error(
@@ -1005,7 +1951,10 @@ const main = () => {
       printRisen();
       process.exit(1);
     }
-    writeFileSync(baselinePath, `${JSON.stringify(counts, undefined, 2)}\n`);
+    writeFileSync(
+      baselinePath,
+      `${JSON.stringify({ ...counts, [ENTRY_MODULES]: modules.sort() }, undefined, 2)}\n`,
+    );
     console.log(`Wrote ${normalized(relative(root, baselinePath))}.`);
     return;
   }

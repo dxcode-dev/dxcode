@@ -47,7 +47,7 @@ import {
 import type { AppEnv } from "../../http/types.js";
 import { authorizationLogger } from "../../logging.js";
 import { decodeD1Binding } from "../../persistence/d1-binding.js";
-import { sourceControlProviderRegistry } from "../../source-control/provider-registry.js";
+import { sourceControlDescriptors } from "../../source-control/descriptors.js";
 import { SettingsAudit } from "../audit.js";
 import {
   ConfigEncryptionUnavailable,
@@ -160,7 +160,7 @@ const decode = <S extends Schema.Constraint>(schema: S, input: unknown) =>
 const providerData = (registration: IntegrationProviderRegistration) => {
   const descriptor =
     registration.kind === "git"
-      ? sourceControlProviderRegistry.descriptorFor(
+      ? sourceControlDescriptors.descriptorFor(
           registration.provider as GitIntegrationProvider,
         )
       : undefined;

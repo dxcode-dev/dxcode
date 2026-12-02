@@ -28,14 +28,14 @@ import {
  * never from what a request or a plugin sent.
  */
 
-let agentRouteModule: Promise<typeof import("../agents/routes.js")> | undefined;
+let agentRouteModule: Promise<typeof import("./agent-routes.js")> | undefined;
 
 /**
  * Flue's router, imported once and lazily: it imports DxAgent, whose tools
  * call these. Concurrent first calls share the one import.
  */
 const agentRoutes = () => {
-  agentRouteModule ??= import("../agents/routes.js");
+  agentRouteModule ??= import("./agent-routes.js");
   return agentRouteModule;
 };
 

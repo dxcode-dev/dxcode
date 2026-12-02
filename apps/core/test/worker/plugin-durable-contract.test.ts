@@ -100,7 +100,7 @@ vi.mock("@flue/runtime", async (importOriginal) => {
   };
 });
 
-vi.mock("../../src/agents/routes.js", async () => {
+vi.mock("../../src/threads/agent-routes.js", async () => {
   const { Hono } = await import("hono");
   const { useAgentAdmission } = await import("../../src/agents/admission.js");
   // Flue: the agent routes serve it behind admission; Threads.post and

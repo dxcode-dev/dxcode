@@ -76,28 +76,27 @@ const mocks = vi.hoisted(() => {
         }
       : sql.includes("FROM github_user_authorization")
         ? {
-            // The bootstrap's own read and activation's owner read, which
-            // also carries the owner's experimental features.
-            bind: vi.fn(() => ({
-              first: async () => {
-                const row = await firstGithubConnection();
-                return row === null
-                  ? null
-                  : {
-                      ...row,
-                      // The first provider with a command-line tool.
-                      cli_0: row.connected,
-                      preferences: null,
-                    };
-              },
-            })),
+            // GitHub's `connected` answer for the owner.
+            bind: vi.fn(() => ({ first: firstGithubConnection })),
           }
-        : sql.includes("thread_source_snapshot") &&
-            !sql.includes("project_binding_revision")
+        : sql.includes("personal_experimental_feature_preferences") ||
+            sql === "SELECT owner_user_id FROM threads WHERE id = ?"
           ? {
-              bind: vi.fn(() => ({ first: firstSourceWorkspace })),
+              // Activation's and the bootstrap's read of the owner, the
+              // first with their experimental features.
+              bind: vi.fn(() => ({
+                first: async () => ({
+                  owner_user_id: "user-test",
+                  preferences: null,
+                }),
+              })),
             }
-          : { bind: bindThreadLifecycle },
+          : sql.includes("thread_source_snapshot") &&
+              !sql.includes("project_binding_revision")
+            ? {
+                bind: vi.fn(() => ({ first: firstSourceWorkspace })),
+              }
+            : { bind: bindThreadLifecycle },
   );
   const db = {
     prepare: prepareThreadLifecycle,

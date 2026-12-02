@@ -55,7 +55,7 @@ const flue = vi.hoisted(() => ({
   delivered: [] as Array<{ threadId: string; body: Record<string, unknown> }>,
 }));
 
-vi.mock("../../src/agents/routes.js", async () => {
+vi.mock("../../src/threads/agent-routes.js", async () => {
   const { Hono } = await import("hono");
   const { useAgentAdmission } = await import("../../src/agents/admission.js");
   // Flue: the agent routes serve it behind admission; Threads.post and
@@ -829,7 +829,8 @@ describe("plugin thread access", () => {
           options: { from: "middle" },
         })
       ).error,
-    ).toMatch(/from "start" or "end"/);
+      // Core's dispatcher checks the input against the operation's schema.
+    ).toMatch(/threads\.messages takes other input: Expected "start" \| "end"/);
   });
 
   it("decides reach with one D1 statement", async () => {

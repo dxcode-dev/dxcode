@@ -3,6 +3,7 @@ import { deliverMessage } from "../automations/wake.js";
 import type { Bindings } from "../http/types.js";
 import { mentionFrom, publishNotification } from "../notifications/publish.js";
 import { publishRealtimeInvalidation } from "../realtime/publication.js";
+import type { ThreadSelection } from "../thread-deletion/thread-selection.js";
 import { threadMembers } from "../thread-sharing/members.js";
 import type { ThreadsLayer } from "../threads/threads.js";
 import {
@@ -549,3 +550,16 @@ export const sweepArtifactAgentWakes = async (
     }
   }
 };
+
+/**
+ * The statement that removes the open asks of the Threads `threads` selects, for
+ * the caller's D1 batch. Example: Thread deletion passes
+ * `tombstonedThreads(ids, ownerUserId)`.
+ */
+export const deleteOpenAsksOfThreads = (
+  db: D1Database,
+  threads: ThreadSelection,
+) =>
+  db
+    .prepare(`DELETE FROM thread_open_ask WHERE thread_id IN (${threads.sql})`)
+    .bind(...threads.params);

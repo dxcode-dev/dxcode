@@ -854,6 +854,180 @@ describe("DxAgent", () => {
     });
   });
 
+  describe("dx tools the agent sees by name", () => {
+    // Two of the catalog's named GitHub tools, as automations builds them.
+    const github = (name: string) => ({
+      name,
+      description: `Does ${name}. The rest of this long description, with every rule, is sent only when the agent is sent the tool in full.`,
+      input: v.object({ repository: v.string() }),
+      run: vi.fn(),
+    });
+    const code = {
+      kind: "first-party",
+      pluginId: "code",
+      capabilities: ["code.execute"],
+    };
+    const dxModel = {
+      model: "cloudflare/@cf/zai-org/glm-4.7-flash",
+      thinking: "medium",
+    };
+    const space = {
+      spaceName: "Named",
+      goal: null,
+      project: null,
+      threadUrl: "https://dx.example.com/threads/thr_named_space",
+      origin: "https://dx.example.com",
+      ownerName: "Rhea",
+    };
+    const mcpConnection = {
+      id: "mcp_named",
+      name: "dx_mcp_named",
+      displayName: "Linear",
+      endpoint: "https://example.com/mcp",
+      authenticated: false,
+      timeoutMs: 10_000,
+      tools: ["list_issues"],
+    };
+    /** The tools a render sends the model, by name. */
+    const sent = (threadId: string, promptData: Record<string, unknown>) => {
+      hooks.useTool.mockClear();
+      hooks.usePromptData.mockReturnValueOnce(promptData as never);
+      automationTools.createAutomationTools.mockImplementation(() => [
+        github("create_github_subscription"),
+        github("link_github_issue"),
+      ]);
+      try {
+        DxAgent({ id: threadId });
+      } finally {
+        automationTools.createAutomationTools.mockImplementation(() => []);
+      }
+      return new Map(
+        hooks.useTool.mock.calls.map(([tool]) => [
+          (tool as { name: string }).name,
+          tool as { name: string; description: string },
+        ]),
+      );
+    };
+    /** The dx tools tool_search's description lists by name. */
+    const listed = (search: { description: string } | undefined) => {
+      const lines = search?.description.split("\n") ?? [];
+      const heading = lines.findIndex((line) =>
+        line.startsWith("dx tools listed by name:"),
+      );
+      return heading === -1
+        ? []
+        : (lines[heading + 1] ?? "").split(", ").filter(Boolean);
+    };
+
+    it("lists in tool_search only tools the agent is sent: none in a Space, which keeps no GitHub tool", () => {
+      const cases = {
+        thread: sent("thr_named_thread", {
+          route: dxModel,
+          plugins: {
+            submissionId: "sub_named",
+            tools: [code],
+            mcpConnections: [],
+          },
+        }),
+        "Space, Code, no MCP server": sent("thr_named_space", {
+          route: dxModel,
+          orbFree: true,
+          space,
+          plugins: {
+            submissionId: "sub_named",
+            tools: [code],
+            mcpConnections: [],
+          },
+        }),
+        "Space, Code, an MCP server": sent("thr_named_space_mcp", {
+          route: dxModel,
+          orbFree: true,
+          space,
+          plugins: {
+            submissionId: "sub_named",
+            tools: [code],
+            mcpConnections: [mcpConnection],
+          },
+        }),
+      };
+      const report = Object.fromEntries(
+        Object.entries(cases).map(([name, tools]) => [
+          name,
+          {
+            toolSearch: tools.has("tool_search"),
+            listed: listed(tools.get("tool_search")),
+            listedNotSent: listed(tools.get("tool_search")).filter(
+              (tool) => !tools.has(tool),
+            ),
+          },
+        ]),
+      );
+      expect(report).toEqual({
+        thread: {
+          toolSearch: true,
+          listed: ["create_github_subscription", "link_github_issue"],
+          listedNotSent: [],
+        },
+        // A Space keeps no GitHub tool, so Code adds no tool_search for them.
+        "Space, Code, no MCP server": {
+          toolSearch: false,
+          listed: [],
+          listedNotSent: [],
+        },
+        "Space, Code, an MCP server": {
+          toolSearch: true,
+          listed: [],
+          listedNotSent: [],
+        },
+      });
+    });
+
+    it("sends a plugin agent a named tool in full unless it also keeps tool_search", () => {
+      const agent = (include: ReadonlyArray<string>) => ({
+        route: dxModel,
+        plugins: {
+          submissionId: "sub_named",
+          tools: [code],
+          mcpConnections: [],
+        },
+        codePlugins: {
+          plugins: [],
+          agent: {
+            pluginId: "plg_named",
+            pluginName: "named",
+            pluginDisplayName: "Named",
+            definition: {
+              kind: "agent-definition",
+              name: "github-only",
+              instructions: "Link issues.",
+              tools: { include },
+            },
+          },
+        },
+      });
+      const full = github("link_github_issue").description;
+      const without = sent("thr_named_agent", agent(["link_github_issue"]));
+      const withSearch = sent(
+        "thr_named_agent_search",
+        agent(["link_github_issue", "tool_search"]),
+      );
+      expect({
+        without: [...without.keys()],
+        withoutDescription: without.get("link_github_issue")?.description,
+        withSearch: [...withSearch.keys()].sort(),
+        withSearchDescription: withSearch.get("link_github_issue")?.description,
+        listed: listed(withSearch.get("tool_search")),
+      }).toEqual({
+        without: ["link_github_issue"],
+        withoutDescription: full,
+        withSearch: ["link_github_issue", "tool_search"],
+        withSearchDescription:
+          "Does link_github_issue. Look up its parameters with tool_search before you call it.",
+        listed: ["link_github_issue"],
+      });
+    });
+  });
+
   it("names tool failures whose error has no message", async () => {
     class ToolLimited extends Error {
       override name = "ToolLimited";

@@ -1,4 +1,3 @@
-import type { Bindings } from "../../http/types.js";
 import { sourceAccessDenied } from "../authority.js";
 import {
   commitSubject,
@@ -9,6 +8,7 @@ import {
   type RepositoryHostIdentity,
   type RepositoryReader,
 } from "../repository-reader.js";
+import type { BitbucketEnv } from "./configuration.js";
 import { bitbucketControlPlaneFor } from "./control-plane.js";
 import {
   BitbucketProviderError,
@@ -188,7 +188,7 @@ export const createBitbucketRepositoryReader = (input: {
 export const readBitbucketRepository = async <A>(
   input: {
     readonly db: D1Database;
-    readonly bindings: Bindings;
+    readonly bindings: BitbucketEnv;
     readonly userId: string;
     readonly grantId: string;
     readonly repositoryId: string;

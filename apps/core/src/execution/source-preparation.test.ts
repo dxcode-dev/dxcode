@@ -10,15 +10,21 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import type { Bindings } from "../http/types.js";
 import { executionWorkspaceLogger } from "../logging.js";
 import { sourceAccessDenied } from "../source-control/authority.js";
+import {
+  SourceControl,
+  sourceControlOf,
+} from "../source-control/source-control.js";
 import { takeAdditionalRepositoryNote } from "./additional-repository-note.js";
 import {
   additionalRepositoryDirectories,
   cloneAdditionalRepositories,
   ensureProviderClis,
 } from "./source-preparation.js";
+
+/** Source control without D1: what an additional clone asks of it is data. */
+const sourceControl = sourceControlOf(SourceControl.fromEnv({}));
 
 const rows = [
   {
@@ -89,7 +95,7 @@ describe("additional repositories", () => {
     const sandbox = recordingSandbox(new Set(["web"]), "group-sub-api");
     const tokenRequests: Array<string> = [];
     await cloneAdditionalRepositories(
-      {} as Bindings,
+      sourceControl,
       fakeDb(rows),
       "thr_1",
       sandbox,
@@ -132,7 +138,7 @@ describe("additional repositories", () => {
   it("clones anonymously when the owner has not connected the provider", async () => {
     const sandbox = recordingSandbox(new Set());
     await cloneAdditionalRepositories(
-      {} as Bindings,
+      sourceControl,
       fakeDb([rows[0], rows[3]]),
       "thr_1",
       sandbox,
@@ -161,7 +167,7 @@ describe("GitHub CLI wrapper installation", () => {
     const stderr = `${"x".repeat(4_000)}\nmktemp: failed to create file via template '/home/user/.local/bin/.gh.XXXXXX': Permission denied\n`;
     try {
       await ensureProviderClis(
-        db,
+        sourceControlOf(SourceControl.fromEnv({ DB: db })),
         "thr_wrapper",
         {
           commands: {
@@ -359,7 +365,7 @@ describe("additional repository clone failures", { timeout: 30_000 }, () => {
     token: () => Promise<string>,
   ) =>
     cloneAdditionalRepositories(
-      {} as Bindings,
+      sourceControl,
       fakeDb([]),
       threadId,
       shellSandbox(repositories),
@@ -458,7 +464,7 @@ describe("additional repository clone failures", { timeout: 30_000 }, () => {
     mkdirSync(join(f.repositories, "web"), { recursive: true });
     try {
       await cloneAdditionalRepositories(
-        {} as Bindings,
+        sourceControl,
         fakeDb([]),
         "thr_auth",
         shellSandbox(f.repositories),

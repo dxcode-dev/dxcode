@@ -10,7 +10,7 @@ import {
   type UserId,
 } from "@dx/domain";
 import { Effect, Schema } from "effect";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import app from "../../src/app.js";
 import type { Bindings } from "../../src/http/types.js";
 import {
@@ -31,6 +31,7 @@ import {
   TEST_RUNNER_PROFILE_CATALOG,
 } from "../../src/testing/bindings.js";
 import { createThreadTools } from "../../src/threads/agent-tools.js";
+import { Threads } from "../../src/threads/threads.js";
 import { project, thread } from "./fixtures.js";
 import { runRepositories } from "./runtime.js";
 
@@ -563,7 +564,12 @@ describe("Thread types from views described as data", () => {
         attempt: 1,
         payload: data,
       });
+    // A queued trigger builds one Threads service for its call, and its
+    // Thread opens on it (no second service for createThread).
+    const built = vi.spyOn(Threads, "fromEnv");
     await deliver("dlv_typed", { title: "Typed room", type: "room" });
+    expect(built).toHaveBeenCalledTimes(1);
+    built.mockRestore();
     // A queued trigger has no request to keep the first message's delivery
     // alive, so the call waits for it: when it returns the delivery has
     // finished, admitted (the row is gone) or after every attempt it makes

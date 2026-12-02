@@ -18,14 +18,13 @@ import { D1Client } from "@effect/sql-d1";
 import { DateTime, Effect, Layer, Match, Result, Schema } from "effect";
 import { Hono } from "hono";
 import { decodeRequestInput } from "../http/request-decoding.js";
-import type { AppEnv, Bindings } from "../http/types.js";
+import type { AppEnv } from "../http/types.js";
 import { projectPersistenceLogger } from "../logging.js";
 import { decodeD1Binding } from "../persistence/d1-binding.js";
 import {
   type RequestBudget,
   takeRequestBudget,
 } from "../security/request-budget.js";
-import { readProjectRepository } from "../source-control/admission.js";
 import {
   createPublicGitRepositoryReader,
   type PublicGitTip,
@@ -33,14 +32,14 @@ import {
   readPublicGitTip,
 } from "../source-control/git-http/public-reader.js";
 import {
-  describeSourceControlError,
-  sourceControlProviders,
-} from "../source-control/provider-registry.js";
-import {
   type RepositoryCommit,
   type RepositoryReader,
   sortEntries,
 } from "../source-control/repository-reader.js";
+import {
+  requestSourceControl,
+  type SourceControlShape,
+} from "../source-control/source-control.js";
 import { ProjectRepositoryD1 } from "./repository-d1.js";
 import { ProjectService } from "./service.js";
 
@@ -84,6 +83,7 @@ const browse = async (
   reader: RepositoryReader,
   host: Host,
   path: string,
+  sourceControl: SourceControlShape,
 ): Promise<Browse> => {
   const [identity, commits, directory] = await Promise.all([
     reader.repository(),
@@ -112,7 +112,7 @@ const browse = async (
     projectPersistenceLogger.info("Repository last commits were skipped.", {
       event: "project_repository_last_commits_skipped",
       provider: reader.provider,
-      error: describeSourceControlError(cause)?.category ?? "other",
+      error: sourceControl.describeError(cause)?.category ?? "other",
     });
   }
   const branch = identity.defaultBranch;
@@ -148,12 +148,13 @@ const browse = async (
 
 const unavailableReason = (
   cause: unknown,
+  sourceControl: SourceControlShape,
 ): ProjectRepositoryUnavailableReason | undefined => {
   if (cause instanceof SourceControlAccessDenied)
     return cause.action === "reconnect" ? "reconnect" : "access-removed";
   if (cause instanceof SourceControlProviderUnavailable)
     return "provider-unavailable";
-  const provider = describeSourceControlError(cause);
+  const provider = sourceControl.describeError(cause);
   if (provider !== undefined) {
     if (provider.category === "rate-limited") return "rate-limited";
     if (
@@ -276,7 +277,7 @@ const browseAnonymous = async (input: {
    * Absent, the provider's adapter reads it.
    */
   readonly viewerToken?: () => Promise<string | undefined>;
-  readonly bindings: Bindings;
+  readonly sourceControl: SourceControlShape;
   readonly cache?: Cache;
   readonly waitUntil?: (promise: Promise<unknown>) => void;
 }): Promise<Browse> => {
@@ -295,14 +296,7 @@ const browseAnonymous = async (input: {
     return unavailable("unsupported");
   }
   const fullName = input.host.fullName;
-  const viewerReader = sourceControlProviders()
-    .map((adapter) => adapter.viewerReader)
-    .find(
-      (reader) =>
-        reader !== undefined &&
-        reader.host === cloneHost &&
-        reader.accepts(fullName),
-    );
+  const viewerReader = input.sourceControl.viewerReader(cloneHost, fullName);
   const spend = () => spendPublicGitRead(input.db, input.userId, cloneHost);
   const limited = () => {
     projectPersistenceLogger.warn("Public Git read was rate limited.", {
@@ -322,15 +316,9 @@ const browseAnonymous = async (input: {
     ),
     viewerReader === undefined
       ? Promise.resolve(undefined)
-      : (
-          input.viewerToken ??
-          (() =>
-            viewerReader.token({
-              db: input.db,
-              bindings: input.bindings,
-              userId: input.userId,
-            }))
-        )().catch(() => undefined),
+      : (input.viewerToken ?? (() => viewerReader.token(input.userId)))().catch(
+          () => undefined,
+        ),
   ]);
   // A host that refuses an anonymous clone holds no public repository there.
   if (tip === undefined) return unavailable("access-removed");
@@ -343,6 +331,7 @@ const browseAnonymous = async (input: {
       viewerReader.reader({ fullName, token, fetcher: input.fetcher }),
       input.host,
       input.path,
+      input.sourceControl,
     );
   const key = cacheKey(input.cloneUrl, head, input.path);
   const cached = await input.cache?.match(key).catch(() => undefined);
@@ -370,6 +359,7 @@ const browseAnonymous = async (input: {
       }),
       input.host,
       input.path,
+      input.sourceControl,
     );
   } catch (cause) {
     if (cause instanceof PublicGitUnreachable)
@@ -404,7 +394,7 @@ const browseAnonymous = async (input: {
 
 export const readProjectRepositoryBrowse = async (input: {
   readonly db: D1Database;
-  readonly bindings: Bindings;
+  readonly sourceControl: SourceControlShape;
   readonly project: Project;
   readonly userId: string;
   readonly path: string;
@@ -423,14 +413,12 @@ export const readProjectRepositoryBrowse = async (input: {
   const fetcher =
     input.fetcher ?? ((request, init) => globalThis.fetch(request, init));
   try {
-    const read = await readProjectRepository({
-      db: input.db,
-      bindings: input.bindings,
+    const read = await input.sourceControl.readProjectRepository({
       projectId: input.project.id,
       ownerUserId: input.userId,
       fetcher,
       ...(input.waitUntil === undefined ? {} : { waitUntil: input.waitUntil }),
-      read: (reader) => browse(reader, host, input.path),
+      read: (reader) => browse(reader, host, input.path, input.sourceControl),
     });
     if (read === undefined) return { state: "none" };
     if (read.kind === "read") return read.value;
@@ -441,7 +429,7 @@ export const readProjectRepositoryBrowse = async (input: {
       fetcher,
       db: input.db,
       userId: input.userId,
-      bindings: input.bindings,
+      sourceControl: input.sourceControl,
       ...(input.viewerToken === undefined
         ? {}
         : { viewerToken: input.viewerToken }),
@@ -449,7 +437,7 @@ export const readProjectRepositoryBrowse = async (input: {
       ...(input.waitUntil === undefined ? {} : { waitUntil: input.waitUntil }),
     });
   } catch (cause) {
-    const reason = unavailableReason(cause);
+    const reason = unavailableReason(cause, input.sourceControl);
     if (reason === undefined)
       projectPersistenceLogger.warn("Project repository could not be read.", {
         event: "project_repository_browse_failed",
@@ -522,7 +510,7 @@ projectRepositoryBrowseRoutes.get("/:projectId/repository", async (context) => {
         const data = yield* Effect.promise(() =>
           readProjectRepositoryBrowse({
             db,
-            bindings: context.env,
+            sourceControl: requestSourceControl(context),
             project,
             userId: principal.userId,
             path: query.path ?? "",

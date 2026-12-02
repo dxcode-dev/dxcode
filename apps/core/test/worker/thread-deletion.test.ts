@@ -219,6 +219,22 @@ const seedThreadData = async () => {
       `INSERT INTO thread_follower (thread_id, user_id, followed_at) VALUES (?, ?, ?)`,
     ).bind(parent.id, member, now),
     env.DB.prepare(
+      `INSERT INTO thread_artifact
+         (id, thread_id, title, current_revision, size_bytes, stored_bytes,
+          created_by_kind, created_by_user_id, created_at, updated_at)
+       VALUES (?1, ?2, 'Plan', 1, 1, 1, 'user', ?3, 1, 1)`,
+    ).bind(`art_${"a".repeat(32)}`, parent.id, owner),
+    env.DB.prepare(
+      "INSERT INTO thread_open_ask (artifact_id, thread_id, updated_at) VALUES (?, ?, 1)",
+    ).bind(`art_${"a".repeat(32)}`, parent.id),
+    env.DB.prepare(
+      `INSERT INTO space_comment (id, thread_id, message_id, message_excerpt, author_user_id, body, created_at)
+       VALUES (?, ?, 'pst_commented', 'Posted', ?, 'A comment', 1)`,
+    ).bind(`mcm_${"c".repeat(32)}`, parent.id, member),
+    env.DB.prepare(
+      "INSERT INTO space_visit (space_thread_id, user_id, seen_at) VALUES (?, ?, 1)",
+    ).bind(parent.id, member),
+    env.DB.prepare(
       `INSERT INTO thread_reaction (thread_id, message_id, user_id, reaction, created_at)
        VALUES (?, 'msg_reacted', ?, 'heart', 1)`,
     ).bind(parent.id, member),
@@ -415,6 +431,8 @@ describe("Thread deletion in workerd with real D1, R2, and Durable Objects", () 
       "thread_follower",
       "thread_participant",
       "thread_reaction",
+      "space_comment",
+      "thread_open_ask",
       "thread_seen",
       "thread_schedule",
       "thread_plan_wait",
@@ -430,6 +448,12 @@ describe("Thread deletion in workerd with real D1, R2, and Durable Objects", () 
     expect(
       await count(
         "SELECT count(*) AS n FROM sidebar_layout_entry WHERE item_id = ?",
+        parent.id,
+      ),
+    ).toBe(0);
+    expect(
+      await count(
+        "SELECT count(*) AS n FROM space_visit WHERE space_thread_id = ?",
         parent.id,
       ),
     ).toBe(0);

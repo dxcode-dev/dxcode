@@ -915,6 +915,109 @@ describe("plugin services", () => {
     );
   });
 
+  it("counts a program's Thread opens in the dispatcher: 20 an hour, and a Thread already open for its key comes back free", async () => {
+    const person = await signup("svc-rate@example.com", 44);
+    await env.DB.prepare(
+      `INSERT INTO plugin_orb_choice (scope, target_id, runner_profile_id, updated_by, updated_at)
+       VALUES ('personal', ?, 'a1.medium', ?, ?)`,
+    )
+      .bind(person.userId, person.userId, now)
+      .run();
+    const mine = await installService({
+      scope: "personal",
+      targetId: person.userId,
+      installer: person.userId,
+    });
+    const orb = await ensureInstallPluginOrb(deployed, mine);
+    if (!orb.ok) throw new Error("Expected an Orb.");
+    await place(mine.pluginId, orb.orb.id);
+    const request = (path: string, body: unknown) =>
+      handleServiceRequest(bindings, {
+        orbId: orb.orb.id,
+        installId: mine.pluginId,
+        method: "POST",
+        path,
+        body,
+      });
+    const opens = async () =>
+      (
+        await env.DB.prepare(
+          `SELECT count(*) AS rows FROM plugin_rate_admission
+            WHERE plugin_id = ? AND rate = 'thread-opens'`,
+        )
+          .bind(mine.pluginId)
+          .first<{ rows: number }>()
+      )?.rows;
+    const first = await request("/threads.open", {
+      prompt: "Look at the errors.",
+      key: "incident-1",
+    });
+    expect(first.status).toBe(200);
+    expect(first.body).toMatchObject({ result: { created: true } });
+    expect(await opens()).toBe(1);
+    // The other 19 of the hour, opened a minute ago.
+    const minuteAgo = new Date(Date.now() - 60_000).toISOString();
+    await env.DB.batch(
+      Array.from({ length: 19 }, (_, index) =>
+        env.DB.prepare(
+          `INSERT INTO plugin_rate_admission (id, plugin_id, rate, subject, admitted_at)
+           VALUES (?, ?, 'thread-opens', '', ?)`,
+        ).bind(`prl_seed_${index}`, mine.pluginId, minuteAgo),
+      ),
+    );
+    // The 21st Thread of the hour: refused, through both forms, and none opened.
+    const threadsBefore = await env.DB.prepare(
+      "SELECT count(*) AS n FROM threads WHERE owner_user_id = ?",
+    )
+      .bind(person.userId)
+      .first<{ n: number }>();
+    const refused = await request("/threads.open", {
+      prompt: "Another incident.",
+      key: "incident-2",
+    });
+    expect(refused).toMatchObject({
+      status: 429,
+      body: {
+        error: {
+          code: "rate_limited",
+          message: "A plugin opens at most 20 Threads an hour.",
+        },
+      },
+    });
+    expect(
+      await request("/threads", { prompt: "Another.", key: "incident-3" }),
+    ).toMatchObject({ status: 429, body: { error: { code: "rate-limited" } } });
+    expect(
+      await env.DB.prepare(
+        "SELECT count(*) AS n FROM threads WHERE owner_user_id = ?",
+      )
+        .bind(person.userId)
+        .first<{ n: number }>(),
+    ).toEqual(threadsBefore);
+    // The Thread already open for its key comes back even now, for free.
+    const again = await request("/threads.open", {
+      prompt: "Look at the errors.",
+      key: "incident-1",
+    });
+    expect(again.status).toBe(200);
+    expect(again.body).toEqual({
+      result: { ...(first.body as { result: object }).result, created: false },
+    });
+    expect(await opens()).toBe(20);
+    // An hour later the budget is back.
+    await env.DB.prepare(
+      "UPDATE plugin_rate_admission SET admitted_at = ? WHERE plugin_id = ?",
+    )
+      .bind(new Date(Date.now() - 3_601_000).toISOString(), mine.pluginId)
+      .run();
+    const later = await request("/threads.open", {
+      prompt: "Another incident.",
+      key: "incident-2",
+    });
+    expect(later.status).toBe(200);
+    expect(later.body).toMatchObject({ result: { created: true } });
+  });
+
   it("keeps a workspace's plugin to its own workspace, names its install in tokens, and stops minting when it is off or its installer left", async () => {
     const admin = await signup("svc-ws-admin@example.com", 6);
     const member = await signup("svc-ws-member@example.com", 7);

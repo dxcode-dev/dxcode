@@ -6,14 +6,23 @@ import {
   type PluginOperationAudit,
   type PluginOperationInput,
   type PluginOperationName,
+  type PluginOperationRate,
   type PluginRefusal,
   type PluginRuntime,
   pluginOperation,
 } from "@dxcode/plugin-api";
-import { Effect, Exit, type Layer, Schema } from "effect";
+import { Cause, Effect, Exit, type Layer, Schema } from "effect";
 import type { Bindings } from "../../http/types.js";
 import type { ThreadsLayer } from "../../threads/threads.js";
 import { insertPluginAudit, type PluginAuditOutcome } from "../audit/audit.js";
+import {
+  type AdmittedRate,
+  admitInCall,
+  admitRates,
+  type CallCounts,
+  releaseInCall,
+  releaseRates,
+} from "../rates/admission.js";
 import { pluginMcpServerEntries } from "../services/mcp-server-list.js";
 import { PluginStore, type PluginStoreShape } from "../store/store.js";
 import type { PromptKind } from "../thread-ui/store.js";
@@ -32,7 +41,8 @@ import { PluginRefused, refusalOfCode, refused } from "./refusal.js";
  * `call(name, input)`, from a Dynamic Worker, QuickJS, an Orb process, or a
  * program on a plugin Orb over DX_API. It refuses a name the table does not
  * have and an operation the runtime is not served, decodes a program's
- * input with the operation's schema, checks the call's grant, then runs the
+ * input with the operation's schema, checks the call's grant, admits it
+ * against the operation's rates (rates/admission.ts), then runs the
  * operation's binding: the one function in Core that does it. What the
  * binding throws becomes one of the operation's `refusals`, or an internal
  * failure when it is none of them.
@@ -46,12 +56,16 @@ export interface OperationCall {
   readonly db: D1Database;
   readonly bindings: Bindings;
   /**
-   * The input came from outside dx as JSON, so the operation's schema
-   * decodes it and refuses a field the operation does not take: a
-   * program's `POST /<operation>`. DX_API's older paths pass what they read
-   * to the functions, which check it as they did.
+   * How the operation's input schema checks the input:
+   * - `strict` (a program's `POST /<operation>`): JSON from outside dx,
+   *   decoded, and a field the operation does not take is refused.
+   * - `checked` (plugin code inside dx, the default): refused when it does
+   *   not fit the schema, such as a text over its length; the binding gets
+   *   the input as the runtime sent it.
+   * - `paths` (DX_API's older paths): passed as read to the functions,
+   *   which answer it with the codes those paths always had.
    */
-  readonly strictInput?: boolean;
+  readonly input?: "strict" | "checked" | "paths";
   /**
    * Keeps work an operation starts alive after its answer, such as a new
    * Thread's first-message delivery.
@@ -73,6 +87,19 @@ export interface OperationCall {
    * streams it, once this admits it (hosts/orb/runtime.ts).
    */
   readonly shellAdmit?: (request: unknown) => Promise<unknown>;
+  /**
+   * For a binding whose operation's rates say `admittedBy: "binding"`:
+   * admits the call against its budgets of one call, synchronously, so call
+   * it before any wait. Answers the refusal's text when one is full.
+   */
+  readonly admitInCall?: () => string | undefined;
+  /**
+   * For a binding whose operation's rates say `admittedBy: "binding"`:
+   * admits the call against them where it starts using them. Answers the
+   * refusal's text when one is full; the dispatcher gives the rows back as
+   * for its own rates.
+   */
+  readonly admitRates?: () => Promise<string | undefined>;
 }
 
 /** Whom a call acts for, as its audit row records it. */
@@ -189,6 +216,25 @@ const fromReply = async <A>(
     : audited(value, { detail: settled.audit });
 };
 
+/** The dispatcher's admission for a binding that admits its own rates. */
+const admissionOf = (call: OperationCall): RateAdmissionPoints => {
+  if (call.admitRates === undefined || call.admitInCall === undefined)
+    throw new Error("Only Core's dispatcher runs this binding.");
+  return { inCall: call.admitInCall, windows: call.admitRates };
+};
+const admitRatesOf = (call: OperationCall) => admissionOf(call).windows;
+
+/**
+ * Where a binding admits its operation's rates (`admittedBy: "binding"`):
+ * each answers the refusal's text when a budget is full.
+ */
+export interface RateAdmissionPoints {
+  /** The call's own budgets: synchronous, so before any wait. */
+  readonly inCall: () => string | undefined;
+  /** The windows, where the call starts using them. */
+  readonly windows: () => Promise<string | undefined>;
+}
+
 /** The install a Thread or identity action acts for: never a repository's. */
 const actingInstall = async (call: OperationCall) => {
   const requests = await import("../services/requests.js");
@@ -294,6 +340,7 @@ const BINDINGS: { readonly [Name in PluginOperationName]: Binding<Name> } = {
         call.db,
         install,
         { ...input },
+        admitRatesOf(call),
       ),
       (body) => ({
         threadId: String(body.threadId),
@@ -319,7 +366,7 @@ const BINDINGS: { readonly [Name in PluginOperationName]: Binding<Name> } = {
   "threads.messages": (call, { threadId, options }) =>
     hostOf(call).threadMessages(threadId, record(options)),
   "threads.append": (call, { threadId, text: body, note }) =>
-    hostOf(call).threadPost(threadId, body, note),
+    hostOf(call).threadPost(threadId, body, note, admissionOf(call)),
   "thread.createQuickAction": (call, { action }) =>
     hostOf(call).createQuickAction(record(action)),
   "thread.removeQuickAction": (call, { id }) =>
@@ -327,7 +374,7 @@ const BINDINGS: { readonly [Name in PluginOperationName]: Binding<Name> } = {
   "ui.prompt": (call, { kind, options }) =>
     hostOf(call).uiPrompt(kind as PromptKind, record(options)),
   "ui.notify": (call, { message, level }) =>
-    hostOf(call).uiNotify(text(message), level ?? "info"),
+    hostOf(call).uiNotify(text(message), level ?? "info", admissionOf(call)),
   exec: (call, { command, cwd, timeoutMs }) => {
     // On the Orb host the process runs the command and streams it; dx
     // admits it here, with the Worker host's checks.
@@ -437,6 +484,26 @@ const refusalOf = (error: unknown) => {
   return isRefusal(named) ? named : undefined;
 };
 
+/**
+ * Each plugin call's own counts (`by: "call"` rates), kept with the call's
+ * host and gone with it. A program has no host, so none apply to it.
+ */
+const CALL_COUNTS = new WeakMap<PluginHost, CallCounts>();
+const callCountsOf = (call: OperationCall) => {
+  if (call.host === undefined) return undefined;
+  const counts = CALL_COUNTS.get(call.host) ?? new Map<string, number>();
+  CALL_COUNTS.set(call.host, counts);
+  return counts;
+};
+
+/** What a schema refused, as one line: `Expected "start" | "end" at ["options"]["from"]`. */
+const schemaIssueOf = (cause: Cause.Cause<unknown>) => {
+  const error = Cause.squash(cause);
+  return (error instanceof Error ? error.message : String(error))
+    .replace(/\s*\n\s*/g, " ")
+    .slice(0, 500);
+};
+
 /** Runs one operation for `call`, answering its value or a refusal. */
 export const dispatchPluginOperation = async (
   call: OperationCall,
@@ -458,36 +525,122 @@ export const dispatchPluginOperation = async (
       : {};
   // A program's JSON comes from outside dx: its schema checks it first, and
   // a field the operation does not take is refused, not dropped.
-  if (call.strictInput === true) {
+  const check = call.input ?? "checked";
+  if (check !== "paths") {
     const decoded = Schema.decodeUnknownExit(
       operation.input as Schema.Codec<unknown>,
-      { onExcessProperty: "error" },
-    )(input ?? {});
+      { onExcessProperty: check === "strict" ? "error" : "ignore" },
+    )(check === "strict" ? (input ?? {}) : fields);
     if (Exit.isFailure(decoded)) {
-      await auditRow(call, operation, record(fields)).refused("bad_input");
+      await auditRow(call, operation, record(fields)).refusedBefore(
+        "bad_input",
+      );
       return {
         refused: "bad_input",
-        message: `${operation.name} takes other input: ${String(decoded.cause).slice(0, 500)}`,
+        message: `${operation.name} takes other input: ${schemaIssueOf(decoded.cause)}`,
       };
     }
-    fields = decoded.value;
+    if (check === "strict") fields = decoded.value;
   }
   const row = auditRow(call, operation, record(fields));
   if (operation.grant !== undefined && call.grants[operation.grant] !== true) {
     const message = `${call.install.name} was not granted ${operation.name}.`;
-    await row.refused("not_granted");
+    await row.refusedBefore("not_granted");
     return { refused: "not_granted", message };
   }
+  // The operation's rates, counted here for every runtime. Most are
+  // admitted before the binding runs; those marked `admittedBy: "binding"`
+  // when the binding starts using them, after its own checks. A call's own
+  // counts are taken before any wait, so operations a plugin starts
+  // together share them in order. A call refused, failed, or whose answer
+  // used none of a rate (`keep`) gives its count back.
+  const rates = ((
+    operation as { readonly rates?: ReadonlyArray<PluginOperationRate> }
+  ).rates ?? []) as ReadonlyArray<PluginOperationRate>;
+  const byBinding = rates.filter((rate) => rate.admittedBy === "binding");
+  const upfront = rates.filter((rate) => rate.admittedBy !== "binding");
+  const counts = callCountsOf(call);
+  const rateCall = {
+    pluginId: call.install.pluginId,
+    ...(call.actor.threadId === undefined
+      ? {}
+      : { callingThreadId: call.actor.threadId }),
+    input: record(fields),
+  };
+  const inCall: Array<PluginOperationRate> = [];
+  const windows: Array<AdmittedRate> = [];
+  let bindingAdmitted = false;
+  const release = async (keep: (rate: PluginOperationRate) => boolean) => {
+    releaseInCall(
+      counts,
+      inCall.filter((rate) => !keep(rate)),
+    );
+    await releaseRates(
+      call.db,
+      windows.filter(({ rate }) => !keep(rate)),
+    ).catch(() => undefined);
+  };
+  /** Admits `admitting`; the refusal's code and text when one is full. */
+  const admitSync = (admitting: ReadonlyArray<PluginOperationRate>) => {
+    const own = admitInCall(counts, admitting);
+    if ("refused" in own) return own.refused.refusal;
+    inCall.push(...own.admitted);
+    return undefined;
+  };
+  const admitWindows = async (
+    admitting: ReadonlyArray<PluginOperationRate>,
+  ) => {
+    const admission = await admitRates(call.db, admitting, rateCall);
+    if ("refused" in admission) return admission.refused.refusal;
+    windows.push(...admission.admitted);
+    return undefined;
+  };
+  const bound: OperationCall = {
+    ...call,
+    admitInCall: () => {
+      bindingAdmitted = true;
+      return admitSync(byBinding);
+    },
+    admitRates: () => {
+      bindingAdmitted = true;
+      return admitWindows(byBinding);
+    },
+  };
   const binding = BINDINGS[operation.name] as Binding<PluginOperationName>;
   try {
-    const answered = await binding(call, fields as Input<PluginOperationName>);
+    const full = admitSync(upfront);
+    if (full !== undefined)
+      throw refused("limit_reached", full, {
+        status: 429,
+        code: "limit-reached",
+      });
+    const spent = await admitWindows(upfront);
+    if (spent !== undefined)
+      throw refused("rate_limited", spent, {
+        status: 429,
+        code: "rate-limited",
+      });
+    const answered = await binding(bound, fields as Input<PluginOperationName>);
+    const value = answered instanceof Audited ? answered.value : answered;
+    // An answer a binding-admitted rate counts, with no admission, is a bug.
+    if (
+      !bindingAdmitted &&
+      byBinding.some((rate) => rate.keep === undefined || rate.keep(value))
+    )
+      throw new Error(
+        `${operation.name} answered without admitting its rates.`,
+      );
+    // Never turns a success into a failure: a count not given back only
+    // lasts its window.
+    await release((rate) => rate.keep === undefined || rate.keep(value));
     if (answered instanceof Audited) {
       await row.succeeded(answered.detail, answered.target);
-      return { value: answered.value };
+      return { value };
     }
     await row.succeeded();
-    return { value: answered };
+    return { value };
   } catch (error) {
+    await release(() => false);
     const code = refusalOf(error);
     const message = error instanceof Error ? error.message : String(error);
     if (
@@ -538,9 +691,10 @@ const auditRow = (
     outcome: PluginAuditOutcome,
     detail: Readonly<Record<string, unknown>> | undefined,
     reached?: string,
+    /** The dispatcher refused it, so the function never saw it. */
+    before = false,
   ) => {
-    if (audit === undefined || byFunction === "all") return;
-    if (outcome === "success" && byFunction === "success") return;
+    if (audit === undefined || (byFunction === "all" && !before)) return;
     const named =
       typeof audit.target === "function"
         ? audit.target(input)
@@ -588,6 +742,9 @@ const auditRow = (
         ...detail,
         refusal: code,
       }),
+    /** A refusal before the binding ran: its input or its grant. */
+    refusedBefore: (code: PluginRefusal) =>
+      write("rejected", { refusal: code }, undefined, true),
     failed: (message: string) =>
       write("failed", { reason: message.slice(0, 300) }),
   };

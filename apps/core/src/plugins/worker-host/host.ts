@@ -12,7 +12,11 @@ import {
   pluginThreadGrants,
   type UserId,
 } from "@dx/domain";
-import { PLUGIN_OPERATIONS, type PluginCallGrants } from "@dxcode/plugin-api";
+import {
+  PLUGIN_OPERATIONS,
+  type PluginCallGrants,
+  type PluginOperationName,
+} from "@dxcode/plugin-api";
 import { D1Client } from "@effect/sql-d1";
 import { getLogger } from "@logtape/logtape";
 import { Effect, Layer, Option, Result, Schema } from "effect";
@@ -42,11 +46,7 @@ import {
   selectionForModel,
 } from "../agents/definition.js";
 import { startAgentThread, waitForAgentAnswer } from "../agents/threads.js";
-import {
-  auditDetail,
-  insertPluginAudit,
-  pluginAuditLogger,
-} from "../audit/audit.js";
+import { insertPluginAudit } from "../audit/audit.js";
 import { pluginCallLimitMs } from "../limits.js";
 import { PluginStore } from "../store/store.js";
 import {
@@ -62,7 +62,6 @@ import {
   invalidatePluginUi,
   type PromptKind,
   promptSeconds,
-  recentNoticeCount,
   takePromptAnswer,
 } from "../thread-ui/store.js";
 import {
@@ -73,7 +72,10 @@ import {
 } from "../thread-ui/validate.js";
 import { callPlugin } from "../views/plugin-calls.js";
 import { type Audited, audited } from "./audited.js";
-import { dispatchPluginOperation } from "./operations.js";
+import {
+  dispatchPluginOperation,
+  type RateAdmissionPoints,
+} from "./operations.js";
 import {
   PluginRefused,
   refusalOfCode,
@@ -111,7 +113,6 @@ const logger = getLogger(["dx", "plugins", "worker-host"]);
 // Limits, from the operation table.
 const limits = {
   fetch: PLUGIN_OPERATIONS.fetch.limits,
-  append: PLUGIN_OPERATIONS["threads.append"].limits,
   ai: PLUGIN_OPERATIONS["ai.generate"].limits,
   create: PLUGIN_OPERATIONS["threads.create"].limits,
   agents: PLUGIN_OPERATIONS["agents.run"].limits,
@@ -120,13 +121,6 @@ export const FETCH_RESPONSE_BYTES = limits.fetch.responseBytes;
 export const FETCH_TIMEOUT_MS = limits.fetch.timeoutMs;
 export const AI_MAX_TOKENS = limits.ai.maxTokens;
 const AI_TIMEOUT_MS = limits.ai.timeoutMs;
-/** A plugin shows at most this many toasts a minute in one Thread. */
-export const NOTICES_PER_MINUTE =
-  PLUGIN_OPERATIONS["ui.notify"].limits.perMinute;
-/** A plugin posts at most this many messages and notes in one call. */
-export const THREAD_POSTS_PER_CALL = limits.append.perCall;
-/** And at most this many a minute into one Thread. */
-export const THREAD_POSTS_PER_MINUTE = limits.append.perMinute;
 
 /** How long `threads.create` waits for a new Thread's first message. */
 const CREATE_THREAD_SETTLE_MS = 15_000;
@@ -282,15 +276,25 @@ export interface PluginHostDependencies {
   readonly store?: Layer.Layer<PluginStore>;
 }
 
-/** The Threads service a plugin call uses: its caller's, or one for it. */
-export const hostThreads = (dependencies: PluginHostDependencies) =>
+/**
+ * The Threads service a plugin call uses: its caller's, or one for it.
+ * With no request to keep follow-up work alive, `collect` keeps it, for
+ * the call to wait on.
+ */
+export const hostThreads = (
+  dependencies: PluginHostDependencies,
+  collect?: (promise: Promise<unknown>) => void,
+) =>
   dependencies.threads ??
-  Threads.fromEnv(
-    dependencies.bindings,
-    dependencies.waitUntil === undefined
+  Threads.fromEnv(dependencies.bindings, {
+    ...((dependencies.waitUntil ?? collect) === undefined
       ? {}
-      : { waitUntil: dependencies.waitUntil },
-  );
+      : {
+          waitUntil: (dependencies.waitUntil ?? collect) as (
+            promise: Promise<unknown>,
+          ) => void,
+        }),
+  });
 
 /** The time one call gets: the install's (`pluginCallLimitMs`). */
 export const pluginCallMs = (
@@ -398,6 +402,21 @@ export const pluginCallInfo = (
   };
 };
 
+/**
+ * Refuses input that does not fit the operation's input schema in the
+ * table. Core's dispatcher checks it for every call; a method a plugin's
+ * code reaches on this RPC stub directly checks it again, as the grants are,
+ * so its lengths stay the schema's and Core compares none of its own.
+ */
+const fitsInput = (name: PluginOperationName, input: unknown) => {
+  if (
+    !Schema.is(PLUGIN_OPERATIONS[name].input as Schema.Codec<unknown>)(
+      input ?? {},
+    )
+  )
+    throw refused("bad_input", `${name} takes other input.`);
+};
+
 /** Whether a host name is one `network` grants: exact, or `*.` subdomains. */
 export const hostGranted = (
   network: ReadonlyArray<string>,
@@ -415,9 +434,10 @@ export class PluginHost extends RpcTarget {
   #open = true;
   readonly #ended = new AbortController();
   #threadsCreated = 0;
-  #threadPosts = 0;
   readonly #dependencies: PluginHostDependencies;
   #callThreads: ThreadsLayer | undefined;
+  /** Follow-up work this call's own service started, with no request to keep it. */
+  readonly #outliving: Array<Promise<unknown>> = [];
 
   /**
    * The Threads service this call uses: its caller's, or one built once
@@ -425,7 +445,9 @@ export class PluginHost extends RpcTarget {
    * schedule).
    */
   #threads() {
-    this.#callThreads ??= hostThreads(this.#dependencies);
+    this.#callThreads ??= hostThreads(this.#dependencies, (promise) => {
+      this.#outliving.push(promise);
+    });
     return this.#callThreads;
   }
 
@@ -851,17 +873,16 @@ export class PluginHost extends RpcTarget {
   }
 
   /** A toast for everyone who has the Thread open. */
-  async uiNotify(message: unknown, level: unknown) {
+  async uiNotify(
+    message: unknown,
+    level: unknown,
+    admission: RateAdmissionPoints,
+  ) {
     const { db, bindings, install, threadId } = this.#ui("notify");
     const notice = noticeOf(message, level);
-    if (
-      (await recentNoticeCount(db, threadId, install.pluginId)) >=
-      NOTICES_PER_MINUTE
-    )
-      throw refused(
-        "rate_limited",
-        `A plugin shows at most ${NOTICES_PER_MINUTE} notices a minute in a Thread.`,
-      );
+    // The Thread's notices a minute, counted once the notice is known good.
+    const spent = await admission.windows();
+    if (spent !== undefined) throw refused("rate_limited", spent);
     await insertNotice(db, {
       threadId,
       pluginId: install.pluginId,
@@ -1213,7 +1234,7 @@ export class PluginHost extends RpcTarget {
     /** One of this plugin's own views that shows as an app, by id. */
     readonly type?: unknown;
   }) {
-    const { install, bindings, ownerUserId } = this.#check();
+    const { install, ownerUserId } = this.#check();
     if (
       options.type !== undefined &&
       (typeof options.type !== "string" ||
@@ -1295,19 +1316,10 @@ export class PluginHost extends RpcTarget {
       if (earlier !== null)
         throw refused("conflict", "dx could not start the Thread (HTTP 409).");
     }
-    const outliving: Array<Promise<unknown>> = [];
-    // The call's service. A call with no request to keep work alive (a
-    // queued trigger, an event) opens on one whose follow-up work, the
-    // first message's delivery, it keeps here and waits for below.
-    const threads =
-      this.#dependencies.threads === undefined &&
-      this.#dependencies.waitUntil === undefined
-        ? Threads.fromEnv(bindings, {
-            waitUntil: (promise) => {
-              outliving.push(promise);
-            },
-          })
-        : this.#threads();
+    // A call with no request to keep work alive (a queued trigger, an
+    // event) keeps the open's follow-up work, the first message's delivery,
+    // in `#outliving`, and waits for it below.
+    const threads = this.#threads();
     // A webhook's text, not the owner's: tools that act only on the
     // owner's own word (manage_dx) refuse it.
     const opened = await withThreads(threads, (service) =>
@@ -1342,6 +1354,7 @@ export class PluginHost extends RpcTarget {
       );
     // The first message's delivery runs after the response; with no request
     // to keep it alive, wait for it here, at most as long as a delivery takes.
+    const outliving = this.#outliving.splice(0);
     if (outliving.length > 0)
       await Promise.race([
         Promise.allSettled(outliving),
@@ -1356,6 +1369,7 @@ export class PluginHost extends RpcTarget {
    * resolves its exit code and output, also when it exits non-zero.
    */
   async exec(request: unknown) {
+    fitsInput("exec", request);
     const dependencies = this.#notArchivedLive("run commands");
     const { install, threadId, shellGate } = dependencies;
     if (install.code.permissions.shell !== true)
@@ -1510,9 +1524,13 @@ export class PluginHost extends RpcTarget {
    * Posts into a Thread as the caller, marked as the plugin's: a message the
    * agent answers, or a note (`note`) recorded without a model call.
    */
-  async threadPost(targetId: unknown, body: unknown, note: unknown) {
+  async threadPost(
+    targetId: unknown,
+    body: unknown,
+    note: unknown,
+    admission: RateAdmissionPoints,
+  ) {
     const asNote = note === true;
-    const action = asNote ? "thread.note" : "thread.post";
     return this.#threadAction(targetId, async (target) => {
       const dependencies = this.#threadGrant("post");
       if (dependencies.archivedLive === true)
@@ -1520,7 +1538,7 @@ export class PluginHost extends RpcTarget {
           "The Thread is archived; plugins may not post from it.",
           "archived",
         );
-      const { db, install, ownerUserId, threadId } = dependencies;
+      const { install, ownerUserId } = dependencies;
       if (typeof body !== "string" || body.trim() === "")
         throw new ThreadAccessRefused("A post needs text.", "invalid_body");
       if (body.length > THREAD_POST_MAX_CHARS)
@@ -1533,67 +1551,14 @@ export class PluginHost extends RpcTarget {
           "A plugin's message started this turn, so plugins may post only notes now: a message would wake an agent again.",
           "plugin_turn",
         );
-      // Counted before any await, so posts sent at once share the limit.
-      if (this.#threadPosts >= THREAD_POSTS_PER_CALL)
-        throw new ThreadAccessRefused(
-          `A plugin call posts at most ${THREAD_POSTS_PER_CALL} times.`,
-          "call_limit",
-        );
-      this.#threadPosts += 1;
+      // Counted before any wait, so posts sent at once share the limit.
+      const full = admission.inCall();
+      if (full !== undefined) throw new ThreadAccessRefused(full, "call_limit");
       const reach = await this.#reach(target, "post");
-      // The post's audit row is its admission: written only while the
-      // plugin has posted fewer than the limit into this Thread in the last
-      // minute, in one statement, so concurrent calls cannot all pass.
-      const auditId = `pla_${crypto.randomUUID()}`;
-      const now = new Date();
-      const admitted = await db
-        .prepare(
-          `INSERT INTO plugin_audit (
-             id, plugin_id, plugin_name, plugin_version, scope, owner_user_id,
-             thread_id, action, target, outcome, detail_json, created_at)
-           SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'success', ?10, ?11
-            WHERE (SELECT count(*) FROM plugin_audit
-                    WHERE plugin_id = ?2 AND created_at > ?12 AND target = ?9
-                      AND action IN ('thread.post', 'thread.note')
-                      AND outcome = 'success') < ?13`,
-        )
-        .bind(
-          auditId,
-          install.pluginId,
-          install.name.slice(0, 214),
-          install.version.slice(0, 160),
-          install.scope,
-          ownerUserId,
-          threadId ?? null,
-          action,
-          reach.id,
-          JSON.stringify(
-            auditDetail({ chars: body.length }, this.#dependencies.actorUserId),
-          ),
-          now.toISOString(),
-          new Date(now.getTime() - 60_000).toISOString(),
-          THREAD_POSTS_PER_MINUTE,
-        )
-        .run();
-      if (admitted.meta.changes === 0)
-        throw new ThreadAccessRefused(
-          `A plugin posts at most ${THREAD_POSTS_PER_MINUTE} times a minute into one Thread.`,
-          "rate_limit",
-        );
-      pluginAuditLogger.info(`Plugin ${install.name} ${action} success`, {
-        event: "plugin_audit",
-        auditId,
-        pluginId: install.pluginId,
-        plugin: install.name,
-        version: install.version,
-        scope: install.scope,
-        ownerUserId,
-        threadId,
-        action,
-        target: reach.id,
-        outcome: "success",
-        detail: { chars: body.length },
-      });
+      // The Thread's posts a minute, counted once the post is known good.
+      const spent = await admission.windows();
+      if (spent !== undefined)
+        throw new ThreadAccessRefused(spent, "rate_limit");
       const posted = await postPluginThreadMessage(this.#threads(), {
         ownerUserId,
         threadId: reach.id,
@@ -1602,8 +1567,10 @@ export class PluginHost extends RpcTarget {
         note: asNote,
         idempotencyKey: `plugin_${install.pluginId}_${crypto.randomUUID()}`,
       });
-      // Its success row is the count above, written before the post.
-      return { value: { submissionId: posted.submissionId } };
+      return {
+        value: { submissionId: posted.submissionId },
+        detail: { chars: body.length },
+      };
     });
   }
 
@@ -1752,6 +1719,7 @@ export class PluginHost extends RpcTarget {
    * (notifications/plugin-send.ts). Returns how each was reached.
    */
   async notificationsSend(options: unknown) {
+    fitsInput("notifications.send", options);
     const dependencies = this.#check();
     const { install } = dependencies;
     if (
@@ -1926,17 +1894,17 @@ export class PluginHost extends RpcTarget {
 
   /** The ask this install opened under `id`, or null. */
   async #senderAsk(id: unknown) {
+    fitsInput("asks.get", { id });
     const dependencies = this.#check();
     if (pluginCallInfo(dependencies).grants.notificationsSend !== true)
       throw refused(
         "not_granted",
         "ctx.asks runs for a personal or workspace install whose manifest sets permissions.notifications.",
       );
-    if (typeof id !== "string" || !/^[\w.:-]{1,128}$/.test(id))
-      throw refused(
-        "bad_input",
-        "An ask id is up to 128 letters, digits, and . _ : -.",
-      );
+    // Its length is in the operations' input schema, which the dispatcher
+    // checked.
+    if (typeof id !== "string" || !/^[\w.:-]+$/.test(id))
+      throw refused("bad_input", "An ask id is letters, digits, and . _ : -.");
     const { readSenderAsk } = await import("../../asks/store.js");
     return readSenderAsk(
       dependencies.db,

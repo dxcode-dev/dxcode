@@ -19,12 +19,12 @@ vi.mock("../thread-search/enqueue.js", () => ({
   enqueueThreadSearchIndex: async () => undefined,
 }));
 
+import type { AppEnv, Bindings } from "../http/types.js";
 import type {
   QueuedThreadMessage,
   ReplaceThreadMessageResult,
   WithdrawThreadMessageResult,
-} from "../agents/routes.js";
-import type { AppEnv, Bindings } from "../http/types.js";
+} from "./agent-routes.js";
 import {
   createThreadMessageQueueRoutes,
   type MessageQueueAgent,

@@ -9,6 +9,7 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
 import type { Bindings } from "../http/types.js";
+import type { ThreadSelection } from "../thread-deletion/thread-selection.js";
 import { listSpaceThreadRows } from "./repository-d1.js";
 import { spaceThreadState } from "./service.js";
 import { runSpaceModel } from "./space-model.js";
@@ -563,3 +564,18 @@ export const dismissCatchUp = async (
     .bind(spaceThreadId, viewer)
     .run();
 };
+
+/**
+ * The statement that removes the visits to the Space of the Threads `threads` selects, for
+ * the caller's D1 batch. Example: Thread deletion passes
+ * `tombstonedThreads(ids, ownerUserId)`.
+ */
+export const deleteVisitsOfSpaces = (
+  db: D1Database,
+  threads: ThreadSelection,
+) =>
+  db
+    .prepare(
+      `DELETE FROM space_visit WHERE space_thread_id IN (${threads.sql})`,
+    )
+    .bind(...threads.params);

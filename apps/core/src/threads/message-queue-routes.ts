@@ -15,14 +15,14 @@ import {
 import { ThreadId } from "@dx/domain";
 import { Option, Schema } from "effect";
 import { type Context, Hono } from "hono";
+import { readBoundedJson } from "../http/bounded-body.js";
+import type { AppEnv, Bindings } from "../http/types.js";
+import { threadPersistenceLogger } from "../logging.js";
 import type {
   QueuedThreadMessage,
   ReplaceThreadMessageResult,
   WithdrawThreadMessageResult,
-} from "../agents/routes.js";
-import { readBoundedJson } from "../http/bounded-body.js";
-import type { AppEnv, Bindings } from "../http/types.js";
-import { threadPersistenceLogger } from "../logging.js";
+} from "./agent-routes.js";
 import { sha256Hex } from "./agent-tools.js";
 import {
   type MessageEditAgent,

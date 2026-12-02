@@ -374,6 +374,22 @@ describe("plugin shell commands on the worker host", () => {
         ),
       ),
     ).toEqual({ refused: expect.stringContaining("stays inside it") });
+    // A cwd longer than exec's input schema allows is refused by Core's
+    // dispatcher, before the shell sees it, and runs nothing.
+    const runsBefore = orbRuns.length;
+    expect(
+      JSON.parse(
+        String(
+          await call(toolOf(tools, "run_line"), {
+            command: "ls",
+            cwd: "a".repeat(513),
+          }),
+        ),
+      ),
+    ).toEqual({
+      refused: expect.stringMatching(/^exec takes other input: .*512/),
+    });
+    expect(orbRuns.length).toBe(runsBefore);
 
     // The agent's own shell_command reaches the same guard, which may run
     // commands then; while it checks a plugin's command it has no ctx.$,
@@ -500,6 +516,15 @@ describe("plugin shell commands on the worker host", () => {
         outcome: "rejected",
         target: threadId,
         program: "ls",
+        exitCode: undefined,
+      },
+      // The dispatcher's own refusal (a cwd over exec's schema), which the
+      // shell never saw.
+      {
+        plugin_name: "com.acme.runner",
+        outcome: "rejected",
+        target: threadId,
+        program: undefined,
         exitCode: undefined,
       },
       {

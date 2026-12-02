@@ -4,7 +4,6 @@ import {
   signGitHubAppRelayState,
 } from "@dx/domain";
 import { Effect, Redacted, Schema } from "effect";
-import type { Bindings } from "../../http/types.js";
 import { sourceControlLogger } from "../../logging.js";
 import {
   type ConfigEncryptionKeyring,
@@ -22,6 +21,7 @@ import {
 import { createGitHubAppJwt } from "./app-auth.js";
 import {
   type GitHubAppConfiguration,
+  type GitHubEnv,
   loadGitHubAppConfiguration,
 } from "./configuration.js";
 import { grantReachesRepositorySql } from "./grants.js";
@@ -1853,7 +1853,7 @@ export const createGitHubControlPlane = (input: {
 
 /** The user's current GitHub user access token; see `userAccessToken`. */
 export const readGitHubUserAccessToken = async (
-  bindings: Bindings,
+  bindings: GitHubEnv,
   db: D1Database,
   userId: string,
 ) => {
@@ -1880,7 +1880,7 @@ export const readGitHubUserAccessToken = async (
  * without failing: at most once a minute unless `force`.
  */
 export const syncGitHubCollaboratorGrants = async (
-  bindings: Bindings,
+  bindings: GitHubEnv,
   db: D1Database,
   userId: string,
   force = true,

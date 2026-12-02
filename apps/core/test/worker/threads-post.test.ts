@@ -57,9 +57,9 @@ vi.mock("@flue/runtime", async (importOriginal) => {
   };
 });
 
-vi.mock("../../src/agents/routes.js", async (importOriginal) => {
+vi.mock("../../src/threads/agent-routes.js", async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import("../../src/agents/routes.js")>();
+    await importOriginal<typeof import("../../src/threads/agent-routes.js")>();
   return {
     ...actual,
     sendThreadAgent: async (

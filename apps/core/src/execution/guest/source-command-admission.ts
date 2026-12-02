@@ -4,7 +4,7 @@ import type {
   SourceWorkspaceRecord,
 } from "@dx/domain";
 import type { Sandbox, SandboxFactory } from "@flue/runtime";
-import { sourceControlProviders } from "../../source-control/provider-registry.js";
+import { sourceControlFacts } from "../../source-control/source-control.js";
 import { DX_GIT_CONFIG_GLOBAL } from "../../source-control/workspace-assets.js";
 
 interface TrustedSourceCommand {
@@ -67,7 +67,7 @@ const protectedUnauthenticatedEnvironment = Object.freeze({
   PATH: "/usr/local/bin:/usr/bin:/bin",
   ...Object.assign(
     {},
-    ...sourceControlProviders().map((adapter) => adapter.protectedEnvironment),
+    ...sourceControlFacts.map((facts) => facts.protectedEnvironment),
   ),
   DX_GIT_ALLOWED_PATH: "",
   DX_SOURCE_PROVIDER: "",
@@ -139,7 +139,7 @@ const sanitizeFailure = (cause: unknown, secrets: ReadonlyArray<string>) => {
  * repository's configuration, and each provider's (GitHub's `gh` hosts file).
  */
 const residue = () => {
-  const providers = sourceControlProviders().flatMap((adapter) =>
+  const providers = sourceControlFacts.flatMap((adapter) =>
     adapter.credentialResidue === undefined ? [] : [adapter.credentialResidue],
   );
   return {

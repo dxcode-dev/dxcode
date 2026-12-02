@@ -4,10 +4,9 @@ import {
   SourceControlAccessDenied,
   SourceControlProviderFailure,
 } from "@dx/domain";
-import type { Bindings } from "../http/types.js";
 import { projectPersistenceLogger } from "../logging.js";
 import { observeExternal } from "../observability/boundaries.js";
-import { authorizeProjectSource } from "../source-control/admission.js";
+import type { SourceControlShape } from "../source-control/source-control.js";
 import { sha256Hex } from "./orb-script-store.js";
 
 /**
@@ -222,16 +221,14 @@ type RepositoryRead =
 
 const readRepositoryFiles = async (input: {
   readonly db: D1Database;
-  readonly bindings: Bindings;
+  readonly sourceControl: SourceControlShape;
   readonly projectId: string;
   readonly userId: string;
   readonly fetcher?: typeof fetch;
   readonly waitUntil?: (promise: Promise<unknown>) => void;
 }): Promise<RepositoryRead> => {
   const paths = IMPORTED_FILES.map(([path]) => path);
-  const source = await authorizeProjectSource({
-    db: input.db,
-    bindings: input.bindings,
+  const source = await input.sourceControl.authorizeProjectSource({
     projectId: input.projectId,
     ownerUserId: input.userId,
     readFiles: { paths, maxBytes: MAX_PROJECT_ORB_SCRIPT_BYTES },
@@ -383,7 +380,7 @@ const saveImport = async (
  */
 export const ensureRepositoryOrbFilesImported = async (input: {
   readonly db: D1Database;
-  readonly bindings: Bindings;
+  readonly sourceControl: SourceControlShape;
   readonly projectId: string;
   readonly userId: string;
   readonly requestId?: string;
@@ -458,7 +455,7 @@ export const ensureRepositoryOrbFilesImported = async (input: {
  */
 export const ensureThreadProjectOrbFilesImported = async (input: {
   readonly db: D1Database;
-  readonly bindings: Bindings;
+  readonly sourceControl: SourceControlShape;
   readonly threadId: string;
 }) => {
   try {
@@ -474,7 +471,7 @@ export const ensureThreadProjectOrbFilesImported = async (input: {
     if (thread === null || thread.project_id === null) return false;
     const result = await ensureRepositoryOrbFilesImported({
       db: input.db,
-      bindings: input.bindings,
+      sourceControl: input.sourceControl,
       projectId: thread.project_id,
       userId: thread.owner_user_id,
     });

@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import { PLUGIN_LIMITS } from "./limits.js";
 import {
   defineOperation,
+  type PluginOperationRate,
   type PluginOperationSpec,
   type PluginRuntime,
 } from "./operation.js";
@@ -28,6 +29,7 @@ import {
   ThreadInfo,
   ThreadMessage,
   ThreadMessagesOptions,
+  textOfAtMost,
 } from "./schemas.js";
 import { REVIEW } from "./sentences.js";
 
@@ -53,6 +55,23 @@ const Struct = Schema.Struct;
 const Str = Schema.String;
 const Num = Schema.Number;
 const Bool = Schema.Boolean;
+
+const MINUTE = 60_000;
+const HOUR = 3_600_000;
+
+/**
+ * Posts into one Thread, per minute: `threads.append`'s limit, which
+ * `threads.post` counts toward, as its rows did before the dispatcher
+ * counted rates.
+ */
+const THREAD_POSTS = {
+  rate: "thread-posts",
+  max: PLUGIN_LIMITS["threads.append"].perMinute,
+  windowMs: MINUTE,
+  by: { field: "threadId", orCallingThread: true },
+  admittedBy: "binding",
+  refusal: `A plugin posts at most ${PLUGIN_LIMITS["threads.append"].perMinute} times a minute into one Thread.`,
+} as const satisfies PluginOperationRate;
 
 const threadId = described(
   Str,
@@ -373,14 +392,22 @@ export const PLUGIN_OPERATIONS = {
     permission: "threads:create",
     runtimes: ["worker", "program"],
     review: REVIEW.threadsCreate,
-    audit: {
-      action: "thread.open",
-      target: "key",
-      writtenByFunction: {
-        rows: "success",
-        why: "The success row is the per-hour count, written in one statement with it; a creation that fails after it also gets the dispatcher's failed row.",
+    audit: { action: "thread.open", target: "key" },
+    rates: [
+      {
+        rate: "thread-opens",
+        max: PLUGIN_LIMITS["threads.open"].perHour,
+        windowMs: HOUR,
+        by: "install",
+        // Only a Thread it created counts: the one already open for a key
+        // comes back free, also once the hour's opens are spent.
+        admittedBy: "binding",
+        keep: (output) =>
+          (output as { readonly created?: unknown } | undefined)?.created ===
+          true,
+        refusal: `A plugin opens at most ${PLUGIN_LIMITS["threads.open"].perHour} Threads an hour.`,
       },
-    },
+    ],
     refusals: [
       "not_granted",
       "wrong_context",
@@ -418,6 +445,18 @@ export const PLUGIN_OPERATIONS = {
       action: (input) => (input.wake === true ? "thread.post" : "thread.note"),
       target: "threadId",
     },
+    // Counted toward the Thread's posts a minute, never refused by it: a
+    // program's posts had no limit of their own.
+    rates: [
+      {
+        rate: THREAD_POSTS.rate,
+        max: THREAD_POSTS.max,
+        windowMs: THREAD_POSTS.windowMs,
+        by: THREAD_POSTS.by,
+        countOnly: true,
+        refusal: THREAD_POSTS.refusal,
+      },
+    ],
     refusals: [
       "not_granted",
       "bad_input",
@@ -505,11 +544,17 @@ export const PLUGIN_OPERATIONS = {
     audit: {
       action: (input) => (input.note === true ? "thread.note" : "thread.post"),
       target: "threadId",
-      writtenByFunction: {
-        rows: "success",
-        why: "The success row is the per-minute count, written in one statement with it; a post that fails after it also gets the dispatcher's failed row.",
-      },
     },
+    rates: [
+      {
+        rate: "thread-posts-in-call",
+        max: PLUGIN_LIMITS["threads.append"].perCall,
+        by: "call",
+        admittedBy: "binding",
+        refusal: `A plugin call posts at most ${PLUGIN_LIMITS["threads.append"].perCall} times.`,
+      },
+      THREAD_POSTS,
+    ],
     refusals: [
       "not_granted",
       "wrong_context",
@@ -615,6 +660,18 @@ export const PLUGIN_OPERATIONS = {
     permission: "ui:notify",
     runtimes: IN_DX,
     review: REVIEW.notify,
+    rates: [
+      {
+        rate: "notices",
+        max: PLUGIN_LIMITS["ui.notify"].perMinute,
+        windowMs: MINUTE,
+        // The notice shows in the Thread the call runs in, whatever the
+        // input says.
+        by: "callingThread",
+        admittedBy: "binding",
+        refusal: `A plugin shows at most ${PLUGIN_LIMITS["ui.notify"].perMinute} notices a minute in a Thread.`,
+      },
+    ],
     refusals: [
       "not_granted",
       "no_thread",
@@ -644,6 +701,8 @@ export const PLUGIN_OPERATIONS = {
     review: REVIEW.shell,
     audit: {
       action: "shell.exec",
+      // The command runs in the calling Thread's Orb.
+      target: "threadId",
       writtenByFunction: {
         rows: "all",
         why: "A row records one command, with its exit; on the Orb host the command runs where the dispatcher does not see it end, and a call records at most five refused commands.",
@@ -802,7 +861,7 @@ export const PLUGIN_OPERATIONS = {
       "Alerts people about a Thread through dx, as each of them chose: a workspace install reaches its workspace's members about its workspace's Threads, a personal install only its person. `urgent` may ring a confirmed phone. The same `key` again notifies nobody twice.",
     form: "derived",
     input: Struct({
-      threadId: Str,
+      threadId: textOfAtMost(128),
       to: optional(
         Schema.Array(Str),
         `User ids or \`@handles\`, at most ${PLUGIN_LIMITS["notifications.send"].people}; a personal install may leave it out.`,
@@ -818,7 +877,7 @@ export const PLUGIN_OPERATIONS = {
       urgent: optional(Bool),
       key: optional(Str),
       ask: optional(
-        Struct({ id: Str, deadline: optional(Str) }),
+        Struct({ id: textOfAtMost(128), deadline: optional(Str) }),
         "Asks the people to acknowledge, on every channel: the first answer wins and stops the rest. Every page of one incident passes the same `id`; each adds its people. `deadline` (ISO 8601) fires `ask.deadline` once if nobody answered by then.",
       ),
     }),
@@ -854,7 +913,13 @@ export const PLUGIN_OPERATIONS = {
     summary:
       "What happened to a delivery on a channel this plugin provides; once each.",
     form: "derived",
-    input: Struct({ deliveryId: Str, outcome: DeliveryOutcome }),
+    input: Struct({
+      deliveryId: Str,
+      outcome: described(
+        Schema.Union([DeliveryOutcome, Schema.Literal("answered")]),
+        "`answered`, the name before asks, still means `picked_up`.",
+      ),
+    }),
     output: Struct({ recorded: Bool }),
     args: [{ name: "options", as: "fields" }],
     grant: "notificationsOutcome",
@@ -882,7 +947,7 @@ export const PLUGIN_OPERATIONS = {
     ...experimental,
     summary: "The ask, or null when this install opened none by that id.",
     form: "derived",
-    input: Struct({ id: Str }),
+    input: Struct({ id: textOfAtMost(128) }),
     output: Schema.NullOr(AskInfo),
     args: [{ name: "id", as: "string" }],
     grant: "notificationsSend",
@@ -895,7 +960,7 @@ export const PLUGIN_OPERATIONS = {
     ...experimental,
     summary: "Moves an ask's deadline (ISO 8601), or clears it with null.",
     form: "derived",
-    input: Struct({ id: Str, deadline: Schema.NullOr(Str) }),
+    input: Struct({ id: textOfAtMost(128), deadline: Schema.NullOr(Str) }),
     output: Schema.NullOr(AskInfo),
     args: [
       { name: "id", as: "string" },
@@ -912,7 +977,11 @@ export const PLUGIN_OPERATIONS = {
     summary:
       "Answers for a person the ask names: `userId` defaults to `ctx.caller`, the person who pressed the plugin's own button. `answered` is false when it was no longer open or they may not answer.",
     form: "derived",
-    input: Struct({ id: Str, choice: optional(Str), userId: optional(Str) }),
+    input: Struct({
+      id: textOfAtMost(128),
+      choice: optional(Str),
+      userId: optional(Str),
+    }),
     output: Struct({ answered: Bool, ask: Schema.NullOr(AskInfo) }),
     args: [
       { name: "id", as: "string" },
@@ -928,7 +997,7 @@ export const PLUGIN_OPERATIONS = {
     ...experimental,
     summary: "Stops asking everywhere: the incident is resolved.",
     form: "derived",
-    input: Struct({ id: Str }),
+    input: Struct({ id: textOfAtMost(128) }),
     output: Schema.NullOr(AskInfo),
     args: [{ name: "id", as: "string" }],
     grant: "notificationsSend",

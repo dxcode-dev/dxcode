@@ -83,7 +83,7 @@ const parseKeyring = (value: string) => {
 
 export const loadConfigEncryptionKeyring = Effect.fn(
   "loadConfigEncryptionKeyring",
-)(function* (bindings: Bindings) {
+)(function* (bindings: Pick<Bindings, "DX_CONFIG_ENCRYPTION_KEYS">) {
   const secret = bindings.DX_CONFIG_ENCRYPTION_KEYS;
   if (secret === undefined || secret.length === 0) {
     return yield* new ConfigEncryptionUnavailable();

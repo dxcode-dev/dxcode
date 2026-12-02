@@ -12,8 +12,8 @@ import { sourceControlLogger } from "../logging.js";
 import { stepTiming } from "../observability/step-timing.js";
 import { SourceAudit } from "./audit.js";
 import { sourceAccessDenied } from "./authority.js";
+import { sourceControlDescriptors } from "./descriptors.js";
 import { GitHubRuntimeAdapter } from "./github/runtime-adapter.js";
-import { sourceControlProviderRegistry } from "./provider-registry.js";
 import {
   type RuntimeSourceAuthority,
   SourceAuthorityRepository,
@@ -53,7 +53,7 @@ export const SourceAuthorizationPolicyLive = Layer.effect(
           const access = writeOperations.has(request.operation)
             ? "write"
             : "read";
-          const descriptor = sourceControlProviderRegistry.descriptorFor(
+          const descriptor = sourceControlDescriptors.descriptorFor(
             authority.provider,
           );
           const requiredCapability =

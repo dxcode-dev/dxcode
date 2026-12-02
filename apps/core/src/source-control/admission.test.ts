@@ -20,6 +20,13 @@ vi.mock("./github/provider-http.js", async (importOriginal) => ({
 }));
 
 import { authorizeProjectSource, authorizeSource } from "./admission.js";
+import { createSourceControlRegistry } from "./provider-registry.js";
+
+/** Admission's handles over a stand-in D1: the adapters built from it alone. */
+const handlesOf = (db: D1Database) => ({
+  db,
+  registry: createSourceControlRegistry({ db, env: {} }),
+});
 
 const authority = {
   installation_id: "9",
@@ -73,9 +80,7 @@ const resolved = {
 };
 
 const authorize = (waitUntil?: (promise: Promise<unknown>) => void) =>
-  authorizeSource({
-    db,
-    bindings: {} as never,
+  authorizeSource(handlesOf(db), {
     owner: { scope: "personal", id: "user-233" },
     grantId: "grant-233",
     repositoryId: "42",
@@ -329,16 +334,17 @@ describe("source admission provider freshness", () => {
 
 describe("project source binding admission", () => {
   const authorizeBinding = (binding: Record<string, string | number | null>) =>
-    authorizeProjectSource({
-      db: {
+    authorizeProjectSource(
+      handlesOf({
         prepare: () => ({
           bind: () => ({ first: async () => binding }),
         }),
-      } as unknown as D1Database,
-      bindings: {} as never,
-      projectId: "project-233",
-      ownerUserId: "user-233",
-    });
+      } as unknown as D1Database),
+      {
+        projectId: "project-233",
+        ownerUserId: "user-233",
+      },
+    );
 
   it("admits a host-neutral public Git repository without authority", async () => {
     await expect(

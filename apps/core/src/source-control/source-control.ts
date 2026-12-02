@@ -1,0 +1,331 @@
+import type { SourceWorkspaceRepository } from "@dx/domain";
+import { Context, Effect, Layer } from "effect";
+import type { Context as HonoContext } from "hono";
+import type { AppEnv, Bindings } from "../http/types.js";
+import { sourceControlLogger } from "../logging.js";
+import {
+  type AdmissionHandles,
+  type AuthorizedSource,
+  authorizeProjectSource,
+  authorizeRunStart,
+  authorizeSource,
+  type ProjectSourceInput,
+  type ReadFilesRequest,
+  readProjectRepository,
+  type SourceOwner,
+} from "./admission.js";
+import { loadSourceWorkspaceConfiguration } from "./configuration.js";
+import { connectedProviders, readThreadOwner } from "./connected.js";
+import { sourceControlDescriptors, sourceControlFacts } from "./descriptors.js";
+import {
+  ownerlessGitHosts,
+  type ThreadGitHost,
+  threadGitHosts,
+} from "./git-hosts.js";
+import type {
+  GitCredential,
+  ProviderErrorDescription,
+  SourceControlProvider,
+} from "./provider.js";
+import {
+  createSourceControlRegistry,
+  type SourceControlHandles,
+} from "./provider-registry.js";
+import type { RepositoryReader } from "./repository-reader.js";
+import {
+  SourceAuthorizationPolicyLive,
+  type SourceRuntimeBrokerShape,
+} from "./runtime.js";
+import { sourceRuntimeBroker } from "./runtime-broker.js";
+import { SourceWorkspaceRepositoryD1 } from "./source-workspace-repository-d1.js";
+import type { ExecuteSourcePushInput, executeSourcePush } from "./tools.js";
+
+/**
+ * What source control reads from a deployment's env: D1, each provider's
+ * configuration, the key that encrypts their tokens, and the token objects.
+ */
+export type SourceControlEnv = Pick<Bindings, "DB"> &
+  SourceControlHandles["env"];
+
+/** Keeps follow-up work running, as an ExecutionContext does. */
+export interface SourceControlRun {
+  /** A provider token revoked after an answer is revoked here. */
+  readonly waitUntil?: (promise: Promise<unknown>) => void;
+}
+
+/** A provider's own error, described, with the provider it came from. */
+export interface SourceControlErrorDescription
+  extends ProviderErrorDescription {
+  readonly provider: string;
+}
+
+/**
+ * What callers outside `source-control/` ask of it. Every answer comes from
+ * the adapter of the provider the stored data names; nothing here names a
+ * provider.
+ */
+export interface SourceControlShape {
+  /** Resolves a repository through a grant (`SourceControlProvider.authorize`). */
+  readonly authorizeSource: (input: {
+    readonly owner: SourceOwner;
+    readonly grantId: string;
+    readonly repositoryId: string;
+    readonly provider: string;
+    readonly workspaceId?: string;
+    readonly readFiles?: ReadFilesRequest;
+    readonly fetcher?: typeof fetch;
+  }) => Promise<AuthorizedSource>;
+  /**
+   * What a Project's repository is to a person (absent, an anonymous Git
+   * locator, or authorized through their connection), after one heal onto
+   * their live connection.
+   */
+  readonly authorizeProjectSource: (
+    input: ProjectSourceInput & { readonly readFiles?: ReadFilesRequest },
+  ) => ReturnType<typeof authorizeProjectSource>;
+  /** Admits a run at Orb start from D1 alone. */
+  readonly authorizeRunStart: (threadId: string) => Promise<void>;
+  /** Reads a Project's connected repository through the viewer's own grant. */
+  readonly readProjectRepository: <A>(
+    input: ProjectSourceInput & {
+      readonly read: (reader: RepositoryReader) => Promise<A>;
+    },
+  ) => ReturnType<typeof readProjectRepository<A>>;
+  /**
+   * The broker for credentialed source commands in any Thread, handing each
+   * to the broker of the Thread's provider.
+   */
+  readonly runtimeBroker: () => SourceRuntimeBrokerShape;
+  /** A Git credential for the Thread owner's own connection to `host`. */
+  readonly nativeGitCredential: (input: {
+    readonly threadId: string;
+    readonly host: string;
+    readonly path?: string;
+  }) => Promise<GitCredential | undefined>;
+  /**
+   * The providers with a command-line tool that the user connected, every
+   * provider asked at once.
+   */
+  readonly connectedClis: (userId: string) => Promise<ReadonlyArray<string>>;
+  /** The Thread's owner; `undefined` for a Thread D1 does not have. */
+  readonly threadOwner: (threadId: string) => Promise<string | undefined>;
+  /** The provider's command-line tool, as dx installs it. */
+  readonly cli: (provider: string) =>
+    | (NonNullable<SourceControlProvider["cli"]> & {
+        readonly displayName: string;
+      })
+    | undefined;
+  /**
+   * Every provider's Git hosts as they apply to the Thread's owner. `owner`
+   * answers the owner where the caller keeps it (a Thread's owner never
+   * changes); else it is read.
+   */
+  readonly gitHosts: (
+    threadId: string,
+    owner?: () => Promise<string | undefined>,
+  ) => Promise<ReadonlyArray<ThreadGitHost>>;
+  /** The Thread's source from D1, with this service's adapters. */
+  readonly sourceWorkspaceRepository: Layer.Layer<SourceWorkspaceRepository>;
+  /** Every provider's Git hosts for an Orb without a Thread owner. */
+  readonly ownerlessGitHosts: () => ReadonlyArray<ThreadGitHost>;
+  /** Cloning a Project's additional repository as the Thread's owner. */
+  readonly ownerClone: (
+    provider: string,
+  ) => SourceControlProvider["ownerClone"] | undefined;
+  /**
+   * The viewer's own reader of a public repository on a provider's host, as
+   * `SourceControlProvider.viewerReader` declares it.
+   */
+  readonly viewerReader: (
+    host: string,
+    fullName: string,
+  ) => SourceControlProvider["viewerReader"] | undefined;
+  /** A provider's own error, described; `undefined` for any other value. */
+  readonly describeError: (
+    cause: unknown,
+  ) => SourceControlErrorDescription | undefined;
+  /** How this deployment prepares a Thread's source workspace. */
+  readonly workspaceConfiguration: ReturnType<
+    typeof loadSourceWorkspaceConfiguration
+  >;
+  /** Pushes the Thread's commit through its provider's push policy. */
+  readonly push: (
+    input: ExecuteSourcePushInput,
+  ) => ReturnType<typeof executeSourcePush>;
+  /**
+   * The minute cron's renewal of every provider's due tokens; a provider's
+   * failure is logged, never thrown.
+   */
+  readonly renewTokens: (scheduledTime: number) => Promise<void>;
+}
+
+/** A D1 that refuses every use, for an env without one. */
+const missingDatabase = (): D1Database => {
+  const refuse = () => {
+    throw new Error("D1 is not bound.");
+  };
+  return {
+    prepare: refuse,
+    batch: refuse,
+    exec: refuse,
+    dump: refuse,
+    withSession: refuse,
+  } as unknown as D1Database;
+};
+
+const shape = (
+  env: SourceControlEnv,
+  run: SourceControlRun,
+): SourceControlShape => {
+  const db = env.DB ?? missingDatabase();
+  const registry = createSourceControlRegistry({ db, env });
+  const handles: AdmissionHandles = { db, registry };
+  const waitUntil =
+    run.waitUntil === undefined ? {} : { waitUntil: run.waitUntil };
+  const withCli = registry.adapters.flatMap((adapter) =>
+    adapter.cli === undefined ? [] : [adapter.descriptor.provider],
+  );
+  const threadOwner = (threadId: string) => readThreadOwner(db, threadId);
+  return {
+    authorizeSource: (input) =>
+      authorizeSource(handles, { ...waitUntil, ...input }),
+    authorizeProjectSource: (input) =>
+      authorizeProjectSource(handles, { ...waitUntil, ...input }),
+    authorizeRunStart: (threadId) => authorizeRunStart(db, threadId, registry),
+    readProjectRepository: (input) =>
+      readProjectRepository(handles, { ...waitUntil, ...input }),
+    runtimeBroker: () =>
+      sourceRuntimeBroker({
+        db,
+        registry,
+        authorizationPolicy: SourceAuthorizationPolicyLive,
+      }),
+    nativeGitCredential: async (input) => {
+      for (const adapter of registry.adapters) {
+        const credential = await adapter.nativeGitCredential(input);
+        if (credential !== undefined) return credential;
+      }
+      return undefined;
+    },
+    connectedClis: (userId) =>
+      withCli.length === 0
+        ? Promise.resolve([])
+        : connectedProviders(registry, userId, withCli),
+    threadOwner,
+    cli: (provider) => {
+      const adapter = registry.adapterFor(provider);
+      return adapter?.cli === undefined
+        ? undefined
+        : { ...adapter.cli, displayName: adapter.descriptor.displayName };
+    },
+    gitHosts: (threadId, owner = () => threadOwner(threadId)) =>
+      threadGitHosts(db, threadId, registry, owner),
+    sourceWorkspaceRepository: SourceWorkspaceRepositoryD1(db, registry),
+    ownerlessGitHosts,
+    ownerClone: (provider) => registry.adapterFor(provider)?.ownerClone,
+    viewerReader: (host, fullName) =>
+      registry.adapters
+        .map((adapter) => adapter.viewerReader)
+        .find(
+          (reader) =>
+            reader !== undefined &&
+            reader.host === host &&
+            reader.accepts(fullName),
+        ),
+    describeError: (cause) => {
+      for (const adapter of registry.adapters) {
+        const description = adapter.describeError(cause);
+        if (description !== undefined)
+          return { provider: adapter.descriptor.provider, ...description };
+      }
+      return undefined;
+    },
+    workspaceConfiguration: loadSourceWorkspaceConfiguration(env),
+    // Loaded on use: the push runs on the deployment's Workers runtime.
+    push: async (input) =>
+      (await import("./tools.js")).executeSourcePush(input, { db, registry }),
+    renewTokens: async (scheduledTime) => {
+      if (env.DB === undefined) return;
+      await Promise.all(
+        registry.adapters.map((adapter) =>
+          adapter.tokenRenewal?.sweep(scheduledTime).catch((cause) =>
+            sourceControlLogger.error(
+              `${adapter.descriptor.displayName} renewal sweep failed.`,
+              {
+                event: `${adapter.descriptor.provider}_token_renewal_sweep_failed`,
+                cause,
+              },
+            ),
+          ),
+        ),
+      );
+    },
+  };
+};
+
+export class SourceControl extends Context.Service<
+  SourceControl,
+  SourceControlShape
+>()("@dx/core/source-control/SourceControl") {
+  /**
+   * The one place the service is built from `env` (owner, 2026-12-02): each
+   * Worker request, cron run, and Durable Object builds it once and hands it
+   * to the code that needs it. It builds every enabled provider's adapter
+   * once, from only the handles source control reads.
+   */
+  static readonly fromEnv = (
+    env: SourceControlEnv,
+    run: SourceControlRun = {},
+  ): Layer.Layer<SourceControl> =>
+    Layer.succeed(SourceControl, SourceControl.of(shape(env, run)));
+}
+
+/** The service as code receives it: built once where its work starts. */
+export type SourceControlLayer = Layer.Layer<SourceControl>;
+
+/**
+ * The service's calls from code that is not an Effect. The layer needs
+ * nothing, so this answers at once.
+ */
+export const sourceControlOf = (
+  layer: SourceControlLayer,
+): SourceControlShape =>
+  Effect.runSync(
+    Effect.gen(function* () {
+      return yield* SourceControl;
+    }).pipe(Effect.provide(layer)),
+  );
+
+/** The request's `waitUntil`, where it has an ExecutionContext. */
+const requestWaitUntil = (context: HonoContext<AppEnv>) => {
+  try {
+    const execution = context.executionCtx;
+    return (promise: Promise<unknown>) => execution.waitUntil(promise);
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * The request's source-control service, built from its `env` on first use
+ * and kept for the rest of the request. Built after the request's D1 session
+ * replaced `env.DB`, so its reads follow the session's bookmark.
+ */
+export const requestSourceControl = (
+  context: HonoContext<AppEnv>,
+): SourceControlShape => {
+  const built = context.get("sourceControl");
+  if (built !== undefined) return built;
+  const waitUntil = requestWaitUntil(context);
+  const service = sourceControlOf(
+    SourceControl.fromEnv(
+      context.env,
+      waitUntil === undefined ? {} : { waitUntil },
+    ),
+  );
+  context.set("sourceControl", service);
+  return service;
+};
+
+export type { AuthorizedSource, SourceOwner, ThreadGitHost };
+export { sourceControlDescriptors, sourceControlFacts };

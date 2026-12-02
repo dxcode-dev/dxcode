@@ -12,6 +12,7 @@ import {
 } from "@dx/api";
 import type { UserId } from "@dx/domain";
 import { userImageSql } from "../../avatars/storage.js";
+import type { ThreadSelection } from "../../thread-deletion/thread-selection.js";
 import { displayNameSql } from "../../thread-sharing/service.js";
 
 /**
@@ -355,3 +356,16 @@ export const addMessageComment = async (
     message: commentedMessage(row, people),
   };
 };
+
+/**
+ * The statement that removes the comments on the messages of the Threads `threads` selects, for
+ * the caller's D1 batch. Example: Thread deletion passes
+ * `tombstonedThreads(ids, ownerUserId)`.
+ */
+export const deleteCommentsOfThreads = (
+  db: D1Database,
+  threads: ThreadSelection,
+) =>
+  db
+    .prepare(`DELETE FROM space_comment WHERE thread_id IN (${threads.sql})`)
+    .bind(...threads.params);

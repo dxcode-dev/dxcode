@@ -90,18 +90,20 @@ const LIMITS = PLUGIN_OPERATIONS["notifications.send"].limits;
 
 export const readPluginSendInput = (raw: unknown): PluginSendInput => {
   const input = (raw ?? {}) as Record<string, unknown>;
-  const text = (name: string, max: number) => {
+  // Lengths with no limit here (threadId) are in the operation's input
+  // schema, which Core's dispatcher checked.
+  const text = (name: string, max?: number) => {
     const value = input[name];
     if (typeof value !== "string" || value.trim() === "")
       throw new PluginSendError(`${name} must be text.`);
-    if (value.length > max)
+    if (max !== undefined && value.length > max)
       throw new PluginSendError(
         `${name} is at most ${max} characters.`,
         "too_large",
       );
     return value.trim();
   };
-  const threadId = text("threadId", 128);
+  const threadId = text("threadId");
   const to = input.to;
   if (
     to !== undefined &&
@@ -145,10 +147,11 @@ const readAsk = (raw: unknown): PluginSendInput["ask"] => {
     ask === null ||
     typeof ask !== "object" ||
     typeof ask.id !== "string" ||
-    !/^[\w.:-]{1,128}$/.test(ask.id)
+    // Its length is in the input schema, which the dispatcher checked.
+    !/^[\w.:-]+$/.test(ask.id)
   )
     throw new PluginSendError(
-      "ask.id is up to 128 letters, digits, and . _ : -: the same for every page of one incident.",
+      "ask.id is letters, digits, and . _ : -: the same for every page of one incident.",
     );
   if (ask.deadline === undefined) return { id: ask.id };
   const at =

@@ -181,15 +181,67 @@ export interface PluginOperationAudit {
     | string
     | ((input: Readonly<Record<string, unknown>>) => string | undefined);
   /**
-   * Rows the operation's own function writes instead, and why: `success`
-   * when its success row is also its rate count, written in one statement
-   * with the count until step 4 moves counting into the dispatcher; `all`
+   * Rows the operation's own function writes instead, and why: `all`
    * when a row records more than the call can tell the dispatcher.
    */
   readonly writtenByFunction?: {
-    readonly rows: "success" | "all";
+    readonly rows: "all";
     readonly why: string;
   };
+}
+
+/**
+ * A budget that Core's dispatcher counts for an operation: at most `max`
+ * admitted calls in any `windowMs` (a sliding window) per subject, or, with
+ * `by: "call"`, in one call of the plugin's code. The dispatcher admits a
+ * call after its grant check and before its binding: the budgets of one
+ * call first, in memory and before any wait, then the windows, in one
+ * statement, so calls at once cannot all pass. It gives the call back when
+ * the binding refuses or throws, or when `keep` says the answer used none
+ * of it. Operations that name the same `rate` share one budget.
+ */
+export interface PluginOperationRate {
+  /** The budget's name, such as `thread-posts`; shared by name. */
+  readonly rate: string;
+  /**
+   * The most calls admitted: a `perMinute` or `perHour` limit from
+   * `limits.ts` over `windowMs`, or a `perCall` limit with `by: "call"`.
+   */
+  readonly max: number;
+  /** The window; absent for a budget of one call. */
+  readonly windowMs?: number;
+  /**
+   * Whom the budget is per: one call of the plugin's code (refused with
+   * `limit_reached`), the install, the Thread the call runs in, or the
+   * value of one of the operation's input fields (the calling Thread when
+   * the field is absent and `orCallingThread`). `generate` fails a field
+   * the operation's input does not have.
+   */
+  readonly by:
+    | "call"
+    | "install"
+    | "callingThread"
+    | { readonly field: string; readonly orCallingThread?: true };
+  /**
+   * The call counts toward the budget but is never refused by it: an
+   * operation whose calls share another operation's budget without a limit
+   * of their own.
+   */
+  readonly countOnly?: true;
+  /** Counts only an answer this says used the budget; others give it back. */
+  readonly keep?: (output: unknown) => boolean;
+  /**
+   * The binding admits the call itself, through the dispatcher's
+   * `admitInCall` (a budget of one call, synchronously) and `admitRates`
+   * (windows), at the point it starts using the budget: after its own
+   * checks, so a call they refuse is refused for that reason and holds no
+   * count, and after the checks that answer for free, such as a Thread
+   * already open for a key. The dispatcher fails an answer `keep` counts
+   * that was never admitted.
+   */
+  readonly admittedBy?: "binding";
+  /** What a refused plugin reads. */
+  readonly refusal: string;
 }
 
 export interface PluginOperationSpec<
@@ -241,6 +293,11 @@ export interface PluginOperationSpec<
    * written once. Core reads them here; the SDK states them.
    */
   readonly limits?: Readonly<Record<string, number>>;
+  /**
+   * Its budgets over time, which Core's dispatcher counts; each `max` is a
+   * `perMinute` or `perHour` limit from `limits.ts`.
+   */
+  readonly rates?: ReadonlyArray<PluginOperationRate>;
   /** Its row in the plugin audit; an operation without one writes none. */
   readonly audit?: PluginOperationAudit;
   /**

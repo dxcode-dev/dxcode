@@ -331,23 +331,6 @@ export const insertNotice = async (
     .run();
 };
 
-/** Counts a plugin's recent notices in a Thread, for its rate limit. */
-export const recentNoticeCount = async (
-  db: D1Database,
-  threadId: string,
-  pluginId: string,
-) => {
-  const row = await db
-    .prepare(
-      `SELECT count(*) AS count FROM plugin_ui_prompt
-        WHERE thread_id = ? AND plugin_id = ? AND kind = 'notify'
-          AND created_at > ?`,
-    )
-    .bind(threadId, pluginId, new Date(Date.now() - 60_000).toISOString())
-    .first<{ count: number }>();
-  return row?.count ?? 0;
-};
-
 const decodePrompt = Schema.decodeUnknownOption(PluginPrompt);
 const decodeNotice = Schema.decodeUnknownOption(PluginNotice);
 const decodeQuickAction = Schema.decodeUnknownOption(PluginQuickAction);

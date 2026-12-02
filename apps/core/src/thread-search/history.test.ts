@@ -12,6 +12,7 @@ const threads = Layer.succeed(
     post: () => Effect.die("not read here"),
     resume: () => Effect.die("not read here"),
     read: () => Effect.promise(() => threadRead()),
+    observe: () => Effect.die("not read here"),
   }),
 );
 

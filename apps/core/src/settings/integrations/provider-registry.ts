@@ -6,11 +6,11 @@ import {
 import { Redacted, Schema } from "effect";
 import { encodeBase64Url } from "../../encoding/base64.js";
 import type { Bindings } from "../../http/types.js";
+import { sourceControlDescriptors } from "../../source-control/descriptors.js";
 import {
   type GitHubAppConfiguration,
   loadGitHubAppConfigurationSync,
 } from "../../source-control/github/configuration.js";
-import { sourceControlProviderRegistry } from "../../source-control/provider-registry.js";
 
 const GITHUB_PERMISSIONS = [
   "actions:write",
@@ -677,7 +677,7 @@ export const loadIntegrationProviderRegistry = (
   return registrations.filter(
     (registration) =>
       registration.kind === "git" &&
-      sourceControlProviderRegistry.isEnabled(
+      sourceControlDescriptors.isEnabled(
         registration.provider as GitIntegrationProvider,
       ),
   );

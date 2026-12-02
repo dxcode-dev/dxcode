@@ -6,6 +6,7 @@ import type {
 } from "@dx/api";
 import type { Principal, WorkspaceRole } from "@dx/domain";
 import { Effect } from "effect";
+import { approveUserOnWaitlist } from "../../auth/waitlist.js";
 import { userImageSql } from "../../avatars/storage.js";
 import { encodeBase64Url } from "../../encoding/base64.js";
 import type { Bindings } from "../../http/types.js";
@@ -825,16 +826,7 @@ export const acceptInvite = async (
   }
   // Joining approves the account past the waitlist, so later sign-ins keep
   // working after they leave the workspace.
-  await db
-    .prepare(
-      `INSERT INTO auth_waitlist (email, status, created_at, updated_at, approved_at)
-       SELECT lower(trim(email)), 'approved', ?1, ?1, ?1 FROM "user" WHERE id = ?2
-       ON CONFLICT(email) DO UPDATE SET status = 'approved',
-         updated_at = excluded.updated_at,
-         approved_at = COALESCE(auth_waitlist.approved_at, excluded.approved_at)`,
-    )
-    .bind(now.toISOString(), userId)
-    .run();
+  await approveUserOnWaitlist(db, userId, now);
   settingsAuditLogger.info("Workspace member joined by invite link.", {
     event: "workspace_member_joined",
     workspaceId: workspace.id,

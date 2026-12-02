@@ -82,8 +82,6 @@ const THREAD_KEY_CHARS = opens.keyChars;
 const POST_CHARS = PLUGIN_OPERATIONS["threads.post"].limits.textChars;
 const STATE_KEY_CHARS = PLUGIN_OPERATIONS["storage.set"].limits.keyChars;
 const words = (count: number) => count.toLocaleString("en-US");
-/** Opening Threads is bounded per install: at most this many an hour. */
-const THREAD_OPENS_PER_HOUR = opens.perHour;
 
 /** The install as the worker host's helpers expect it. */
 export const installRecord = (
@@ -105,41 +103,6 @@ export const installRecord = (
 
 /** The person a service acts as: the installer of a workspace install. */
 const actingUser = actingUserOf;
-
-const audit = (
-  db: D1Database,
-  install: ServiceInstall,
-  input: {
-    readonly action: string;
-    readonly target?: string;
-    readonly outcome: "success" | "rejected" | "failed";
-    readonly detail?: Record<string, unknown>;
-    readonly threadId?: string;
-  },
-) =>
-  db
-    .prepare(
-      `INSERT INTO plugin_audit (
-         id, plugin_id, plugin_name, plugin_version, scope, owner_user_id,
-         thread_id, action, target, outcome, detail_json, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .bind(
-      `pla_${crypto.randomUUID()}`,
-      install.pluginId,
-      install.name.slice(0, 214),
-      install.version.slice(0, 160),
-      install.scope,
-      actingUser(install) ?? install.targetId,
-      input.threadId ?? null,
-      input.action,
-      input.target?.slice(0, 256) ?? null,
-      input.outcome,
-      input.detail === undefined ? null : JSON.stringify(input.detail),
-      new Date().toISOString(),
-    )
-    .run()
-    .catch(() => undefined);
 
 export const handleServiceRequest = async (
   bindings: Bindings,
@@ -275,6 +238,8 @@ const route = async (
     threads,
     // As the paths' own rows always recorded a program's call.
     actor: { ownerUserId: actingUser(install) ?? install.targetId },
+    // The older paths answer with their own codes, as they always did.
+    input: "paths",
   } as const;
   // The operation form: POST /<operation> with the operation's input.
   const operation = head === undefined ? undefined : pluginOperation(head);
@@ -286,7 +251,7 @@ const route = async (
     if (request.method !== "POST")
       return refuse(405, "method", `Call ${operation.name} with POST.`);
     const answer = await dispatchPluginOperation(
-      { ...call, strictInput: true },
+      { ...call, input: "strict" },
       operation.name,
       request.body ?? {},
     );
@@ -448,6 +413,11 @@ export const openInstallThread = async (
   db: D1Database,
   install: ServiceInstall,
   body: Record<string, unknown>,
+  /**
+   * The dispatcher's admission against the install's opens an hour: the
+   * refusal's text when they are spent.
+   */
+  admit: () => Promise<string | undefined>,
 ): Promise<ServiceReply> => {
   // Core's dispatcher checked the grant (permissions.threads "create").
   const owner = actingUser(install);
@@ -496,56 +466,21 @@ export const openInstallThread = async (
       )
       .bind(install.pluginId, key)
       .first<{ thread_id: string; lifecycle_state: string | null }>();
-    if (open?.lifecycle_state === "active") {
-      await audit(db, install, {
-        action: "thread.open",
-        target: open.thread_id,
-        outcome: "success",
-        detail: { key, created: false },
-      });
-      return reply(200, {
-        threadId: open.thread_id,
-        url: await threadUrl(bindings, open.thread_id),
-        created: false,
-      });
-    }
+    if (open?.lifecycle_state === "active")
+      return {
+        ...reply(200, {
+          threadId: open.thread_id,
+          url: await threadUrl(bindings, open.thread_id),
+          created: false,
+        }),
+        audit: { key, created: false },
+      };
     previous = open?.thread_id ?? null;
   }
-  // The audit row is the admission: at most this many opens an hour.
-  const admitted = await db
-    .prepare(
-      `INSERT INTO plugin_audit (
-         id, plugin_id, plugin_name, plugin_version, scope, owner_user_id,
-         thread_id, action, target, outcome, detail_json, created_at)
-       SELECT ?1, ?2, ?3, ?4, ?5, ?6, NULL, 'thread.open', ?7, 'success', ?8, ?9
-        WHERE (SELECT count(*) FROM plugin_audit
-                WHERE plugin_id = ?2 AND action = 'thread.open'
-                  AND outcome = 'success' AND created_at > ?10
-                  AND json_extract(detail_json, '$.created') = 1) < ?11`,
-    )
-    .bind(
-      `pla_${crypto.randomUUID()}`,
-      install.pluginId,
-      install.name.slice(0, 214),
-      install.version.slice(0, 160),
-      install.scope,
-      owner,
-      typeof key === "string" ? key.slice(0, 256) : null,
-      JSON.stringify({
-        created: true,
-        ...(typeof key === "string" ? { key } : {}),
-      }),
-      new Date().toISOString(),
-      new Date(Date.now() - 3_600_000).toISOString(),
-      THREAD_OPENS_PER_HOUR,
-    )
-    .run();
-  if (admitted.meta.changes === 0)
-    return refuse(
-      429,
-      "rate-limited",
-      `A plugin opens at most ${THREAD_OPENS_PER_HOUR} Threads an hour.`,
-    );
+  // Only now does it start a Thread: counted against the install's opens
+  // an hour, which the dispatcher gives back when none was created.
+  const spent = await admit();
+  if (spent !== undefined) return refuse(429, "rate-limited", spent);
   const threadId =
     typeof key === "string"
       ? await keyedThreadId(install.pluginId, key, previous)
@@ -604,11 +539,14 @@ export const openInstallThread = async (
       )
       .bind(install.pluginId, key, threadId, new Date().toISOString())
       .run();
-  return reply(200, {
-    threadId,
-    url: await threadUrl(bindings, threadId),
-    created,
-  });
+  return {
+    ...reply(200, {
+      threadId,
+      url: await threadUrl(bindings, threadId),
+      created,
+    }),
+    audit: { ...(typeof key === "string" ? { key } : {}), created },
+  };
 };
 
 /**

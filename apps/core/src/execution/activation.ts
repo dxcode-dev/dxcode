@@ -44,7 +44,11 @@ import {
 import { waitUntil } from "../runtime/wait-until.js";
 import { resolveExecutionEnvironment } from "../settings/environment-variables/execution.js";
 import { withExecutionEnvironment } from "../settings/environment-variables/sandbox.js";
-import { authorizeRunStart } from "../source-control/admission.js";
+import {
+  SourceControl,
+  type SourceControlShape,
+  sourceControlOf,
+} from "../source-control/source-control.js";
 import {
   SOURCE_WORKSPACE_CWD,
   type SourceWorkspacePreparationPhase,
@@ -81,6 +85,7 @@ import {
 import { withSandboxTiming } from "./guest/sandbox-timing.js";
 import {
   chooseWorkspaceSandboxRoute,
+  ownerActivationSettings,
   readOwnerActivationSettings,
 } from "./guest/workspace-route.js";
 import {
@@ -412,6 +417,19 @@ export const assertThreadLifecycleState = async (
     throw new Error(`Thread is not ${lifecycleState}.`);
 };
 
+let isolateSourceControl: SourceControlShape | undefined;
+
+/**
+ * Source control for this isolate's activations, built once from its env
+ * (activations read the deployment's env, not a request's).
+ */
+const sourceControlOfEnv = () => {
+  isolateSourceControl ??= sourceControlOf(
+    SourceControl.fromEnv(env as Bindings),
+  );
+  return isolateSourceControl;
+};
+
 /** Also reads the environment revision in the same round trip (#1493). */
 export const assertThreadActive = async (db: D1Database, threadId: string) => {
   try {
@@ -430,7 +448,7 @@ export const assertThreadActive = async (db: D1Database, threadId: string) => {
  */
 const admitRunStart = async (db: D1Database, threadId: string) => {
   try {
-    await authorizeRunStart(db, threadId);
+    await sourceControlOfEnv().authorizeRunStart(threadId);
   } catch (cause) {
     // A plugin Orb has no source to admit.
     if (
@@ -880,11 +898,17 @@ const activationFor =
         );
       // The reads of the preparation after source activation start now, so
       // their round trips overlap the checks and the workspace open.
-      // One read of the owner: the providers they connected whose
-      // command-line tool dx installs, and their flag.
-      const ownerSettings = readOwnerActivationSettings(db, id);
-      const connectedClis = ownerSettings.then(
-        (settings) => settings.connectedClis,
+      // The owner, as the target read found them (else one read): their
+      // flag, and the providers they connected whose command-line tool dx
+      // installs, every provider asked at once.
+      const ownerSettings =
+        context.owner === undefined
+          ? readOwnerActivationSettings(db, id)
+          : Promise.resolve(ownerActivationSettings(context.owner));
+      const connectedClis = ownerSettings.then(({ ownerUserId }) =>
+        ownerUserId === undefined
+          ? []
+          : sourceControlOfEnv().connectedClis(ownerUserId),
       );
       connectedClis.catch(() => undefined);
       const routeFlag = ownerSettings.then(
@@ -971,7 +995,7 @@ const activationFor =
         // The Thread's source is read while the Orb opens; a second
         // preparation after a restart reads it again.
         let sourceRecord: ReturnType<typeof readSourceWorkspace> | undefined =
-          readSourceWorkspace(db, id);
+          readSourceWorkspace(sourceControlOfEnv(), id);
         const prepareSource = async (handle: ExecutionWorkspaceHandle) => {
           const source = await handle.development?.source();
           const loadedSource = sourceRecord;
@@ -989,7 +1013,7 @@ const activationFor =
               {},
               () =>
                 activateSourceWorkspace(
-                  bindings,
+                  sourceControlOfEnv(),
                   db,
                   id,
                   handle.guest,
@@ -1018,9 +1042,14 @@ const activationFor =
             // paths, and neither throws.
             if (source === undefined)
               await Promise.all([
-                ensureProviderClis(db, id, handle.guest, connectedClis),
+                ensureProviderClis(
+                  sourceControlOfEnv(),
+                  id,
+                  handle.guest,
+                  connectedClis,
+                ),
                 cloneAdditionalRepositories(
-                  bindings,
+                  sourceControlOfEnv(),
                   db,
                   id,
                   handle.guest,
@@ -1256,7 +1285,11 @@ const activationFor =
               );
         const flueSandbox = await timing.step("sandbox", () =>
           withCommandActivity(
-            withSourceRuntimeAdmission(changesFactory, bindings, db, source),
+            withSourceRuntimeAdmission(
+              changesFactory,
+              sourceControlOfEnv(),
+              source,
+            ),
             () => handleActivity(threadId, handle),
             handle.commandTimeoutMs,
             authorizeCommand,
@@ -1440,7 +1473,7 @@ const activationFor =
           if (input.pluginOrb !== true) {
             const prepareSource = async (target: ExecutionWorkspaceHandle) => {
               await activateSourceWorkspace(
-                bindings,
+                sourceControlOfEnv(),
                 db,
                 input.threadId,
                 target.guest,
@@ -1452,10 +1485,22 @@ const activationFor =
               throwIfAborted(input.signal);
               mark("source");
               if (source === undefined) {
-                await ensureProviderClis(db, input.threadId, target.guest);
+                await ensureProviderClis(
+                  sourceControlOfEnv(),
+                  input.threadId,
+                  target.guest,
+                  // The target read already found the owner.
+                  ...(context.owner === undefined
+                    ? []
+                    : [
+                        sourceControlOfEnv().connectedClis(
+                          context.owner.userId,
+                        ),
+                      ]),
+                );
                 mark("providerClis");
                 await cloneAdditionalRepositories(
-                  bindings,
+                  sourceControlOfEnv(),
                   db,
                   input.threadId,
                   target.guest,
@@ -1647,8 +1692,7 @@ const activationFor =
             await timing
               .step("assets", () =>
                 installSourceWorkspaceAssets(
-                  env as Bindings,
-                  db,
+                  sourceControlOfEnv(),
                   threadId,
                   handle.guest,
                 ),

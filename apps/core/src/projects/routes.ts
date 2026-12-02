@@ -100,7 +100,7 @@ import { SettingsService } from "../settings/service.js";
 import { WorkspaceRepositoryD1 } from "../settings/workspace/repository-d1.js";
 import { WorkspacePolicyRepositoryD1 } from "../settings/workspace-policy/repository-d1.js";
 import { WorkspacePolicyService } from "../settings/workspace-policy/service.js";
-import { authorizeSource } from "../source-control/admission.js";
+import { requestSourceControl } from "../source-control/source-control.js";
 import { purgeDeletedThread } from "../thread-deletion/cleanup.js";
 import { deployedThreadCleanup } from "../thread-deletion/routes.js";
 import {
@@ -362,9 +362,7 @@ projectRoutes.post("/", async (context) => {
             ? undefined
             : yield* Effect.tryPromise({
                 try: () =>
-                  authorizeSource({
-                    db,
-                    bindings: context.env,
+                  requestSourceControl(context).authorizeSource({
                     // Workspace and private Projects bind a repository the
                     // creator reaches through their own personal grant.
                     owner: {
@@ -377,8 +375,6 @@ projectRoutes.post("/", async (context) => {
                     ...(source.workspaceId === undefined
                       ? {}
                       : { workspaceId: source.workspaceId }),
-                    waitUntil: (promise) =>
-                      context.executionCtx.waitUntil(promise),
                   }),
                 catch: (cause) =>
                   cause instanceof SourceControlAccessDenied ||
@@ -862,9 +858,7 @@ projectRoutes.put("/:projectId/source", async (context) => {
     }
     const authorized = yield* Effect.tryPromise({
       try: () =>
-        authorizeSource({
-          db,
-          bindings: context.env,
+        requestSourceControl(context).authorizeSource({
           owner,
           grantId: input.grantId,
           repositoryId: input.providerRepositoryId,
@@ -872,7 +866,6 @@ projectRoutes.put("/:projectId/source", async (context) => {
           ...(input.workspaceId === undefined
             ? {}
             : { workspaceId: input.workspaceId }),
-          waitUntil: (promise) => context.executionCtx.waitUntil(promise),
         }),
       catch: (cause) =>
         cause instanceof SourceControlAccessDenied ||

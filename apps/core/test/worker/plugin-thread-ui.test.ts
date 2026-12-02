@@ -98,6 +98,17 @@ export default function (dx) {
       return { id, bad };
     },
   });
+  dx.registerTool({
+    name: "flood_notices",
+    description: "Shows notices until dx refuses one.",
+    async execute(_input, ctx) {
+      for (let shown = 0; shown < 12; shown += 1) {
+        const error = await ctx.ui.notify("Notice " + shown).then(() => undefined, (e) => e.message);
+        if (error !== undefined) return { shown, error };
+      }
+      return { shown: 12 };
+    },
+  });
   dx.registerCommand({
     id: "pick-env",
     title: "Pick a deploy target",
@@ -434,6 +445,28 @@ describe("plugin UI in a Thread", () => {
       .first();
     expect(kept).toEqual({ status: "answered", answer_json: null });
   }, 20_000);
+
+  it("shows at most ten notices a minute from a plugin in a Thread, counted by the dispatcher", async () => {
+    const { userId, threadId } = await owner();
+    await install(
+      userId,
+      files("com.acme.notices", code, ["prompt", "notify", "quick-action"]),
+      3,
+    );
+    const dependencies = await pluginOf(threadId, userId);
+    expect(await callPluginTool(dependencies, "flood_notices", {})).toEqual({
+      shown: 10,
+      error: expect.stringMatching(/at most 10 notices a minute/),
+    });
+    // One row per notice shown, per Thread: the refused one gave its back.
+    const counted = await env.DB.prepare(
+      `SELECT subject, count(*) AS rows FROM plugin_rate_admission
+        WHERE plugin_id = ? AND rate = 'notices' GROUP BY subject`,
+    )
+      .bind(dependencies.install.pluginId)
+      .all();
+    expect(counted.results).toEqual([{ subject: threadId, rows: 10 }]);
+  });
 
   it("shows quick actions, notices, commands, and link patterns, and a command can ask", async () => {
     const { userId, threadId, page } = await owner();

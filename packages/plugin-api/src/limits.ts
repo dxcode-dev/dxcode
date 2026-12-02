@@ -6,9 +6,10 @@
  * no schema, so a package the web app loads first (`@dx/domain`,
  * `@dx/api`) reads it as `@dxcode/plugin-api/limits` without the table.
  *
- * Counts over time (`perMinute`, `perHour`, `perDelivery`) are still
- * counted by the functions that own the data; step 4's first rate-limited
- * operation moves every count into Core's dispatcher (decided 2026-12-02).
+ * Counts over time (`perMinute`, `perHour`) are each the `max` of a rate in
+ * the operation's `rates`, which Core's dispatcher counts (decided
+ * 2026-12-02); `generate` fails one that no rate counts. Counts within one
+ * call (`perCall`, `perDelivery`) stay with the call.
  */
 export const PLUGIN_LIMITS = {
   "storage.set": { keys: 1_000, keyChars: 256, valueBytes: 65_536 },
@@ -41,6 +42,7 @@ export const PLUGIN_LIMITS = {
   "ui.prompt": { waiting: 8, defaultSeconds: 300, maxSeconds: 1_800 },
   "ui.notify": { perMinute: 10, messageChars: 500 },
   exec: {
+    minTimeoutMs: 1_000,
     defaultTimeoutMs: 30_000,
     maxTimeoutMs: 60_000,
     outputBytes: 131_072,

@@ -24,6 +24,7 @@ export {
   type PluginOperationArgument,
   type PluginOperationAudit,
   type PluginOperationForm,
+  type PluginOperationRate,
   type PluginOperationSpec,
   type PluginRefusal,
   type PluginReviewPermission,

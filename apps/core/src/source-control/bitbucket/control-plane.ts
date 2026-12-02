@@ -5,7 +5,6 @@ import {
   SourceControlProviderFailure,
 } from "@dx/domain";
 import { Effect, Schema } from "effect";
-import type { Bindings } from "../../http/types.js";
 import {
   type ConfigEncryptionKeyring,
   loadConfigEncryptionKeyring,
@@ -19,9 +18,16 @@ import {
   createOAuthProof,
   hashOAuthState,
 } from "../../settings/integrations/provider-registry.js";
-import type { AuthorizedSource, ReadFilesRequest } from "../admission.js";
 import { type SourceOwner, sourceAccessDenied } from "../authority.js";
-import { loadBitbucketConfiguration } from "./configuration.js";
+import type {
+  AuthorizedSource,
+  LiveSourceGrant,
+  ReadFilesRequest,
+} from "../provider.js";
+import {
+  type BitbucketEnv,
+  loadBitbucketConfiguration,
+} from "./configuration.js";
 import {
   type BitbucketConfiguration,
   BitbucketProviderError,
@@ -479,7 +485,7 @@ export const createBitbucketControlPlane = (input: {
 
 export const bitbucketControlPlaneFor = async (
   db: D1Database,
-  bindings: Bindings,
+  bindings: BitbucketEnv,
   fetcher?: typeof fetch,
 ) => {
   const config = await Effect.runPromise(loadBitbucketConfiguration(bindings));
@@ -518,7 +524,7 @@ export const mapBitbucketSourceError = (cause: unknown) => {
 
 export const authorizeBitbucketSource = async (input: {
   db: D1Database;
-  bindings: Bindings;
+  bindings: BitbucketEnv;
   owner: SourceOwner;
   grantId: string;
   repositoryId: string;
@@ -598,9 +604,35 @@ export const authorizeBitbucketSource = async (input: {
   }
 };
 
+/**
+ * The person's active Bitbucket connection, preferring `preferredGrantId`,
+ * at its current epoch: the connection a binding heals onto.
+ */
+export const bitbucketLiveGrant = async (
+  db: D1Database,
+  input: { readonly userId: string; readonly preferredGrantId: string },
+): Promise<LiveSourceGrant | undefined> => {
+  const row = await db
+    .prepare(`
+        SELECT id, authorization_epoch FROM bitbucket_connection
+         WHERE user_id = ? AND status = 'active'
+         ORDER BY id = ? DESC, updated_at DESC LIMIT 1
+      `)
+    .bind(input.userId, input.preferredGrantId)
+    .first<{ id: string; authorization_epoch: number }>();
+  return row === null
+    ? undefined
+    : {
+        grantId: row.id,
+        installationId: null,
+        authorizationEpoch: Number(row.authorization_epoch),
+        installationEpoch: 0,
+      };
+};
+
 export const recheckBitbucketThreadSource = async (input: {
   db: D1Database;
-  bindings: Bindings;
+  bindings: BitbucketEnv;
   threadId: string;
   ownerUserId: string;
 }) => {

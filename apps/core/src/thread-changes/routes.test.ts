@@ -359,7 +359,7 @@ describe("Thread Changes routes", () => {
         idempotencyKey: "push-operation-249",
         expectedHead: head,
       },
-      { bindings },
+      { db: bindings.DB, registry: expect.anything() },
     );
   });
 
@@ -417,7 +417,7 @@ describe("Thread Changes routes", () => {
         idempotencyKey: "push-operation-251",
         expectedHead: head,
       },
-      { bindings },
+      { db: bindings.DB, registry: expect.anything() },
     );
   });
 

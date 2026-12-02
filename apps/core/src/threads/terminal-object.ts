@@ -178,14 +178,11 @@ import {
 import { resolveExecutionSigningPlan } from "../settings/keys/execution.js";
 import { signGitPayload } from "../settings/keys/ssh-ed25519.js";
 import {
-  ownerlessGitHosts,
+  SourceControl,
+  type SourceControlShape,
+  sourceControlOf,
   type ThreadGitHost,
-  threadGitHosts,
-} from "../source-control/git-hosts.js";
-import {
-  describeSourceControlError,
-  sourceControlProviders,
-} from "../source-control/provider-registry.js";
+} from "../source-control/source-control.js";
 import { repairCandidatePatches } from "../thread-changes/candidate.js";
 import {
   markResidentThreadChangesDirty,
@@ -356,6 +353,8 @@ export const nativeGitCommitIdentities = (text: string) => {
 const MAX_PENDING_WORKLOAD_IDENTITY_REQUESTS = 32;
 const HEARTBEAT_PERSIST_INTERVAL_MS = 10_000;
 const AUTHORITY_STORAGE_KEY = "daemon-authority";
+/** The Thread's owner, kept after the first read: it never changes. */
+const THREAD_OWNER_STORAGE_KEY = "thread-owner";
 /** Set once this object serves a plugin Orb (plugins/services/orb-owner.ts). */
 const PLUGIN_ORB_STORAGE_KEY = "plugin-orb";
 const ACTIVATION_ATTEMPT_STORAGE_KEY = "daemon-activation-attempt";
@@ -665,6 +664,38 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
    * the workspace with no source, and its environment is empty.
    */
   #pluginOrb = false;
+  #builtSourceControl:
+    | {
+        readonly db: D1Database | undefined;
+        readonly service: SourceControlShape;
+      }
+    | undefined;
+
+  /**
+   * Source control for this object, built once from its env with the D1 the
+   * object decoded (`decodeD1Binding`), as its other reads use.
+   */
+  #sourceControlWith(db: D1Database | undefined): SourceControlShape {
+    const built = this.#builtSourceControl;
+    if (built !== undefined && built.db === db) return built.service;
+    this.#builtSourceControl = {
+      db,
+      service: sourceControlOf(
+        SourceControl.fromEnv(
+          { ...this.env, DB: db },
+          { waitUntil: (promise) => this.ctx.waitUntil(promise) },
+        ),
+      ),
+    };
+    return this.#builtSourceControl.service;
+  }
+
+  /** Source control for what needs no D1: facts and error descriptions. */
+  get #sourceControl(): SourceControlShape {
+    return (
+      this.#builtSourceControl?.service ?? this.#sourceControlWith(this.env.DB)
+    );
+  }
   /** The next activation delivers a new daemon key instead of a nudge. */
   #rekey = false;
   /**
@@ -4084,6 +4115,25 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
     }
   }
 
+  /**
+   * The Thread's owner from this object's storage, read from D1 once: a wake
+   * after eviction reads only whether they are connected.
+   */
+  async #threadOwner(db: D1Database, threadId: string) {
+    const kept = await this.ctx.storage.get<{
+      readonly threadId: string;
+      readonly ownerUserId: string;
+    }>(THREAD_OWNER_STORAGE_KEY);
+    if (kept?.threadId === threadId) return kept.ownerUserId;
+    const ownerUserId = await this.#sourceControlWith(db).threadOwner(threadId);
+    if (ownerUserId !== undefined)
+      await this.ctx.storage.put(THREAD_OWNER_STORAGE_KEY, {
+        threadId,
+        ownerUserId,
+      });
+    return ownerUserId;
+  }
+
   #readEnvironment(threadId: ThreadId): Promise<EnvironmentReads> {
     // A plugin Orb has no Thread, Project, or person's variables: each
     // service gets its own environment from its install.
@@ -4092,7 +4142,7 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
         (reads): EnvironmentReads => ({
           snapshot: reads.snapshot as EnvironmentReads["snapshot"],
           signing: reads.signing as EnvironmentReads["signing"],
-          gitHosts: ownerlessGitHosts(),
+          gitHosts: this.#sourceControl.ownerlessGitHosts(),
           times: { environmentMs: 0, signingMs: 0, gitHostsMs: 0 },
         }),
       );
@@ -4114,7 +4164,12 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
           Effect.runPromise(resolveExecutionSigningPlan(this.env, threadId)),
         ),
         // Each provider's Git hosts, as they apply to the Thread's owner.
-        timed("gitHostsMs", threadGitHosts(db, threadId)),
+        timed(
+          "gitHostsMs",
+          this.#sourceControlWith(db).gitHosts(threadId, () =>
+            this.#threadOwner(db, threadId),
+          ),
+        ),
       ]).then(([snapshot, signing, gitHosts]) => ({
         snapshot,
         signing,
@@ -4583,18 +4638,11 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
     >,
   ) {
     const db = await Effect.runPromise(decodeD1Binding(this.env.DB));
-    const host = request.host.toLowerCase();
-    for (const adapter of sourceControlProviders()) {
-      const credential = await adapter.nativeGitCredential({
-        db,
-        bindings: this.env,
-        threadId,
-        host,
-        ...(request.path === undefined ? {} : { path: request.path }),
-      });
-      if (credential !== undefined) return credential;
-    }
-    return undefined;
+    return this.#sourceControlWith(db).nativeGitCredential({
+      threadId,
+      host: request.host.toLowerCase(),
+      ...(request.path === undefined ? {} : { path: request.path }),
+    });
   }
 
   async #issueWorkloadIdentity(
@@ -4675,7 +4723,7 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
               threadId: authority.threadId,
               failure: (() => {
                 if (typeof reason === "string") return reason;
-                const provider = describeSourceControlError(cause);
+                const provider = this.#sourceControl.describeError(cause);
                 return provider !== undefined
                   ? `${provider.provider}-${provider.category}`
                   : cause instanceof Error
@@ -4704,7 +4752,9 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
         }
       } catch (cause) {
         result = {
-          kind: workloadIdentityRefused(cause) ? "unauthorized" : "unavailable",
+          kind: workloadIdentityRefused(cause, this.#sourceControl)
+            ? "unauthorized"
+            : "unavailable",
         };
       } finally {
         this.#pendingWorkloadIdentityRequests.delete(message.requestId);
@@ -6166,9 +6216,12 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
  * access itself is missing or revoked (#2049). The helper tells the person
  * to reconnect only then; any other failure says to try again.
  */
-const workloadIdentityRefused = (cause: unknown) =>
+const workloadIdentityRefused = (
+  cause: unknown,
+  sourceControl: Pick<SourceControlShape, "describeError">,
+) =>
   cause instanceof WorkloadIdentityUnauthorized ||
   // The owner's provider connection is gone or needs a reconnect.
   (cause instanceof SourceControlAccessDenied &&
     cause.action === "reconnect") ||
-  describeSourceControlError(cause)?.reconnect === true;
+  sourceControl.describeError(cause)?.reconnect === true;

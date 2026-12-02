@@ -47,22 +47,22 @@ export interface TokenRenewer {
   ) => Promise<TokenRenewalOutcome>;
 }
 
-/** What a provider with rotating tokens supplies. */
+/**
+ * What a provider with rotating tokens supplies, built once with the
+ * provider's handles (its D1, configuration, and token objects).
+ */
 export interface ProviderTokenRenewal {
   /** Whether this deployment configures the provider, so its cron sweep runs. */
-  readonly configured: (bindings: Bindings) => boolean;
+  readonly configured: boolean;
   /** Subjects whose renewal is due at `scheduledTime`, at most `limit`. */
   readonly due: (
-    db: D1Database,
     scheduledTime: number,
     limit: number,
   ) => Promise<
     ReadonlyArray<{ readonly subjectId: string; readonly userId: string }>
   >;
-  /** The renewal itself, built from a deployment's bindings. */
+  /** The renewal itself, in this isolate. */
   readonly renewal: (input: {
-    readonly bindings: Bindings;
-    readonly db: D1Database;
     readonly journalFor: (subjectId: string) => RenewalJournal;
     readonly fetcher?: typeof fetch;
   }) => Promise<TokenRenewer>;
@@ -71,14 +71,11 @@ export interface ProviderTokenRenewal {
    * per-provider coordinator object, so a rotation it answered before this
    * object existed is still committed.
    */
-  readonly takeLegacyJournal?: (
-    bindings: Bindings,
-    subjectId: string,
-  ) => Promise<unknown>;
+  readonly takeLegacyJournal?: (subjectId: string) => Promise<unknown>;
   /** Logged when the renewal cannot be built (for example no configuration). */
   readonly configurationFailure: (request: TokenRenewalRequest) => void;
   /** The minute cron's renewal of every due subject. */
-  readonly sweep: (bindings: Bindings, scheduledTime: number) => Promise<void>;
+  readonly sweep: (scheduledTime: number) => Promise<void>;
 }
 
 /** Journals kept in this isolate's memory, one per subject. */
@@ -193,16 +190,14 @@ export const sweepTokenRenewals = async (
   provider: { readonly id: string; readonly displayName: string },
   renewal: Pick<ProviderTokenRenewal, "due">,
   handles: {
-    readonly db: D1Database | undefined;
     /** Off in local runtime and where the deployment lacks the provider. */
     readonly enabled: boolean;
     readonly renewer: () => TokenRenewer;
   },
   scheduledTime: number,
 ) => {
-  const db = handles.db;
-  if (db === undefined || !handles.enabled) return;
-  const due = await renewal.due(db, scheduledTime, SWEEP_LIMIT);
+  if (!handles.enabled) return;
+  const due = await renewal.due(scheduledTime, SWEEP_LIMIT);
   if (due.length === 0) return;
   const renewer = handles.renewer();
   const outcomes: Array<TokenRenewalOutcome["outcome"]> = [];

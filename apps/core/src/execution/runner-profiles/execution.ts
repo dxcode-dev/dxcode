@@ -50,6 +50,9 @@ const ExecutionRunnerRow = Schema.Struct({
   allow_personal_plugin_overrides: NullableNumber,
   allow_personal_execution_overrides: NullableNumber,
   owner_is_member: NullableNumber,
+  // A Thread's owner's experimental features; null for a plugin Orb.
+  owner_preferences: NullableString,
+  is_thread: NullableNumber,
 });
 
 export type ExecutionRunnerRow = typeof ExecutionRunnerRow.Type;
@@ -208,7 +211,10 @@ const targetQuery = `SELECT threads.runner_profile_id AS thread_runner_profile_i
         CASE WHEN pin.account_scope = 'workspace' THEN ${activeMemberSql(
           "pin.account_owner_id",
           "threads.owner_user_id",
-        )} ELSE NULL END AS owner_is_member
+        )} ELSE NULL END AS owner_is_member,
+        (SELECT p.preferences FROM personal_experimental_feature_preferences p
+          WHERE p.user_id = threads.owner_user_id) AS owner_preferences,
+        1 AS is_thread
    FROM threads
    -- A Thread's Project is fixed; access is checked before activation, and
    -- releasing must still resolve after the owner leaves the workspace.
@@ -257,7 +263,9 @@ const pluginOrbTargetQuery = `SELECT orb.runner_profile_id AS thread_runner_prof
         CASE WHEN pin.account_scope = 'workspace' THEN ${activeMemberSql(
           "pin.account_owner_id",
           "orb.payer_user_id",
-        )} ELSE NULL END AS owner_is_member
+        )} ELSE NULL END AS owner_is_member,
+        NULL AS owner_preferences,
+        NULL AS is_thread
    FROM plugin_orb AS orb
    LEFT JOIN execution_workspace AS pin ON pin.thread_id = orb.id
    LEFT JOIN orb_connection AS connection
@@ -405,7 +413,18 @@ export const resolveExecutionTarget = Effect.fn("resolveExecutionTarget")(
       row.provider_template !== null
         ? withPinnedOrbTarget(selected, row.provider_template)
         : selected;
-    if (!options.admission) return { profile, credential };
+    // What activation reads of a Thread's owner, handed on so it reads
+    // nothing more: who they are and their experimental features.
+    const owner =
+      row.is_thread === 1
+        ? {
+            owner: {
+              userId: row.owner_user_id,
+              experimentalFeatures: row.owner_preferences,
+            },
+          }
+        : {};
+    if (!options.admission) return { profile, credential, ...owner };
     const [membership, policyRow] = ownerPolicy;
     // As `WorkspacePolicyService.evaluateForUser`: no workspace admits, two
     // memberships or a member's workspace without a policy row refuse.
@@ -421,9 +440,10 @@ export const resolveExecutionTarget = Effect.fn("resolveExecutionTarget")(
       });
       if (denial !== undefined) return yield* denial;
     });
-    if (options.deferPolicy === true) return { profile, credential, policy };
+    if (options.deferPolicy === true)
+      return { profile, credential, ...owner, policy };
     yield* policy;
-    return { profile, credential };
+    return { profile, credential, ...owner };
   },
 );
 
