@@ -61,6 +61,11 @@ export interface PluginCallGrants {
    * `account`.
    */
   readonly accounts?: boolean;
+  /**
+   * `ctx.conversations.receive`: a personal or workspace install that
+   * declares a channel kind on `account` with `receive: true`.
+   */
+  readonly conversations?: boolean;
 }
 
 export type PluginCallGrant = keyof PluginCallGrants;
@@ -228,6 +233,11 @@ export interface PluginOperationRate {
    * of their own.
    */
   readonly countOnly?: true;
+  /**
+   * Counts only a call whose input this says uses the budget, such as
+   * `conversations.receive` with `start`; other calls pass it by.
+   */
+  readonly when?: (input: Readonly<Record<string, unknown>>) => boolean;
   /** Counts only an answer this says used the budget; others give it back. */
   readonly keep?: (output: unknown) => boolean;
   /**

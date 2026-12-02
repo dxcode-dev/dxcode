@@ -16,6 +16,9 @@ import { threadPersistenceLogger } from "../logging.js";
 import type { MessageAttribution } from "../thread-sharing/admission.js";
 import { threadOpenRefusalReply } from "./open-reply.js";
 import { ThreadOpenRequest } from "./open-request.js";
+
+export { ownerPrincipal } from "./owner-principal.js";
+
 import type {
   FlueAnswer,
   ThreadPosted,

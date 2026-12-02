@@ -131,8 +131,16 @@ for (const name of Object.keys(PLUGIN_LIMITS))
 // `rate_limited`. A rate of one call counts the operation's `perCall`
 // limit. A rate per input field names a field the operation takes, so a
 // plugin cannot move its count to a value the operation ignores. A rate
-// that only counts shares a budget another operation's rate refuses.
+// that only counts shares a budget another operation's rate refuses. A
+// limit over time is named `perMinute` or `perHour`, or ends in either,
+// such as `startsPerHour` for an operation with several rates.
 const WINDOWS = { perMinute: 60_000, perHour: 3_600_000 } as const;
+const windowOf = (limit: string) =>
+  Object.entries(WINDOWS).find(
+    ([window]) =>
+      limit === window ||
+      limit.endsWith(`${window.charAt(0).toUpperCase()}${window.slice(1)}`),
+  )?.[1];
 interface RateSpec {
   readonly input: { readonly fields?: Readonly<Record<string, unknown>> };
   readonly limits?: Readonly<Record<string, number>>;
@@ -144,10 +152,10 @@ const specs = Object.entries(PLUGIN_OPERATIONS) as unknown as ReadonlyArray<
 >;
 for (const [name, spec] of specs) {
   const rates = spec.rates ?? [];
-  for (const [limit, windowMs] of Object.entries(WINDOWS)) {
-    const max = spec.limits?.[limit];
+  for (const [limit, max] of Object.entries(spec.limits ?? {})) {
+    const windowMs = windowOf(limit);
     if (
-      max !== undefined &&
+      windowMs !== undefined &&
       !rates.some(
         (rate) =>
           rate.countOnly !== true &&
@@ -204,9 +212,13 @@ for (const [name, spec] of specs) {
         );
       continue;
     }
-    if (spec.limits?.[limit] !== rate.max)
+    if (
+      !Object.entries(spec.limits ?? {}).some(
+        ([own, max]) => max === rate.max && windowOf(own) === rate.windowMs,
+      )
+    )
       throw new Error(
-        `${name}'s rate ${rate.rate} is not its own ${limit} limit in limits.ts.`,
+        `${name}'s rate ${rate.rate} is not its own ${limit} limit, or a limit ending in ${limit}, in limits.ts.`,
       );
     if (!spec.refusals.includes("rate_limited"))
       throw new Error(

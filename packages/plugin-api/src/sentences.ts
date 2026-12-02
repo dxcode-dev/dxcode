@@ -75,4 +75,7 @@ export const REVIEW = {
   identity: sentence("Gets a cloud identity token that names this install"),
   mcp: sentence("Reads the MCP servers people add for its program"),
   accounts: sentence("Links the accounts people connect on its channel"),
+  conversations: sentence(
+    "Starts Threads for people who linked their account when they ask for dx there, and posts their messages into those Threads as them",
+  ),
 } as const;

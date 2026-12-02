@@ -100,6 +100,7 @@ import type {
   PluginAsks,
   PluginConfirmOptions,
   PluginConfirmWithFieldsOptions,
+  PluginConversations,
   PluginExecOptions,
   PluginHookTypes,
   PluginIdentity,
@@ -156,6 +157,8 @@ export type {
   AskState,
   ChangesPromptEvent,
   ChangesPromptResult,
+  ConversationsReceiveInput,
+  ConversationsReceiveOutput,
   DeliveryOutcome,
   JobRunEvent,
   ListenerEvent,
@@ -172,6 +175,7 @@ export type {
   PluginAsks,
   PluginConfirmOptions,
   PluginConfirmWithFieldsOptions,
+  PluginConversations,
   PluginExecOptions,
   PluginHookTypes,
   PluginIdentity,
@@ -602,6 +606,11 @@ export interface PluginContext {
    * channel kind on `account`.
    */
   readonly accounts?: PluginAccounts;
+  /**
+   * Messages from outside conversations: present for an install that
+   * declares a channel kind on `account` with `receive: true`.
+   */
+  readonly conversations?: PluginConversations;
 }
 
 /** Where a plugin's code runs; see the manifest's `host`. */

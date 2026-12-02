@@ -370,6 +370,27 @@ person's choices, addresses, and limits apply.
   that pressed Connect, such as a cookie your trigger sets before sending
   it on to the service and checks on the callback: otherwise someone who
   forwards their sign-in URL links whoever opens it.
+- **Bring conversations in.** Add `"receive": true` to a kind on `account`
+  and the install gets `ctx.conversations.receive`. Hand it each message
+  from the service: `{ kind, conversation, from, text, key, place, start,
+  projectId }`. `from` is the sender's identity as they linked it
+  (`"T1:U42"`); dx finds the person who linked it through this install.
+  `key` names the outside message, not the event that carried it, so a
+  retried event or a second event for the same message repeats nothing.
+  `start` (an @dx mention) opens a Thread that person owns; later messages
+  in the same `conversation` go into it as their sender. `place` is
+  `"direct"` or `"channel"`. The answer is `{ threadId, url, created,
+  repeated }`, `{ ignored: "not_bound" }` (no `start` and no Thread yet),
+  or `{ declined }`: `"sender_not_linked"` with a `linkUrl` to show the
+  sender, `"thread_closed"` with the Thread's `url`,
+  `"sender_not_allowed"`, or `"project_not_reachable"` when `projectId` is
+  not in the install's workspace (or, for a personal install, the
+  sender's own). dx answers before the message reaches the Thread, so
+  answer the service at once. dx takes your word for `from` and posts as
+  the person who linked it: verify the service's signature on every
+  request (Slack's `x-slack-signature` over the raw body and timestamp)
+  before you call `receive`, or anyone who finds your trigger's URL can
+  write as your users.
 
 ## Manifest
 

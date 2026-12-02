@@ -1068,7 +1068,9 @@ describe("phone calls from a plugin's channel", () => {
 
     const alert = {
       threadId: incident,
-      to: [`@${ben.handle}`, cat.userId, dan.userId],
+      // An entry shaped as neither a user id nor an @handle is refused for
+      // itself; the others are still notified.
+      to: [`@${ben.handle}`, cat.userId, dan.userId, "@dependabot[bot]"],
       subject: "Database timeouts jumped",
       message: "p95 over 5 s on checkout-db for 10 minutes.",
       urgent: true,
@@ -1101,6 +1103,10 @@ describe("phone calls from a plugin's channel", () => {
       ],
       refused: [
         { to: dan.userId, reason: "not a member of the plugin's workspace" },
+        {
+          to: "@dependabot[bot]",
+          reason: "not a member of the plugin's workspace",
+        },
       ],
     });
     expect(placed).toEqual([

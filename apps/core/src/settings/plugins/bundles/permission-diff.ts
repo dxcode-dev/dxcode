@@ -1,4 +1,5 @@
 import {
+  channelReceives,
   isStdioMcpServer,
   PLUGIN_PERMISSIONS,
   type PluginBundleCode,
@@ -183,6 +184,10 @@ const lists = (manifest: Grants) => {
     // Each channel kind receives addresses of that kind; sending notifies.
     notifications: [
       ...(code?.channels ?? []).map(({ kind }) => kind),
+      // A kind that brings messages in posts into Threads as people.
+      ...(code?.channels ?? []).flatMap((channel) =>
+        channelReceives(channel) ? [`receive:${channel.kind}`] : [],
+      ),
       ...(permissions?.notifications === true ? ["send"] : []),
     ],
   } satisfies Record<PluginPermission, ReadonlyArray<string>>;

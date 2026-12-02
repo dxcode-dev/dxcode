@@ -925,8 +925,11 @@ export type ViewsGetOutput = unknown;
 
 /** What `threads.create` takes. */
 export interface ThreadsCreateInput {
+  /** At most 32,000 characters. */
   readonly prompt: string;
+  /** A dx Project ID. */
   readonly projectId?: string;
+  /** At most 200 characters. */
   readonly title?: string;
   /**
    * The id of one of this plugin's views whose `show` includes `app`: it draws
@@ -1047,6 +1050,10 @@ export type ExecOutput = ShellResult;
 /** What `host.call` takes. */
 export interface HostCallInput {
   readonly kind: string;
+  /**
+   * The name of a function the host exposes: a JavaScript identifier of at
+   * most 64 characters.
+   */
   readonly fn: string;
   readonly args: unknown;
 }
@@ -1132,7 +1139,10 @@ export type NotificationsOutcomeOutput = {
 /** What `notifications.respond` takes. */
 export interface NotificationsRespondInput {
   readonly deliveryId: string;
-  /** A choice id from the delivery's `ask.choices`. */
+  /**
+   * A choice id from the delivery's `ask.choices`: at most 32 lowercase
+   * letters, digits, and underscores.
+   */
   readonly choice: string;
 }
 /** What `notifications.respond` returns. */
@@ -1206,6 +1216,86 @@ export type AccountsCompleteOutput =
        * the kind.
        */
       readonly refused: "link_not_found" | "link_expired" | "account_taken";
+    };
+
+/** What `conversations.receive` takes. */
+export interface ConversationsReceiveInput {
+  /** A kind this install declares with `receive: true`, such as `slack`. */
+  readonly kind: string;
+  /**
+   * The outside conversation, such as `T1:C9:1733130000.000100` (team,
+   * channel, thread). At most 256 characters.
+   */
+  readonly conversation: string;
+  /**
+   * The sender's outside identity, formed exactly as when they linked it:
+   * `T1:U42`. At most 256 characters.
+   */
+  readonly from: string;
+  /** Markdown, up to 30,000 characters. */
+  readonly text: string;
+  /**
+   * Names this outside message, not the event that carried it:
+   * `T1:C9:1733130000.000200`. At most 200 characters.
+   */
+  readonly key: string;
+  /**
+   * The message asks for dx, such as an @dx mention. Only a message with
+   * `start` opens a Thread.
+   */
+  readonly start?: boolean;
+  /**
+   * Where the conversation is: `direct`, a message to the plugin's bot;
+   * `channel`, a conversation several people see.
+   */
+  readonly place: "direct" | "channel";
+  /** At most 128 characters. */
+  readonly projectId?: string;
+}
+/** What `conversations.receive` returns. */
+export type ConversationsReceiveOutput =
+  | {
+      readonly threadId: string;
+      readonly url: string;
+      /** This message opened the Thread. */
+      readonly created: boolean;
+      /** dx accepted a message with this key before; nothing new was posted. */
+      readonly repeated: boolean;
+    }
+  | {
+      /**
+       * No `start` and no Thread bound to the conversation. The key is not
+       * recorded, so the same message with `start` still opens one.
+       */
+      readonly ignored: "not_bound";
+    }
+  | {
+      readonly declined: "sender_not_linked";
+      /**
+       * Where the sender links their account in dx (Settings → Notifications); the
+       * same for everyone, since dx does not know who they are.
+       */
+      readonly linkUrl: string;
+    }
+  | {
+      /**
+       * The bound Thread is archived or deleted, or the install no longer runs for
+       * its owner.
+       */
+      readonly declined: "thread_closed";
+      readonly url: string;
+    }
+  | {
+      /** The sender may not post into the bound Thread. */
+      readonly declined: "sender_not_allowed";
+    }
+  | {
+      /**
+       * `projectId` is not a Project of the install's workspace (a workspace
+       * install) or the sender's own personal Project (a personal install).
+       * Nothing was opened.
+       */
+      readonly declined: "project_not_reachable";
     };
 
 /** What `identity.token` takes. */
@@ -1644,6 +1734,20 @@ export interface PluginOperationTypes {
     readonly output: AccountsCompleteOutput;
     readonly refusals: "not_granted" | "bad_input" | "call_ended" | "not_found";
   };
+  readonly "conversations.receive": {
+    readonly input: ConversationsReceiveInput;
+    readonly output: ConversationsReceiveOutput;
+    readonly refusals:
+      | "not_granted"
+      | "wrong_context"
+      | "bad_input"
+      | "too_large"
+      | "rate_limited"
+      | "unavailable"
+      | "failed"
+      | "call_ended"
+      | "not_found";
+  };
   readonly "identity.token": {
     readonly input: IdentityTokenInput;
     readonly output: IdentityTokenOutput;
@@ -1880,6 +1984,15 @@ export const PLUGIN_OPERATION_LIMITS = {
     messageChars: 300,
     keyChars: 128,
   },
+  "conversations.receive": {
+    startsPerHour: 20,
+    messagesPerMinute: 30,
+    installPerHour: 600,
+    textChars: 30000,
+    keyChars: 200,
+    conversationChars: 256,
+    fromChars: 256,
+  },
 } as const;
 
 // ─── ctx, from each derived operation ───
@@ -2028,8 +2141,11 @@ export interface PluginThreadOperations {
    * `unavailable`, `failed`, `call_ended`.
    */
   create?(options: {
+    /** At most 32,000 characters. */
     readonly prompt: string;
+    /** A dx Project ID. */
     readonly projectId?: string;
+    /** At most 200 characters. */
     readonly title?: string;
     /**
      * The id of one of this plugin's views whose `show` includes `app`: it
@@ -2175,7 +2291,10 @@ export interface PluginNotifications {
    */
   respond?(options: {
     readonly deliveryId: string;
-    /** A choice id from the delivery's `ask.choices`. */
+    /**
+     * A choice id from the delivery's `ask.choices`: at most 32 lowercase
+     * letters, digits, and underscores.
+     */
     readonly choice: string;
   }): Promise<{
     readonly answered: boolean;
@@ -2285,6 +2404,105 @@ export interface PluginAccounts {
          * identity for the kind.
          */
         readonly refused: "link_not_found" | "link_expired" | "account_taken";
+      }
+  >;
+}
+
+/** `ctx.conversations`. */
+export interface PluginConversations {
+  /**
+   * `conversations.receive`: A message in an outside conversation, on a kind
+   * this install declares with `receive: true`. dx finds the person who linked
+   * `from` through this install. With `start` and no Thread bound to the
+   * conversation yet, it opens a Thread that person owns; otherwise the
+   * message goes into the bound Thread as its sender. dx records the message
+   * before it answers and delivers it after, so the same `key` again is
+   * `repeated` and posts nothing new. A message without `start` in a
+   * conversation with no Thread is `ignored`, and its key is not recorded.
+   *
+   * Limits: startsPerHour 20, messagesPerMinute 30, installPerHour 600,
+   * textChars 30,000, keyChars 200, conversationChars 256, fromChars 256.
+   * Every install may do this, so the install review does not list it: "Starts
+   * Threads for people who linked their account when they ask for dx there,
+   * and posts their messages into those Threads as them".
+   * Refusals: `not_granted`, `wrong_context`, `bad_input`, `too_large`,
+   * `rate_limited`, `unavailable`, `failed`, `call_ended`, `not_found`.
+   */
+  receive(options: {
+    /** A kind this install declares with `receive: true`, such as `slack`. */
+    readonly kind: string;
+    /**
+     * The outside conversation, such as `T1:C9:1733130000.000100` (team,
+     * channel, thread). At most 256 characters.
+     */
+    readonly conversation: string;
+    /**
+     * The sender's outside identity, formed exactly as when they linked it:
+     * `T1:U42`. At most 256 characters.
+     */
+    readonly from: string;
+    /** Markdown, up to 30,000 characters. */
+    readonly text: string;
+    /**
+     * Names this outside message, not the event that carried it:
+     * `T1:C9:1733130000.000200`. At most 200 characters.
+     */
+    readonly key: string;
+    /**
+     * The message asks for dx, such as an @dx mention. Only a message with
+     * `start` opens a Thread.
+     */
+    readonly start?: boolean;
+    /**
+     * Where the conversation is: `direct`, a message to the plugin's bot;
+     * `channel`, a conversation several people see.
+     */
+    readonly place: "direct" | "channel";
+    /** At most 128 characters. */
+    readonly projectId?: string;
+  }): Promise<
+    | {
+        readonly threadId: string;
+        readonly url: string;
+        /** This message opened the Thread. */
+        readonly created: boolean;
+        /** dx accepted a message with this key before; nothing new was posted. */
+        readonly repeated: boolean;
+      }
+    | {
+        /**
+         * No `start` and no Thread bound to the conversation. The key is not
+         * recorded, so the same message with `start` still opens one.
+         */
+        readonly ignored: "not_bound";
+      }
+    | {
+        readonly declined: "sender_not_linked";
+        /**
+         * Where the sender links their account in dx (Settings → Notifications);
+         * the same for everyone, since dx does not know who they are.
+         */
+        readonly linkUrl: string;
+      }
+    | {
+        /**
+         * The bound Thread is archived or deleted, or the install no longer runs
+         * for its owner.
+         */
+        readonly declined: "thread_closed";
+        readonly url: string;
+      }
+    | {
+        /** The sender may not post into the bound Thread. */
+        readonly declined: "sender_not_allowed";
+      }
+    | {
+        /**
+         * `projectId` is not a Project of the install's workspace (a workspace
+         * install) or the sender's own personal Project (a personal install).
+         * Nothing was opened.
+         */
+        readonly declined: "project_not_reachable";
       }
   >;
 }

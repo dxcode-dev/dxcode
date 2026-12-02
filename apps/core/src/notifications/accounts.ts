@@ -500,6 +500,53 @@ const removeAccountLink = async (
   });
 };
 
+/**
+ * Whether `pluginId` runs for the person and provides `kind` for them now:
+ * the install that linked an account acts for it only then.
+ */
+const installReaches = async (
+  db: D1Database,
+  input: {
+    readonly pluginId: string;
+    readonly kind: string;
+    readonly userId: UserId;
+  },
+): Promise<boolean> =>
+  (await personalProviders(db, input.kind, input.userId)).some(
+    ({ id }) => id === input.pluginId,
+  );
+
+/**
+ * The person who linked `externalId` for `kind` through `pluginId`, while
+ * that install still runs for them; otherwise undefined. The install is the
+ * caller's own, never one a plugin names: another install's link of the
+ * same identity is never read (linked_account_identity_idx).
+ */
+const linkedPerson = async (
+  db: D1Database,
+  input: {
+    readonly pluginId: string;
+    readonly kind: string;
+    readonly externalId: string;
+  },
+): Promise<UserId | undefined> => {
+  const linked = await db
+    .prepare(
+      `SELECT user_id FROM linked_account
+        WHERE plugin_id = ?1 AND kind = ?2 AND external_id = ?3`,
+    )
+    .bind(input.pluginId, input.kind, input.externalId)
+    .first<{ user_id: UserId }>();
+  if (linked === null) return undefined;
+  return (await installReaches(db, {
+    pluginId: input.pluginId,
+    kind: input.kind,
+    userId: linked.user_id,
+  }))
+    ? linked.user_id
+    : undefined;
+};
+
 /** Linked accounts could not be read or written: no D1, or a store failure. */
 export class LinkedAccountsUnavailable extends Schema.TaggedError<LinkedAccountsUnavailable>()(
   "LinkedAccountsUnavailable",
@@ -526,6 +573,17 @@ export interface LinkedAccountsShape {
   readonly complete: (
     input: Parameters<typeof completeAccountLink>[1],
   ) => Effect.Effect<CompleteLinkResult, LinkedAccountsUnavailable>;
+  /**
+   * The person who linked an outside identity through this install, while
+   * it still runs for them (`conversations.receive`).
+   */
+  readonly personFor: (
+    input: Parameters<typeof linkedPerson>[1],
+  ) => Effect.Effect<UserId | undefined, LinkedAccountsUnavailable>;
+  /** Whether an install still runs for the person and provides the kind. */
+  readonly reaches: (
+    input: Parameters<typeof installReaches>[1],
+  ) => Effect.Effect<boolean, LinkedAccountsUnavailable>;
   /**
    * Removes the person's link for `kind` through one install. Returns the
    * work of telling that install, to run after the response, or undefined.
@@ -572,6 +630,14 @@ export class LinkedAccounts extends Context.Service<
           attempt("LinkedAccounts.complete", () =>
             completeAccountLink(handles, input),
           ),
+        personFor: (input) =>
+          attempt("LinkedAccounts.personFor", () =>
+            linkedPerson(handles.db, input),
+          ),
+        reaches: (input) =>
+          attempt("LinkedAccounts.reaches", () =>
+            installReaches(handles.db, input),
+          ),
         remove: (userId, kind, pluginId) =>
           attempt("LinkedAccounts.remove", () =>
             removeAccountLink(handles, userId, kind, pluginId),
@@ -592,6 +658,8 @@ export class LinkedAccounts extends Context.Service<
             activeKinds: () => unavailable,
             start: () => unavailable,
             complete: () => unavailable,
+            personFor: () => unavailable,
+            reaches: () => unavailable,
             remove: () => unavailable,
           }),
         )

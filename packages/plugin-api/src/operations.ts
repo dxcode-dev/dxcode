@@ -29,6 +29,7 @@ import {
   ThreadInfo,
   ThreadMessage,
   ThreadMessagesOptions,
+  textMatching,
   textOfAtMost,
 } from "./schemas.js";
 import { REVIEW } from "./sentences.js";
@@ -72,6 +73,20 @@ const THREAD_POSTS = {
   admittedBy: "binding",
   refusal: `A plugin posts at most ${PLUGIN_LIMITS["threads.append"].perMinute} times a minute into one Thread.`,
 } as const satisfies PluginOperationRate;
+
+/**
+ * Whether `conversations.receive` used its rates: a message dx accepted
+ * before (`repeated`), ignored, or could not tie to a person gives them
+ * back, so strangers in a busy channel spend none of the install's.
+ */
+const receivedMessage = (output: unknown) => {
+  const answer = (output ?? {}) as Readonly<Record<string, unknown>>;
+  return (
+    answer.repeated !== true &&
+    answer.ignored === undefined &&
+    answer.declined !== "sender_not_linked"
+  );
+};
 
 const threadId = described(
   Str,
@@ -345,9 +360,11 @@ export const PLUGIN_OPERATIONS = {
       "Starts a Thread as the trigger's owner, at most five per delivery. Only a call outside any Thread, such as a webhook delivery, may start Threads.",
     form: "derived",
     input: Struct({
-      prompt: Str,
-      projectId: optional(Str),
-      title: optional(Str),
+      prompt: textOfAtMost(PLUGIN_LIMITS["threads.create"].promptChars),
+      projectId: optional(
+        textMatching(/^prj_[A-Za-z0-9_-]{1,64}$/, "A dx Project ID."),
+      ),
+      title: optional(textOfAtMost(PLUGIN_LIMITS["threads.create"].titleChars)),
       type: optional(
         Str,
         "The id of one of this plugin's views whose `show` includes `app`: it draws the new Thread's main area. Set only at creation.",
@@ -730,7 +747,14 @@ export const PLUGIN_OPERATIONS = {
     summary:
       "Calls a function the plugin exposed with dx.expose in another of its hosts: ctx.host(kind).call.",
     form: "custom",
-    input: Struct({ kind: Str, fn: Str, args: Json }),
+    input: Struct({
+      kind: Str,
+      fn: textMatching(
+        /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/,
+        "The name of a function the host exposes: a JavaScript identifier of at most 64 characters.",
+      ),
+      args: Json,
+    }),
     output: Json,
     args: [
       { name: "kind", as: "string" },
@@ -863,7 +887,12 @@ export const PLUGIN_OPERATIONS = {
     input: Struct({
       threadId: textOfAtMost(128),
       to: optional(
-        Schema.Array(Str),
+        Schema.Array(
+          textOfAtMost(
+            128,
+            "A user id or an `@handle`; an entry that is neither is refused for itself, and the rest are notified.",
+          ),
+        ),
         `User ids or \`@handles\`, at most ${PLUGIN_LIMITS["notifications.send"].people}; a personal install may leave it out.`,
       ),
       subject: described(
@@ -934,7 +963,10 @@ export const PLUGIN_OPERATIONS = {
     form: "derived",
     input: Struct({
       deliveryId: Str,
-      choice: described(Str, "A choice id from the delivery's `ask.choices`."),
+      choice: textMatching(
+        /^[a-z][a-z0-9_]{0,31}$/,
+        "A choice id from the delivery's `ask.choices`: at most 32 lowercase letters, digits, and underscores.",
+      ),
     }),
     output: Struct({ answered: Bool, state: Schema.NullOr(AskState) }),
     args: [{ name: "options", as: "fields" }],
@@ -1036,6 +1068,136 @@ export const PLUGIN_OPERATIONS = {
     runtimes: WORKER,
     review: REVIEW.accounts,
     refusals: ["not_granted", "bad_input", "call_ended"],
+  }),
+
+  // ─── Conversations ───
+  "conversations.receive": defineOperation({
+    since: 2,
+    stability: "experimental",
+    summary:
+      "A message in an outside conversation, on a kind this install declares with `receive: true`. dx finds the person who linked `from` through this install. With `start` and no Thread bound to the conversation yet, it opens a Thread that person owns; otherwise the message goes into the bound Thread as its sender. dx records the message before it answers and delivers it after, so the same `key` again is `repeated` and posts nothing new. A message without `start` in a conversation with no Thread is `ignored`, and its key is not recorded.",
+    form: "derived",
+    input: Struct({
+      kind: described(
+        Str,
+        "A kind this install declares with `receive: true`, such as `slack`.",
+      ),
+      conversation: textOfAtMost(
+        PLUGIN_LIMITS["conversations.receive"].conversationChars,
+        "The outside conversation, such as `T1:C9:1733130000.000100` (team, channel, thread).",
+      ),
+      from: textOfAtMost(
+        PLUGIN_LIMITS["conversations.receive"].fromChars,
+        "The sender's outside identity, formed exactly as when they linked it: `T1:U42`.",
+      ),
+      text: described(Str, "Markdown, up to 30,000 characters."),
+      key: textOfAtMost(
+        PLUGIN_LIMITS["conversations.receive"].keyChars,
+        "Names this outside message, not the event that carried it: `T1:C9:1733130000.000200`.",
+      ),
+      start: optional(
+        Bool,
+        "The message asks for dx, such as an @dx mention. Only a message with `start` opens a Thread.",
+      ),
+      place: described(
+        Schema.Literals(["direct", "channel"]),
+        "Where the conversation is: `direct`, a message to the plugin's bot; `channel`, a conversation several people see.",
+      ),
+      projectId: optional(
+        textOfAtMost(128),
+        "The Project for a new Thread, such as the plugin's setting for the channel: one of the install's workspace, or the sender's own for a personal install. Unset: a Thread with no Project.",
+      ),
+    }),
+    output: Schema.Union([
+      Struct({
+        threadId: Str,
+        url: Str,
+        created: described(Bool, "This message opened the Thread."),
+        repeated: described(
+          Bool,
+          "dx accepted a message with this key before; nothing new was posted.",
+        ),
+      }),
+      Struct({
+        ignored: described(
+          Schema.Literal("not_bound"),
+          "No `start` and no Thread bound to the conversation. The key is not recorded, so the same message with `start` still opens one.",
+        ),
+      }),
+      Struct({
+        declined: Schema.Literal("sender_not_linked"),
+        linkUrl: described(
+          Str,
+          "Where the sender links their account in dx (Settings → Notifications); the same for everyone, since dx does not know who they are.",
+        ),
+      }),
+      Struct({
+        declined: described(
+          Schema.Literal("thread_closed"),
+          "The bound Thread is archived or deleted, or the install no longer runs for its owner.",
+        ),
+        url: Str,
+      }),
+      Struct({
+        declined: described(
+          Schema.Literal("sender_not_allowed"),
+          "The sender may not post into the bound Thread.",
+        ),
+      }),
+      Struct({
+        declined: described(
+          Schema.Literal("project_not_reachable"),
+          "`projectId` is not a Project of the install's workspace (a workspace install) or the sender's own personal Project (a personal install). Nothing was opened.",
+        ),
+      }),
+    ]),
+    args: [{ name: "options", as: "fields" }],
+    grant: "conversations",
+    runtimes: WORKER,
+    review: REVIEW.conversations,
+    audit: { action: "conversation.receive", target: "conversation" },
+    rates: [
+      {
+        rate: "conversation-starts",
+        max: PLUGIN_LIMITS["conversations.receive"].startsPerHour,
+        windowMs: HOUR,
+        by: { field: "from" },
+        when: (input) => input.start === true,
+        // Only a mention that opened a Thread is a start: one in a
+        // conversation already bound is a message.
+        keep: (output) =>
+          (output as { readonly created?: unknown } | undefined)?.created ===
+          true,
+        refusal: `One sender starts at most ${PLUGIN_LIMITS["conversations.receive"].startsPerHour} conversations an hour.`,
+      },
+      {
+        rate: "conversation-messages",
+        max: PLUGIN_LIMITS["conversations.receive"].messagesPerMinute,
+        windowMs: MINUTE,
+        by: { field: "conversation" },
+        keep: receivedMessage,
+        refusal: `One conversation takes at most ${PLUGIN_LIMITS["conversations.receive"].messagesPerMinute} messages a minute.`,
+      },
+      {
+        rate: "conversation-install",
+        max: PLUGIN_LIMITS["conversations.receive"].installPerHour,
+        windowMs: HOUR,
+        by: "install",
+        keep: receivedMessage,
+        refusal: `A plugin receives at most ${PLUGIN_LIMITS["conversations.receive"].installPerHour} messages an hour.`,
+      },
+    ],
+    refusals: [
+      "not_granted",
+      "wrong_context",
+      "bad_input",
+      "too_large",
+      "rate_limited",
+      "unavailable",
+      "failed",
+      "call_ended",
+    ],
+    limits: PLUGIN_LIMITS["conversations.receive"],
   }),
 
   // ─── Identity ───

@@ -90,6 +90,14 @@ export const PluginChannel = Schema.Struct({
     Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(48)),
   ),
   address: Schema.optional(PluginChannelAddress),
+  /**
+   * The plugin also brings messages in: people's messages on the kind
+   * reach dx through `ctx.conversations.receive`, as the person who linked
+   * the sender's account through this install. Only a kind on `account`,
+   * which has linked accounts: `{ "kind": "slack", "address": "account",
+   * "receive": true }`.
+   */
+  receive: Schema.optional(Schema.Literal(true)),
 });
 
 export type PluginChannel = typeof PluginChannel.Type;
@@ -104,6 +112,11 @@ export const channelTitle = (
   channel: Pick<PluginChannel, "kind" | "title">,
 ): string =>
   channel.title ?? (channel.kind === "phone" ? "Phone" : channel.kind);
+
+/** Whether a declared kind brings conversations in (`receive: true`). */
+export const channelReceives = (
+  channel: Pick<PluginChannel, "address" | "receive">,
+): boolean => channel.receive === true && channelAddress(channel) === "account";
 
 /** At most this many kinds per plugin, each once. */
 export const MAX_PLUGIN_CHANNELS = 4;

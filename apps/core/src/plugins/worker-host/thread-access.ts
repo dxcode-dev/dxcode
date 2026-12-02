@@ -45,6 +45,12 @@ import { refused, THREAD_POST_REFUSAL } from "./refusal.js";
  */
 
 /**
+ * The most turns one history read asks for while it widens: past it, the
+ * next read takes the whole history. A paging step, not a plugin limit.
+ */
+const HISTORY_READ_STEP_MAX = 128;
+
+/**
  * `messages()`'s limits from the operation table: how many at once, how
  * far back `offset` reaches, and where a message's text and a tool's JSON
  * are cut.
@@ -481,7 +487,8 @@ export const readPluginThreadMessages = async (
         : messages.filter(({ role }) => options.roles?.includes(role)).length;
     if (promptLimit === undefined || kept >= needed || !read.page.hasOlder)
       return select(messages, options);
-    promptLimit = promptLimit >= 128 ? undefined : promptLimit * 8;
+    promptLimit =
+      promptLimit >= HISTORY_READ_STEP_MAX ? undefined : promptLimit * 8;
   }
 };
 

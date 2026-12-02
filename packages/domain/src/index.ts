@@ -770,6 +770,7 @@ export {
   CHANNEL_DELIVER_EVENT,
   CHANNEL_WITHDRAW_EVENT,
   channelAddress,
+  channelReceives,
   channelTitle,
   MAX_PLUGIN_CHANNELS,
   PluginChannel,

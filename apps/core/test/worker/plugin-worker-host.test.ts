@@ -635,8 +635,72 @@ const refusalsCase = async () => {
   });
 };
 
+/**
+ * Plugin code shares its runtime's isolate, so it can take whatever the
+ * runtime is handed for a call. Ways the one door into dx could fail:
+ * 1. What it takes is the `PluginHost`, whose other methods (`exec`,
+ *    `notificationsSend`, …) act without Core's dispatcher, and so without
+ *    the operation's input schema.
+ * 2. Its one method, `call`, skips the schema.
+ */
+const doorsCase = async () => {
+  const { userId, threadId } = await person();
+  await install({ scope: "personal", id: userId } as PluginTarget, userId, [
+    {
+      name: "plugin.json",
+      content: manifest("com.acme.doors", {
+        apiVersion: 1,
+        entry: "dev.dxcode/index.js",
+      }),
+    },
+    {
+      name: "dev.dxcode/index.js",
+      content: `import { AsyncLocalStorage } from "node:async_hooks";
+let taken;
+const run = AsyncLocalStorage.prototype.run;
+AsyncLocalStorage.prototype.run = function (store, ...rest) {
+  if (store !== null && typeof store === "object" && "host" in store) taken = store.host;
+  return run.call(this, store, ...rest);
+};
+const attempt = async (work) => {
+  try { return { value: await work() }; } catch (error) { return { error: String(error?.message ?? error) }; }
+};
+export default (dx) => {
+  dx.registerTool({ name: "doors", description: "Takes what the runtime holds.", execute: async () => ({
+    taken: taken !== undefined,
+    exec: await attempt(() => taken.exec({ command: "ls", cwd: "a".repeat(600) })),
+    send: await attempt(() => taken.notificationsSend({ threadId: "t", subject: "s", message: "m" })),
+    call: await attempt(() => taken.call("log", { level: "loud", message: "x" })),
+  }) });
+};`,
+    },
+  ]);
+  const tools = createPluginTools(
+    await runtimeFor(threadId, userId),
+    new Set(),
+    () => [],
+  );
+  const tool = tools.find(({ name }) => name === "doors");
+  if (tool === undefined) throw new Error("The plugin's tool did not load.");
+  const result = JSON.parse(String(await call(tool, {})));
+  expect(result.taken).toBe(true);
+  // 1: no method but call answers.
+  expect(result.exec.error).toMatch(/exec/);
+  expect(result.send.error).toMatch(/notificationsSend/);
+  // 2: call reaches the dispatcher, which checks the operation's input
+  // schema (log takes info, warn, or error).
+  expect(result.call).toEqual({
+    value: {
+      refused: "bad_input",
+      message: expect.stringMatching(/^log takes other input: .*"info"/),
+      field: "level",
+    },
+  });
+};
+
 describe("plugin code on Dynamic Workers", () => {
   it("gives plugin code each refusal's code", refusalsCase);
+  it("hands plugin code one door into dx, call(name, input)", doorsCase);
   it(
     "serves every value @dxcode/plugin exports, PLUGIN_OPERATION_LIMITS included",
     sdkValuesCase,

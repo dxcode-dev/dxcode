@@ -86,6 +86,7 @@ export const realtimeLogger = getLogger(["dx", "realtime"]);
 export const threadSharingLogger = getLogger(["dx", "threads", "sharing"]);
 export const threadDeletionLogger = getLogger(["dx", "threads", "deletion"]);
 export const notificationLogger = getLogger(["dx", "notifications"]);
+export const conversationLogger = getLogger(["dx", "conversations"]);
 export const sidebarLayoutLogger = getLogger(["dx", "sidebar-layout"]);
 export const threadPaneLayoutLogger = getLogger(["dx", "threads", "layout"]);
 export const mcpAppsLogger = getLogger(["dx", "plugins", "mcp-apps"]);

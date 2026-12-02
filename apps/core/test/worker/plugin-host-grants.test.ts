@@ -94,34 +94,6 @@ describe("archived Thread, plugin running live", () => {
 });
 
 /*
- * Plugin code can reach the host's methods on its RPC stub directly, not
- * only through `call(name, input)`, so the dispatcher's schema check is not
- * the only one. Ways it could fail:
- * 6. A value longer than the operation's input schema allows reaches the
- *    function, which no longer compares lengths of its own.
- */
-describe("the host's methods, reached directly", () => {
-  it("refuse input the operation's schema refuses", async () => {
-    const host = hostFor({});
-    const tooLong = { code: "bad_input" };
-    // 6.
-    await expect(
-      host.exec({ command: "ls", cwd: "a".repeat(513) }),
-    ).rejects.toMatchObject(tooLong);
-    await expect(host.asksGet("x".repeat(129))).rejects.toMatchObject(tooLong);
-    await expect(
-      host.notificationsSend({
-        threadId: "thr_host_grants",
-        subject: "Down",
-        message: "The API is down.",
-        ask: { id: "x".repeat(129) },
-      }),
-    ).rejects.toMatchObject(tooLong);
-    host.close();
-  });
-});
-
-/*
  * A draft plugin (`dxd plugin load`) is no install. Ways the one dispatcher
  * could treat it wrongly:
  * 3. Its settings are refused with its storage, so `ctx.settings.get()`

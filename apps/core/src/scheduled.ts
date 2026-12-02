@@ -8,6 +8,7 @@ import type { Bindings } from "./http/types.js";
 import {
   attachmentLogger,
   bugReportLogger,
+  conversationLogger,
   notificationLogger,
   orbProvidersLogger,
   settingsPersistenceLogger,
@@ -18,8 +19,8 @@ import {
 } from "./logging.js";
 import { THREAD_SWEEP_CRON } from "./notifications/snooze-cron.js";
 import { sweepSnoozeWakes } from "./notifications/snooze-wake.js";
-import { sweepPluginServices } from "./plugins/services/lifecycle.js";
 import { pruneRateAdmissions } from "./plugins/rates/admission.js";
+import { sweepPluginServices } from "./plugins/services/lifecycle.js";
 import { pluginServiceLogger } from "./plugins/services/log.js";
 import { sweepServiceSchedules } from "./plugins/services/schedules.js";
 import { refreshModelsDev } from "./settings/model-routing/live-catalog.js";
@@ -33,7 +34,7 @@ import { sweepDeletedArtifacts } from "./thread-artifacts/store.js";
 import { sweepThreadDeletions } from "./thread-deletion/cleanup.js";
 import { deployedThreadCleanup } from "./thread-deletion/routes.js";
 import { sweepThreadStorage } from "./thread-storage/store.js";
-import { Threads } from "./threads/threads.js";
+import { ownerPrincipal, Threads, withThreads } from "./threads/threads.js";
 
 /**
  * The Worker's cron handler. Every tick sweeps snoozed Threads, retries
@@ -41,7 +42,8 @@ import { Threads } from "./threads/threads.js";
  * whose settlement was missed, deletes expired Thread storage files, fires
  * due schedules, polls GitHub subscriptions, renews Bitbucket and GitHub user
  * tokens, charges metered Orb time, and retries bug reports still
- * to forward to the central deployment, and deletes plugin rate rows past
+ * to forward to the central deployment, delivers conversation messages a
+ * plugin call left waiting, and deletes plugin rate rows past
  * every window; the daily tick also runs
  * usage and attachment retention.
  */
@@ -164,6 +166,30 @@ export const scheduled = (
           }),
       ),
     );
+  // Messages from outside conversations whose delivery after the plugin's
+  // answer never ran or did not finish (conversations/receive.ts).
+  if (bindings.DB !== undefined) {
+    const db = bindings.DB;
+    context.waitUntil(
+      import("./conversations/receive.js")
+        .then(({ sweepConversationMessages }) =>
+          sweepConversationMessages(
+            {
+              db,
+              threads: (question) => withThreads(threads, question),
+              actorOf: ownerPrincipal,
+            },
+            controller.scheduledTime,
+          ),
+        )
+        .catch((cause) =>
+          conversationLogger.error("Conversation message sweep failed.", {
+            event: "conversation_sweep_failed",
+            cause,
+          }),
+        ),
+    );
+  }
   // Plugins' URL listeners: open what runs, empty what no longer does.
   context.waitUntil(
     import("./plugins/hosts/durable/listeners.js")

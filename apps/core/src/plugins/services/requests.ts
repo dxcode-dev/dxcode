@@ -210,6 +210,9 @@ const PATH_REFUSALS: Partial<
   limit_reached: { status: 413, code: "too-many-keys" },
 };
 
+/** How the paths that take a body answered one they refused. */
+const BAD_BODY = { status: 400, code: "bad-body" } as const;
+
 const route = async (
   bindings: Bindings,
   threads: ThreadsLayer,
@@ -238,8 +241,6 @@ const route = async (
     threads,
     // As the paths' own rows always recorded a program's call.
     actor: { ownerUserId: actingUser(install) ?? install.targetId },
-    // The older paths answer with their own codes, as they always did.
-    input: "paths",
   } as const;
   // The operation form: POST /<operation> with the operation's input.
   const operation = head === undefined ? undefined : pluginOperation(head);
@@ -261,14 +262,27 @@ const route = async (
   }
   // The paths programs were built against, as the same operations.
   const body = (request.body ?? {}) as Record<string, unknown>;
+  // The operation's schema checks the input first, as for every call; a
+  // refusal answers with the code the path always gave input it refused.
   const run = async (
     name: string,
     input: Record<string, unknown>,
     answered: (value: unknown) => ServiceReply,
+    badBody?: { readonly status: number; readonly code: string },
+    /** The code a path gave a refused field, by field. */
+    badField?: Readonly<Record<string, string>>,
   ): Promise<ServiceReply> => {
     const answer = await dispatchPluginOperation(call, name, input);
     if (!("refused" in answer)) return answered(answer.value);
+    const fieldCode =
+      answer.refused === "bad_input" && answer.field !== undefined
+        ? badField?.[answer.field]
+        : undefined;
     const path = answer.path ??
+      (fieldCode === undefined
+        ? undefined
+        : { status: 400, code: fieldCode }) ??
+      (answer.refused === "bad_input" ? badBody : undefined) ??
       PATH_REFUSALS[answer.refused] ?? {
         status: REFUSAL_STATUS[answer.refused],
         code: answer.refused.replaceAll("_", "-"),
@@ -325,12 +339,19 @@ const route = async (
     case "threads":
       if (request.method !== "POST") break;
       if (second === undefined)
-        return run("threads.open", body, (opened) => reply(200, opened));
+        return run(
+          "threads.open",
+          body,
+          (opened) => reply(200, opened),
+          BAD_BODY,
+          { key: "bad-key", title: "bad-title", projectId: "bad-project" },
+        );
       if (third === "messages")
         return run(
           "threads.post",
           { threadId: second, text: body.text, wake: body.wake === true },
           () => reply(200),
+          BAD_BODY,
         );
       break;
     case "settings":
@@ -342,11 +363,13 @@ const route = async (
         "identity.token",
         {
           audience: body.audience,
-          ...(body.ttlSeconds === undefined
+          // Absent or null, as the path always took it.
+          ...(body.ttlSeconds === undefined || body.ttlSeconds === null
             ? {}
             : { ttlSeconds: body.ttlSeconds }),
         },
         (token) => reply(200, token),
+        BAD_BODY,
       );
     case "mcp":
       if (

@@ -18,6 +18,7 @@ import { pluginAgentDefinitionOf } from "../agents/definition.js";
 import { retryOnDynamicWorkerLimit } from "./concurrency.js";
 import {
   type PluginCallInfo,
+  PluginCalls,
   PluginHost,
   type PluginHostDependencies,
   type PluginInstallRecord,
@@ -79,31 +80,31 @@ interface PluginEntrypoint {
     event: string,
     payload: unknown,
     call: PluginCallInfo,
-    host: PluginHost,
+    host: PluginCalls,
   ): Promise<unknown>;
   callTool(
     name: string,
     input: unknown,
     call: PluginCallInfo,
-    host: PluginHost,
+    host: PluginCalls,
   ): Promise<unknown>;
   runCommand(
     id: string,
     call: PluginCallInfo,
-    host: PluginHost,
+    host: PluginCalls,
   ): Promise<unknown>;
   hostCall(
     fn: string,
     args: unknown,
     from: string,
     call: PluginCallInfo,
-    host: PluginHost,
+    host: PluginCalls,
   ): Promise<unknown>;
   callExport(
     fn: string,
     args: unknown,
     call: PluginCallInfo,
-    host: PluginHost,
+    host: PluginCalls,
     ms: number,
   ): Promise<unknown>;
 }
@@ -625,7 +626,7 @@ export const dispatchPluginEvent = (
         dependencies.db,
         dependencies.install,
         dependencies.currentHost,
-      ).dispatch(event, payload, call, host),
+      ).dispatch(event, payload, call, new PluginCalls(host)),
   );
 
 /**
@@ -670,7 +671,7 @@ const callWorkerTool = (
         dependencies.db,
         dependencies.install,
         dependencies.currentHost,
-      ).callTool(name, input, call, host),
+      ).callTool(name, input, call, new PluginCalls(host)),
   );
 
 /** Runs one of the install's palette commands. */
@@ -688,7 +689,7 @@ export const runPluginCommand = (
         dependencies.db,
         dependencies.install,
         dependencies.currentHost,
-      ).runCommand(id, call, host),
+      ).runCommand(id, call, new PluginCalls(host)),
   );
 
 // ─── Hosts ───
@@ -709,7 +710,7 @@ export const callPluginWorkerHost = (
         dependencies.db,
         dependencies.install,
         dependencies.currentHost,
-      ).hostCall(fn, args, from, call, host),
+      ).hostCall(fn, args, from, call, new PluginCalls(host)),
   );
 
 /**
@@ -731,5 +732,5 @@ export const callPluginExport = (
         dependencies.bindings,
         dependencies.db,
         dependencies.install,
-      ).callExport(fn, args, call, host, ms),
+      ).callExport(fn, args, call, new PluginCalls(host), ms),
   );

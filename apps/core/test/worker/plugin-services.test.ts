@@ -578,6 +578,10 @@ describe("plugin services", () => {
     expect(
       await request("POST", "/threads", { prompt: "Look.", key: "k" }),
     ).toMatchObject({ status: 403, body: { error: { code: "not-granted" } } });
+    // The grant before the input: a malformed body is still not granted.
+    expect(
+      await request("POST", "/threads", { prompt: 5, key: 5 }),
+    ).toMatchObject({ status: 403, body: { error: { code: "not-granted" } } });
     expect(
       (
         await env.DB.prepare(
@@ -608,7 +612,7 @@ describe("plugin services", () => {
         .all<{ action: string; outcome: string; detail_json: string }>()
     ).results;
     expect(rows).toEqual(
-      Array.from({ length: 2 }, () => ({
+      Array.from({ length: 3 }, () => ({
         action: "thread.open",
         outcome: "rejected",
         detail_json: JSON.stringify({ refusal: "not_granted" }),
@@ -839,6 +843,20 @@ describe("plugin services", () => {
         Object.keys((tokenNew.body as { result: object }).result).sort(),
       ).toEqual(Object.keys(tokenOld.body as object).sort());
     else expect(tokenNew.body).toEqual(tokenOld.body);
+    // The schema refuses a field of the wrong type with the code the path
+    // always gave that field.
+    expect(
+      await request("POST", "/threads", { prompt: "Look.", key: 5 }),
+    ).toMatchObject({ status: 400, body: { error: { code: "bad-key" } } });
+    // The path takes a null ttlSeconds as absent, as it always did.
+    expect(
+      (
+        await request("POST", "/id-token", {
+          audience: "https://cloud.example",
+          ttlSeconds: null,
+        })
+      ).status,
+    ).toBe(tokenOld.status);
 
     // 6. Another person's install, through this Orb: refused.
     expect(

@@ -73,8 +73,9 @@ export class PluginSendError extends Error {
   }
 }
 
-const ID = /^[A-Za-z0-9_-]{1,128}$/;
-const HANDLE = /^@?([a-z0-9][a-z0-9_-]{0,63})$/i;
+/** A user id, and an @handle, as entries of `to` (each length is checked). */
+const USER_ID = /^[A-Za-z0-9_-]+$/;
+const HANDLE = /^@([a-z0-9][a-z0-9_-]*)$/i;
 
 const sha256Hex = async (value: string) =>
   [
@@ -178,9 +179,12 @@ const resolveRecipients = async (
   install: SendingInstall,
   to: ReadonlyArray<string>,
 ) => {
-  const ids = to.filter((item) => !item.startsWith("@") && ID.test(item));
+  // Each entry's length is in the operation's input schema, which Core's
+  // dispatcher checked. An entry shaped as neither an id nor an @handle
+  // reaches nobody and is refused for itself, as an unknown one is.
+  const ids = to.filter((item) => USER_ID.test(item));
   const handles = to.flatMap((item) => {
-    const match = item.startsWith("@") ? HANDLE.exec(item) : null;
+    const match = HANDLE.exec(item);
     return match?.[1] === undefined ? [] : [match[1].toLowerCase()];
   });
   const { results } = await db

@@ -443,9 +443,7 @@
     "apps/core/src/plugins/services/schedules.ts": 1,
     "apps/core/src/plugins/thread-ui/prompt-wake.ts": 1,
     "apps/core/src/plugins/views/state.ts": 1,
-    "apps/core/src/plugins/views/watch-token.ts": 2,
-    "apps/core/src/plugins/worker-host/operations.ts": 1,
-    "apps/core/src/plugins/worker-host/thread-access.ts": 1
+    "apps/core/src/plugins/views/watch-token.ts": 2
   },
   "tool-name-literals": {
     "apps/core/src/agents/dx-agent-prompt.ts": 25,

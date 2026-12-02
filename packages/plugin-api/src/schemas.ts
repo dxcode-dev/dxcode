@@ -31,11 +31,20 @@ export const optional = <S extends Schema.Top>(
  */
 export const textOfAtMost = (max: number, description?: string) =>
   // Described before the check: a description given after it would land on
-  // the check, where the SDK's generator does not read it.
+  // the check, where the SDK's generator does not read it. Core's
+  // dispatcher answers a longer text `too_large` (`dx/refusal`).
   described(
     Schema.String,
     `${description === undefined ? "" : `${description} `}At most ${max.toLocaleString("en-US")} characters.`,
-  ).check(Schema.isMaxLength(max));
+  ).check(Schema.isMaxLength(max, { "dx/refusal": "too_large" } as never));
+
+/**
+ * Text that matches `pattern`, a whole-string regular expression whose
+ * quantifiers carry any length limit; Core's dispatcher refuses the rest
+ * `bad_input` before dx acts on it.
+ */
+export const textMatching = (pattern: RegExp, description: string) =>
+  described(Schema.String, description).check(Schema.isPattern(pattern));
 
 const named = <S extends Schema.Top>(
   identifier: string,

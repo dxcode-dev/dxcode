@@ -1,0 +1,993 @@
+import { env } from "cloudflare:test";
+import type { UserId } from "@dx/domain";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import app from "../../src/app.js";
+import {
+  conversationThreadId,
+  sweepConversationMessages,
+} from "../../src/conversations/receive.js";
+import type { Bindings } from "../../src/http/types.js";
+import { buildZip } from "../../src/settings/plugins/bundles/zip-fixture.js";
+import {
+  TEST_CONFIG_ENCRYPTION_KEYS,
+  TEST_RUNNER_PROFILE_CATALOG,
+} from "../../src/testing/bindings.js";
+import { ownerPrincipal } from "../../src/threads/owner-principal.js";
+import { Threads, withThreads } from "../../src/threads/threads.js";
+
+/**
+ * `ctx.conversations.receive` (wiki/plugin-api-design.md, "Channels: notify
+ * and conversations"), end to end: a chat plugin that declares a kind with
+ * `receive: true` runs on a real Dynamic Worker, its direct trigger plays
+ * the chat service's event delivery, and Core binds conversations and
+ * writes Threads in real D1. Only Flue is a stand-in, recording each
+ * message its agents admit.
+ *
+ * Ways it could fail, each covered below:
+ * - a mention opens no Thread, or one someone other than the linked sender
+ *   owns, or a reply without a mention opens a second Thread;
+ * - a reply without a mention does not reach the bound Thread;
+ * - the chat service delivering one message twice (a retry, or the
+ *   `message` and `app_mention` twins of one mention) posts it twice, or the
+ *   twin that arrives first without `start` swallows the key so the mention
+ *   never opens the Thread;
+ * - an unlinked sender's message is stored, or reaches a Thread;
+ * - a link another install made for the same outside identity is used, so
+ *   one plugin speaks as a person who linked through another;
+ * - someone other than the Thread's owner posts into it;
+ * - a sender starts conversations past the hourly rate, or a refused call
+ *   still spends the other rates or writes a row;
+ * - a message dx accepted is lost when its delivery after the answer never
+ *   ran, or delivered twice by the cron;
+ * - a message reaches an archived Thread, or someone who may not post
+ *   learns the Thread exists from the answer: a closed Thread's link, or
+ *   the Thread of a key another sender's message used;
+ * - a plugin opens a Thread in a Project of another workspace the sender
+ *   belongs to, or of someone else;
+ * - an @dx in a bound conversation, or an unlinked stranger, spends the
+ *   rates of real starts and messages;
+ * - messages the cron cannot deliver hold back the rest, or one that can
+ *   never be delivered is retried for an hour.
+ *
+ * The artifact of a run is the D1 rows each case asserts and the messages
+ * Flue admitted, in order.
+ */
+
+const flue = vi.hoisted(() => ({
+  agents: new Set<string>(),
+  /** Admitted deliveries in order: "<threadId> <kind>: <body>". */
+  admitted: [] as string[],
+  keys: new Set<string>(),
+  /** Threads whose agent answers 503: a post retries. */
+  down: new Set<string>(),
+}));
+
+vi.mock("@flue/runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@flue/runtime")>();
+  return {
+    ...actual,
+    getAgentInstance: async (_agent: unknown, id: string) =>
+      flue.agents.has(id) ? { id } : null,
+    // A new Thread's first message: it creates the agent.
+    dispatch: async (
+      _agent: unknown,
+      request: { id: string; message: { body?: string } },
+    ) => {
+      if (!flue.keys.has(`${request.id}:initial`)) {
+        flue.keys.add(`${request.id}:initial`);
+        flue.agents.add(request.id);
+        flue.admitted.push(`${request.id} first: ${request.message.body}`);
+      }
+      const { initialSubmissionId } = await import(
+        "../../src/threads/initial-dispatch.js"
+      );
+      return { submissionId: await initialSubmissionId(request.id as never) };
+    },
+  };
+});
+
+vi.mock("../../src/threads/agent-routes.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../src/threads/agent-routes.js")>();
+  return {
+    ...actual,
+    sendThreadAgent: async (
+      threadId: string,
+      delivery: Record<string, unknown>,
+    ) => {
+      if (flue.down.has(threadId))
+        return new Response("unavailable", { status: 503 });
+      if (!flue.agents.has(threadId))
+        return Response.json(
+          {
+            error: {
+              type: "invalid_request",
+              message: "Request is malformed.",
+              details: "The agent requires creation data.",
+            },
+          },
+          { status: 400 },
+        );
+      const key = `${threadId}:${String(delivery.idempotencyKey)}`;
+      const deduplicated = flue.keys.has(key);
+      if (!deduplicated) {
+        flue.keys.add(key);
+        flue.admitted.push(
+          `${threadId} ${String(delivery.kind)}: ${String(delivery.body)}`,
+        );
+      }
+      return Response.json(
+        { submissionId: `sub-${flue.admitted.length}`, deduplicated },
+        { status: 202 },
+      );
+    },
+    readThreadAgent: async (threadId: string) =>
+      flue.agents.has(threadId)
+        ? Response.json({ messages: [{ id: "m1" }], settlements: [] })
+        : new Response(null, { status: 404 }),
+  };
+});
+
+const origin = "http://dx.test";
+const bindings: Bindings = {
+  DB: env.DB,
+  AI: { run: async () => ({}) } as unknown as Ai,
+  LOADER: (env as unknown as { LOADER: WorkerLoader }).LOADER,
+  DX_ENV: "local",
+  DX_AUTH_URL: origin,
+  DX_AUTH_TRUSTED_ORIGINS: origin,
+  DX_CONFIG_ENCRYPTION_KEYS: TEST_CONFIG_ENCRYPTION_KEYS,
+  DX_RUNNER_PROFILE_CATALOG: TEST_RUNNER_PROFILE_CATALOG,
+  BETTER_AUTH_SECRET: "conversations-secret-000000000000000",
+  BYOK_CREDENTIAL_COORDINATOR: env.BYOK_CREDENTIAL_COORDINATOR,
+  PLUGIN_TRIGGER_DELIVERY: env.PLUGIN_TRIGGER_DELIVERY,
+};
+
+interface Person {
+  readonly cookie: string;
+  readonly userId: UserId;
+}
+
+const signUp = async (handle: string): Promise<Person> => {
+  const email = `${handle}-${crypto.randomUUID()}@example.test`;
+  const response = await app.request(
+    "/api/auth/sign-up/email",
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin,
+        "cf-connecting-ip": `203.0.113.${Math.floor(Math.random() * 250) + 1}`,
+      },
+      body: JSON.stringify({
+        name: handle,
+        email,
+        password: "conversations-password-123",
+      }),
+    },
+    bindings,
+  );
+  expect(response.status).toBe(200);
+  const user = await env.DB.prepare('SELECT id FROM "user" WHERE email = ?')
+    .bind(email)
+    .first<{ id: string }>();
+  await env.DB.prepare(
+    "UPDATE personal_account SET username = ?2 WHERE user_id = ?1",
+  )
+    .bind(user?.id, `${handle}${crypto.randomUUID().slice(0, 6)}`)
+    .run();
+  return {
+    cookie: response.headers.get("set-cookie")?.split(";", 1)[0] ?? "",
+    userId: (user?.id ?? "") as UserId,
+  };
+};
+
+const workspace = async (
+  members: ReadonlyArray<readonly [Person, "owner" | "admin" | "member"]>,
+) => {
+  const id = `org_${crypto.randomUUID()}`;
+  const slug = `acme-${crypto.randomUUID().slice(0, 8)}`;
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO organization (id, name, slug, createdAt) VALUES (?, 'Acme', ?, 1)",
+    ).bind(id, slug),
+    ...members.map(([person, role]) =>
+      env.DB.prepare(
+        "INSERT INTO member (id, organizationId, userId, role, createdAt) VALUES (?, ?, ?, ?, 1)",
+      ).bind(`mem_${crypto.randomUUID()}`, id, person.userId, role),
+    ),
+  ]);
+  return { id, slug };
+};
+
+/**
+ * A chat plugin whose kind brings messages in. Its `events` trigger plays
+ * the chat service's event delivery: the body is the input of one
+ * `ctx.conversations.receive` call, and the answer, or the refusal, is the
+ * trigger's reply.
+ */
+const chatZip = (name: string) =>
+  buildZip([
+    {
+      name: "plugin.json",
+      content: JSON.stringify({
+        $schema: "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+        name,
+        displayName: "Chat",
+        version: "1.0.0",
+        extensions: {
+          "dev.dxcode": {
+            apiVersion: 1,
+            entry: "dev.dxcode/index.js",
+            channels: [
+              {
+                kind: "chat",
+                title: "Chat",
+                address: "account",
+                receive: true,
+              },
+            ],
+            triggers: [{ name: "events", delivery: "direct", headers: [] }],
+            permissions: {},
+          },
+        },
+      }),
+    },
+    {
+      name: "dev.dxcode/index.js",
+      content: `export default (dx) => {
+  dx.on("notification.deliver", async () => ({ accepted: true }));
+  dx.on("trigger.request", async (event, ctx) => {
+    try {
+      return {
+        status: 200,
+        body: await ctx.conversations.receive(JSON.parse(event.body || "{}")),
+      };
+    } catch (error) {
+      return { status: 400, body: { refused: error.code, message: String(error.message) } };
+    }
+  });
+};`,
+    },
+  ]);
+
+const installAt = async (person: Person, base: string, zip: Uint8Array) => {
+  const send = (path: string) =>
+    app.request(
+      path,
+      {
+        method: "POST",
+        headers: {
+          cookie: person.cookie,
+          origin,
+          "content-type": "application/zip",
+        },
+        body: zip.slice(),
+      },
+      bindings,
+    );
+  const preview = await send(`${base}/preview?name=p.zip`);
+  expect(preview.status).toBe(200);
+  const { data } = await preview.json<{ data: { integrity: string } }>();
+  const installed = await send(
+    `${base}?name=p.zip&integrity=${data.integrity}`,
+  );
+  expect(installed.status, await installed.clone().text()).toBe(201);
+  return (await installed.json<{ data: { id: string } }>()).data.id;
+};
+
+/** Links an outside identity to a person through one install. */
+const link = (person: Person, pluginId: string, externalId: string) =>
+  env.DB.prepare(
+    `INSERT INTO linked_account (user_id, plugin_id, kind, external_id, label, linked_at)
+     VALUES (?1, ?2, 'chat', ?3, NULL, ?4)`,
+  )
+    .bind(person.userId, pluginId, externalId, new Date().toISOString())
+    .run();
+
+/** The chat service delivers one message to the install's trigger. */
+const deliver = async (pluginId: string, message: Record<string, unknown>) => {
+  const { directTriggerUrl } = await import(
+    "../../src/settings/triggers/direct.js"
+  );
+  const url = await directTriggerUrl(bindings, env.DB, pluginId, "events");
+  if (url === undefined) throw new Error("Expected a trigger URL.");
+  const response = await app.request(
+    url,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kind: "chat", place: "channel", ...message }),
+    },
+    bindings,
+  );
+  return {
+    status: response.status,
+    body: (await response.json()) as Record<string, unknown>,
+  };
+};
+
+const rows = async (pluginId: string) =>
+  (
+    await env.DB.prepare(
+      `SELECT key, thread_id, sender_user_id, text, state FROM channel_inbox
+        WHERE plugin_id = ? ORDER BY received_at, key`,
+    )
+      .bind(pluginId)
+      .all<Record<string, unknown>>()
+  ).results;
+
+const bindingsOf = async (pluginId: string) =>
+  (
+    await env.DB.prepare(
+      `SELECT conversation, thread_id, owner_user_id, first_key FROM channel_thread
+        WHERE plugin_id = ? ORDER BY created_at`,
+    )
+      .bind(pluginId)
+      .all<Record<string, unknown>>()
+  ).results;
+
+/** The cron's handles, as scheduled.ts builds them. */
+const handles = {
+  db: env.DB,
+  threads: <A, E>(
+    question: (
+      threads: import("../../src/threads/threads.js").ThreadsShape,
+    ) => import("effect").Effect.Effect<A, E>,
+  ) => withThreads(Threads.fromEnv(bindings), question),
+  actorOf: ownerPrincipal,
+};
+
+const minuteAgo = () => new Date(Date.now() - 60_000).toISOString();
+
+const rateCounts = async (pluginId: string) =>
+  Object.fromEntries(
+    (
+      await env.DB.prepare(
+        `SELECT rate, count(*) AS n FROM plugin_rate_admission
+          WHERE plugin_id = ? GROUP BY rate`,
+      )
+        .bind(pluginId)
+        .all<{ rate: string; n: number }>()
+    ).results.map(({ rate, n }) => [rate, n]),
+  );
+
+const admittedIn = (threadId: unknown) =>
+  flue.admitted.filter((line) => line.startsWith(`${String(threadId)} `));
+
+/** Acme: Ada (owner) installed the chat plugin; Ada and Ben linked. */
+const acme = async () => {
+  const ada = await signUp("ada");
+  const ben = await signUp("ben");
+  const team = await workspace([
+    [ada, "owner"],
+    [ben, "member"],
+  ]);
+  const pluginId = await installAt(
+    ada,
+    `/v1/settings/workspaces/${team.slug}/plugin-bundles`,
+    await chatZip(`com.example.chat-${crypto.randomUUID().slice(0, 8)}`),
+  );
+  await link(ada, pluginId, "T1:U42");
+  await link(ben, pluginId, "T1:U43");
+  return { ada, ben, team, pluginId };
+};
+
+beforeEach(() => {
+  flue.admitted = [];
+});
+
+describe("conversations.receive", () => {
+  it("opens a Thread the linked sender owns on a mention, and posts a reply without one into it as its sender", async () => {
+    const { ada, ben, pluginId } = await acme();
+    const mention = await deliver(pluginId, {
+      conversation: "T1:C9:100.1",
+      from: "T1:U42",
+      key: "T1:C9:100.1",
+      text: "@dx why did last night's deploy fail?",
+      start: true,
+    });
+    expect(mention).toMatchObject({
+      status: 200,
+      body: { created: true, repeated: false },
+    });
+    const threadId = mention.body.threadId;
+    expect(threadId).toBe(
+      await conversationThreadId(pluginId, "chat", "T1:C9:100.1"),
+    );
+    expect(mention.body.url).toBe(`${origin}/threads/${String(threadId)}`);
+    const thread = await env.DB.prepare(
+      "SELECT owner_user_id, project_id, lifecycle_state FROM threads WHERE id = ?",
+    )
+      .bind(threadId)
+      .first();
+    expect(thread).toMatchObject({
+      owner_user_id: ada.userId,
+      lifecycle_state: "active",
+    });
+    await vi.waitFor(() =>
+      expect(admittedIn(threadId)).toEqual([
+        expect.stringMatching(
+          / first: .*@dx why did last night's deploy fail\?$/s,
+        ),
+      ]),
+    );
+
+    // Ada replies in the same conversation without a mention.
+    const reply = await deliver(pluginId, {
+      conversation: "T1:C9:100.1",
+      from: "T1:U42",
+      key: "T1:C9:100.2",
+      text: "check the migration step too",
+    });
+    expect(reply).toMatchObject({
+      status: 200,
+      body: { threadId, created: false, repeated: false },
+    });
+    expect(admittedIn(threadId)).toEqual([
+      expect.stringMatching(
+        / first: .*@dx why did last night's deploy fail\?$/s,
+      ),
+      expect.stringMatching(/ user: .*check the migration step too$/s),
+    ]);
+    // Delivered: the outbox keeps the key and drops the text.
+    expect(await rows(pluginId)).toEqual([
+      {
+        key: "T1:C9:100.1",
+        thread_id: threadId,
+        sender_user_id: ada.userId,
+        text: null,
+        state: "delivered",
+      },
+      {
+        key: "T1:C9:100.2",
+        thread_id: threadId,
+        sender_user_id: ada.userId,
+        text: null,
+        state: "delivered",
+      },
+    ]);
+    expect(await bindingsOf(pluginId)).toEqual([
+      {
+        conversation: "T1:C9:100.1",
+        thread_id: threadId,
+        owner_user_id: ada.userId,
+        first_key: "T1:C9:100.1",
+      },
+    ]);
+
+    // Ben, linked too, may not post into Ada's Thread yet; nothing is kept.
+    expect(
+      await deliver(pluginId, {
+        conversation: "T1:C9:100.1",
+        from: "T1:U43",
+        key: "T1:C9:100.3",
+        text: "and the cache",
+      }),
+    ).toMatchObject({
+      status: 200,
+      body: { declined: "sender_not_allowed" },
+    });
+    expect(await rows(pluginId)).toHaveLength(2);
+    expect(admittedIn(threadId)).toHaveLength(2);
+    // Naming the key of Ada's message tells no one else her Thread: not Ben,
+    // and not a sender nobody linked.
+    expect(
+      await deliver(pluginId, {
+        conversation: "T1:C9:100.1",
+        from: "T1:U43",
+        key: "T1:C9:100.2",
+        text: "check the migration step too",
+      }),
+    ).toEqual({ status: 200, body: { declined: "sender_not_allowed" } });
+    expect(
+      await deliver(pluginId, {
+        conversation: "T1:C9:100.1",
+        from: "T1:U99",
+        key: "T1:C9:100.2",
+        text: "check the migration step too",
+      }),
+    ).toMatchObject({ status: 200, body: { declined: "sender_not_linked" } });
+    expect(admittedIn(threadId)).toHaveLength(2);
+    expect(ben.userId).not.toBe(ada.userId);
+  });
+
+  it("posts one message for a key delivered three times, and for a mention whose twin without start arrived first", async () => {
+    const { pluginId } = await acme();
+    // The `message` twin of a mention arrives before its `app_mention`.
+    const twin = {
+      conversation: "T1:C9:200.1",
+      from: "T1:U42",
+      key: "T1:C9:200.1",
+      text: "@dx look at the alerts",
+    };
+    expect(await deliver(pluginId, twin)).toMatchObject({
+      status: 200,
+      body: { ignored: "not_bound" },
+    });
+    expect(await rows(pluginId)).toEqual([]);
+    expect(await bindingsOf(pluginId)).toEqual([]);
+    const opened = await deliver(pluginId, { ...twin, start: true });
+    expect(opened).toMatchObject({
+      status: 200,
+      body: { created: true, repeated: false },
+    });
+    const threadId = opened.body.threadId;
+    // The twin again, and the mention retried.
+    expect(await deliver(pluginId, twin)).toMatchObject({
+      body: { threadId, created: false, repeated: true },
+    });
+    expect(await deliver(pluginId, { ...twin, start: true })).toMatchObject({
+      body: { threadId, created: false, repeated: true },
+    });
+
+    // A reply, delivered three times.
+    const reply = {
+      conversation: "T1:C9:200.1",
+      from: "T1:U42",
+      key: "T1:C9:200.2",
+      text: "only the payments ones",
+    };
+    const answers = [];
+    for (let attempt = 0; attempt < 3; attempt += 1)
+      answers.push((await deliver(pluginId, reply)).body);
+    expect(answers).toEqual([
+      expect.objectContaining({ threadId, repeated: false }),
+      expect.objectContaining({ threadId, repeated: true }),
+      expect.objectContaining({ threadId, repeated: true }),
+    ]);
+    await vi.waitFor(() => expect(admittedIn(threadId)).toHaveLength(2));
+    expect(admittedIn(threadId)).toEqual([
+      expect.stringMatching(/ first: .*@dx look at the alerts$/s),
+      expect.stringMatching(/ user: .*only the payments ones$/s),
+    ]);
+    expect(await rows(pluginId)).toHaveLength(2);
+    // Repeats and ignored messages give their rates back.
+    const counted = await env.DB.prepare(
+      `SELECT rate, count(*) AS n FROM plugin_rate_admission
+        WHERE plugin_id = ? GROUP BY rate ORDER BY rate`,
+    )
+      .bind(pluginId)
+      .all();
+    expect(counted.results).toEqual([
+      { rate: "conversation-install", n: 2 },
+      { rate: "conversation-messages", n: 2 },
+      { rate: "conversation-starts", n: 1 },
+    ]);
+  });
+
+  it("declines an unlinked sender with a link to connect and stores nothing", async () => {
+    const { pluginId } = await acme();
+    const answer = await deliver(pluginId, {
+      conversation: "T1:C9:300.1",
+      from: "T1:U99",
+      key: "T1:C9:300.1",
+      text: "@dx hello",
+      start: true,
+    });
+    expect(answer).toEqual({
+      status: 200,
+      body: {
+        declined: "sender_not_linked",
+        linkUrl: `${origin}/settings/notifications?connect=chat&plugin=${encodeURIComponent(pluginId)}`,
+      },
+    });
+    expect(await rows(pluginId)).toEqual([]);
+    expect(await bindingsOf(pluginId)).toEqual([]);
+    expect(flue.admitted).toEqual([]);
+    // A stranger spends none of the install's, the conversation's, or a
+    // sender's budget.
+    expect(await rateCounts(pluginId)).toEqual({});
+  });
+
+  it("never acts on a link another install made for the same identity", async () => {
+    const { ada, ben, pluginId } = await acme();
+    // Ben's own chat plugin also linked T1:U42, to Ben, and T1:U77 to him.
+    const bensId = await installAt(
+      ben,
+      "/v1/settings/personal/plugin-bundles",
+      await chatZip(`com.example.chat-${crypto.randomUUID().slice(0, 8)}`),
+    );
+    await link(ben, bensId, "T1:U42");
+    // Cat links T1:U77 through Acme's install only.
+    const cat = await signUp("cat");
+    await env.DB.prepare(
+      "INSERT INTO member (id, organizationId, userId, role, createdAt) SELECT ?, organizationId, ?, 'member', 1 FROM member WHERE userId = ? LIMIT 1",
+    )
+      .bind(`mem_${crypto.randomUUID()}`, cat.userId, ada.userId)
+      .run();
+    await link(cat, pluginId, "T1:U77");
+
+    // Acme's install: T1:U42 is Ada, whatever Ben's plugin linked.
+    const acmeAnswer = await deliver(pluginId, {
+      conversation: "T1:C9:400.1",
+      from: "T1:U42",
+      key: "T1:C9:400.1",
+      text: "@dx in Acme",
+      start: true,
+    });
+    expect(acmeAnswer.body).toMatchObject({ created: true });
+    // Ben's install: T1:U42 is Ben, in a Thread of his own.
+    const bensAnswer = await deliver(bensId, {
+      conversation: "T1:C9:400.1",
+      from: "T1:U42",
+      key: "T1:C9:400.1",
+      text: "@dx in Ben's",
+      start: true,
+    });
+    expect(bensAnswer.body).toMatchObject({ created: true });
+    expect(bensAnswer.body.threadId).not.toBe(acmeAnswer.body.threadId);
+    const owners = await env.DB.prepare(
+      "SELECT id, owner_user_id FROM threads WHERE id IN (?, ?)",
+    )
+      .bind(acmeAnswer.body.threadId, bensAnswer.body.threadId)
+      .all<{ id: string; owner_user_id: string }>();
+    expect(
+      Object.fromEntries(
+        owners.results.map((row) => [row.id, row.owner_user_id]),
+      ),
+    ).toEqual({
+      [String(acmeAnswer.body.threadId)]: ada.userId,
+      [String(bensAnswer.body.threadId)]: ben.userId,
+    });
+    // Cat's link through Acme's install does not reach Ben's install.
+    expect(
+      await deliver(bensId, {
+        conversation: "T1:C9:401.1",
+        from: "T1:U77",
+        key: "T1:C9:401.1",
+        text: "@dx hi",
+        start: true,
+      }),
+    ).toMatchObject({ body: { declined: "sender_not_linked" } });
+    expect(await rows(bensId)).toHaveLength(1);
+
+    // A kind the plugin does not declare with `receive` is refused.
+    const quiet = await deliver(pluginId, {
+      kind: "other",
+      conversation: "T1:C9:402.1",
+      from: "T1:U42",
+      key: "T1:C9:402.1",
+      text: "@dx",
+      start: true,
+    });
+    expect(quiet).toMatchObject({
+      status: 400,
+      body: { refused: "not_granted" },
+    });
+  });
+
+  it("refuses a sender's 21st start in an hour and spends nothing on the refused call", async () => {
+    const { pluginId } = await acme();
+    const minuteAgo = new Date(Date.now() - 60_000).toISOString();
+    await env.DB.batch(
+      Array.from({ length: 20 }, (_, index) =>
+        env.DB.prepare(
+          `INSERT INTO plugin_rate_admission (id, plugin_id, rate, subject, admitted_at)
+           VALUES (?, ?, 'conversation-starts', 'T1:U42', ?)`,
+        ).bind(`prl_seed_${crypto.randomUUID()}_${index}`, pluginId, minuteAgo),
+      ),
+    );
+    const refused = await deliver(pluginId, {
+      conversation: "T1:C9:500.1",
+      from: "T1:U42",
+      key: "T1:C9:500.1",
+      text: "@dx once more",
+      start: true,
+    });
+    expect(refused).toEqual({
+      status: 400,
+      body: {
+        refused: "rate_limited",
+        message: "One sender starts at most 20 conversations an hour.",
+      },
+    });
+    expect(await rows(pluginId)).toEqual([]);
+    expect(await bindingsOf(pluginId)).toEqual([]);
+    const others = await env.DB.prepare(
+      `SELECT count(*) AS n FROM plugin_rate_admission
+        WHERE plugin_id = ? AND rate <> 'conversation-starts'`,
+    )
+      .bind(pluginId)
+      .first<{ n: number }>();
+    expect(others?.n).toBe(0);
+    // Another sender still starts one.
+    expect(
+      await deliver(pluginId, {
+        conversation: "T1:C9:500.2",
+        from: "T1:U43",
+        key: "T1:C9:500.2",
+        text: "@dx mine",
+        start: true,
+      }),
+    ).toMatchObject({ status: 200, body: { created: true } });
+  });
+
+  it("delivers, once, an accepted message whose delivery never ran, from the cron", async () => {
+    const { ada, pluginId } = await acme();
+    // The isolate died between the answer and the open: the binding and its
+    // opening message are written, the Thread is not.
+    const threadId = await conversationThreadId(
+      pluginId,
+      "chat",
+      "T1:C9:600.1",
+    );
+    const twoMinutesAgo = new Date(Date.now() - 120_000).toISOString();
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO channel_thread
+           (plugin_id, kind, conversation, thread_id, place, owner_user_id, first_key, project_id, created_at)
+         VALUES (?, 'chat', 'T1:C9:600.1', ?, 'channel', ?, 'T1:C9:600.1', NULL, ?)`,
+      ).bind(pluginId, threadId, ada.userId, twoMinutesAgo),
+      env.DB.prepare(
+        `INSERT INTO channel_inbox
+           (plugin_id, key, thread_id, sender_user_id, text, state, received_at, next_attempt_at)
+         VALUES (?1, 'T1:C9:600.1', ?2, ?3, '@dx is the queue stuck?', 'accepted', ?4, ?5),
+                (?1, 'T1:C9:600.2', ?2, ?3, 'the EU one', 'accepted', ?4, ?5)`,
+      ).bind(pluginId, threadId, ada.userId, twoMinutesAgo, minuteAgo()),
+    ]);
+    expect(await sweepConversationMessages(handles)).toEqual({
+      due: 2,
+      delivered: 2,
+    });
+    await vi.waitFor(() => expect(admittedIn(threadId)).toHaveLength(2));
+    expect(admittedIn(threadId)).toEqual([
+      expect.stringMatching(/ first: .*@dx is the queue stuck\?$/s),
+      expect.stringMatching(/ user: .*the EU one$/s),
+    ]);
+    expect(
+      await env.DB.prepare("SELECT owner_user_id FROM threads WHERE id = ?")
+        .bind(threadId)
+        .first(),
+    ).toEqual({ owner_user_id: ada.userId });
+    // The next run finds nothing left, and the same key is a repeat.
+    expect(await sweepConversationMessages(handles)).toEqual({
+      due: 0,
+      delivered: 0,
+    });
+    expect(
+      await deliver(pluginId, {
+        conversation: "T1:C9:600.1",
+        from: "T1:U42",
+        key: "T1:C9:600.2",
+        text: "the EU one",
+      }),
+    ).toMatchObject({ body: { threadId, repeated: true } });
+    expect(admittedIn(threadId)).toHaveLength(2);
+    expect((await rows(pluginId)).map(({ state }) => state)).toEqual([
+      "delivered",
+      "delivered",
+    ]);
+    // An hour on, a message still undelivered is given up.
+    await env.DB.prepare(
+      `INSERT INTO channel_inbox
+         (plugin_id, key, thread_id, sender_user_id, text, state, received_at, next_attempt_at)
+       VALUES (?1, 'T1:C9:600.3', 'thr_missing', ?2, 'lost', 'accepted', ?3, ?3)`,
+    )
+      .bind(
+        pluginId,
+        ada.userId,
+        new Date(Date.now() - 3_700_000).toISOString(),
+      )
+      .run();
+    await sweepConversationMessages(handles);
+    expect(
+      await env.DB.prepare(
+        "SELECT state, text FROM channel_inbox WHERE plugin_id = ? AND key = 'T1:C9:600.3'",
+      )
+        .bind(pluginId)
+        .first(),
+    ).toEqual({ state: "failed", text: null });
+  });
+
+  it("declines a message for an archived bound Thread", async () => {
+    const { pluginId } = await acme();
+    const opened = await deliver(pluginId, {
+      conversation: "T1:C9:700.1",
+      from: "T1:U42",
+      key: "T1:C9:700.1",
+      text: "@dx start",
+      start: true,
+    });
+    const threadId = opened.body.threadId;
+    await env.DB.prepare(
+      "UPDATE threads SET lifecycle_state = 'archived' WHERE id = ?",
+    )
+      .bind(threadId)
+      .run();
+    expect(
+      await deliver(pluginId, {
+        conversation: "T1:C9:700.1",
+        from: "T1:U42",
+        key: "T1:C9:700.2",
+        text: "still there?",
+      }),
+    ).toEqual({
+      status: 200,
+      body: {
+        declined: "thread_closed",
+        url: `${origin}/threads/${String(threadId)}`,
+      },
+    });
+    // Ben may not post into it: he hears that, not that it is closed.
+    expect(
+      await deliver(pluginId, {
+        conversation: "T1:C9:700.1",
+        from: "T1:U43",
+        key: "T1:C9:700.3",
+        text: "me too",
+      }),
+    ).toEqual({ status: 200, body: { declined: "sender_not_allowed" } });
+    expect(await rows(pluginId)).toHaveLength(1);
+    await vi.waitFor(() => expect(admittedIn(threadId)).toHaveLength(1));
+  });
+
+  it("counts a start only when it opens a Thread", async () => {
+    const { pluginId } = await acme();
+    const first = {
+      conversation: "T1:C9:800.1",
+      from: "T1:U42",
+      text: "@dx look",
+      start: true,
+    };
+    expect(
+      await deliver(pluginId, { ...first, key: "T1:C9:800.1" }),
+    ).toMatchObject({ body: { created: true } });
+    // Another @dx in the same Slack thread is a message, not a start.
+    expect(
+      await deliver(pluginId, {
+        ...first,
+        key: "T1:C9:800.2",
+        text: "@dx and now?",
+      }),
+    ).toMatchObject({ body: { created: false, repeated: false } });
+    expect(await rateCounts(pluginId)).toEqual({
+      "conversation-install": 2,
+      "conversation-messages": 2,
+      "conversation-starts": 1,
+    });
+  });
+
+  it("opens a Thread only in a Project of the install's workspace", async () => {
+    const { ada, team, pluginId } = await acme();
+    // A Project of Beta, another workspace (a person belongs to one at a
+    // time, so Ada's own Project there is left from before she moved), and
+    // Ada's personal Project: Acme's plugin reaches neither.
+    const beta = await workspace([[await signUp("bea"), "owner"]]);
+    const project = async (workspaceId: string | null) => {
+      const id = `prj_${crypto.randomUUID()}`;
+      const at = new Date().toISOString();
+      await env.DB.prepare(
+        `INSERT INTO projects (id, owner_user_id, workspace_id, name, runner_profile_id, created_at, updated_at)
+         VALUES (?, ?, ?, 'P', 'a1.medium', ?, ?)`,
+      )
+        .bind(id, ada.userId, workspaceId, at, at)
+        .run();
+      return id;
+    };
+    // The install's workspace, as dx recorded it.
+    const acmeWorkspace = (
+      await env.DB.prepare("SELECT target_id FROM trusted_plugin WHERE id = ?")
+        .bind(pluginId)
+        .first<{ target_id: string }>()
+    )?.target_id;
+    expect(acmeWorkspace).toBe(team.id);
+    for (const projectId of [await project(beta.id), await project(null)])
+      expect(
+        await deliver(pluginId, {
+          conversation: `T1:C9:900.${projectId}`,
+          from: "T1:U42",
+          key: `T1:C9:900.${projectId}`,
+          text: "@dx here",
+          start: true,
+          projectId,
+        }),
+      ).toEqual({ status: 200, body: { declined: "project_not_reachable" } });
+    expect(await bindingsOf(pluginId)).toEqual([]);
+    expect(await rows(pluginId)).toEqual([]);
+    const acmeProject = await project(acmeWorkspace ?? "");
+    const opened = await deliver(pluginId, {
+      conversation: "T1:C9:900.2",
+      from: "T1:U42",
+      key: "T1:C9:900.2",
+      text: "@dx here",
+      start: true,
+      projectId: acmeProject,
+    });
+    expect(opened).toMatchObject({ status: 200, body: { created: true } });
+    expect(
+      await env.DB.prepare("SELECT project_id FROM threads WHERE id = ?")
+        .bind(opened.body.threadId)
+        .first(),
+    ).toEqual({ project_id: acmeProject });
+  });
+
+  it("puts off messages the cron cannot deliver, and fails one that can never open its Thread", async () => {
+    const { ada, pluginId } = await acme();
+    const opened = await deliver(pluginId, {
+      conversation: "T1:C9:950.1",
+      from: "T1:U42",
+      key: "T1:C9:950.1",
+      text: "@dx start",
+      start: true,
+    });
+    const threadId = String(opened.body.threadId);
+    // Its agent stops answering, and 50 replies wait.
+    flue.down.add(threadId);
+    const twoMinutesAgo = new Date(Date.now() - 120_000).toISOString();
+    await env.DB.batch(
+      Array.from({ length: 50 }, (_, index) =>
+        env.DB.prepare(
+          `INSERT INTO channel_inbox
+             (plugin_id, key, thread_id, sender_user_id, text, state, received_at, next_attempt_at)
+           VALUES (?, ?, ?, ?, 'stuck', 'accepted', ?, ?)`,
+        ).bind(
+          pluginId,
+          `T1:C9:950.${index + 2}`,
+          threadId,
+          ada.userId,
+          twoMinutesAgo,
+          minuteAgo(),
+        ),
+      ),
+    );
+    // A later conversation whose isolate died before its open; its Project
+    // is gone, so it can never open.
+    const lostThread = await conversationThreadId(
+      pluginId,
+      "chat",
+      "T1:C9:960.1",
+    );
+    const later = new Date(Date.now() - 90_000).toISOString();
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO channel_thread
+           (plugin_id, kind, conversation, thread_id, place, owner_user_id, first_key, project_id, created_at)
+         VALUES (?, 'chat', 'T1:C9:960.1', ?, 'channel', ?, 'T1:C9:960.1', 'prj_gone', ?)`,
+      ).bind(pluginId, lostThread, ada.userId, later),
+      env.DB.prepare(
+        `INSERT INTO channel_inbox
+           (plugin_id, key, thread_id, sender_user_id, text, state, received_at, next_attempt_at)
+         VALUES (?, 'T1:C9:960.1', ?, ?, '@dx gone', 'accepted', ?, ?)`,
+      ).bind(
+        pluginId,
+        lostThread,
+        ada.userId,
+        later,
+        new Date(Date.now() - 30_000).toISOString(),
+      ),
+    ]);
+    const now = Date.now();
+    // The first run tries the 50 that were due first; none delivers.
+    expect(await sweepConversationMessages(handles, now)).toEqual({
+      due: 50,
+      delivered: 0,
+    });
+    // They wait now, so the next run reaches the one behind them.
+    expect(await sweepConversationMessages(handles, now)).toEqual({
+      due: 1,
+      delivered: 0,
+    });
+    const state = (key: string) =>
+      env.DB.prepare(
+        "SELECT state, attempts FROM channel_inbox WHERE plugin_id = ? AND key = ?",
+      )
+        .bind(pluginId, key)
+        .first();
+    expect(await state("T1:C9:960.1")).toEqual({
+      state: "failed",
+      attempts: 1,
+    });
+    expect(await state("T1:C9:950.2")).toEqual({
+      state: "accepted",
+      attempts: 1,
+    });
+    // Once the agent answers and their turn comes, they arrive, once each.
+    flue.down.delete(threadId);
+    expect(await sweepConversationMessages(handles, now + 120_000)).toEqual({
+      due: 50,
+      delivered: 50,
+    });
+    expect(admittedIn(threadId)).toHaveLength(51);
+  });
+});

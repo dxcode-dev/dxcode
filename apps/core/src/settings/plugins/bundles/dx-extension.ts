@@ -876,7 +876,7 @@ const readChannels = (
     skipUnknownFields(
       skipField,
       item,
-      ["kind", "title", "address"],
+      ["kind", "title", "address", "receive"],
       `${label}[${index}]`,
     );
     if (!isRecord(item))
@@ -925,7 +925,24 @@ const readChannels = (
         ok: false,
         reason: `${at}.title is required: up to 48 characters, as Settings names the kind, such as "Slack".`,
       };
-    value.push({ kind: kind.value, title, address });
+    // Messages come in only on a kind with linked accounts, which tell dx
+    // who sent them.
+    if (item.receive !== undefined && typeof item.receive !== "boolean")
+      return {
+        ok: false,
+        reason: `${at}.receive must be true or false.`,
+      };
+    if (item.receive === true && address !== "account")
+      return {
+        ok: false,
+        reason: `${at}: only a kind on "account" receives messages; dx finds each sender by the account they linked.`,
+      };
+    value.push({
+      kind: kind.value,
+      title,
+      address,
+      ...(item.receive === true ? { receive: true as const } : {}),
+    });
   }
   return { ok: true, value };
 };

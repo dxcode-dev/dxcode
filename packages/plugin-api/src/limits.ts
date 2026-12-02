@@ -6,7 +6,8 @@
  * no schema, so a package the web app loads first (`@dx/domain`,
  * `@dx/api`) reads it as `@dxcode/plugin-api/limits` without the table.
  *
- * Counts over time (`perMinute`, `perHour`) are each the `max` of a rate in
+ * Counts over time (`perMinute`, `perHour`, or a name ending in either,
+ * such as `startsPerHour`) are each the `max` of a rate in
  * the operation's `rates`, which Core's dispatcher counts (decided
  * 2026-12-02); `generate` fails one that no rate counts. Counts within one
  * call (`perCall`, `perDelivery`) stay with the call.
@@ -61,6 +62,15 @@ export const PLUGIN_LIMITS = {
     subjectChars: 100,
     messageChars: 300,
     keyChars: 128,
+  },
+  "conversations.receive": {
+    startsPerHour: 20,
+    messagesPerMinute: 30,
+    installPerHour: 600,
+    textChars: 30_000,
+    keyChars: 200,
+    conversationChars: 256,
+    fromChars: 256,
   },
   "agents.run": {
     messageChars: 32_000,

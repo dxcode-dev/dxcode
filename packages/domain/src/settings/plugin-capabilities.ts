@@ -1,6 +1,7 @@
 import {
   listInWords,
   PLUGIN_HOOKS,
+  PLUGIN_OPERATIONS,
   PLUGIN_PERMISSION_REVIEW,
 } from "@dxcode/plugin-api";
 import type {
@@ -17,6 +18,7 @@ import {
 } from "./plugin-bundle.js";
 import {
   channelAddress,
+  channelReceives,
   channelTitle,
   type PluginChannel,
 } from "./plugin-channel.js";
@@ -171,8 +173,12 @@ export const pluginCapabilities = (
       }`,
     );
   // Channels: dx hands it people's addresses, one delivery at a time.
-  for (const channel of code.channels ?? [])
+  // A kind with `receive` also brings people's messages in, as them.
+  for (const channel of code.channels ?? []) {
     add(`channel:${channel.kind}`, channelText(channel));
+    if (channelReceives(channel))
+      add(`receive:${channel.kind}`, receiveText(channel.kind));
+  }
   if (permissions.notifications === true)
     add("notifications", review.notifications.install(NO_MANIFEST));
   // Schedules and listeners: on the program when there is one, else inside
@@ -221,6 +227,10 @@ const channelText = (channel: PluginChannel) =>
   channelAddress(channel) === "phone"
     ? "Places dx's urgent calls: it receives the phone numbers people confirmed"
     : `Delivers dx's notifications on ${channelTitle(channel)}: it receives the ${channelTitle(channel)} account each person linked`;
+
+/** A kind that brings messages in, as the install review says it. */
+const receiveText = (kind: string) =>
+  `${PLUGIN_OPERATIONS["conversations.receive"].review(NO_MANIFEST)} (${kind})`;
 
 /** The internal names of where plugin code runs, as a person reads them. */
 const HOST_CHANGE_TEXT: Readonly<Record<string, string>> = {
@@ -282,6 +292,8 @@ export const pluginPermissionChangeText = (
     case "service":
       return value.charAt(0).toUpperCase() + value.slice(1);
     case "notifications":
+      if (value.startsWith("receive:"))
+        return receiveText(value.slice("receive:".length));
       return value === "send"
         ? "Notifies people about Threads"
         : channelText(

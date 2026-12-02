@@ -1,5 +1,6 @@
 import { RpcTarget } from "cloudflare:workers";
 import {
+  channelReceives,
   EnvironmentVariableName,
   EnvironmentVariableRepository,
   generateThreadTitle,
@@ -12,11 +13,7 @@ import {
   pluginThreadGrants,
   type UserId,
 } from "@dx/domain";
-import {
-  PLUGIN_OPERATIONS,
-  type PluginCallGrants,
-  type PluginOperationName,
-} from "@dxcode/plugin-api";
+import { PLUGIN_OPERATIONS, type PluginCallGrants } from "@dxcode/plugin-api";
 import { D1Client } from "@effect/sql-d1";
 import { getLogger } from "@logtape/logtape";
 import { Effect, Layer, Option, Result, Schema } from "effect";
@@ -387,6 +384,13 @@ export const pluginCallInfo = (
         (dependencies.install.code.channels ?? []).some(
           (channel) => channel.address === "account",
         ),
+      // Messages from outside conversations, as the people who linked
+      // their senders through this install: never a repository's plugin or
+      // a draft, which nobody's links went through.
+      conversations:
+        dependencies.install.scope !== "repository" &&
+        dependencies.install.draft === undefined &&
+        (dependencies.install.code.channels ?? []).some(channelReceives),
     },
     // ─── Hosts ───
     ...(dependencies.install.code.hosts === undefined
@@ -400,21 +404,6 @@ export const pluginCallInfo = (
       ? {}
       : { calledBy: dependencies.calledBy }),
   };
-};
-
-/**
- * Refuses input that does not fit the operation's input schema in the
- * table. Core's dispatcher checks it for every call; a method a plugin's
- * code reaches on this RPC stub directly checks it again, as the grants are,
- * so its lengths stay the schema's and Core compares none of its own.
- */
-const fitsInput = (name: PluginOperationName, input: unknown) => {
-  if (
-    !Schema.is(PLUGIN_OPERATIONS[name].input as Schema.Codec<unknown>)(
-      input ?? {},
-    )
-  )
-    throw refused("bad_input", `${name} takes other input.`);
 };
 
 /** Whether a host name is one `network` grants: exact, or `*.` subdomains. */
@@ -491,6 +480,9 @@ export class PluginHost extends RpcTarget {
         bindings: dependencies.bindings,
         store: dependencies.store ?? PluginStore.layer(dependencies.db),
         threads: this.#threads(),
+        ...(dependencies.accounts === undefined
+          ? {}
+          : { accounts: dependencies.accounts }),
         ...(dependencies.waitUntil === undefined
           ? {}
           : { waitUntil: dependencies.waitUntil }),
@@ -1265,28 +1257,10 @@ export class PluginHost extends RpcTarget {
         "wrong_context",
         "threads.create runs only for a webhook trigger.",
       );
+    // The prompt's and title's lengths and the projectId's shape are in
+    // the operation's input schema, which Core's dispatcher checked.
     if (typeof options.prompt !== "string" || options.prompt.trim() === "")
       throw refused("bad_input", "threads.create needs a prompt.");
-    if (options.prompt.length > limits.create.promptChars)
-      throw refused(
-        "too_large",
-        `A Thread's prompt is at most ${limits.create.promptChars.toLocaleString("en-US")} characters.`,
-      );
-    if (
-      options.projectId !== undefined &&
-      (typeof options.projectId !== "string" ||
-        !/^prj_[A-Za-z0-9_-]{1,64}$/.test(options.projectId))
-    )
-      throw refused("bad_input", "projectId must be a dx Project ID.");
-    if (
-      options.title !== undefined &&
-      (typeof options.title !== "string" ||
-        options.title.length > limits.create.titleChars)
-    )
-      throw refused(
-        "bad_input",
-        `A Thread title is text of at most ${limits.create.titleChars} characters.`,
-      );
     this.#threadsCreated += 1;
     if (this.#threadsCreated > limits.create.perDelivery)
       throw refused(
@@ -1369,7 +1343,6 @@ export class PluginHost extends RpcTarget {
    * resolves its exit code and output, also when it exits non-zero.
    */
   async exec(request: unknown) {
-    fitsInput("exec", request);
     const dependencies = this.#notArchivedLive("run commands");
     const { install, threadId, shellGate } = dependencies;
     if (install.code.permissions.shell !== true)
@@ -1609,7 +1582,9 @@ export class PluginHost extends RpcTarget {
         `dx has no host named ${String(kind).slice(0, 32)}.`,
       );
     }
-    if (typeof fn !== "string" || !/^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/.test(fn)) {
+    // The function name's shape and length are in the operation's input
+    // schema, which Core's dispatcher checked.
+    if (typeof fn !== "string") {
       log("failed", "bad function name");
       throw refused(
         "bad_input",
@@ -1719,7 +1694,6 @@ export class PluginHost extends RpcTarget {
    * (notifications/plugin-send.ts). Returns how each was reached.
    */
   async notificationsSend(options: unknown) {
-    fitsInput("notifications.send", options);
     const dependencies = this.#check();
     const { install } = dependencies;
     if (
@@ -1858,7 +1832,9 @@ export class PluginHost extends RpcTarget {
     const input = (options ?? {}) as Record<string, unknown>;
     const deliveryId = input.deliveryId;
     const choice = input.choice;
-    if (typeof choice !== "string" || !/^[a-z][a-z0-9_]{0,31}$/.test(choice))
+    // The choice id's shape and length are in the operation's input schema,
+    // which Core's dispatcher checked.
+    if (typeof choice !== "string")
       throw refused(
         "bad_input",
         "choice is a choice id from the delivery's ask.",
@@ -1894,7 +1870,6 @@ export class PluginHost extends RpcTarget {
 
   /** The ask this install opened under `id`, or null. */
   async #senderAsk(id: unknown) {
-    fitsInput("asks.get", { id });
     const dependencies = this.#check();
     if (pluginCallInfo(dependencies).grants.notificationsSend !== true)
       throw refused(
@@ -2008,3 +1983,22 @@ const deliveryThreadId = async (
     .join("");
   return `thr_${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 };
+
+/**
+ * What plugin code is handed for one call: its one door into dx,
+ * `call(name, input)`, which Core's dispatcher checks against the
+ * operation's input schema and the call's grants. Plugin code shares its
+ * runtime's isolate, so it is never handed the `PluginHost` itself, whose
+ * other methods would let it skip that check.
+ */
+export class PluginCalls extends RpcTarget {
+  readonly #host: PluginHost;
+  constructor(host: PluginHost) {
+    super();
+    this.#host = host;
+  }
+  /** QuickJS says it runs there; a Dynamic Worker sends two arguments. */
+  call(name: unknown, input: unknown, from?: unknown) {
+    return this.#host.call(name, input, from === "quickjs" ? from : undefined);
+  }
+}

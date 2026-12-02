@@ -1,4 +1,4 @@
-import { pluginThreadGrants, readStatePath } from "@dx/domain";
+import { channelReceives, pluginThreadGrants, readStatePath } from "@dx/domain";
 import {
   DISPATCHER_REFUSALS,
   PLUGIN_REFUSALS,
@@ -13,6 +13,7 @@ import {
 } from "@dxcode/plugin-api";
 import { Cause, Effect, Exit, type Layer, Schema } from "effect";
 import type { Bindings } from "../../http/types.js";
+import type { LinkedAccounts } from "../../notifications/accounts.js";
 import type { ThreadsLayer } from "../../threads/threads.js";
 import { insertPluginAudit, type PluginAuditOutcome } from "../audit/audit.js";
 import {
@@ -59,13 +60,13 @@ export interface OperationCall {
    * How the operation's input schema checks the input:
    * - `strict` (a program's `POST /<operation>`): JSON from outside dx,
    *   decoded, and a field the operation does not take is refused.
-   * - `checked` (plugin code inside dx, the default): refused when it does
-   *   not fit the schema, such as a text over its length; the binding gets
-   *   the input as the runtime sent it.
-   * - `paths` (DX_API's older paths): passed as read to the functions,
-   *   which answer it with the codes those paths always had.
+   * - `checked` (the default: plugin code inside dx, and DX_API's older
+   *   paths): refused when it does not fit the schema, such as a text over
+   *   its length; the binding gets the input as it was sent.
+   * There is no mode that skips the schema: every operation's input passes
+   * it, wherever the call comes from.
    */
-  readonly input?: "strict" | "checked" | "paths";
+  readonly input?: "strict" | "checked";
   /**
    * Keeps work an operation starts alive after its answer, such as a new
    * Thread's first-message delivery.
@@ -75,6 +76,11 @@ export interface OperationCall {
   readonly store: Layer.Layer<PluginStore>;
   /** The Threads service, built once where the call entered Core. */
   readonly threads: ThreadsLayer;
+  /**
+   * Linked accounts, built once where the call entered Core; absent for a
+   * program, which has no operation that reads them.
+   */
+  readonly accounts?: Layer.Layer<LinkedAccounts>;
   /**
    * The plugin call's own host, for operations that keep state per call
    * (prompts, commands, posts per call); absent for a program.
@@ -121,6 +127,8 @@ export type OperationAnswer =
       readonly message: string;
       /** How DX_API's paths answered this refusal (refusal.ts). */
       readonly path?: { readonly status: number; readonly code: string };
+      /** The input field the operation's schema refused, when one was. */
+      readonly field?: string;
     };
 
 type Input<Name extends PluginOperationName> = {
@@ -187,6 +195,9 @@ const storage = <A>(
 };
 
 /** A program-form reply from dx's install actions, as a value or refusal. */
+/** A function's reply refused the call from this HTTP status on. */
+const HTTP_REFUSED_FROM = 400;
+
 const fromReply = async <A>(
   reply: Promise<{
     readonly status: number;
@@ -197,7 +208,7 @@ const fromReply = async <A>(
 ): Promise<A | Audited<A>> => {
   const settled = await reply;
   const body = (settled.body ?? {}) as Record<string, unknown>;
-  if (settled.status >= 400) {
+  if (settled.status >= HTTP_REFUSED_FROM) {
     const error = body.error as
       | { readonly code?: unknown; readonly message?: unknown }
       | undefined;
@@ -411,6 +422,48 @@ const BINDINGS: { readonly [Name in PluginOperationName]: Binding<Name> } = {
     hostOf(call).asksAnswer(text(id), options),
   "asks.close": (call, { id }) => hostOf(call).asksClose(text(id)),
   "accounts.complete": (call, input) => hostOf(call).accountsComplete(input),
+  "conversations.receive": async (call, input) => {
+    const { install } = call;
+    if (install.scope === "repository" || install.draft !== undefined)
+      throw refused(
+        "wrong_context",
+        "Only an installed plugin receives conversations: links go through an install.",
+      );
+    // Handed in where the call entered Core, never built here per call.
+    const accounts = call.accounts;
+    if (accounts === undefined)
+      throw refused("unavailable", "This plugin call has no linked accounts.");
+    const [conversations, linked, threads, auth] = await Promise.all([
+      import("../../conversations/receive.js"),
+      import("../../notifications/accounts.js"),
+      import("../../threads/threads.js"),
+      import("../../auth/requirements.js"),
+    ]);
+    const origin = await Effect.runPromise(
+      auth.loadAuthenticationRequirements(call.bindings),
+    )
+      .then((requirements) => new URL(requirements.authUrl).origin)
+      .catch(() => "");
+    return conversations.receiveConversationMessage(
+      {
+        db: call.db,
+        threads: (question) => threads.withThreads(call.threads, question),
+        actorOf: threads.ownerPrincipal,
+        accounts: (question) => linked.askLinkedAccounts(accounts, question),
+        origin,
+        ...(call.waitUntil === undefined ? {} : { waitUntil: call.waitUntil }),
+      },
+      {
+        pluginId: install.pluginId,
+        scope: install.scope,
+        targetId: install.targetId,
+        kinds: (install.code.channels ?? [])
+          .filter(channelReceives)
+          .map(({ kind }) => kind),
+      },
+      input,
+    );
+  },
   "identity.token": async (call, { audience, ttlSeconds }) => {
     const { requests, install } = await actingInstall(call);
     return fromReply(
@@ -496,6 +549,56 @@ const callCountsOf = (call: OperationCall) => {
   return counts;
 };
 
+/**
+ * The refusal a check in the table names for its failure (`dx/refusal` in
+ * its annotations, such as `textOfAtMost`'s `too_large`), when one does.
+ */
+const refusalInSchemaIssue = (
+  cause: Cause.Cause<unknown>,
+): PluginRefusal | undefined => {
+  const issue = (Cause.squash(cause) as { readonly issue?: unknown }).issue;
+  const visit = (node: unknown): PluginRefusal | undefined => {
+    if (node === null || typeof node !== "object") return undefined;
+    const value = node as {
+      readonly filter?: { readonly annotations?: Record<string, unknown> };
+      readonly issue?: unknown;
+      readonly issues?: ReadonlyArray<unknown>;
+    };
+    const named = value.filter?.annotations?.["dx/refusal"];
+    if (isRefusal(named)) return named;
+    for (const child of [value.issue, ...(value.issues ?? [])]) {
+      const found = visit(child);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  };
+  return visit(issue);
+};
+
+/** The top-level input field a schema refused, when the issue names one. */
+const fieldOfSchemaIssue = (
+  cause: Cause.Cause<unknown>,
+): string | undefined => {
+  const issue = (Cause.squash(cause) as { readonly issue?: unknown }).issue;
+  const visit = (node: unknown): string | undefined => {
+    if (node === null || typeof node !== "object") return undefined;
+    const value = node as {
+      readonly path?: ReadonlyArray<unknown>;
+      readonly issue?: unknown;
+      readonly issues?: ReadonlyArray<unknown>;
+    };
+    // A pointer issue carries the path to what it refused.
+    if (Array.isArray(value.path) && typeof value.path[0] === "string")
+      return value.path[0];
+    for (const child of [value.issue, ...(value.issues ?? [])]) {
+      const found = visit(child);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  };
+  return visit(issue);
+};
+
 /** What a schema refused, as one line: `Expected "start" | "end" at ["options"]["from"]`. */
 const schemaIssueOf = (cause: Cause.Cause<unknown>) => {
   const error = Cause.squash(cause);
@@ -579,46 +682,59 @@ export const dispatchPluginOperation = async (
     typeof input === "object" && input !== null && !Array.isArray(input)
       ? input
       : {};
-  // A program's JSON comes from outside dx: its schema checks it first, and
-  // a field the operation does not take is refused, not dropped.
-  const check = call.input ?? "checked";
-  if (check !== "paths") {
-    // An optional field set to null or undefined is absent, as plugin code
-    // means it; the binding gets the input as it was sent.
-    const given = withAbsentOptionals(
-      operation.input.ast,
-      check === "strict" ? (input ?? {}) : fields,
-    );
-    const decoded = Schema.decodeUnknownExit(
-      operation.input as Schema.Codec<unknown>,
-      { onExcessProperty: check === "strict" ? "error" : "ignore" },
-    )(given);
-    if (Exit.isFailure(decoded)) {
-      await auditRow(call, operation, record(fields)).refusedBefore(
-        "bad_input",
-      );
-      return {
-        refused: "bad_input",
-        message: `${operation.name} takes other input: ${schemaIssueOf(decoded.cause)}`,
-      };
-    }
-    if (check === "strict") fields = decoded.value;
-  }
-  const row = auditRow(call, operation, record(fields));
+  // The grant first: a call the install may not make learns nothing of
+  // the operation's input.
   if (operation.grant !== undefined && call.grants[operation.grant] !== true) {
     const message = `${call.install.name} was not granted ${operation.name}.`;
-    await row.refusedBefore("not_granted");
+    await auditRow(call, operation, record(fields)).refusedBefore(
+      "not_granted",
+    );
     return { refused: "not_granted", message };
   }
+  // Then the operation's input schema, for every call. A program's JSON
+  // comes from outside dx: a field the operation does not take is refused,
+  // not dropped.
+  const strict = call.input === "strict";
+  // An optional field set to null or undefined is absent, as plugin code
+  // means it; the binding gets the input as it was sent.
+  const given = withAbsentOptionals(
+    operation.input.ast,
+    strict ? (input ?? {}) : fields,
+  );
+  const decoded = Schema.decodeUnknownExit(
+    operation.input as Schema.Codec<unknown>,
+    { onExcessProperty: strict ? "error" : "ignore" },
+  )(given);
+  if (Exit.isFailure(decoded)) {
+    // A length check in the table says it is `too_large`; any other misfit
+    // is `bad_input`.
+    const named = refusalInSchemaIssue(decoded.cause);
+    const refusal: PluginRefusal =
+      named !== undefined &&
+      (operation.refusals as ReadonlyArray<PluginRefusal>).includes(named)
+        ? named
+        : "bad_input";
+    await auditRow(call, operation, record(fields)).refusedBefore(refusal);
+    const field = fieldOfSchemaIssue(decoded.cause);
+    return {
+      refused: refusal,
+      message: `${operation.name} takes other input: ${schemaIssueOf(decoded.cause)}`,
+      ...(field === undefined ? {} : { field }),
+    };
+  }
+  if (strict) fields = decoded.value;
+  const row = auditRow(call, operation, record(fields));
   // The operation's rates, counted here for every runtime. Most are
   // admitted before the binding runs; those marked `admittedBy: "binding"`
   // when the binding starts using them, after its own checks. A call's own
   // counts are taken before any wait, so operations a plugin starts
   // together share them in order. A call refused, failed, or whose answer
-  // used none of a rate (`keep`) gives its count back.
-  const rates = ((
-    operation as { readonly rates?: ReadonlyArray<PluginOperationRate> }
-  ).rates ?? []) as ReadonlyArray<PluginOperationRate>;
+  // used none of a rate (`keep`) gives its count back. A rate whose `when`
+  // this input does not match passes the call by.
+  const rates = (
+    ((operation as { readonly rates?: ReadonlyArray<PluginOperationRate> })
+      .rates ?? []) as ReadonlyArray<PluginOperationRate>
+  ).filter((rate) => rate.when?.(record(fields)) ?? true);
   const byBinding = rates.filter((rate) => rate.admittedBy === "binding");
   const upfront = rates.filter((rate) => rate.admittedBy !== "binding");
   const counts = callCountsOf(call);

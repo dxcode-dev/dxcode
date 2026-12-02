@@ -4,7 +4,7 @@ import type {
   QuickJSHandle,
 } from "quickjs-emscripten-core";
 import { getCodeWasm } from "../code/providers/wasm.js";
-import type { PluginCallInfo, PluginHost } from "./host.js";
+import type { PluginCallInfo, PluginCalls } from "./host.js";
 import { RUNTIME_MODULE } from "./runtime.js";
 
 /**
@@ -161,7 +161,7 @@ export const runPluginInQuickJS = async (input: {
   readonly modules: Readonly<Record<string, string>>;
   readonly operation: QuickJSPluginOperation;
   readonly call?: PluginCallInfo;
-  readonly host?: PluginHost;
+  readonly host?: PluginCalls;
   readonly wallMs: number;
 }): Promise<unknown> => {
   const wasm = await getCodeWasm();

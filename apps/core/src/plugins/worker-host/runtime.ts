@@ -540,6 +540,8 @@ const context = (call, dx, time) => {
   if (derived.identity !== undefined) ctx.identity = Object.freeze(derived.identity);
   // Completing a link a person started for a kind it provides on accounts.
   if (derived.accounts !== undefined) ctx.accounts = Object.freeze(derived.accounts);
+  // Messages from outside conversations on a kind it receives.
+  if (derived.conversations !== undefined) ctx.conversations = Object.freeze(derived.conversations);
   if (call.grants.plugins) {
     ctx.plugins = Object.freeze({
       // dx checks the grant and both installs, and audits it.

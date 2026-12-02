@@ -2329,6 +2329,7 @@ getLogger([
 	"deletion"
 ]);
 getLogger(["dx", "notifications"]);
+getLogger(["dx", "conversations"]);
 getLogger(["dx", "sidebar-layout"]);
 getLogger([
 	"dx",
