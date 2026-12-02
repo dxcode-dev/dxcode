@@ -1,10 +1,10 @@
+import { pluginOperation } from "@dxcode/plugin-api";
 import type {
   QuickJSDeferredPromise,
   QuickJSHandle,
 } from "quickjs-emscripten-core";
 import { getCodeWasm } from "../code/providers/wasm.js";
 import type { PluginCallInfo, PluginHost } from "./host.js";
-import { operationServedIn } from "./operations.js";
 import { RUNTIME_MODULE } from "./runtime.js";
 
 /**
@@ -33,7 +33,7 @@ export const QUICKJS_PLUGIN_LIMITS = {
 /**
  * The plugin reaches dx only through `call(name, input)`, Core's dispatcher,
  * and only for the operations the table serves QuickJS
- * (`operationServedIn`); nothing else on the host is reachable.
+ * (the dispatcher refuses the rest); nothing else on the host is reachable.
  */
 const HOST_METHOD = "call";
 
@@ -292,17 +292,16 @@ export const runPluginInQuickJS = async (input: {
           if (method !== HOST_METHOD || host === undefined)
             throw new Error(`dx has no ${method} for plugins here.`);
           const [name, operationInput] = JSON.parse(argsJson) as unknown[];
-          const operation = operationServedIn("quickjs", name);
+          const operation = pluginOperation(name);
           // A prompt or an agent's answer waits on others, not on the code.
-          if (operation.waitsOnPeople !== true)
-            return host.call(name, operationInput);
+          if (operation?.waitsOnPeople !== true)
+            return host.call(name, operationInput, "quickjs");
           if (waitingOnPeople++ === 0) waitingSince = Date.now();
-          return Promise.resolve(host.call(name, operationInput)).finally(
-            () => {
-              if (--waitingOnPeople === 0)
-                deadline += Date.now() - waitingSince;
-            },
-          );
+          return Promise.resolve(
+            host.call(name, operationInput, "quickjs"),
+          ).finally(() => {
+            if (--waitingOnPeople === 0) deadline += Date.now() - waitingSince;
+          });
         })
         .then((value) => {
           if (disposed) return;

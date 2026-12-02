@@ -111,6 +111,7 @@ import type {
   PluginNotifications,
   PluginQuickActionSpec,
   PluginReasoningEffort,
+  PluginRefusal,
   PluginSecrets,
   PluginSelectOptions,
   PluginSettings,
@@ -167,6 +168,7 @@ export type {
   PluginPromptOptions,
   PluginQuickActionSpec,
   PluginReasoningEffort,
+  PluginRefusal,
   PluginSecrets,
   PluginSelectChoice,
   PluginSelectOptions,
@@ -190,6 +192,21 @@ export type {
   ThreadUserMessage,
 } from "./operations.generated.js";
 export { PLUGIN_OPERATION_LIMITS } from "./operations.generated.js";
+
+/**
+ * What a refused operation rejects with: an `Error` whose `code` says why,
+ * from the operation's `refusals` (`PluginOperationTypes`). Any other
+ * failure is dx's own, not an outcome to handle.
+ *
+ * ```js
+ * try { await ctx.storage.set("big", value); }
+ * catch (error) { if (error.code === "too_large") ctx.log.warn("Too big to keep."); else throw error; }
+ * ```
+ */
+export interface PluginRefusedError extends Error {
+  readonly name: "PluginRefused";
+  readonly code: PluginRefusal;
+}
 
 /** The plugin API version this package describes. */
 export const PLUGIN_API_VERSION = 1;

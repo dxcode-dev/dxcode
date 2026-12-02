@@ -611,7 +611,7 @@ describe("plugin services", () => {
       value: 1,
     });
     expect(wrongType.status).toBe(400);
-    expect(wrongType.body).toMatchObject({ error: { code: "bad-input" } });
+    expect(wrongType.body).toMatchObject({ error: { code: "bad_input" } });
     expect(JSON.stringify(wrongType.body)).toContain("key");
     expect((await request("POST", "/storage.set", { value: 1 })).status).toBe(
       400,
@@ -625,19 +625,19 @@ describe("plugin services", () => {
     // empty key is refused before it reaches the store.
     expect(
       await request("POST", "/storage.set", { key: "a", value: 1, Key: "b" }),
-    ).toMatchObject({ status: 400, body: { error: { code: "bad-input" } } });
+    ).toMatchObject({ status: 400, body: { error: { code: "bad_input" } } });
     expect(
       await request("POST", "/storage.set", { key: "", value: 1 }),
-    ).toMatchObject({ status: 400, body: { error: { code: "bad-key" } } });
+    ).toMatchObject({ status: 400, body: { error: { code: "bad_input" } } });
     expect((await request("POST", "/%E0", {})).status).toBe(400);
 
-    // 5. A refusal keeps its status and code.
+    // 5. A refusal keeps its status, with the operation's refusal code.
     const large = await request("POST", "/storage.set", {
       key: "big",
       value: "x".repeat(70_000),
     });
     expect(large.status).toBe(413);
-    expect(large.body).toMatchObject({ error: { code: "too-large" } });
+    expect(large.body).toMatchObject({ error: { code: "too_large" } });
 
     // 1 and 2. Only POST, and only what a program is served.
     for (const path of ["/fetch", "/log", "/secrets.get", "/nothing.here"])
@@ -654,7 +654,11 @@ describe("plugin services", () => {
       path: "",
       value: 1,
     });
-    expect(viewNew).toEqual(viewOld);
+    // The same refusal: the paths keep their code, the operation form says
+    // the refusal.
+    expect(viewNew.status).toBe(viewOld.status);
+    expect(viewOld.body).toMatchObject({ error: { code: "unknown-view" } });
+    expect(viewNew.body).toMatchObject({ error: { code: "not_found" } });
     const opened = await request("POST", "/threads.open", {
       prompt: "Look at the errors.",
       key: "incident-1",
@@ -665,6 +669,7 @@ describe("plugin services", () => {
       key: "incident-1",
     });
     expect(opened.status).toBe(reopenedOld.status);
+    expect(opened.status).toBe(200);
     if (opened.status === 200) {
       const first = (opened.body as { result: Record<string, unknown> }).result;
       expect(first).toMatchObject({ created: true });
@@ -677,8 +682,28 @@ describe("plugin services", () => {
       const postOld = await request("POST", `/threads/${threadId}/messages`, {
         text: "A note.",
       });
+      // Both answer Threads.post's refusal as the plugin refusal it maps
+      // to, with that refusal's status: never 502 for every one.
       expect(postNew.status).toBe(postOld.status);
-      if (postOld.status >= 400) expect(postNew.body).toEqual(postOld.body);
+      expect(postNew.body).toEqual(postOld.body);
+      // A refusal from Threads.post, made certain: the Thread now belongs to
+      // someone else, so the install's owner no longer reaches it.
+      const other = await signup("svc-post-refused@example.com", 43);
+      await env.DB.prepare("UPDATE threads SET owner_user_id = ? WHERE id = ?")
+        .bind(other.userId, threadId)
+        .run();
+      const notFound = {
+        status: 404,
+        body: { error: { code: "thread_not_found" } },
+      };
+      expect(
+        await request("POST", `/threads/${threadId}/messages`, {
+          text: "A note.",
+        }),
+      ).toMatchObject(notFound);
+      expect(
+        await request("POST", "/threads.post", { threadId, text: "A note." }),
+      ).toMatchObject(notFound);
     } else expect(opened.body).toEqual(reopenedOld.body);
     const tokenNew = await request("POST", "/identity.token", {
       audience: "https://cloud.example",
@@ -731,7 +756,7 @@ describe("plugin services", () => {
     expect(await client.call("settings.get", {})).toEqual({});
     await expect(
       client.state.set("big", "x".repeat(70_000)),
-    ).rejects.toMatchObject({ status: 413, code: "too-large" });
+    ).rejects.toMatchObject({ status: 413, code: "too_large" });
     // Its other methods answer as the paths do.
     const viewCall = client.views.set("board", "", 1);
     if (viewOld.status === 200)
@@ -740,8 +765,8 @@ describe("plugin services", () => {
       );
     else
       await expect(viewCall).rejects.toMatchObject({
-        status: viewOld.status,
-        code: (viewOld.body as { error: { code: string } }).error.code,
+        status: viewNew.status,
+        code: (viewNew.body as { error: { code: string } }).error.code,
       });
     if (opened.status === 200)
       expect(

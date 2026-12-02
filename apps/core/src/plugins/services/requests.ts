@@ -4,13 +4,23 @@ import {
   pluginThreadGrants,
   WorkloadIdentityUnauthorized,
 } from "@dx/domain";
-import { PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
+import {
+  PLUGIN_OPERATIONS,
+  type PluginRefusal,
+  pluginOperation,
+} from "@dxcode/plugin-api";
 import { Effect, Option, Result, Schema } from "effect";
 import { loadAuthenticationRequirements } from "../../auth/requirements.js";
 import type { Bindings } from "../../http/types.js";
 import { ownerPrincipal } from "../../threads/owner-principal.js";
 import { workloadIdentityBroker } from "../../workload-identity/broker.js";
+import { PluginStore } from "../store/store.js";
 import type { PluginInstallRecord } from "../worker-host/host.js";
+import {
+  dispatchPluginOperation,
+  programGrants,
+} from "../worker-host/operations.js";
+import { PluginRefused } from "../worker-host/refusal.js";
 import { postPluginThreadMessage } from "../worker-host/thread-access.js";
 import {
   actingUserOf,
@@ -18,9 +28,7 @@ import {
   type ServiceInstall,
 } from "./installs.js";
 import { pluginServiceLogger } from "./log.js";
-import { pluginMcpServerEntries } from "./mcp-server-list.js";
 import { runnablePluginOrb } from "./orb-owner.js";
-import { setServiceViewState } from "./views.js";
 
 /**
  * A plugin service's requests to dx (wiki/plugin-platform-direction.md
@@ -32,8 +40,14 @@ import { setServiceViewState } from "./views.js";
  * still belongs to its workspace). Nothing here reaches a model.
  *
  * Operations: `POST /<operation>` with the operation's input, for each one
- * the operation table serves a program (operations.ts). The paths below are
- * the same operations in the form programs were built against:
+ * the operation table serves a program, through Core's one dispatcher
+ * (worker-host/operations.ts), answered `{ result }` or a refusal with its
+ * HTTP status. The paths below are the same operations, through the same
+ * dispatcher, in the form programs were built against, with the codes they
+ * answered before, except a post's refusal from Threads.post: it is the
+ * operation's refusal, with that refusal's status and its snake_case code
+ * (a Thread out of reach is 404 `thread_not_found`), where it was 502 before.
+ * The paths' own checks keep their kebab-case codes (`not-opened`). Paths:
  * `/state/<key>` (GET, PUT, DELETE), `/state?prefix=` (GET),
  * `/settings` (GET, the install's settings over their defaults),
  * `/views/<viewId>/state` (POST), `/threads` (POST), `/threads/<id>/messages`
@@ -54,9 +68,6 @@ const reply = (status: number, body: unknown = {}): ServiceReply => ({
 const refuse = (status: number, code: string, message: string) =>
   reply(status, { error: { code, message } });
 
-export const STATE_KEY_LIMIT = PLUGIN_OPERATIONS["storage.set"].limits.keys;
-export const STATE_VALUE_BYTES =
-  PLUGIN_OPERATIONS["storage.set"].limits.valueBytes;
 const opens = PLUGIN_OPERATIONS["threads.open"].limits;
 const THREAD_PROMPT_CHARS = opens.promptChars;
 const THREAD_KEY_CHARS = opens.keyChars;
@@ -180,6 +191,42 @@ export const handleServiceRequest = async (
   return result;
 };
 
+/** A refusal's HTTP status in the operation form. */
+const REFUSAL_STATUS: Readonly<Record<PluginRefusal, number>> = {
+  not_granted: 403,
+  wrong_context: 403,
+  no_thread: 400,
+  bad_input: 400,
+  too_large: 413,
+  limit_reached: 413,
+  rate_limited: 429,
+  busy: 429,
+  not_found: 404,
+  thread_not_found: 404,
+  read_only: 403,
+  thread_archived: 409,
+  conflict: 409,
+  denied: 403,
+  too_deep: 400,
+  timed_out: 504,
+  unavailable: 503,
+  failed: 502,
+  call_failed: 502,
+  call_ended: 410,
+};
+
+/**
+ * How the paths answered a storage refusal before operations had refusals
+ * (the install actions and view state keep theirs on the refusal itself).
+ */
+const PATH_REFUSALS: Partial<
+  Readonly<Record<PluginRefusal, { status: number; code: string }>>
+> = {
+  bad_input: { status: 400, code: "bad-key" },
+  too_large: { status: 413, code: "too-large" },
+  limit_reached: { status: 413, code: "too-many-keys" },
+};
+
 const route = async (
   bindings: Bindings,
   db: D1Database,
@@ -195,20 +242,79 @@ const route = async (
     return refuse(400, "bad-path", `${url.pathname} is not a valid path.`);
   }
   const [head, second, third] = decoded;
-  // The operation form: POST /<operation> (operations.ts).
-  if (head?.includes(".") && second === undefined) {
-    const { programOperation } = await import("./operations.js");
-    const answered = await programOperation(
-      { bindings, db, install },
-      request,
-      head,
+  const record = installRecord(install);
+  // Every operation runs through Core's one dispatcher, as a program's.
+  const call = {
+    runtime: "program",
+    install: record,
+    grants: programGrants(record),
+    db,
+    bindings,
+    store: PluginStore.layer(db),
+  } as const;
+  // The operation form: POST /<operation> with the operation's input.
+  const operation = head === undefined ? undefined : pluginOperation(head);
+  if (
+    operation !== undefined &&
+    second === undefined &&
+    (operation.runtimes as ReadonlyArray<string>).includes("program")
+  ) {
+    if (request.method !== "POST")
+      return refuse(405, "method", `Call ${operation.name} with POST.`);
+    const answer = await dispatchPluginOperation(
+      { ...call, strictInput: true },
+      operation.name,
+      request.body ?? {},
     );
-    if (answered !== undefined) return answered;
+    return "refused" in answer
+      ? refuse(REFUSAL_STATUS[answer.refused], answer.refused, answer.message)
+      : reply(200, answer.value === undefined ? {} : { result: answer.value });
   }
+  // The paths programs were built against, as the same operations.
   const body = (request.body ?? {}) as Record<string, unknown>;
+  const run = async (
+    name: string,
+    input: Record<string, unknown>,
+    answered: (value: unknown) => ServiceReply,
+  ): Promise<ServiceReply> => {
+    const answer = await dispatchPluginOperation(call, name, input);
+    if (!("refused" in answer)) return answered(answer.value);
+    const path = answer.path ??
+      PATH_REFUSALS[answer.refused] ?? {
+        status: REFUSAL_STATUS[answer.refused],
+        code: answer.refused.replaceAll("_", "-"),
+      };
+    return refuse(path.status, path.code, answer.message);
+  };
   switch (head) {
-    case "state":
-      return installState(db, install, request.method, second, url, body);
+    case "state": {
+      if (second === undefined) {
+        if (request.method !== "GET")
+          return refuse(405, "method", "List state with GET.");
+        return run(
+          "storage.list",
+          { prefix: url.searchParams.get("prefix") ?? "" },
+          (keys) => reply(200, { keys }),
+        );
+      }
+      if (second.length > 256)
+        return refuse(400, "bad-key", "A state key is 1 to 256 characters.");
+      if (request.method === "GET")
+        return run("storage.get", { key: second }, (value) =>
+          value === undefined
+            ? refuse(404, "not-found", `No state is stored under ${second}.`)
+            : reply(200, { value }),
+        );
+      if (request.method === "DELETE")
+        return run("storage.delete", { key: second }, () => reply(200));
+      if (request.method !== "PUT")
+        return refuse(405, "method", "Use GET, PUT, or DELETE on a state key.");
+      if (!("value" in body))
+        return refuse(400, "bad-body", 'Send { "value": … }.');
+      return run("storage.set", { key: second, value: body.value }, () =>
+        reply(200),
+      );
+    }
     case "views":
       if (
         request.method !== "POST" ||
@@ -216,25 +322,39 @@ const route = async (
         third !== "state"
       )
         break;
-      return setServiceViewState(
-        bindings,
-        installRecord(install),
-        second,
-        body,
+      if (typeof body.path !== "string" || !("value" in body))
+        return refuse(400, "bad-body", 'Send { "path": "…", "value": … }.');
+      return run(
+        "views.set",
+        { viewId: second, path: body.path, value: body.value },
+        (version) => reply(200, { version }),
       );
     case "threads":
       if (request.method !== "POST") break;
       if (second === undefined)
-        return openInstallThread(bindings, db, install, body);
+        return run("threads.open", body, (opened) => reply(200, opened));
       if (third === "messages")
-        return postInstallThread(bindings, db, install, second, body);
+        return run(
+          "threads.post",
+          { threadId: second, text: body.text, wake: body.wake === true },
+          () => reply(200),
+        );
       break;
     case "settings":
       if (request.method !== "GET" || second !== undefined) break;
-      return installSettings(db, install);
+      return run("settings.get", {}, (values) => reply(200, { values }));
     case "id-token":
       if (request.method !== "POST") break;
-      return issueInstallToken(bindings, db, install, body);
+      return run(
+        "identity.token",
+        {
+          audience: body.audience,
+          ...(body.ttlSeconds === undefined
+            ? {}
+            : { ttlSeconds: body.ttlSeconds }),
+        },
+        (token) => reply(200, token),
+      );
     case "mcp":
       if (
         request.method !== "GET" ||
@@ -243,133 +363,13 @@ const route = async (
         install.code.service?.mcp === undefined
       )
         break;
-      return reply(200, {
-        servers: await pluginMcpServerEntries(db, install.pluginId),
-      });
+      return run("mcp.servers", {}, (servers) => reply(200, servers));
   }
   return refuse(
     404,
     "not-found",
     `dx has no ${request.method} ${url.pathname}.`,
   );
-};
-
-// ─── State ─────────────────────────────────────────────────────────────────
-
-/**
- * The install's key-value state, stored by dx (`plugin_install_storage`,
- * the same store `ctx.storage` uses), so replacing the Orb loses nothing.
- */
-export const installState = async (
-  db: D1Database,
-  install: ServiceInstall,
-  method: string,
-  key: string | undefined,
-  url: URL,
-  body: Record<string, unknown>,
-): Promise<ServiceReply> => {
-  if (key === undefined) {
-    if (method !== "GET") return refuse(405, "method", "List state with GET.");
-    const prefix = url.searchParams.get("prefix") ?? "";
-    const { results } = await db
-      .prepare(
-        `SELECT key FROM plugin_install_storage
-          WHERE plugin_id = ? AND substr(key, 1, ?) = ?
-          ORDER BY key LIMIT ?`,
-      )
-      .bind(install.pluginId, prefix.length, prefix, STATE_KEY_LIMIT)
-      .all<{ key: string }>();
-    return reply(200, { keys: results.map((row) => row.key) });
-  }
-  if (key.length < 1 || key.length > 256)
-    return refuse(400, "bad-key", "A state key is 1 to 256 characters.");
-  if (method === "GET") {
-    const row = await db
-      .prepare(
-        "SELECT value_json FROM plugin_install_storage WHERE plugin_id = ? AND key = ?",
-      )
-      .bind(install.pluginId, key)
-      .first<{ value_json: string }>();
-    return row === null
-      ? refuse(404, "not-found", `No state is stored under ${key}.`)
-      : reply(200, { value: JSON.parse(row.value_json) as unknown });
-  }
-  if (method === "DELETE") {
-    await db
-      .prepare(
-        "DELETE FROM plugin_install_storage WHERE plugin_id = ? AND key = ?",
-      )
-      .bind(install.pluginId, key)
-      .run();
-    return reply(200);
-  }
-  if (method !== "PUT")
-    return refuse(405, "method", "Use GET, PUT, or DELETE on a state key.");
-  if (!("value" in body))
-    return refuse(400, "bad-body", 'Send { "value": … }.');
-  const json = JSON.stringify(body.value ?? null);
-  if (new TextEncoder().encode(json).byteLength > STATE_VALUE_BYTES)
-    return refuse(
-      413,
-      "too-large",
-      `A state value is at most ${STATE_VALUE_BYTES.toLocaleString("en-US")} bytes of JSON.`,
-    );
-  // The key limit is checked in the write itself, so concurrent writes
-  // cannot pass it together.
-  const written = await db
-    .prepare(
-      `INSERT INTO plugin_install_storage (plugin_id, key, value_json, updated_at)
-       SELECT ?1, ?2, ?3, ?4
-        WHERE EXISTS (SELECT 1 FROM plugin_install_storage WHERE plugin_id = ?1 AND key = ?2)
-           OR (SELECT count(*) FROM plugin_install_storage WHERE plugin_id = ?1) < ?5
-       ON CONFLICT (plugin_id, key) DO UPDATE SET
-         value_json = excluded.value_json, updated_at = excluded.updated_at`,
-    )
-    .bind(
-      install.pluginId,
-      key,
-      json,
-      new Date().toISOString(),
-      STATE_KEY_LIMIT,
-    )
-    .run();
-  if (written.meta.changes === 0)
-    return refuse(
-      413,
-      "too-many-keys",
-      `A plugin stores at most ${STATE_KEY_LIMIT.toLocaleString("en-US")} keys.`,
-    );
-  return reply(200);
-};
-
-// ─── Settings ──────────────────────────────────────────────────────────────
-
-/** The install's settings, as `ctx.settings.get()` gives function code. */
-export const installSettings = async (
-  db: D1Database,
-  install: ServiceInstall,
-): Promise<ServiceReply> => {
-  const { results } = await db
-    .prepare(
-      "SELECT key, value_json FROM plugin_install_setting WHERE plugin_id = ?",
-    )
-    .bind(install.pluginId)
-    .all<{ key: string; value_json: string }>();
-  const stored = new Map(
-    results.map(({ key, value_json }) => [
-      key,
-      JSON.parse(value_json) as unknown,
-    ]),
-  );
-  const values: Record<string, string | number | boolean> = {};
-  for (const setting of install.code.settings) {
-    const type = setting.type === "string" ? "string" : setting.type;
-    const saved = stored.get(setting.key);
-    const value = typeof saved === type ? saved : setting.default;
-    if (typeof value === type)
-      values[setting.key] = value as string | number | boolean;
-  }
-  return reply(200, { values });
 };
 
 // ─── Threads ───────────────────────────────────────────────────────────────
@@ -651,12 +651,13 @@ export const postInstallThread = async (
       idempotencyKey: `service:${crypto.randomUUID()}`,
     });
   } catch (cause) {
-    // Threads.post's refusal names why: thread_not_found, read_only,
-    // thread_archived, rejected, first_message_failed, or unavailable.
-    const code = (cause as { readonly code?: unknown } | undefined)?.code;
+    // Threads.post's refusal, as the plugin refusal it maps to and that
+    // refusal's status.
+    if (cause instanceof PluginRefused)
+      return refuse(REFUSAL_STATUS[cause.code], cause.code, cause.message);
     return refuse(
       502,
-      typeof code === "string" ? code : "failed",
+      "failed",
       cause instanceof Error ? cause.message : "dx could not post.",
     );
   }

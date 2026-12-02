@@ -7,6 +7,13 @@ import {
   recheckBitbucketThreadSource,
 } from "./control-plane.js";
 import { readBitbucketRepository } from "./repository-reader.js";
+import {
+  bitbucketNativeGitCredential,
+  bitbucketOwnerClone,
+  bitbucketProtectedEnvironment,
+  bitbucketRuntimeBroker,
+  describeBitbucketError,
+} from "./runtime.js";
 
 /**
  * Bitbucket decides repository access on every request, so a person's grant
@@ -85,4 +92,16 @@ export const bitbucketSourceControlProvider: SourceControlProvider = {
         };
   },
   isWorkspaceGrant: async () => false,
+  runtimeBroker: ({ db, bindings }) => bitbucketRuntimeBroker(db, bindings),
+  nativeGitCredential: bitbucketNativeGitCredential,
+  ownerClone: bitbucketOwnerClone,
+  describeError: describeBitbucketError,
+  // Bitbucket has no workflow permission, but dx still proves the range
+  // before pushing, as it always has.
+  push: {
+    workflowPaths: [".github/workflows"],
+    workflowOperation: "contents-push",
+    lfsBeforePush: true,
+  },
+  protectedEnvironment: bitbucketProtectedEnvironment,
 };

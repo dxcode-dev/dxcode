@@ -56,7 +56,21 @@ export interface PluginSendResult extends PublishResult {
 }
 
 /** Why a send is refused outright: the message says what to fix. */
-export class PluginSendError extends Error {}
+/**
+ * Why a plugin's send was refused, as a plugin operation's refusal code
+ * (`refusal`), so the plugin dispatcher can answer it without this module.
+ */
+export class PluginSendError extends Error {
+  constructor(
+    message: string,
+    readonly refusal:
+      | "bad_input"
+      | "too_large"
+      | "thread_not_found" = "bad_input",
+  ) {
+    super(message);
+  }
+}
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const HANDLE = /^@?([a-z0-9][a-z0-9_-]{0,63})$/i;
@@ -77,7 +91,10 @@ export const readPluginSendInput = (raw: unknown): PluginSendInput => {
     if (typeof value !== "string" || value.trim() === "")
       throw new PluginSendError(`${name} must be text.`);
     if (value.length > max)
-      throw new PluginSendError(`${name} is at most ${max} characters.`);
+      throw new PluginSendError(
+        `${name} is at most ${max} characters.`,
+        "too_large",
+      );
     return value.trim();
   };
   const threadId = text("threadId", 128);
@@ -222,6 +239,7 @@ export const sendPluginNotification = async (
       install.scope === "workspace"
         ? "The Thread is not in the plugin's workspace."
         : "No such Thread.",
+      "thread_not_found",
     );
   const named = await resolveRecipients(db, install, to);
   const since = new Date(now - 60 * 60_000).toISOString();

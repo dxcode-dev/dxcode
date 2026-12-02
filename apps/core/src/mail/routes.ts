@@ -36,6 +36,7 @@ import { readBoundedBody, readBoundedJson } from "../http/bounded-body.js";
 import type { AppEnv } from "../http/types.js";
 import { mailLogger } from "../logging.js";
 import { publishUserInvalidation } from "../realtime/publication.js";
+import { threadsOf } from "../threads/threads.js";
 import {
   LOCAL_OUTBOX_PREFIX,
   mailboxFor,
@@ -766,12 +767,12 @@ export const mailboxRoutes = new Hono<AppEnv>()
           "MAIL_INVALID_REQUEST",
           "The thread could not be started from this request.",
         );
-      const started = await startMailThread(context.env, {
+      const started = await startMailThread(threadsOf(context), {
         ownerUserId: owner.userId,
-        request: Schema.encodeSync(CreateThreadRequestSchema)(request.value),
-        waitUntil: (promise) => context.executionCtx.waitUntil(promise),
+        request: request.value,
+        requestId: context.get("requestId"),
       });
-      if (started.response.ok) {
+      if (started.status === 201) {
         // The email shows the Thread it started; its folder and any Spam
         // reason stay as they were. A resend of the same Thread changes
         // nothing.
@@ -790,11 +791,11 @@ export const mailboxRoutes = new Hono<AppEnv>()
         mailLogger.warn("An email could not start a Thread.", {
           event: "mail_start_failed",
           ownerUserId: owner.userId,
-          status: started.response.status,
+          status: started.status,
         });
       // `/v1/threads`' own answer, refusals included, as the composer reads it.
-      return new Response(JSON.stringify(started.payload ?? null), {
-        status: started.response.status,
+      return new Response(JSON.stringify(started.body), {
+        status: started.status,
         headers: { "content-type": "application/json", ...noStore },
       });
     }),

@@ -22,6 +22,7 @@ import type {
   ThreadReadInput,
   ThreadResumeInput,
 } from "./post.js";
+import { THREAD_POST_REFUSALS } from "./post-refusals.js";
 import type {
   ThreadCreation,
   ThreadOpened,
@@ -78,6 +79,8 @@ export interface ThreadOpenOptions {
   readonly selection?: ThreadModelSelection;
   readonly claudeConnectionId?: string;
   readonly runnerProfileId?: string;
+  /** The person's paired machine a runner Thread runs on. */
+  readonly runnerMachineId?: string;
   readonly visibility?: ThreadVisibility;
   /** An installed plugin's agent mode, `plugin:<plugin>/<key>`. */
   readonly pluginAgentMode?: string;
@@ -93,10 +96,25 @@ export interface ThreadOpenOptions {
   readonly creation?: ThreadCreation;
 }
 
+/**
+ * The HTTP status a refused post answers with, as the agent route did:
+ * for callers that report one, such as a Space post.
+ */
+export const postRefusalStatus = (refusal: string) =>
+  refusal === "thread_not_found"
+    ? 404
+    : refusal === "read_only"
+      ? 403
+      : refusal === "thread_archived" || refusal === "first_message_failed"
+        ? 409
+        : refusal === "rejected"
+          ? 400
+          : 503;
+
 /** A refused post: why, from a closed list, and the sentence to show. */
 export class ThreadPostRefused extends Schema.TaggedError<ThreadPostRefused>()(
   "ThreadPostRefused",
-  { refusal: Schema.String, message: Schema.String },
+  { refusal: Schema.Literals(THREAD_POST_REFUSALS), message: Schema.String },
 ) {}
 
 /** Flue's receipt for an admitted post or resume. */
@@ -133,6 +151,9 @@ const openRequest = (input: ThreadOpenOptions) => ({
   ...(input.runnerProfileId === undefined
     ? {}
     : { runnerProfileId: input.runnerProfileId }),
+  ...(input.runnerMachineId === undefined
+    ? {}
+    : { runnerMachineId: input.runnerMachineId }),
   ...(input.title === undefined ? {} : { title: input.title }),
   ...(input.keepTitle === true ? { generateTitle: false } : {}),
   ...(input.selection === undefined ? {} : { selection: input.selection }),
@@ -328,6 +349,28 @@ export const askThreads = <A, E>(
   question: (threads: ThreadsShape) => Effect.Effect<A, E>,
   run: ThreadsRun = {},
 ): Promise<A> => withThreads(Threads.fromEnv(bindings, run), question);
+
+/**
+ * An open as `POST /v1/threads` answers it, status and body: for callers
+ * whose own answer is that route's, such as Mail's Start thread, which the
+ * New Thread composer reads as a new Thread's.
+ */
+export const threadOpenReply = (
+  opened: Result.Result<ThreadOpened, ThreadOpenRefusal>,
+  requestId: string,
+): { readonly status: number; readonly body: unknown } => {
+  if (Result.isFailure(opened))
+    return threadOpenRefusalReply(opened.failure, requestId);
+  const { thread, initialSubmission } = opened.success;
+  return {
+    status: 201,
+    body: {
+      status: "success",
+      data: thread,
+      ...(initialSubmission === undefined ? {} : { initialSubmission }),
+    },
+  };
+};
 
 /**
  * A refused open as one line, with the status `POST /v1/threads` would

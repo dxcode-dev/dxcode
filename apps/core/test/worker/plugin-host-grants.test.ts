@@ -92,3 +92,49 @@ describe("archived Thread, plugin running live", () => {
         expect(String(outcome.reason)).not.toMatch(archived);
   });
 });
+
+/*
+ * A draft plugin (`dxd plugin load`) is no install. Ways the one dispatcher
+ * could treat it wrongly:
+ * 3. Its settings are refused with its storage, so `ctx.settings.get()`
+ *    throws instead of giving the declared defaults.
+ * 4. Its storage reaches an install's table instead of being refused.
+ * 5. A call after the plugin's call ended answers without `call_ended`.
+ */
+describe("a draft plugin's settings and storage", () => {
+  it("gets its declared defaults, has no storage, and is told when its call ended", async () => {
+    const draft = install();
+    const host = hostFor({
+      install: {
+        ...draft,
+        code: {
+          ...draft.code,
+          settings: [
+            {
+              key: "channel",
+              label: "Channel",
+              type: "string",
+              required: false,
+              default: "#ops",
+            },
+          ],
+        },
+        draft: { folder: "/plugins/draft", threadId: "thr_host_grants" },
+      },
+    });
+    // 3.
+    expect(await host.call("settings.get", {})).toEqual({
+      value: { channel: "#ops" },
+    });
+    // 4.
+    expect(await host.call("storage.set", { key: "k", value: 1 })).toEqual({
+      refused: "wrong_context",
+      message: expect.stringContaining("A draft plugin has no ctx.storage"),
+    });
+    // 5.
+    host.close();
+    expect(await host.call("settings.get", {})).toMatchObject({
+      refused: "call_ended",
+    });
+  });
+});

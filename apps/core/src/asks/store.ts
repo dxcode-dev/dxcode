@@ -84,7 +84,18 @@ export const readSenderAsk = (
     .first<AskRow>();
 
 /** Thrown when an ask cannot open: the message says what to fix. */
-export class AskError extends Error {}
+/**
+ * Why an ask could not be opened, as a plugin operation's refusal code
+ * (`refusal`), so the plugin dispatcher can answer it without this module.
+ */
+export class AskError extends Error {
+  constructor(
+    message: string,
+    readonly refusal: "conflict" | "failed" = "failed",
+  ) {
+    super(message);
+  }
+}
 
 /**
  * Opens the sender's ask under `key`, or finds the one it opened before.
@@ -146,6 +157,7 @@ export const openAsk = async (
   if (existing.thread_id !== input.threadId)
     throw new AskError(
       `Ask ${input.key} is about another Thread: use a new ask id for this one.`,
+      "conflict",
     );
   return existing;
 };

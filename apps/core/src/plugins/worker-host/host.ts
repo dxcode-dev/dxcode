@@ -5,13 +5,11 @@ import {
   generateThreadTitle,
   PLUGIN_HOST_KINDS,
   type PluginBundleCode,
-  type PluginCodeSetting,
   type PluginCodeUiGrant,
   type PluginHostKind,
   type PluginIconSet,
   pluginHostKinds,
   pluginThreadGrants,
-  readStatePath,
   type UserId,
 } from "@dx/domain";
 import { PLUGIN_OPERATIONS, type PluginCallGrants } from "@dxcode/plugin-api";
@@ -48,6 +46,7 @@ import {
   pluginAuditLogger,
 } from "../audit/audit.js";
 import { pluginCallLimitMs } from "../limits.js";
+import { PluginStore } from "../store/store.js";
 import {
   promptPollDelay,
   waitForPromptAnswer,
@@ -71,12 +70,16 @@ import {
   quickActionOf,
 } from "../thread-ui/validate.js";
 import { callPlugin } from "../views/plugin-calls.js";
-import {
-  dataViewOf,
-  readPluginViewState,
-  setPluginViewState,
-} from "../views/state.js";
 import { dispatchPluginOperation } from "./operations.js";
+import {
+  PluginRefused,
+  refusalOfCode,
+  refusalOfHostReason,
+  refusalOfModelCode,
+  refusalOfThreadAccess,
+  refused,
+  THREAD_OPEN_REFUSAL,
+} from "./refusal.js";
 import {
   type PluginShellGate,
   type PluginShellRunner,
@@ -104,12 +107,9 @@ const logger = getLogger(["dx", "plugins", "worker-host"]);
 
 // Limits, from the operation table.
 const limits = {
-  storage: PLUGIN_OPERATIONS["storage.set"].limits,
   fetch: PLUGIN_OPERATIONS.fetch.limits,
   append: PLUGIN_OPERATIONS["threads.append"].limits,
 };
-export const STORAGE_KEY_LIMIT = limits.storage.keys;
-export const STORAGE_VALUE_BYTES = limits.storage.valueBytes;
 export const FETCH_RESPONSE_BYTES = limits.fetch.responseBytes;
 export const FETCH_TIMEOUT_MS = limits.fetch.timeoutMs;
 export const AI_MAX_TOKENS = PLUGIN_OPERATIONS["ai.generate"].limits.maxTokens;
@@ -257,6 +257,11 @@ export interface PluginHostDependencies {
    * ends, and the first message would wait for the minute sweep.
    */
   readonly waitUntil?: (promise: Promise<unknown>) => void;
+  /**
+   * The install's storage and settings (`PluginStore`), its layer built
+   * where the call's dependencies are, from the environment's D1.
+   */
+  readonly store?: Layer.Layer<PluginStore>;
 }
 
 /** The time one call gets: the install's (`pluginCallLimitMs`). */
@@ -378,8 +383,6 @@ export const hostGranted = (
   );
 };
 
-const settingDefault = (setting: PluginCodeSetting) => setting.default;
-
 export class PluginHost extends RpcTarget {
   #open = true;
   readonly #ended = new AbortController();
@@ -403,13 +406,27 @@ export class PluginHost extends RpcTarget {
    * Every operation the plugin's code calls, by its name in the operation
    * table (`@dxcode/plugin-api`): Core's one dispatcher (operations.ts).
    */
-  async call(name: unknown, input: unknown) {
+  async call(name: unknown, input: unknown, from?: unknown) {
+    if (!this.#open)
+      return {
+        refused: "call_ended",
+        message: "This plugin call has ended; dx no longer serves it.",
+      } as const;
     const dependencies = this.#check();
     return dispatchPluginOperation(
-      this,
       {
-        pluginName: dependencies.install.name,
+        // QuickJS and the Orb host say where the code runs; a Dynamic
+        // Worker sends two arguments.
+        runtime: from === "quickjs" || from === "orb" ? from : "worker",
+        install: dependencies.install,
         grants: pluginCallInfo(dependencies).grants,
+        db: dependencies.db,
+        bindings: dependencies.bindings,
+        store: dependencies.store ?? PluginStore.layer(dependencies.db),
+        ...(dependencies.waitUntil === undefined
+          ? {}
+          : { waitUntil: dependencies.waitUntil }),
+        host: this,
       },
       name,
       input,
@@ -433,24 +450,11 @@ export class PluginHost extends RpcTarget {
 
   #check() {
     if (!this.#open)
-      throw new Error("This plugin call has ended; dx no longer serves it.");
-    return this.#dependencies;
-  }
-
-  #pluginId() {
-    return this.#check().install.pluginId;
-  }
-
-  /** Repository plugins keep storage per Project, not per install. */
-  #storageTable() {
-    // A draft is no install: it keeps its state in its own folder.
-    if (this.#check().install.draft !== undefined)
-      throw new Error(
-        "A draft plugin has no ctx.storage: keep its state in a file in its folder, or keep the plugin to use ctx.storage.",
+      throw refused(
+        "call_ended",
+        "This plugin call has ended; dx no longer serves it.",
       );
-    return this.#check().install.scope === "repository"
-      ? "repository_plugin_storage"
-      : "plugin_install_storage";
+    return this.#dependencies;
   }
 
   async log(level: string, message: string, data: unknown) {
@@ -481,146 +485,6 @@ export class PluginHost extends RpcTarget {
     else logger.info(text, properties);
   }
 
-  /** `ctx.views.set`: one write to the one store of view state. */
-  async viewSet(viewId: unknown, path: unknown, value: unknown) {
-    const { bindings, install } = this.#check();
-    if (install.scope === "repository")
-      throw new Error("A plugin a repository carries has no views.");
-    // A draft keeps its views' state with it, in its Thread's object.
-    const result = await (install.draft !== undefined
-      ? (await import("../drafts/views.js")).setDraftViewState(bindings, {
-          install,
-          viewId: String(viewId),
-          path: typeof path === "string" ? path : String(path),
-          value,
-        })
-      : setPluginViewState(bindings, {
-          install,
-          viewId: String(viewId),
-          path: typeof path === "string" ? path : String(path),
-          value,
-        }));
-    if (!result.ok) throw new Error(result.message);
-    return result.version;
-  }
-
-  /** `ctx.views.get`: the view's state, or the value at a path in it. */
-  async viewGet(viewId: unknown, path: unknown) {
-    const { db, install } = this.#check();
-    const id = String(viewId);
-    if (install.scope === "repository" || dataViewOf(install, id) === undefined)
-      throw new Error(
-        `${install.name} has no view ${JSON.stringify(id)}; declare each in the manifest's views.`,
-      );
-    const stored =
-      install.draft !== undefined
-        ? await (await import("../drafts/views.js")).readDraftViewState(
-            this.#check().bindings,
-            install.draft.threadId,
-            install.name,
-            id,
-          )
-        : await readPluginViewState(db, install.pluginId, id);
-    const state = stored?.state ?? null;
-    return typeof path === "string" && path !== ""
-      ? (readStatePath(state, path) ?? null)
-      : state;
-  }
-
-  async storageGet(key: string) {
-    const { db } = this.#check();
-    const row = await db
-      .prepare(
-        `SELECT value_json FROM ${this.#storageTable()} WHERE plugin_id = ? AND key = ?`,
-      )
-      .bind(this.#pluginId(), key)
-      .first<{ value_json: string }>();
-    return row === null ? undefined : (JSON.parse(row.value_json) as unknown);
-  }
-
-  async storageSet(key: string, value: unknown) {
-    const { db } = this.#check();
-    if (key.length < 1 || key.length > 256)
-      throw new Error("A storage key is 1 to 256 characters.");
-    const json = JSON.stringify(value ?? null);
-    if (new TextEncoder().encode(json).byteLength > STORAGE_VALUE_BYTES)
-      throw new Error(
-        `A stored value is at most ${STORAGE_VALUE_BYTES.toLocaleString("en-US")} bytes of JSON.`,
-      );
-    const pluginId = this.#pluginId();
-    const table = this.#storageTable();
-    const result = await db
-      .prepare(
-        `INSERT INTO ${table} (plugin_id, key, value_json, updated_at)
-         SELECT ?1, ?2, ?3, ?4
-          WHERE EXISTS (
-                  SELECT 1 FROM ${table}
-                   WHERE plugin_id = ?1 AND key = ?2)
-             OR (SELECT count(*) FROM ${table}
-                  WHERE plugin_id = ?1) < ?5
-         ON CONFLICT (plugin_id, key)
-         DO UPDATE SET value_json = excluded.value_json,
-                       updated_at = excluded.updated_at`,
-      )
-      .bind(pluginId, key, json, new Date().toISOString(), STORAGE_KEY_LIMIT)
-      .run();
-    if (result.meta.changes === 0)
-      throw new Error(
-        `A plugin stores at most ${STORAGE_KEY_LIMIT.toLocaleString("en-US")} keys.`,
-      );
-  }
-
-  async storageDelete(key: string) {
-    const { db } = this.#check();
-    await db
-      .prepare(
-        `DELETE FROM ${this.#storageTable()} WHERE plugin_id = ? AND key = ?`,
-      )
-      .bind(this.#pluginId(), key)
-      .run();
-  }
-
-  async storageList(prefix: string) {
-    const { db } = this.#check();
-    const rows = await db
-      .prepare(
-        `SELECT key FROM ${this.#storageTable()}
-          WHERE plugin_id = ? AND substr(key, 1, length(?2)) = ?2
-          ORDER BY key LIMIT ?3`,
-      )
-      .bind(this.#pluginId(), prefix, STORAGE_KEY_LIMIT)
-      .all<{ key: string }>();
-    return rows.results.map(({ key }) => key);
-  }
-
-  async settings() {
-    const { db, install } = this.#check();
-    const rows = await db
-      .prepare(
-        "SELECT key, value_json FROM plugin_install_setting WHERE plugin_id = ?",
-      )
-      .bind(install.pluginId)
-      .all<{ key: string; value_json: string }>();
-    const stored = new Map(
-      rows.results.map(({ key, value_json }) => [
-        key,
-        JSON.parse(value_json) as unknown,
-      ]),
-    );
-    const values: Record<string, string | number | boolean> = {};
-    for (const setting of install.code.settings) {
-      const matches = (value: unknown) =>
-        value !== undefined &&
-        typeof value === (setting.type === "string" ? "string" : setting.type);
-      // A value saved for an older version's type falls back to the default.
-      const saved = stored.get(setting.key);
-      const value = matches(saved) ? saved : settingDefault(setting);
-      if (matches(value))
-        values[setting.key] = value as string | number | boolean;
-    }
-    return values;
-  }
-
   async fetch(
     url: string,
     init: {
@@ -634,15 +498,19 @@ export class PluginHost extends RpcTarget {
     try {
       target = new URL(url);
     } catch {
-      throw new Error("fetch needs an absolute https:// URL.");
+      throw refused("bad_input", "fetch needs an absolute https:// URL.");
     }
     if (target.protocol !== "https:" || target.port !== "")
-      throw new Error("Plugins reach only https:// URLs on port 443.");
+      throw refused(
+        "bad_input",
+        "Plugins reach only https:// URLs on port 443.",
+      );
     if (target.username !== "" || target.password !== "")
-      throw new Error("A fetch URL must not hold user info.");
+      throw refused("bad_input", "A fetch URL must not hold user info.");
     const network = install.code.permissions.network;
     if (!hostGranted(network, target.hostname))
-      throw new Error(
+      throw refused(
+        "not_granted",
         `${install.name} may not reach ${target.hostname}; its manifest grants ${network.join(", ") || "no hosts"}.`,
       );
     const method = (init.method ?? "GET").toUpperCase();
@@ -698,10 +566,16 @@ export class PluginHost extends RpcTarget {
   async secret(name: string) {
     const { install, db, bindings } = this.#check();
     if (!install.code.permissions.secrets.includes(name))
-      throw new Error(`${install.name} was not granted the secret ${name}.`);
+      throw refused(
+        "not_granted",
+        `${install.name} was not granted the secret ${name}.`,
+      );
     // Nobody installed a repository plugin, so no scope's secrets are its.
     if (install.scope === "repository")
-      throw new Error("Plugins from a repository get no secrets.");
+      throw refused(
+        "wrong_context",
+        "Plugins from a repository get no secrets.",
+      );
     // A personal install's secret is a personal override: a workspace the
     // owner belongs to may turn those off.
     if (install.scope === "personal") {
@@ -716,7 +590,8 @@ export class PluginHost extends RpcTarget {
         .bind(install.targetId)
         .first();
       if (denied !== null)
-        throw new Error(
+        throw refused(
+          "denied",
           "Your workspace does not allow personal secrets for plugins, so dx did not read it.",
         );
     }
@@ -798,9 +673,15 @@ export class PluginHost extends RpcTarget {
   async callTool(name: string, input: Readonly<Record<string, unknown>>) {
     const { install, callTool } = this.#check();
     if (!install.code.permissions.tools.includes(name))
-      throw new Error(`${install.name} was not granted the tool ${name}.`);
+      throw refused(
+        "not_granted",
+        `${install.name} was not granted the tool ${name}.`,
+      );
     if (callTool === undefined)
-      throw new Error("dx tools are in reach only while a tool call runs.");
+      throw refused(
+        "wrong_context",
+        "dx tools are in reach only while a tool call runs.",
+      );
     return callTool(name, input);
   }
 
@@ -812,19 +693,26 @@ export class PluginHost extends RpcTarget {
   #notArchivedLive(what: string) {
     const dependencies = this.#check();
     if (dependencies.archivedLive === true)
-      throw new Error(`The Thread is archived; plugins may not ${what} in it.`);
+      throw refused(
+        "thread_archived",
+        `The Thread is archived; plugins may not ${what} in it.`,
+      );
     return dependencies;
   }
 
   #ui(grant: PluginCodeUiGrant) {
     const dependencies = this.#check();
     if (!(dependencies.install.code.permissions.ui ?? []).includes(grant))
-      throw new Error(
+      throw refused(
+        "not_granted",
         `${dependencies.install.name} was not granted the ${grant} UI permission.`,
       );
     const { threadId } = dependencies;
     if (threadId === undefined)
-      throw new Error("Plugin UI shows in a Thread; this call has none.");
+      throw refused(
+        "no_thread",
+        "Plugin UI shows in a Thread; this call has none.",
+      );
     return { ...dependencies, threadId };
   }
 
@@ -837,11 +725,15 @@ export class PluginHost extends RpcTarget {
     this.#notArchivedLive("ask questions");
     // dx's own cards (change, secret) are never a plugin's to show.
     if (kind !== "confirm" && kind !== "input" && kind !== "select")
-      throw new Error("A plugin asks with confirm, input, or select.");
+      throw refused(
+        "bad_input",
+        "A plugin asks with confirm, input, or select.",
+      );
     // One question at a time per call, so a call cannot keep its time limits
     // paused with prompts it never awaits.
     if (this.#asking)
-      throw new Error(
+      throw refused(
+        "busy",
         "A plugin call asks one question at a time: await the last one before asking another.",
       );
     this.#asking = true;
@@ -907,7 +799,8 @@ export class PluginHost extends RpcTarget {
       (await recentNoticeCount(db, threadId, install.pluginId)) >=
       NOTICES_PER_MINUTE
     )
-      throw new Error(
+      throw refused(
+        "rate_limited",
         `A plugin shows at most ${NOTICES_PER_MINUTE} notices a minute in a Thread.`,
       );
     await insertNotice(db, {
@@ -944,7 +837,8 @@ export class PluginHost extends RpcTarget {
   ) {
     const dependencies = this.#check();
     if (typeof plugin !== "string" || typeof fn !== "string")
-      throw new TypeError(
+      throw refused(
+        "bad_input",
         "ctx.plugins.call takes a plugin name and a function name.",
       );
     return callPlugin(
@@ -1007,7 +901,10 @@ export class PluginHost extends RpcTarget {
         reason,
         ...(typeof options.model === "string" ? { model: options.model } : {}),
       });
-      throw new Error(message);
+      throw refused(
+        reason === "claude plan" ? "wrong_context" : "not_granted",
+        message,
+      );
     };
     if (!install.code.permissions.ai)
       return refuse(
@@ -1015,10 +912,10 @@ export class PluginHost extends RpcTarget {
         `${install.name} was not granted model calls.`,
       );
     if (typeof options.prompt !== "string" || options.prompt.trim() === "")
-      throw new Error("ai.generate needs a prompt.");
+      throw refused("bad_input", "ai.generate needs a prompt.");
     if (options.model !== undefined) {
       if (typeof options.model !== "string")
-        throw new Error("ai.generate's model is text.");
+        throw refused("bad_input", "ai.generate's model is text.");
       if (!modelGranted(install.code, options.model))
         return refuse(
           "model not granted",
@@ -1036,14 +933,18 @@ export class PluginHost extends RpcTarget {
         options.reasoningEffort,
       )
     )
-      throw new Error(
+      throw refused(
+        "bad_input",
         `ai.generate's reasoningEffort is one of ${REASONING_EFFORTS.join(", ")}.`,
       );
     const coordinator = bindings.BYOK_CREDENTIAL_COORDINATOR;
     if (coordinator === undefined)
-      throw new Error("This deployment has no model routing for plugins.");
+      throw refused(
+        "unavailable",
+        "This deployment has no model routing for plugins.",
+      );
     if (threadId === undefined)
-      throw new Error("ai.generate runs only inside a Thread.");
+      throw refused("no_thread", "ai.generate runs only inside a Thread.");
     const thread = await readCallingThread(db, threadId);
     const effort = options.reasoningEffort as ReasoningEffort | undefined;
     const selection =
@@ -1076,6 +977,16 @@ export class PluginHost extends RpcTarget {
           maxTokens,
         }),
         signal: AbortSignal.timeout(AI_TIMEOUT_MS),
+      })
+      .catch((error: unknown) => {
+        if (
+          (error as { readonly name?: unknown } | null)?.name === "TimeoutError"
+        )
+          throw refused(
+            "timed_out",
+            `The model did not answer within ${AI_TIMEOUT_MS / 1_000} seconds.`,
+          );
+        throw error;
       });
     const body = await response
       .json<{ text?: string; code?: string; message?: string }>()
@@ -1091,7 +1002,8 @@ export class PluginHost extends RpcTarget {
     }
     const code = body.code ?? `HTTP_${response.status}`;
     await this.#audit("ai.generate", "failed", { model, code });
-    throw new Error(
+    throw refused(
+      refusalOfModelCode(code),
       `The model call failed (${code}${body.message === undefined ? "" : `: ${body.message}`}).`,
     );
   }
@@ -1108,7 +1020,7 @@ export class PluginHost extends RpcTarget {
     const dependencies = this.#notArchivedLive("run agents");
     const { install, db, bindings, threadId, ownerUserId } = dependencies;
     if (threadId === undefined)
-      throw new Error("agent.run runs only inside a Thread.");
+      throw refused("no_thread", "agent.run runs only inside a Thread.");
     if (
       install.code.permissions.agents !== true ||
       install.scope === "repository"
@@ -1119,19 +1031,26 @@ export class PluginHost extends RpcTarget {
             ? "repository plugin"
             : "not granted agents",
       });
-      throw new Error(
+      throw refused(
+        "not_granted",
         `${install.name} was not granted running agents (permissions.agents).`,
       );
     }
     if (typeof message !== "string" || message.trim() === "")
-      throw new Error("agent.run needs a message.");
+      throw refused("bad_input", "agent.run needs a message.");
     if (message.length > 32_000)
-      throw new Error("agent.run's message is at most 32,000 characters.");
+      throw refused(
+        "too_large",
+        "agent.run's message is at most 32,000 characters.",
+      );
     if (
       options.title !== undefined &&
       (typeof options.title !== "string" || options.title.length > 200)
     )
-      throw new Error("agent.run's title is text of at most 200 characters.");
+      throw refused(
+        "bad_input",
+        "agent.run's title is text of at most 200 characters.",
+      );
     const timeoutMs =
       typeof options.timeoutMs === "number" && options.timeoutMs > 0
         ? Math.min(Math.floor(options.timeoutMs), AGENT_RUN_MAX_MS)
@@ -1147,7 +1066,7 @@ export class PluginHost extends RpcTarget {
     }
     const caller = await readCallingThread(db, threadId);
     if (caller.ownerUserId !== ownerUserId)
-      throw new Error("This Thread is unavailable.");
+      throw refused("thread_not_found", "This Thread is unavailable.");
     const started = await startAgentThread({
       bindings,
       db,
@@ -1178,7 +1097,8 @@ export class PluginHost extends RpcTarget {
       startedBy: "plugin",
     });
     if (started.submissionId === undefined)
-      throw new Error(
+      throw refused(
+        "failed",
         `The agent's Thread ${started.threadId} started without a first turn.`,
       );
     dependencies.humanWait?.start();
@@ -1231,39 +1151,56 @@ export class PluginHost extends RpcTarget {
           ({ id, show }) => id === options.type && show.includes("app"),
         ))
     )
-      throw new Error(
+      throw refused(
+        "not_found",
         `${install.name} has no view ${String(options.type)} that shows as an app; a plugin starts Threads only of its own app views.`,
       );
     // As the route checks: a Thread type never comes from a repository's
     // own plugin.
     if (options.type !== undefined && install.scope === "repository")
-      throw new Error(
+      throw refused(
+        "wrong_context",
         `${install.name} is carried by a repository, so it cannot start Threads of its own type.`,
       );
     if (
       !pluginThreadGrants(install.code.permissions.threads).includes("create")
     )
-      throw new Error(`${install.name} was not granted starting Threads.`);
+      throw refused(
+        "not_granted",
+        `${install.name} was not granted starting Threads.`,
+      );
     if (this.#dependencies.threadId !== undefined)
-      throw new Error("threads.create runs only for a webhook trigger.");
+      throw refused(
+        "wrong_context",
+        "threads.create runs only for a webhook trigger.",
+      );
     if (typeof options.prompt !== "string" || options.prompt.trim() === "")
-      throw new Error("threads.create needs a prompt.");
+      throw refused("bad_input", "threads.create needs a prompt.");
     if (options.prompt.length > 32_000)
-      throw new Error("A Thread's prompt is at most 32,000 characters.");
+      throw refused(
+        "too_large",
+        "A Thread's prompt is at most 32,000 characters.",
+      );
     if (
       options.projectId !== undefined &&
       (typeof options.projectId !== "string" ||
         !/^prj_[A-Za-z0-9_-]{1,64}$/.test(options.projectId))
     )
-      throw new Error("projectId must be a dx Project ID.");
+      throw refused("bad_input", "projectId must be a dx Project ID.");
     if (
       options.title !== undefined &&
       (typeof options.title !== "string" || options.title.length > 200)
     )
-      throw new Error("A Thread title is text of at most 200 characters.");
+      throw refused(
+        "bad_input",
+        "A Thread title is text of at most 200 characters.",
+      );
     this.#threadsCreated += 1;
     if (this.#threadsCreated > 5)
-      throw new Error("A plugin call may start at most 5 Threads.");
+      throw refused(
+        "limit_reached",
+        "A plugin call may start at most 5 Threads.",
+      );
     // A webhook delivery's Threads have IDs its retries derive again: a
     // retry finds the Thread an earlier attempt started and returns it. The
     // ID hashes in this install, so only its own delivery made it. A
@@ -1285,7 +1222,7 @@ export class PluginHost extends RpcTarget {
         .first<string>("owner_user_id");
       if (earlier === ownerUserId) return { threadId };
       if (earlier !== null)
-        throw new Error("dx could not start the Thread (HTTP 409).");
+        throw refused("conflict", "dx could not start the Thread (HTTP 409).");
     }
     const outliving: Array<Promise<unknown>> = [];
     const { askThreads, openRefusalText } = await import(
@@ -1328,7 +1265,8 @@ export class PluginHost extends RpcTarget {
       },
     );
     if (Result.isFailure(opened))
-      throw new Error(
+      throw refused(
+        THREAD_OPEN_REFUSAL[opened.failure._tag],
         `dx could not start the Thread (${openRefusalText(opened.failure)}).`,
       );
     // The first message's delivery runs after the response; with no request
@@ -1350,13 +1288,18 @@ export class PluginHost extends RpcTarget {
     const dependencies = this.#notArchivedLive("run commands");
     const { install, threadId, shellGate } = dependencies;
     if (install.code.permissions.shell !== true)
-      throw new Error(`${install.name} was not granted running commands.`);
+      throw refused(
+        "not_granted",
+        `${install.name} was not granted running commands.`,
+      );
     if (threadId === undefined)
-      throw new Error(
+      throw refused(
+        "no_thread",
         "Commands run in a Thread's Orb, and a webhook delivery has no Thread. Start one with ctx.threads.create and run them there.",
       );
     if (shellGate === undefined)
-      throw new Error(
+      throw refused(
+        "wrong_context",
         "dx runs a plugin's commands only where it can check them against the Thread's tool.call plugins, and this call is not one of those.",
       );
     this.#shell ??= pluginShellRunner({
@@ -1447,7 +1390,16 @@ export class PluginHost extends RpcTarget {
                   : "unknown",
           },
         );
-      throw error instanceof Error ? new Error(error.message) : error;
+      // The plugin gets the refusal, never the class behind it.
+      if (error instanceof ThreadAccessRefused)
+        throw refused(refusalOfThreadAccess(error.reason), error.message);
+      if (error instanceof PluginRefused) throw error;
+      throw error instanceof Error
+        ? refused(
+            refusalOfCode((error as Error & { readonly code?: unknown }).code),
+            error.message,
+          )
+        : refused("failed", "dx could not do it.");
     }
   }
 
@@ -1640,25 +1592,30 @@ export class PluginHost extends RpcTarget {
       });
     if (host === undefined) {
       log("not-declared", `unknown host ${String(kind).slice(0, 32)}`);
-      throw new Error(`dx has no host named ${String(kind).slice(0, 32)}.`);
+      throw refused(
+        "bad_input",
+        `dx has no host named ${String(kind).slice(0, 32)}.`,
+      );
     }
     if (typeof fn !== "string" || !/^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/.test(fn)) {
       log("failed", "bad function name");
-      throw new Error(
+      throw refused(
+        "bad_input",
         "ctx.host(kind).call takes the name of an exposed function.",
       );
     }
     // A host calling itself would start a fresh call, and limit, each time.
     if (host === from) {
       log("failed", "a host cannot call itself");
-      throw new Error(
+      throw refused(
+        "wrong_context",
         `This code already runs in the ${host} host; call the function directly.`,
       );
     }
     const refusal = pluginHostRefusal(install.code, host);
     if (refusal !== undefined) {
       log(refusal.reason);
-      throw new Error(refusal.message);
+      throw refused(refusalOfHostReason(refusal.reason), refusal.message);
     }
     const runtime = pluginHostRuntime(host, {
       dependencies: {
@@ -1668,7 +1625,10 @@ export class PluginHost extends RpcTarget {
     });
     if (runtime === undefined) {
       log("unavailable");
-      throw new Error(`This deployment does not run the ${host} host.`);
+      throw refused(
+        "unavailable",
+        `This deployment does not run the ${host} host.`,
+      );
     }
     // The other host enforces its own limit; this call's limit pauses
     // meanwhile, still bounded by withHost's ceiling.
@@ -1698,88 +1658,9 @@ export class PluginHost extends RpcTarget {
       return outcome.value;
     }
     log(outcome.error.reason, outcome.error.message.slice(0, 300));
-    throw new Error(outcome.error.message);
-  }
-
-  // ─── Install actions ───
-  /**
-   * The install a `ctx.threads.open`, `ctx.threads.post`, or
-   * `ctx.identity.token` acts for: the same calls, checks, and audit rows a
-   * service makes through DX_API (services/requests.ts), so moving code
-   * between the two keeps its Threads, keys, and identity.
-   */
-  async #installAction<T>(
-    grant: "threadOpen" | "threadPostOwn" | "identity",
-    run: (
-      requests: typeof import("../services/requests.js"),
-      install: NonNullable<
-        ReturnType<typeof import("../services/requests.js").actingInstallOf>
-      >,
-    ) => Promise<{ readonly status: number; readonly body: unknown }>,
-    read: (body: Record<string, unknown>) => T,
-  ): Promise<T> {
-    const dependencies = this.#check();
-    if (pluginCallInfo(dependencies).grants[grant] !== true)
-      throw new Error(
-        grant === "identity"
-          ? "ctx.identity runs only for a personal or workspace install."
-          : `${dependencies.install.name} was not granted this: ctx.threads.open needs permissions.threads "create", ctx.threads.post "create" or "post", on a personal or workspace install.`,
-      );
-    const requests = await import("../services/requests.js");
-    const install = requests.actingInstallOf(dependencies.install);
-    if (install === undefined)
-      throw new Error("A repository's plugin has no install to act for.");
-    const answer = await run(requests, install);
-    const body = (answer.body ?? {}) as Record<string, unknown>;
-    if (answer.status >= 400) {
-      const error = body.error as
-        | { readonly code?: unknown; readonly message?: unknown }
-        | undefined;
-      const failure = new Error(
-        typeof error?.message === "string" ? error.message : "dx refused it.",
-      );
-      if (typeof error?.code === "string")
-        (failure as Error & { code?: string }).code = error.code;
-      throw failure;
-    }
-    return read(body);
-  }
-
-  /**
-   * `ctx.threads.open({ key, title, prompt, projectId })`: opens a Thread as
-   * the install's person, or returns the one already open for `key`.
-   */
-  async threadsOpen(options: unknown) {
-    const { bindings, db } = this.#check();
-    return this.#installAction(
-      "threadOpen",
-      (requests, install) =>
-        requests.openInstallThread(
-          bindings,
-          db,
-          install,
-          (options ?? {}) as Record<string, unknown>,
-          this.#dependencies.waitUntil,
-        ),
-      (body) => ({
-        threadId: String(body.threadId),
-        url: String(body.url),
-        created: body.created === true,
-      }),
-    );
-  }
-
-  /** `ctx.threads.post(threadId, text, { wake })`: into a Thread it opened. */
-  async threadsPostOwn(threadId: unknown, text: unknown, wake: unknown) {
-    const { bindings, db } = this.#check();
-    return this.#installAction(
-      "threadPostOwn",
-      (requests, install) =>
-        requests.postInstallThread(bindings, db, install, String(threadId), {
-          text,
-          wake: wake === true,
-        }),
-      () => undefined,
+    throw refused(
+      refusalOfHostReason(outcome.error.reason),
+      outcome.error.message,
     );
   }
 
@@ -1791,14 +1672,16 @@ export class PluginHost extends RpcTarget {
     const dependencies = this.#check();
     const { install } = dependencies;
     if (pluginCallInfo(dependencies).grants.directTriggers !== true)
-      throw new Error(
+      throw refused(
+        "not_granted",
         "ctx.triggers runs for a personal or workspace install that declares triggers.",
       );
     const declared = (install.code.triggers ?? []).some(
       (trigger) => trigger.name === name,
     );
     if (!declared)
-      throw new Error(
+      throw refused(
+        "not_found",
         `${install.name} declares no trigger named ${JSON.stringify(name)}; its manifest's triggers list ${(install.code.triggers ?? []).map((trigger) => trigger.name).join(", ")}.`,
       );
     const { directTriggerUrl } = await import(
@@ -1811,7 +1694,8 @@ export class PluginHost extends RpcTarget {
       String(name),
     );
     if (url === undefined)
-      throw new Error(
+      throw refused(
+        "unavailable",
         `dx has no URL for ${install.name}'s ${String(name)} trigger: this deployment has no public address, or the trigger was not made. Update the plugin to make it.`,
       );
     return url;
@@ -1829,7 +1713,8 @@ export class PluginHost extends RpcTarget {
       pluginCallInfo(dependencies).grants.notificationsSend !== true ||
       install.scope === "repository"
     )
-      throw new Error(
+      throw refused(
+        "not_granted",
         "ctx.notifications.send runs for a personal or workspace install whose manifest sets permissions.notifications.",
       );
     const { readPluginSendInput, sendPluginNotification } = await import(
@@ -1856,7 +1741,8 @@ export class PluginHost extends RpcTarget {
   async notificationsOutcome(options: unknown) {
     const dependencies = this.#check();
     if (pluginCallInfo(dependencies).grants.notificationsOutcome !== true)
-      throw new Error(
+      throw refused(
+        "not_granted",
         "ctx.notifications.outcome runs for an install that provides a channel.",
       );
     const input = (options ?? {}) as Record<string, unknown>;
@@ -1865,7 +1751,8 @@ export class PluginHost extends RpcTarget {
     );
     const outcome = readDeliveryOutcome(input.outcome);
     if (outcome === undefined)
-      throw new Error(
+      throw refused(
+        "bad_input",
         'outcome is "picked_up", "voicemail", "not_answered", or "failed".',
       );
     const deliveryId = input.deliveryId;
@@ -1897,14 +1784,16 @@ export class PluginHost extends RpcTarget {
   async accountsComplete(options: unknown) {
     const dependencies = this.#check();
     if (pluginCallInfo(dependencies).grants.accounts !== true)
-      throw new Error(
+      throw refused(
+        "not_granted",
         "ctx.accounts.complete runs for an install that provides a channel on accounts.",
       );
     const input = Schema.decodeUnknownOption(
       PLUGIN_OPERATIONS["accounts.complete"].input,
     )(options);
     if (Option.isNone(input))
-      throw new Error(
+      throw refused(
+        "bad_input",
         "ctx.accounts.complete takes { linkId, externalId, label? } as strings.",
       );
     const { askLinkedAccounts, LinkedAccounts } = await import(
@@ -1947,14 +1836,18 @@ export class PluginHost extends RpcTarget {
   async notificationsRespond(options: unknown) {
     const dependencies = this.#check();
     if (pluginCallInfo(dependencies).grants.notificationsOutcome !== true)
-      throw new Error(
+      throw refused(
+        "not_granted",
         "ctx.notifications.respond runs for an install that provides a channel.",
       );
     const input = (options ?? {}) as Record<string, unknown>;
     const deliveryId = input.deliveryId;
     const choice = input.choice;
     if (typeof choice !== "string" || !/^[a-z][a-z0-9_]{0,31}$/.test(choice))
-      throw new Error("choice is a choice id from the delivery's ask.");
+      throw refused(
+        "bad_input",
+        "choice is a choice id from the delivery's ask.",
+      );
     if (
       typeof deliveryId !== "string" ||
       !/^ntf_[0-9a-f]{32}$/.test(deliveryId)
@@ -1988,11 +1881,15 @@ export class PluginHost extends RpcTarget {
   async #senderAsk(id: unknown) {
     const dependencies = this.#check();
     if (pluginCallInfo(dependencies).grants.notificationsSend !== true)
-      throw new Error(
+      throw refused(
+        "not_granted",
         "ctx.asks runs for a personal or workspace install whose manifest sets permissions.notifications.",
       );
     if (typeof id !== "string" || !/^[\w.:-]{1,128}$/.test(id))
-      throw new Error("An ask id is up to 128 letters, digits, and . _ : -.");
+      throw refused(
+        "bad_input",
+        "An ask id is up to 128 letters, digits, and . _ : -.",
+      );
     const { readSenderAsk } = await import("../../asks/store.js");
     return readSenderAsk(
       dependencies.db,
@@ -2016,7 +1913,8 @@ export class PluginHost extends RpcTarget {
     const raw = ((options ?? {}) as Record<string, unknown>).deadline;
     const at = typeof raw === "string" ? Date.parse(raw) : Number.NaN;
     if (raw !== null && Number.isNaN(at))
-      throw new Error(
+      throw refused(
+        "bad_input",
         "deadline is a date and time, such as 2026-12-01T10:10:00Z, or null.",
       );
     const { askInfo, updateAskDeadline } = await import("../../asks/asks.js");
@@ -2042,7 +1940,7 @@ export class PluginHost extends RpcTarget {
     const userId =
       input.userId ?? dependencies.actorUserId ?? dependencies.ownerUserId;
     if (typeof choice !== "string" || typeof userId !== "string")
-      throw new Error("choice and userId are text.");
+      throw refused("bad_input", "choice and userId are text.");
     const { answerAsk, askInfo } = await import("../../asks/asks.js");
     const result = await answerAsk(
       dependencies.bindings,
@@ -2068,31 +1966,6 @@ export class PluginHost extends RpcTarget {
       this.#askDefer(),
     );
     return closed === null ? null : askInfo(dependencies.db, closed);
-  }
-
-  /** `ctx.identity.token(audience, ttlSeconds)`: the install's OIDC token. */
-  async identityToken(audience: unknown, ttlSeconds: unknown) {
-    const { bindings, db } = this.#check();
-    return this.#installAction(
-      "identity",
-      (requests, install) =>
-        requests.issueInstallToken(
-          bindings,
-          db,
-          install,
-          {
-            audience,
-            ...(ttlSeconds === undefined || ttlSeconds === null
-              ? {}
-              : { ttlSeconds }),
-          },
-          "function",
-        ),
-      (body) => ({
-        token: String(body.token),
-        expiresAt: Number(body.expiresAt),
-      }),
-    );
   }
 }
 

@@ -61,19 +61,11 @@ vi.mock("../../src/threads/routes.js", async (importOriginal) => {
   };
 });
 
-// DxAgent's routes behind the app's real Thread authorization and message
-// attribution; Flue itself only records what it was given.
-vi.mock("../../src/agents/routes.js", async () => {
+// Flue's router, behind dx's real authorization and admission
+// (`Threads.post` and the agent route); it only records what it was given.
+vi.mock("@flue/runtime/routing", async () => {
   const { Hono: Router } = await import("hono");
-  const { authorizeThread: authorize } = await import(
-    "../../src/auth/authorize-thread.js"
-  );
-  const { attributeSubmission } = await import(
-    "../../src/thread-sharing/middleware.js"
-  );
-  const routes = new Router<AppEnv>();
-  routes.use("/:threadId", authorize);
-  routes.use("/:threadId", attributeSubmission);
+  const routes = new Router();
   routes.post("/:threadId", async (context) => {
     const delivered = (await context.req.json()) as { body: string };
     flue.agent.push({
@@ -82,10 +74,9 @@ vi.mock("../../src/agents/routes.js", async () => {
     });
     return context.json({ submissionId: `sub_${flue.agent.length}` }, 202);
   });
-  return {
-    dxAgentRoutes: routes,
-    stopThreadAgent: async () => undefined,
-  };
+  // Stop, as archiving a Space asks.
+  routes.post("/:threadId/abort", (context) => context.body(null, 200));
+  return { createAgentRouter: () => routes };
 });
 
 const owner = "comment-owner" as UserId;

@@ -7,6 +7,10 @@ import {
   type ThreadModelSelection,
 } from "@dx/domain";
 
+/** An error whose `refusal` the plugin dispatcher answers with. */
+const refusing = (refusal: string, message: string) =>
+  Object.assign(new Error(message), { refusal });
+
 /**
  * A plugin agent as dx validates it (`dx.createAgent`): what a Thread
  * running it gets on top of dx's own agent. dx checks every definition it
@@ -53,12 +57,14 @@ const isMode = (value: string): value is ModeId =>
 
 const toolNames = (value: unknown, field: string) => {
   if (!Array.isArray(value) || value.length > MAX_AGENT_TOOLS)
-    throw new Error(
+    throw refusing(
+      "bad_input",
       `${field} is a list of at most ${MAX_AGENT_TOOLS} tool names.`,
     );
   for (const name of value)
     if (typeof name !== "string" || !TOOL_PATTERN.test(name))
-      throw new Error(
+      throw refusing(
+        "bad_input",
         `${field} lists ${JSON.stringify(name)}, which is not a tool name; end a name with * to match its start.`,
       );
   return [...new Set(value as ReadonlyArray<string>)];
@@ -68,12 +74,14 @@ const toolSelectionOf = (value: unknown): AgentToolSelection => {
   if (value === undefined || value === "all") return {};
   if (Array.isArray(value)) return { include: toolNames(value, "tools") };
   if (value === null || typeof value !== "object")
-    throw new Error(
+    throw refusing(
+      "bad_input",
       'tools is "all", a list of tool names, or { include, exclude }.',
     );
   const { include, exclude, ...rest } = value as Record<string, unknown>;
   if (Object.keys(rest).length > 0)
-    throw new Error(
+    throw refusing(
+      "bad_input",
       `tools takes include and exclude, not ${Object.keys(rest).join(", ")}.`,
     );
   return {
@@ -101,17 +109,22 @@ export const pluginAgentDefinitionOf = (
   value: unknown,
 ): PluginAgentDefinition => {
   if (value === null || typeof value !== "object")
-    throw new Error("An agent definition is an object from dx.createAgent.");
+    throw refusing(
+      "bad_input",
+      "An agent definition is an object from dx.createAgent.",
+    );
   const raw = value as Record<string, unknown>;
   if (typeof raw.name !== "string" || !AGENT_NAME.test(raw.name))
-    throw new Error(
+    throw refusing(
+      "bad_input",
       "An agent's name is 1 to 24 lowercase letters, digits, and hyphens, starting with a letter.",
     );
   const name = raw.name;
   if (typeof raw.instructions !== "string" || raw.instructions.trim() === "")
-    throw new Error(`The agent ${name} needs instructions.`);
+    throw refusing("bad_input", `The agent ${name} needs instructions.`);
   if (raw.instructions.length > MAX_AGENT_INSTRUCTIONS)
-    throw new Error(
+    throw refusing(
+      "bad_input",
       `The agent ${name}'s instructions are longer than ${MAX_AGENT_INSTRUCTIONS.toLocaleString("en-US")} characters.`,
     );
   if (
@@ -119,14 +132,16 @@ export const pluginAgentDefinitionOf = (
     (typeof raw.description !== "string" ||
       raw.description.length > MAX_AGENT_DESCRIPTION)
   )
-    throw new Error(
+    throw refusing(
+      "bad_input",
       `The agent ${name}'s description is text of at most ${MAX_AGENT_DESCRIPTION} characters.`,
     );
   if (raw.model !== undefined) {
     if (typeof raw.model !== "string")
-      throw new Error(`The agent ${name}'s model is text.`);
+      throw refusing("bad_input", `The agent ${name}'s model is text.`);
     if (!modelGranted(code, raw.model))
-      throw new Error(
+      throw refusing(
+        "not_granted",
         `The agent ${name} asks for the model ${raw.model}, which the plugin's permissions.models does not list.`,
       );
   }
@@ -134,7 +149,8 @@ export const pluginAgentDefinitionOf = (
     raw.reasoningEffort !== undefined &&
     !(REASONING_EFFORTS as ReadonlyArray<unknown>).includes(raw.reasoningEffort)
   )
-    throw new Error(
+    throw refusing(
+      "bad_input",
       `The agent ${name}'s reasoningEffort is one of ${REASONING_EFFORTS.join(", ")}.`,
     );
   let display: PluginAgentDefinition["display"];
@@ -150,7 +166,8 @@ export const pluginAgentDefinitionOf = (
         (typeof shown.color !== "string" ||
           !/^#[0-9a-fA-F]{6}$/.test(shown.color)))
     )
-      throw new Error(
+      throw refusing(
+        "bad_input",
         `The agent ${name}'s display is { label } of at most 24 characters, with an optional #rrggbb color.`,
       );
     display = {

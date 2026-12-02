@@ -839,146 +839,438 @@ export type McpServersOutput = {
   readonly servers: ReadonlyArray<unknown>;
 };
 
-/** Every operation, by its name: what it takes and returns. */
+/**
+ * Why dx refused an operation. A refused call rejects with an `Error`
+ * whose `name` is `PluginRefused` and whose `code` is one of these;
+ * each operation lists the ones it may answer with. A program gets the same
+ * code in `{ error: { code, message } }`.
+ */
+export type PluginRefusal =
+  /** The manifest does not grant the permission, or does not list this host, secret, tool, model, plugin, or wake. */
+  | "not_granted"
+  /** The permission is granted, but not where this call runs: a repository's or a draft's plugin, the Orb host, another plugin's call, a turn a plugin started. */
+  | "wrong_context"
+  /** The operation needs a Thread, and this call runs in none. */
+  | "no_thread"
+  /** The input is missing, malformed, or out of range. */
+  | "bad_input"
+  /** A value, prompt, post, command, or answer is over its size limit. */
+  | "too_large"
+  /** A count is full: keys, quick actions, waiting questions, Threads, commands, or posts in one call. */
+  | "limit_reached"
+  /** Too many in a window of time; try again later. */
+  | "rate_limited"
+  /** Something else holds it for a moment; try again soon. */
+  | "busy"
+  /** The named view, trigger, tool, host entry, plugin, export, or list does not exist. */
+  | "not_found"
+  /** The Thread does not exist or is out of this plugin's reach; dx does not say which. */
+  | "thread_not_found"
+  /** The Thread is shared for viewing only. */
+  | "read_only"
+  /** The Thread is archived. */
+  | "thread_archived"
+  /** An id or key already belongs to something else. */
+  | "conflict"
+  /** A rule outside the manifest refused it: a workspace policy, another plugin's tool.call handler, an attestation the audience needs. */
+  | "denied"
+  /** The call would nest too far: a plugin already in the chain, or an agent's Thread starting another. */
+  | "too_deep"
+  /** A deadline passed. */
+  | "timed_out"
+  /** This deployment lacks it, or something it needs cannot be reached now. */
+  | "unavailable"
+  /** A step dx took for it failed; the message says what dx was told. */
+  | "failed"
+  /** Code dx ran for it threw: another plugin's export, a function in another host, a dx tool. The message carries its error. */
+  | "call_failed"
+  /** The plugin's call already returned, so dx no longer serves it. */
+  | "call_ended";
+
+/** Every operation, by its name: what it takes, returns, and may refuse. */
 export interface PluginOperationTypes {
-  readonly log: { readonly input: LogInput; readonly output: LogOutput };
+  readonly log: {
+    readonly input: LogInput;
+    readonly output: LogOutput;
+    readonly refusals: "call_ended" | "not_found";
+  };
   readonly "storage.get": {
     readonly input: StorageGetInput;
     readonly output: StorageGetOutput;
+    readonly refusals:
+      | "bad_input"
+      | "wrong_context"
+      | "call_ended"
+      | "not_found";
   };
   readonly "storage.set": {
     readonly input: StorageSetInput;
     readonly output: StorageSetOutput;
+    readonly refusals:
+      | "wrong_context"
+      | "bad_input"
+      | "too_large"
+      | "limit_reached"
+      | "call_ended"
+      | "not_found";
   };
   readonly "storage.delete": {
     readonly input: StorageDeleteInput;
     readonly output: StorageDeleteOutput;
+    readonly refusals:
+      | "bad_input"
+      | "wrong_context"
+      | "call_ended"
+      | "not_found";
   };
   readonly "storage.list": {
     readonly input: StorageListInput;
     readonly output: StorageListOutput;
+    readonly refusals:
+      | "bad_input"
+      | "wrong_context"
+      | "call_ended"
+      | "not_found";
   };
   readonly "settings.get": {
     readonly input: SettingsGetInput;
     readonly output: SettingsGetOutput;
+    readonly refusals: "bad_input" | "call_ended" | "not_found";
   };
-  readonly fetch: { readonly input: FetchInput; readonly output: FetchOutput };
+  readonly fetch: {
+    readonly input: FetchInput;
+    readonly output: FetchOutput;
+    readonly refusals:
+      | "not_granted"
+      | "bad_input"
+      | "too_large"
+      | "timed_out"
+      | "denied"
+      | "unavailable"
+      | "failed"
+      | "call_ended"
+      | "not_found";
+  };
   readonly "secrets.get": {
     readonly input: SecretsGetInput;
     readonly output: SecretsGetOutput;
+    readonly refusals:
+      | "not_granted"
+      | "wrong_context"
+      | "denied"
+      | "call_ended"
+      | "not_found";
   };
   readonly "tools.call": {
     readonly input: ToolsCallInput;
     readonly output: ToolsCallOutput;
+    readonly refusals:
+      | "not_granted"
+      | "wrong_context"
+      | "not_found"
+      | "limit_reached"
+      | "call_failed"
+      | "call_ended";
   };
   readonly "ai.generate": {
     readonly input: AiGenerateInput;
     readonly output: AiGenerateOutput;
+    readonly refusals:
+      | "not_granted"
+      | "wrong_context"
+      | "no_thread"
+      | "bad_input"
+      | "thread_not_found"
+      | "timed_out"
+      | "busy"
+      | "unavailable"
+      | "failed"
+      | "call_ended"
+      | "not_found";
   };
   readonly "views.set": {
     readonly input: ViewsSetInput;
     readonly output: ViewsSetOutput;
+    readonly refusals:
+      | "not_granted"
+      | "wrong_context"
+      | "not_found"
+      | "bad_input"
+      | "too_large"
+      | "busy"
+      | "unavailable"
+      | "call_ended";
   };
   readonly "views.get": {
     readonly input: ViewsGetInput;
     readonly output: ViewsGetOutput;
+    readonly refusals: "not_granted" | "not_found" | "call_ended";
   };
   readonly "threads.create": {
     readonly input: ThreadsCreateInput;
     readonly output: ThreadsCreateOutput;
+    readonly refusals:
+      | "not_granted"
+      | "wrong_context"
+      | "not_found"
+      | "bad_input"
+      | "too_large"
+      | "limit_reached"
+      | "conflict"
+      | "rate_limited"
+      | "denied"
+      | "unavailable"
+      | "failed"
+      | "call_ended";
   };
   readonly "threads.open": {
     readonly input: ThreadsOpenInput;
     readonly output: ThreadsOpenOutput;
+    readonly refusals:
+      | "not_granted"
+      | "wrong_context"
+      | "bad_input"
+      | "too_large"
+      | "rate_limited"
+      | "conflict"
+      | "unavailable"
+      | "failed"
+      | "call_ended"
+      | "not_found";
   };
   readonly "threads.post": {
     readonly input: ThreadsPostInput;
     readonly output: ThreadsPostOutput;
+    readonly refusals:
+      | "not_granted"
+      | "bad_input"
+      | "too_large"
+      | "thread_not_found"
+      | "read_only"
+      | "thread_archived"
+      | "unavailable"
+      | "failed"
+      | "call_ended"
+      | "not_found";
   };
   readonly "threads.info": {
     readonly input: ThreadsInfoInput;
     readonly output: ThreadsInfoOutput;
+    readonly refusals:
+      | "not_granted"
+      | "no_thread"
+      | "bad_input"
+      | "thread_not_found"
+      | "call_ended"
+      | "not_found";
   };
   readonly "threads.messages": {
     readonly input: ThreadsMessagesInput;
     readonly output: ThreadsMessagesOutput;
+    readonly refusals:
+      | "not_granted"
+      | "no_thread"
+      | "bad_input"
+      | "thread_not_found"
+      | "busy"
+      | "unavailable"
+      | "call_ended"
+      | "not_found";
   };
   readonly "threads.append": {
     readonly input: ThreadsAppendInput;
     readonly output: ThreadsAppendOutput;
+    readonly refusals:
+      | "not_granted"
+      | "wrong_context"
+      | "no_thread"
+      | "bad_input"
+      | "too_large"
+      | "limit_reached"
+      | "thread_not_found"
+      | "read_only"
+      | "thread_archived"
+      | "rate_limited"
+      | "failed"
+      | "call_ended"
+      | "unavailable"
+      | "not_found";
   };
   readonly "thread.createQuickAction": {
     readonly input: ThreadCreateQuickActionInput;
     readonly output: ThreadCreateQuickActionOutput;
+    readonly refusals:
+      | "not_granted"
+      | "no_thread"
+      | "bad_input"
+      | "limit_reached"
+      | "call_ended"
+      | "not_found";
   };
   readonly "thread.removeQuickAction": {
     readonly input: ThreadRemoveQuickActionInput;
     readonly output: ThreadRemoveQuickActionOutput;
+    readonly refusals: "not_granted" | "no_thread" | "call_ended" | "not_found";
   };
   readonly "ui.prompt": {
     readonly input: UiPromptInput;
     readonly output: UiPromptOutput;
+    readonly refusals:
+      | "not_granted"
+      | "wrong_context"
+      | "no_thread"
+      | "thread_archived"
+      | "bad_input"
+      | "busy"
+      | "limit_reached"
+      | "call_ended"
+      | "not_found";
   };
   readonly "ui.notify": {
     readonly input: UiNotifyInput;
     readonly output: UiNotifyOutput;
+    readonly refusals:
+      | "not_granted"
+      | "no_thread"
+      | "bad_input"
+      | "rate_limited"
+      | "call_ended"
+      | "not_found";
   };
-  readonly exec: { readonly input: ExecInput; readonly output: ExecOutput };
+  readonly exec: {
+    readonly input: ExecInput;
+    readonly output: ExecOutput;
+    readonly refusals:
+      | "not_granted"
+      | "wrong_context"
+      | "no_thread"
+      | "thread_archived"
+      | "bad_input"
+      | "too_large"
+      | "limit_reached"
+      | "denied"
+      | "unavailable"
+      | "failed"
+      | "call_ended"
+      | "not_found";
+  };
   readonly "host.call": {
     readonly input: HostCallInput;
     readonly output: HostCallOutput;
+    readonly refusals:
+      | "not_granted"
+      | "wrong_context"
+      | "no_thread"
+      | "bad_input"
+      | "not_found"
+      | "busy"
+      | "unavailable"
+      | "call_failed"
+      | "failed"
+      | "call_ended";
   };
   readonly "plugins.call": {
     readonly input: PluginsCallInput;
     readonly output: PluginsCallOutput;
+    readonly refusals:
+      | "not_granted"
+      | "too_deep"
+      | "not_found"
+      | "timed_out"
+      | "call_failed"
+      | "call_ended";
   };
   readonly "agents.run": {
     readonly input: AgentsRunInput;
     readonly output: AgentsRunOutput;
+    readonly refusals:
+      | "not_granted"
+      | "wrong_context"
+      | "no_thread"
+      | "thread_archived"
+      | "bad_input"
+      | "too_large"
+      | "thread_not_found"
+      | "too_deep"
+      | "timed_out"
+      | "unavailable"
+      | "failed"
+      | "call_ended"
+      | "not_found";
   };
   readonly "triggers.url": {
     readonly input: TriggersUrlInput;
     readonly output: TriggersUrlOutput;
+    readonly refusals:
+      | "not_granted"
+      | "not_found"
+      | "unavailable"
+      | "call_ended";
   };
   readonly "notifications.send": {
     readonly input: NotificationsSendInput;
     readonly output: NotificationsSendOutput;
+    readonly refusals:
+      | "not_granted"
+      | "bad_input"
+      | "too_large"
+      | "thread_not_found"
+      | "conflict"
+      | "failed"
+      | "call_ended"
+      | "not_found";
   };
   readonly "notifications.outcome": {
     readonly input: NotificationsOutcomeInput;
     readonly output: NotificationsOutcomeOutput;
+    readonly refusals: "not_granted" | "bad_input" | "call_ended" | "not_found";
   };
   readonly "notifications.respond": {
     readonly input: NotificationsRespondInput;
     readonly output: NotificationsRespondOutput;
+    readonly refusals: "not_granted" | "bad_input" | "call_ended" | "not_found";
   };
   readonly "asks.get": {
     readonly input: AsksGetInput;
     readonly output: AsksGetOutput;
+    readonly refusals: "not_granted" | "bad_input" | "call_ended" | "not_found";
   };
   readonly "asks.update": {
     readonly input: AsksUpdateInput;
     readonly output: AsksUpdateOutput;
+    readonly refusals: "not_granted" | "bad_input" | "call_ended" | "not_found";
   };
   readonly "asks.answer": {
     readonly input: AsksAnswerInput;
     readonly output: AsksAnswerOutput;
+    readonly refusals: "not_granted" | "bad_input" | "call_ended" | "not_found";
   };
   readonly "asks.close": {
     readonly input: AsksCloseInput;
     readonly output: AsksCloseOutput;
+    readonly refusals: "not_granted" | "bad_input" | "call_ended" | "not_found";
   };
   readonly "accounts.complete": {
     readonly input: AccountsCompleteInput;
     readonly output: AccountsCompleteOutput;
+    readonly refusals: "not_granted" | "bad_input" | "call_ended" | "not_found";
   };
   readonly "identity.token": {
     readonly input: IdentityTokenInput;
     readonly output: IdentityTokenOutput;
+    readonly refusals:
+      | "not_granted"
+      | "wrong_context"
+      | "bad_input"
+      | "denied"
+      | "unavailable"
+      | "call_ended"
+      | "not_found";
   };
   readonly "mcp.servers": {
     readonly input: McpServersInput;
     readonly output: McpServersOutput;
+    readonly refusals: "bad_input" | "not_found" | "call_ended";
   };
 }
 
@@ -1023,23 +1315,30 @@ export interface PluginStorage {
   /**
    * `storage.get`: Reads one key of the install's key-value storage; undefined
    * when unset. A program's DX_API reads the same store.
+   * Refusals: `bad_input`, `wrong_context`, `call_ended`, `not_found`.
    */
   get<T = unknown>(key: string): Promise<T | undefined>;
   /**
    * `storage.set`: Writes one key of the install's storage. Last write wins.
    *
    * Limits: keys 1,000, keyChars 256, valueBytes 65,536.
+   * Refusals: `wrong_context`, `bad_input`, `too_large`, `limit_reached`,
+   * `call_ended`, `not_found`.
    *
    * @param key 1 to 256 characters.
    * @param value Any JSON value.
    */
   set(key: string, value?: unknown): Promise<void>;
-  /** `storage.delete`: Deletes one key of the install's storage. */
+  /**
+   * `storage.delete`: Deletes one key of the install's storage.
+   * Refusals: `bad_input`, `wrong_context`, `call_ended`, `not_found`.
+   */
   delete(key: string): Promise<void>;
   /**
    * `storage.list`: Lists the keys that start with a prefix, in order.
    *
    * Limits: keys 1,000.
+   * Refusals: `bad_input`, `wrong_context`, `call_ended`, `not_found`.
    *
    * @param prefix Every key when empty.
    */
@@ -1051,6 +1350,7 @@ export interface PluginSettings {
   /**
    * `settings.get`: The install's settings, with each declared default filled
    * in.
+   * Refusals: `bad_input`, `call_ended`, `not_found`.
    */
   get(): Promise<Readonly<Record<string, PluginSettingValue>>>;
 }
@@ -1060,6 +1360,8 @@ export interface PluginSecrets {
   /**
    * `secrets.get`: A secret the manifest's permissions.secrets lists, or
    * undefined when none is set. An Orb process gets one only for a draft.
+   * Refusals: `not_granted`, `wrong_context`, `denied`, `call_ended`,
+   * `not_found`.
    */
   get(name: string): Promise<string | undefined>;
 }
@@ -1069,6 +1371,8 @@ export interface PluginTools {
   /**
    * `tools.call`: Calls a dx tool the manifest's permissions.tools lists. Tool
    * policy still applies.
+   * Refusals: `not_granted`, `wrong_context`, `not_found`, `limit_reached`,
+   * `call_failed`, `call_ended`.
    */
   call<T = unknown>(
     name: string,
@@ -1085,6 +1389,9 @@ export interface PluginAi {
    * `claude-code/...` model here.
    *
    * Limits: maxTokens 4,096.
+   * Refusals: `not_granted`, `wrong_context`, `no_thread`, `bad_input`,
+   * `thread_not_found`, `timed_out`, `busy`, `unavailable`, `failed`,
+   * `call_ended`, `not_found`.
    */
   generate(options: PluginAiGenerateOptions): Promise<string>;
 }
@@ -1096,12 +1403,17 @@ export interface PluginViewOperations {
    * browsers redraw. Resolves the state's new version.
    *
    * Limits: stateBytes 524,288.
+   * Refusals: `not_granted`, `wrong_context`, `not_found`, `bad_input`,
+   * `too_large`, `busy`, `unavailable`, `call_ended`.
    *
    * @param path Dot keys and list indexes, such as `rows.0.status`; `""` is
    * the whole state.
    */
   set(viewId: string, path: string, value: unknown): Promise<number>;
-  /** `views.get`: A declared view's state, or the value at a path in it. */
+  /**
+   * `views.get`: A declared view's state, or the value at a path in it.
+   * Refusals: `not_granted`, `not_found`, `call_ended`.
+   */
   get<T = unknown>(viewId: string, path?: string): Promise<T>;
 }
 
@@ -1113,6 +1425,9 @@ export interface PluginThreadOperations {
    * start Threads.
    *
    * Limits: perDelivery 5.
+   * Refusals: `not_granted`, `wrong_context`, `not_found`, `bad_input`,
+   * `too_large`, `limit_reached`, `conflict`, `rate_limited`, `denied`,
+   * `unavailable`, `failed`, `call_ended`.
    */
   create?(options: {
     readonly prompt: string;
@@ -1133,6 +1448,9 @@ export interface PluginThreadOperations {
    * one Thread.
    *
    * Limits: perHour 20, keyChars 200, promptChars 32,000.
+   * Refusals: `not_granted`, `wrong_context`, `bad_input`, `too_large`,
+   * `rate_limited`, `conflict`, `unavailable`, `failed`, `call_ended`,
+   * `not_found`.
    */
   open?(options: {
     readonly prompt: string;
@@ -1151,6 +1469,9 @@ export interface PluginThreadOperations {
    * grant, a message the agent answers.
    *
    * Limits: textChars 30,000.
+   * Refusals: `not_granted`, `bad_input`, `too_large`, `thread_not_found`,
+   * `read_only`, `thread_archived`, `unavailable`, `failed`, `call_ended`,
+   * `not_found`.
    */
   post?(
     threadId: string,
@@ -1169,6 +1490,7 @@ export interface PluginTriggers {
    * its name in the manifest's `triggers`. The URL holds its own credential:
    * keep it out of logs. It changes when someone presses New URL in Settings →
    * Triggers, so read it when it is needed.
+   * Refusals: `not_granted`, `not_found`, `unavailable`, `call_ended`.
    */
   url(name: string): Promise<string>;
 }
@@ -1180,6 +1502,8 @@ export interface PluginNotifications {
    * them chose: a workspace install reaches its workspace's members about its
    * workspace's Threads, a personal install only its person. `urgent` may ring
    * a confirmed phone. The same `key` again notifies nobody twice.
+   * Refusals: `not_granted`, `bad_input`, `too_large`, `thread_not_found`,
+   * `conflict`, `failed`, `call_ended`, `not_found`.
    */
   send?(options: {
     readonly threadId: string;
@@ -1217,6 +1541,7 @@ export interface PluginNotifications {
   /**
    * `notifications.outcome`: What happened to a delivery on a channel this
    * plugin provides; once each.
+   * Refusals: `not_granted`, `bad_input`, `call_ended`, `not_found`.
    */
   outcome?(options: {
     readonly deliveryId: string;
@@ -1229,6 +1554,7 @@ export interface PluginNotifications {
    * ask's choices on this channel, such as pressing 1 on a call. dx decides
    * whether it answers the ask: it must still be open and the person may still
    * answer.
+   * Refusals: `not_granted`, `bad_input`, `call_ended`, `not_found`.
    */
   respond?(options: {
     readonly deliveryId: string;
@@ -1242,9 +1568,15 @@ export interface PluginNotifications {
 
 /** `ctx.asks`. */
 export interface PluginAsks {
-  /** `asks.get`: The ask, or null when this install opened none by that id. */
+  /**
+   * `asks.get`: The ask, or null when this install opened none by that id.
+   * Refusals: `not_granted`, `bad_input`, `call_ended`, `not_found`.
+   */
   get(id: string): Promise<AskInfo | null>;
-  /** `asks.update`: Moves an ask's deadline (ISO 8601), or clears it with null. */
+  /**
+   * `asks.update`: Moves an ask's deadline (ISO 8601), or clears it with null.
+   * Refusals: `not_granted`, `bad_input`, `call_ended`, `not_found`.
+   */
   update(
     id: string,
     options: {
@@ -1255,6 +1587,7 @@ export interface PluginAsks {
    * `asks.answer`: Answers for a person the ask names: `userId` defaults to
    * `ctx.caller`, the person who pressed the plugin's own button. `answered`
    * is false when it was no longer open or they may not answer.
+   * Refusals: `not_granted`, `bad_input`, `call_ended`, `not_found`.
    */
   answer(
     id: string,
@@ -1266,7 +1599,10 @@ export interface PluginAsks {
     readonly answered: boolean;
     readonly ask: AskInfo | null;
   }>;
-  /** `asks.close`: Stops asking everywhere: the incident is resolved. */
+  /**
+   * `asks.close`: Stops asking everywhere: the incident is resolved.
+   * Refusals: `not_granted`, `bad_input`, `call_ended`, `not_found`.
+   */
   close(id: string): Promise<AskInfo | null>;
 }
 
@@ -1280,6 +1616,7 @@ export interface PluginAccounts {
    * is their identity on the service, unique per kind, such as `T1:U42` for a
    * Slack user; it is the `to` of each delivery. The same link again does
    * nothing new.
+   * Refusals: `not_granted`, `bad_input`, `call_ended`, `not_found`.
    */
   complete(options: {
     /** From `account.link`, as dx gave it. */
@@ -1316,6 +1653,8 @@ export interface PluginIdentity {
    * subject names the install
    * (`dx:wid:v1:[w:<workspace>:]u:<owner>:i:<install>`), for a cloud that
    * trusts dx's issuer.
+   * Refusals: `not_granted`, `wrong_context`, `bad_input`, `denied`,
+   * `unavailable`, `call_ended`, `not_found`.
    *
    * @param ttlSeconds 60 to 3600; 600 by default.
    */

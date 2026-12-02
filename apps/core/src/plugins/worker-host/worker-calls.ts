@@ -58,6 +58,7 @@ import {
   withoutNumbersIn,
 } from "../../notifications/redact-numbers.js";
 import { callPluginService, isServiceTool } from "../services/call.js";
+import { PluginStore } from "../store/store.js";
 
 const logger = getLogger(["dx", "plugins", "worker-host"]);
 
@@ -559,6 +560,8 @@ export const withHost = async <A>(
   };
   const host = new PluginHost({
     ...dependencies,
+    // Built once per call from the environment, beside the call's database.
+    store: dependencies.store ?? PluginStore.layer(dependencies.db),
     humanWait: {
       start() {
         if (waiting++ > 0) return;

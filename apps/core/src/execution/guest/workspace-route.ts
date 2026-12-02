@@ -4,6 +4,7 @@ import {
   type ThreadId,
 } from "@dx/domain";
 import type { Bindings } from "../../http/types.js";
+import { sourceControlProviders } from "../../source-control/provider-registry.js";
 import { threadSandboxReadiness } from "../../threads/daemon-client.js";
 import type { WorkspaceSandboxRoute } from "./dxd-guest-client.js";
 
@@ -33,26 +34,25 @@ const routeOn = (stored: string | null) => {
 
 /**
  * What activation needs to know about the Thread's owner, in one D1 read:
- * whether they connected GitHub (so `gh` gets dx's wrapper) and whether they
- * turned the dxd workspace route on (their `dxd-workspace-route`
- * experimental feature, else its default). The agent acts without the
- * person's session, so both come from D1.
+ * which providers they connected that bring a command-line tool (so GitHub's
+ * `gh` gets dx's wrapper) and whether they turned the dxd workspace route on
+ * (their `dxd-workspace-route` experimental feature, else its default). The
+ * agent acts without the person's session, so both come from D1.
  */
 export const readOwnerActivationSettings = async (
   db: D1Database,
   threadId: string,
 ): Promise<{
-  readonly githubConnected: boolean;
+  readonly connectedClis: ReadonlyArray<string>;
   readonly dxdWorkspaceRoute: boolean;
 }> => {
+  const withCli = sourceControlProviders().flatMap((adapter) =>
+    adapter.cli === undefined ? [] : [{ adapter, cli: adapter.cli }],
+  );
   const row = await db
     .prepare(
       `SELECT
-         EXISTS (
-           SELECT 1 FROM github_user_authorization a
-            WHERE a.user_id = t.owner_user_id AND a.status = 'active'
-              AND a.access_token_reference_id IS NOT NULL
-         ) AS github_connected,
+         ${withCli.map(({ cli }, index) => `${cli.connectedSql("t.owner_user_id")} AS cli_${index},`).join("\n         ")}
          (
            SELECT p.preferences FROM personal_experimental_feature_preferences p
             WHERE p.user_id = t.owner_user_id
@@ -61,10 +61,14 @@ export const readOwnerActivationSettings = async (
         WHERE t.id = ?`,
     )
     .bind(threadId)
-    .first<{ github_connected: number; preferences: string | null }>();
+    .first<Record<string, number | string | null>>();
   return {
-    githubConnected: row?.github_connected === 1,
-    dxdWorkspaceRoute: routeOn(row?.preferences ?? null),
+    connectedClis: withCli.flatMap(({ adapter }, index) =>
+      row?.[`cli_${index}`] === 1 ? [adapter.descriptor.provider] : [],
+    ),
+    dxdWorkspaceRoute: routeOn(
+      typeof row?.preferences === "string" ? row.preferences : null,
+    ),
   };
 };
 

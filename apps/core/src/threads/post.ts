@@ -37,18 +37,12 @@ const agentRoutes = () => {
   return agentRouteModule;
 };
 
-export type ThreadPostRefusal =
-  /** No such Thread for this actor, or a Space while Spaces are off. */
-  | "thread_not_found"
-  /** The actor may only view it. */
-  | "read_only"
-  | "thread_archived"
-  /** Admission refused the message, such as a chat body that is too long. */
-  | "rejected"
-  /** The Thread's first message failed to start, so it has no agent. */
-  | "first_message_failed"
-  /** The Thread's agent refused or could not take it. */
-  | "unavailable";
+export {
+  THREAD_POST_REFUSALS,
+  type ThreadPostRefusal,
+} from "./post-refusals.js";
+
+import type { ThreadPostRefusal } from "./post-refusals.js";
 
 export interface ThreadPostInput {
   /** Who posts, as authorization found them: a person, or a plugin's owner. */
@@ -58,6 +52,13 @@ export interface ThreadPostInput {
   /** Names this delivery: the same key again converges on the first. */
   readonly key: string;
   readonly attribution?: MessageAttribution;
+  /**
+   * Creates the Thread's agent when it has none, such as a Space's whose
+   * agent starts with its first post: Flue's instance creation data. A
+   * post by anyone but the owner carries the owner's own initialization
+   * instead, which admission reads.
+   */
+  readonly initialData?: unknown;
 }
 
 export interface ThreadPostRun {
@@ -139,7 +140,11 @@ const flueMessage = async (response: Response) => {
 
 /** What reaches the agent: a user message, or a resume of its failed turn. */
 type Delivery =
-  | { readonly kind: "user"; readonly text: string }
+  | {
+      readonly kind: "user";
+      readonly text: string;
+      readonly initialData?: unknown;
+    }
   | { readonly kind: "resume" };
 
 /**
@@ -191,7 +196,14 @@ const deliver = async (
         });
   const delivered =
     delivery.kind === "user"
-      ? { kind: "user", body: delivery.text, idempotencyKey: input.key }
+      ? {
+          kind: "user",
+          body: delivery.text,
+          idempotencyKey: input.key,
+          ...(delivery.initialData === undefined
+            ? {}
+            : { initialData: delivery.initialData }),
+        }
       : { kind: "resume", idempotencyKey: input.key };
   const admission = await admitThreadMessage({
     env,
@@ -253,7 +265,17 @@ const deliver = async (
  * message first, so this one never lands before it.
  */
 const postThread = (input: ThreadPostInput, run: ThreadPostRun) =>
-  deliver(input, { kind: "user", text: input.text }, run);
+  deliver(
+    input,
+    {
+      kind: "user",
+      text: input.text,
+      ...(input.initialData === undefined
+        ? {}
+        : { initialData: input.initialData }),
+    },
+    run,
+  );
 
 export interface ThreadResumeInput {
   /** Who resumes it, as authorization found them. */

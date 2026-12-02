@@ -3,13 +3,14 @@ import {
   parseMessageAttachments,
   withMessageAttachments,
 } from "@dx/api";
+import { escapeEmailContent, generateThreadTitle } from "@dx/domain";
+import { Effect } from "effect";
+import { ownerPrincipal } from "../threads/owner-principal.js";
 import {
-  escapeEmailContent,
-  generateThreadTitle,
-  type UserId,
-} from "@dx/domain";
-import type { Bindings } from "../http/types.js";
-import { ownerRequest } from "../threads/owner-request.js";
+  type ThreadsLayer,
+  threadOpenReply,
+  withThreads,
+} from "../threads/threads.js";
 
 /**
  * Start thread in Mail (wiki/agent-mail.md): the person opens the New Thread
@@ -94,27 +95,66 @@ export const mailThreadRequest = (
 };
 
 /**
- * Starts the Thread as `POST /v1/threads` would for the person. Its first
- * message carries `automation="email"`, so the email is untrusted data and
- * `manage_dx` changes nothing without the owner's card. Answers with
- * `/v1/threads`' own response, so the composer reads it as a new Thread's.
+ * Starts the Thread with `Threads.open` as the person, as `POST /v1/threads`
+ * would. Its first message carries `automation="email"`, so the email is
+ * untrusted data and `manage_dx` changes nothing without the owner's card.
+ * Answers with `/v1/threads`' own status and body, so the composer reads it
+ * as a new Thread's.
  */
-export const startMailThread = (
-  bindings: Bindings,
+export const startMailThread = async (
+  /** The Threads service of the request that started it. */
+  threads: ThreadsLayer,
   input: {
     readonly ownerUserId: string;
-    readonly request: typeof CreateThreadRequestSchema.Encoded;
-    readonly waitUntil: (promise: Promise<unknown>) => void;
+    readonly request: typeof CreateThreadRequestSchema.Type;
+    readonly requestId: string;
   },
-) =>
-  ownerRequest(
-    {
-      bindings,
-      ownerUserId: input.ownerUserId as UserId,
-      waitUntil: input.waitUntil,
-      automation: "email",
-    },
-    "POST",
-    "/v1/threads",
-    input.request,
+) => {
+  const { request } = input;
+  const opened = await withThreads(threads, (service) =>
+    service
+      .open({
+        actor: ownerPrincipal(input.ownerUserId),
+        attribution: { automation: "email" },
+        ...(request.threadId === undefined
+          ? {}
+          : { threadId: request.threadId }),
+        ...(request.projectId === undefined
+          ? {}
+          : { projectId: request.projectId }),
+        ...(request.runnerProfileId === undefined
+          ? {}
+          : { runnerProfileId: request.runnerProfileId }),
+        ...(request.runnerMachineId === undefined
+          ? {}
+          : { runnerMachineId: request.runnerMachineId }),
+        ...(request.title === undefined ? {} : { title: request.title }),
+        ...(request.generateTitle === false ? { keepTitle: true } : {}),
+        ...(request.selection === undefined
+          ? {}
+          : { selection: request.selection }),
+        ...(request.initialMessage === undefined
+          ? {}
+          : {
+              message: {
+                text: request.initialMessage.body,
+                images: request.initialMessage.attachments,
+              },
+            }),
+        ...(request.claudeConnectionId === undefined
+          ? {}
+          : { claudeConnectionId: request.claudeConnectionId }),
+        ...(request.visibility === undefined
+          ? {}
+          : { visibility: request.visibility }),
+        ...(request.pluginAgentMode === undefined
+          ? {}
+          : { pluginAgentMode: request.pluginAgentMode }),
+        ...(request.pluginThreadType === undefined
+          ? {}
+          : { pluginThreadType: request.pluginThreadType }),
+      })
+      .pipe(Effect.result),
   );
+  return threadOpenReply(opened, input.requestId);
+};

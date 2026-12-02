@@ -176,18 +176,10 @@ import {
 } from "../settings/environment-variables/execution.js";
 import { resolveExecutionSigningPlan } from "../settings/keys/execution.js";
 import { signGitPayload } from "../settings/keys/ssh-ed25519.js";
-import { bitbucketControlPlaneFor } from "../source-control/bitbucket/control-plane.js";
-import { BitbucketProviderError } from "../source-control/bitbucket/provider-http.js";
 import {
-  BITBUCKET_GIT_PATH,
-  bitbucketRuntimeBroker,
-} from "../source-control/bitbucket/runtime.js";
-import {
-  GitHubControlPlaneForbidden,
-  readGitHubUserAccessToken,
-} from "../source-control/github/control-plane.js";
-import { GitHubProviderError } from "../source-control/github/provider-http.js";
-import { threadToken } from "../source-control/github/thread-token-cache.js";
+  describeSourceControlError,
+  sourceControlProviders,
+} from "../source-control/provider-registry.js";
 import { repairCandidatePatches } from "../thread-changes/candidate.js";
 import {
   markResidentThreadChangesDirty,
@@ -4590,9 +4582,9 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
 
   /**
    * Native Git credentials follow the Thread owner, not the Thread's source:
-   * github.com receives the owner's GitHub App user token, and the dx
-   * Bitbucket gateway receives a short-lived lease for the owner's Bitbucket
-   * connection. Provider access decides which repositories either reaches.
+   * the provider whose host Git asks for issues one for the owner's own
+   * connection (github.com receives the owner's GitHub App user token).
+   * Provider access decides which repositories it reaches.
    */
   async #issueNativeGitCredential(
     threadId: string,
@@ -4603,64 +4595,17 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
   ) {
     const db = await Effect.runPromise(decodeD1Binding(this.env.DB));
     const host = request.host.toLowerCase();
-    if (host === "github.com") {
-      // One D1 round trip while the token resolved moments ago still stands.
-      const issued = await threadToken(
+    for (const adapter of sourceControlProviders()) {
+      const credential = await adapter.nativeGitCredential({
         db,
+        bindings: this.env,
         threadId,
-        "connection",
-        (ownerUserId) => readGitHubUserAccessToken(this.env, db, ownerUserId),
-        { activeOnly: true },
-      );
-      if (issued?.token === undefined) return undefined;
-      threadDaemonLogger.info("Native GitHub credential issued.", {
-        event: "native_git_credential",
-        threadId,
-        actorUserId: issued.ownerUserId,
-        provider: "github",
-        cached: issued.cached,
+        host,
+        ...(request.path === undefined ? {} : { path: request.path }),
       });
-      return { username: "x-access-token", password: issued.token };
+      if (credential !== undefined) return credential;
     }
-    const thread = await db
-      .prepare(
-        "SELECT owner_user_id FROM threads WHERE id = ? AND lifecycle_state = 'active' LIMIT 1",
-      )
-      .bind(threadId)
-      .first<{ owner_user_id: string }>();
-    if (thread === null) return undefined;
-    if (host === "bitbucket.org") {
-      const control = await bitbucketControlPlaneFor(db, this.env);
-      const password = await control.withConnection(
-        thread.owner_user_id,
-        undefined,
-        async (token) => token,
-      );
-      threadDaemonLogger.info("Native Bitbucket credential issued.", {
-        event: "native_git_credential",
-        threadId,
-        actorUserId: thread.owner_user_id,
-        provider: "bitbucket",
-      });
-      return { username: "x-token-auth", password };
-    }
-    // dxd releases that still rewrite bitbucket.org remotes to the gateway.
-    const gateway = new URL(this.env.DX_AUTH_URL as string);
-    if (
-      host !== gateway.host.toLowerCase() ||
-      !`/${request.path ?? ""}`.startsWith(`${BITBUCKET_GIT_PATH}/`)
-    )
-      return undefined;
-    const environment = await Effect.runPromise(
-      bitbucketRuntimeBroker(db, this.env).withCommandEnvironment(
-        threadId,
-        thread.owner_user_id,
-        { operation: "contents-push", invocationSource: "git-helper" },
-        (value) => Effect.succeed(value),
-      ),
-    );
-    const password = environment.DX_BITBUCKET_GIT_TOKEN;
-    return password === undefined ? undefined : { username: "dx", password };
+    return undefined;
   }
 
   async #issueWorkloadIdentity(
@@ -4739,14 +4684,15 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
             threadDaemonLogger.warn("Native Git credential unavailable.", {
               event: "native_git_credential",
               threadId: authority.threadId,
-              failure:
-                typeof reason === "string"
-                  ? reason
-                  : cause instanceof BitbucketProviderError
-                    ? `bitbucket-${cause.category}`
-                    : cause instanceof Error
-                      ? cause.name
-                      : "unknown",
+              failure: (() => {
+                if (typeof reason === "string") return reason;
+                const provider = describeSourceControlError(cause);
+                return provider !== undefined
+                  ? `${provider.provider}-${provider.category}`
+                  : cause instanceof Error
+                    ? cause.name
+                    : "unknown";
+              })(),
             });
             throw cause;
           });
@@ -6233,9 +6179,7 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
  */
 const workloadIdentityRefused = (cause: unknown) =>
   cause instanceof WorkloadIdentityUnauthorized ||
-  // The owner's Bitbucket connection is gone or needs a reconnect.
+  // The owner's provider connection is gone or needs a reconnect.
   (cause instanceof SourceControlAccessDenied &&
     cause.action === "reconnect") ||
-  cause instanceof GitHubControlPlaneForbidden ||
-  (cause instanceof GitHubProviderError &&
-    (cause.category === "unauthorized" || cause.category === "forbidden"));
+  describeSourceControlError(cause)?.reconnect === true;

@@ -3,9 +3,14 @@ import type {
   SourceControlProviderId,
   ThreadSourceSnapshot,
 } from "@dx/domain";
+import type { Config, Layer } from "effect";
 import type { Bindings } from "../http/types.js";
 import type { SourceOwner } from "./authority.js";
 import type { RepositoryReader } from "./repository-reader.js";
+import type {
+  SourceAuthorizationPolicy,
+  SourceRuntimeBrokerShape,
+} from "./runtime.js";
 
 /**
  * What one source-control provider implements. The registry
@@ -90,6 +95,150 @@ export interface SourceControlProvider {
     readonly userId: string;
     readonly missing: boolean;
   }) => Promise<void>;
+
+  /**
+   * The broker for credentialed source commands in a Thread whose source is
+   * this provider's: each command gets a short-lived credential for the
+   * Thread's repository, rechecked before and after.
+   */
+  readonly runtimeBroker: (input: {
+    readonly db: D1Database;
+    readonly bindings: Bindings;
+    readonly authorizationPolicy: Layer.Layer<
+      SourceAuthorizationPolicy,
+      Config.ConfigError
+    >;
+  }) => SourceRuntimeBrokerShape;
+  /**
+   * A Git credential for the Thread owner's own connection, when the Orb's Git
+   * asks for `host` (and `path`). `undefined` when the host is not this
+   * provider's or the owner has no connection.
+   * Example: Git in the Orb pushes to github.com and GitHub's adapter answers
+   * `{ username: "x-access-token", password }`.
+   */
+  readonly nativeGitCredential: (input: {
+    readonly db: D1Database;
+    readonly bindings: Bindings;
+    readonly threadId: string;
+    readonly host: string;
+    readonly path?: string;
+  }) => Promise<GitCredential | undefined>;
+  /**
+   * Cloning a Project's additional repository as the Thread's owner: their own
+   * token, and the environment that hands it to Git for exactly that
+   * repository. Without a token the repository clones anonymously.
+   */
+  readonly ownerClone: {
+    /** Rejects when the owner has no connection. */
+    readonly token: (input: {
+      readonly db: D1Database;
+      readonly bindings: Bindings;
+      readonly userId: string;
+    }) => Promise<string>;
+    /**
+     * Whether a rejected `token` means the connection stands but its token
+     * could not be had just now, so an anonymous clone would fail and
+     * misreport the connection as needing a reconnect.
+     */
+    readonly unavailable: (cause: unknown) => boolean;
+    readonly environment: (
+      token: string,
+      repository: { readonly fullName: string; readonly cloneUrl: string },
+    ) => Readonly<Record<string, string>>;
+  };
+  /**
+   * Reads a public repository on the provider's host through the viewer's own
+   * connection, which answers more than anonymous Git can. Example: a public
+   * github.com repository read through GitHub's REST API with the viewer's
+   * GitHub user token.
+   */
+  readonly viewerReader?: {
+    readonly host: string;
+    readonly accepts: (fullName: string) => boolean;
+    readonly token: (input: {
+      readonly db: D1Database;
+      readonly bindings: Bindings;
+      readonly userId: string;
+    }) => Promise<string | undefined>;
+    readonly reader: (input: {
+      readonly fullName: string;
+      readonly token: string;
+      readonly fetcher?: typeof fetch;
+    }) => RepositoryReader;
+  };
+  /**
+   * This provider's own error, described for callers outside the adapter;
+   * `undefined` for any other value.
+   */
+  readonly describeError: (
+    cause: unknown,
+  ) => ProviderErrorDescription | undefined;
+  /**
+   * The provider's command-line tool, which dx installs in an Orb whose owner
+   * connected the provider. Example: GitHub's `gh` wrapper.
+   */
+  readonly cli?: ProviderCli;
+  /**
+   * Private submodules a Project selected, which dx initializes with the
+   * Thread's own source credential. Absent, dx initializes none and every
+   * submodule stays the user's to manage.
+   */
+  readonly privateSubmodules?: {
+    /** The full name of a repository the grant's installation is entitled to. */
+    readonly repositoryName: (
+      db: D1Database,
+      input: {
+        readonly installationId: string | null;
+        readonly repositoryId: string;
+      },
+    ) => Promise<string | undefined>;
+  };
+  /**
+   * How dx pushes a commit for the agent. Before pushing, dx lists the paths
+   * under `workflowPaths` the push changes, which also proves the remote head
+   * is known locally; a change there needs `workflowOperation` (GitHub's
+   * `.github/workflows` needs `workflow-write`). `lfsBeforePush`: Git LFS
+   * objects are uploaded explicitly before the commit, because the host's
+   * hooks are disabled.
+   */
+  readonly push: {
+    readonly workflowPaths: ReadonlyArray<string>;
+    readonly workflowOperation: "workflow-write" | "contents-push";
+    readonly lfsBeforePush: boolean;
+  };
+  /**
+   * Values for this provider's variables in dx's protected source commands,
+   * so none is inherited from the agent's environment. Example: GitHub's
+   * `GH_TOKEN: ""`.
+   */
+  readonly protectedEnvironment: Readonly<Record<string, string>>;
+  /**
+   * Where a credential for this provider could be left behind in an Orb, which
+   * dx checks after a protected source command: files to read, and a pattern
+   * (a JavaScript regular expression source) no file may match.
+   */
+  readonly credentialResidue?: {
+    readonly files: ReadonlyArray<string>;
+    readonly pattern: string;
+  };
+}
+
+export interface GitCredential {
+  readonly username: string;
+  readonly password: string;
+}
+
+export interface ProviderErrorDescription {
+  readonly category: string;
+  /** The person's own access is missing or revoked: they must reconnect. */
+  readonly reconnect: boolean;
+}
+
+export interface ProviderCli {
+  /** SQL that holds when the user in column `userId` connected the provider. */
+  readonly connectedSql: (userId: string) => string;
+  readonly installCommand: string;
+  readonly installEnvironment: () => Readonly<Record<string, string>>;
 }
 
 /** A provider a Thread can capture a connected source from. */

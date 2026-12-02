@@ -11,7 +11,13 @@ import { authorizeThreadRequest } from "../auth/authorize-thread.js";
 import type { Bindings } from "../http/types.js";
 import { bugReportLogger } from "../logging.js";
 import { threadProjectReachableSql } from "../settings/members/membership-sql.js";
-import { ownerRequest } from "../threads/owner-request.js";
+import { ownerPrincipal } from "../threads/owner-principal.js";
+import {
+  type ThreadOpenOptions,
+  type ThreadsLayer,
+  threadOpenReply,
+  withThreads,
+} from "../threads/threads.js";
 import { mayReadBugReport, readBugReport } from "./repository.js";
 
 /**
@@ -24,30 +30,32 @@ const STALE_CLAIM_MS = 2 * 60_000;
 const PENDING_THREAD_WAIT_MS = 10_000;
 const PENDING_THREAD_POLL_MS = 250;
 
-/** Starts a Thread through `POST /v1/threads` as the person, with its rules. */
+/**
+ * Starts the investigating Thread with `Threads.open` as the person, with
+ * the rules `POST /v1/threads` applies, and answers as that route would.
+ */
 const createThread = async (request: {
-  readonly bindings: Bindings;
+  readonly threads: ThreadsLayer;
   readonly ownerUserId: UserId;
   readonly sourceThreadId?: string;
-  readonly waitUntil?: (promise: Promise<unknown>) => void;
-  readonly body: Record<string, unknown>;
+  readonly open: Omit<ThreadOpenOptions, "actor" | "attribution">;
 }) => {
-  const { response, payload } = await ownerRequest(
-    {
-      bindings: request.bindings,
-      ownerUserId: request.ownerUserId,
-      ...(request.sourceThreadId === undefined
-        ? {}
-        : { sourceThreadId: request.sourceThreadId }),
-      ...(request.waitUntil === undefined
-        ? {}
-        : { waitUntil: request.waitUntil }),
-    },
-    "POST",
-    "/v1/threads",
-    request.body,
+  const opened = await withThreads(request.threads, (service) =>
+    service
+      .open({
+        ...request.open,
+        actor: ownerPrincipal(request.ownerUserId),
+        ...(request.sourceThreadId === undefined
+          ? {}
+          : { attribution: { sourceThreadId: request.sourceThreadId } }),
+      })
+      .pipe(Effect.result),
   );
-  return { status: response.status, payload };
+  const reply = threadOpenReply(opened, `bug_report_${crypto.randomUUID()}`);
+  return {
+    status: reply.status,
+    payload: reply.body as Record<string, unknown> | undefined,
+  };
 };
 
 /**
@@ -250,7 +258,7 @@ export const investigateBugReport = async ({
   runnerProfileId,
   parentThreadId,
   sourceThreadId,
-  waitUntil,
+  threads,
 }: {
   readonly bindings: Bindings;
   readonly principal: Principal;
@@ -263,7 +271,8 @@ export const investigateBugReport = async ({
   readonly runnerProfileId?: string;
   readonly parentThreadId?: string;
   readonly sourceThreadId?: string;
-  readonly waitUntil?: (promise: Promise<unknown>) => void;
+  /** The Threads service where the request or tool call entered Core. */
+  readonly threads: ThreadsLayer;
 }): Promise<InvestigationOutcome> => {
   const db = bindings.DB;
   if (db === undefined) throw new Error("Persistence is unavailable.");
@@ -303,27 +312,25 @@ export const investigateBugReport = async ({
     projectId ??
     (await investigationProject(db, principal.userId, kept.report.threadId));
   const { status, payload } = await createThread({
-    bindings,
+    threads,
     ownerUserId: principal.userId,
     ...(sourceThreadId === undefined ? {} : { sourceThreadId }),
-    ...(waitUntil === undefined ? {} : { waitUntil }),
-    body: {
+    open: {
       threadId,
       title: investigationTitle(reportId),
-      generateTitle: false,
+      keepTitle: true,
       ...(chosenProjectId === undefined ? {} : { projectId: chosenProjectId }),
       ...(parentThreadId === undefined ? {} : { parentThreadId }),
       ...(selection === undefined ? {} : { selection }),
       ...(claudeConnectionId === undefined ? {} : { claudeConnectionId }),
       ...(runnerProfileId === undefined ? {} : { runnerProfileId }),
-      initialMessage: {
-        body: investigationMessage(
+      message: {
+        text: investigationMessage(
           reportId,
           origin === undefined
             ? undefined
             : `${origin}/bug-reports/${reportId}`,
         ),
-        attachments: [],
       },
     },
   });

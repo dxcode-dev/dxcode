@@ -30,6 +30,7 @@ import {
 import type { AppEnv } from "../http/types.js";
 import { bugReportLogger } from "../logging.js";
 import { mayReadOrbContents } from "../thread-sharing/access.js";
+import { threadsOf } from "../threads/threads.js";
 import {
   deliverBugReportForward,
   forwardingDestination,
@@ -708,13 +709,6 @@ export const bugReportRoutes = new Hono<AppEnv>()
       ),
     );
     if (input === undefined) return failure(context, "INVALID_REQUEST", 400);
-    const execution = (() => {
-      try {
-        return context.executionCtx;
-      } catch {
-        return undefined;
-      }
-    })();
     const outcome = await investigateBugReport({
       bindings: context.env,
       principal: context.get("principal"),
@@ -723,9 +717,7 @@ export const bugReportRoutes = new Hono<AppEnv>()
       ...(input.claudeConnectionId === undefined
         ? {}
         : { claudeConnectionId: input.claudeConnectionId }),
-      ...(execution === undefined
-        ? {}
-        : { waitUntil: (promise) => execution.waitUntil(promise) }),
+      threads: threadsOf(context),
     });
     if (outcome.kind === "not-found") return failure(context, "NOT_FOUND", 404);
     if (outcome.kind === "failed")

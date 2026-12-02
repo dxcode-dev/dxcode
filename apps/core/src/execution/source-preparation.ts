@@ -1,8 +1,4 @@
-import {
-  SourceControlProviderFailure,
-  SourceWorkspaceRepository,
-  ThreadId,
-} from "@dx/domain";
+import { SourceWorkspaceRepository, ThreadId } from "@dx/domain";
 import { D1Client } from "@effect/sql-d1";
 import type { SandboxFactory } from "@flue/runtime";
 import { Effect, Exit, Layer, Schema } from "effect";
@@ -15,24 +11,17 @@ import { SettingsService } from "../settings/service.js";
 import { WorkspaceRepositoryD1 } from "../settings/workspace/repository-d1.js";
 import { WorkspacePolicyRepositoryD1 } from "../settings/workspace-policy/repository-d1.js";
 import { WorkspacePolicyService } from "../settings/workspace-policy/service.js";
-import { SourceAuditD1 } from "../source-control/audit.js";
-import { bitbucketControlPlaneFor } from "../source-control/bitbucket/control-plane.js";
-import { BitbucketProviderError } from "../source-control/bitbucket/provider-http.js";
-import { bitbucketRuntimeBroker } from "../source-control/bitbucket/runtime.js";
 import { loadSourceWorkspaceConfiguration } from "../source-control/configuration.js";
 import {
-  GITHUB_CLI_WRAPPER_INSTALL_COMMAND,
-  githubCliWrapper,
-} from "../source-control/github/cli-wrapper.js";
-import { readGitHubUserAccessToken } from "../source-control/github/control-plane.js";
-import { GitHubRuntimeAdapterLive } from "../source-control/github/runtime-adapter.js";
+  sourceControlProvider,
+  sourceControlProviders,
+} from "../source-control/provider-registry.js";
 import {
   SourceAuthorizationPolicyLive,
   SourceRuntimeBroker,
-  SourceRuntimeBrokerLive,
   type SourceRuntimeBrokerShape,
 } from "../source-control/runtime.js";
-import { SourceAuthorityRepositoryD1 } from "../source-control/runtime-authority.js";
+import { sourceRuntimeBroker } from "../source-control/runtime-broker.js";
 import {
   type SourceWorkspaceAssetVerification,
   type SourceWorkspaceDiskOptions,
@@ -83,92 +72,11 @@ export const sourceWorkspaceLayer = (
   const authorizationPolicy = SourceAuthorizationPolicyLive.pipe(
     Layer.provide(workspacePolicy),
   );
-  const githubBroker =
-    options?.broker === undefined
-      ? SourceRuntimeBrokerLive().pipe(
-          Layer.provide(
-            Layer.mergeAll(
-              SourceAuthorityRepositoryD1(db),
-              authorizationPolicy,
-              GitHubRuntimeAdapterLive({ bindings }),
-              SourceAuditD1(db),
-            ),
-          ),
-          Layer.catchTag("ConfigError", () =>
-            Layer.effect(
-              SourceRuntimeBroker,
-              Effect.fail(
-                new SourceControlProviderFailure({
-                  provider: "github",
-                  retryable: false,
-                }),
-              ),
-            ),
-          ),
-          Layer.catchTag("GitHubAppConfigurationInvalid", () =>
-            Layer.effect(
-              SourceRuntimeBroker,
-              Effect.fail(
-                new SourceControlProviderFailure({
-                  provider: "github",
-                  retryable: false,
-                }),
-              ),
-            ),
-          ),
-        )
-      : Layer.succeed(SourceRuntimeBroker, options.broker);
-  const broker =
-    options?.broker === undefined
-      ? Layer.succeed(
-          SourceRuntimeBroker,
-          SourceRuntimeBroker.of({
-            withCommandEnvironment: (
-              threadId,
-              actorUserId,
-              request,
-              callback,
-              targetRepositoryId,
-            ) =>
-              Effect.gen(function* () {
-                const source = yield* Effect.tryPromise({
-                  try: () =>
-                    db
-                      .prepare(
-                        "SELECT provider FROM thread_source_snapshot WHERE thread_id = ?",
-                      )
-                      .bind(threadId)
-                      .first<{ provider: string }>(),
-                  catch: () =>
-                    new SourceControlProviderFailure({
-                      provider: "bitbucket",
-                      retryable: true,
-                    }),
-                });
-                if (source?.provider === "bitbucket")
-                  return yield* bitbucketRuntimeBroker(
-                    db,
-                    bindings,
-                  ).withCommandEnvironment(
-                    threadId,
-                    actorUserId,
-                    request,
-                    callback,
-                    targetRepositoryId,
-                  );
-                return yield* Effect.gen(function* () {
-                  return yield* (yield* SourceRuntimeBroker).withCommandEnvironment(
-                    threadId,
-                    actorUserId,
-                    request,
-                    callback,
-                    targetRepositoryId,
-                  );
-                }).pipe(Effect.provide(githubBroker));
-              }),
-          }),
-        )
-      : githubBroker;
+  const broker = Layer.succeed(
+    SourceRuntimeBroker,
+    options?.broker ??
+      sourceRuntimeBroker({ db, bindings, authorizationPolicy }),
+  );
   const deferredBroker = SourceRuntimeBroker.of({
     withCommandEnvironment: (
       threadId,
@@ -278,28 +186,44 @@ export const activateSourceWorkspace = async (
   );
 };
 
-/** Whether the Thread owner has connected GitHub, so `gh` gets dx's wrapper. */
-export const githubCliConnected = async (db: D1Database, threadId: string) =>
-  (await db
+/**
+ * The providers whose command-line tool dx installs for this Thread: those
+ * the Thread owner has connected and whose adapter brings one.
+ */
+export const connectedProviderClis = async (
+  db: D1Database,
+  threadId: string,
+) => {
+  const withCli = sourceControlProviders().flatMap((adapter) =>
+    adapter.cli === undefined ? [] : [{ adapter, cli: adapter.cli }],
+  );
+  if (withCli.length === 0) return [];
+  const row = await db
     .prepare(
-      `SELECT 1 AS connected
+      `SELECT ${withCli
+        .map(
+          ({ cli }, index) =>
+            `${cli.connectedSql("t.owner_user_id")} AS cli_${index}`,
+        )
+        .join(", ")}
          FROM threads t
-         JOIN github_user_authorization a ON a.user_id = t.owner_user_id
-        WHERE t.id = ? AND a.status = 'active'
-          AND a.access_token_reference_id IS NOT NULL
-        LIMIT 1`,
+        WHERE t.id = ?`,
     )
     .bind(threadId)
-    .first<{ connected: number }>()) !== null;
+    .first<Record<string, number>>();
+  return withCli.flatMap(({ adapter }, index) =>
+    row?.[`cli_${index}`] === 1 ? [adapter.descriptor.provider] : [],
+  );
+};
 
 /**
- * Installs the dx `gh` wrapper when the Thread owner has connected GitHub,
- * whatever the Thread's source. It runs on every agent activation and on a
- * daemon bootstrap, never on a resident wake (the wrapper is already in that
- * immutable workspace), and never blocks activation: without it `gh` is
- * merely unauthenticated.
+ * Installs each connected provider's command-line tool (GitHub's `gh`
+ * wrapper), whatever the Thread's source. It runs on every agent activation
+ * and on a daemon bootstrap, never on a resident wake (the tool is already in
+ * that immutable workspace), and never blocks activation: without it the tool
+ * is merely unauthenticated.
  */
-export const ensureGithubCliWrapper = async (
+export const ensureProviderClis = async (
   db: D1Database,
   threadId: string,
   sandbox: {
@@ -314,27 +238,17 @@ export const ensureGithubCliWrapper = async (
     };
   },
   // Activation reads it beside the workspace open.
-  connected: Promise<boolean> = githubCliConnected(db, threadId),
+  connected: Promise<ReadonlyArray<string>> = connectedProviderClis(
+    db,
+    threadId,
+  ),
 ) => {
-  let failure: { readonly exitCode: number; readonly stderrTail: string };
+  let providers: ReadonlyArray<string>;
   try {
-    if (!(await connected)) return;
-    const result = await sandbox.commands.run(
-      GITHUB_CLI_WRAPPER_INSTALL_COMMAND,
-      {
-        envs: { DX_GH_WRAPPER: githubCliWrapper() },
-        timeoutMs: 10_000,
-      },
-    );
-    if ((result.exitCode ?? 0) === 0) return;
-    // A provider that reports a failed exit instead of rejecting.
-    failure = {
-      exitCode: result.exitCode ?? 0,
-      stderrTail: (result.stderr ?? "").trimEnd().slice(-500),
-    };
+    providers = await connected;
   } catch (error) {
-    executionWorkspaceLogger.warn("GitHub CLI wrapper installation failed.", {
-      event: "github_cli_wrapper",
+    executionWorkspaceLogger.warn("Provider CLI installation failed.", {
+      event: "provider_cli_wrapper",
       threadId,
       error: (error instanceof Error ? error.message : String(error)).slice(
         0,
@@ -343,11 +257,41 @@ export const ensureGithubCliWrapper = async (
     });
     return;
   }
-  executionWorkspaceLogger.warn("GitHub CLI wrapper installation failed.", {
-    event: "github_cli_wrapper",
-    threadId,
-    ...failure,
-  });
+  for (const provider of providers) {
+    const adapter = sourceControlProvider(provider);
+    const cli = adapter?.cli;
+    if (adapter === undefined || cli === undefined) continue;
+    const message = `${adapter.descriptor.displayName} CLI wrapper installation failed.`;
+    const event = `${provider}_cli_wrapper`;
+    let failure: { readonly exitCode: number; readonly stderrTail: string };
+    try {
+      const result = await sandbox.commands.run(cli.installCommand, {
+        envs: { ...cli.installEnvironment() },
+        timeoutMs: 10_000,
+      });
+      if ((result.exitCode ?? 0) === 0) continue;
+      // A provider that reports a failed exit instead of rejecting.
+      failure = {
+        exitCode: result.exitCode ?? 0,
+        stderrTail: (result.stderr ?? "").trimEnd().slice(-500),
+      };
+    } catch (error) {
+      executionWorkspaceLogger.warn(message, {
+        event,
+        threadId,
+        error: (error instanceof Error ? error.message : String(error)).slice(
+          0,
+          1_000,
+        ),
+      });
+      continue;
+    }
+    executionWorkspaceLogger.warn(message, {
+      event,
+      threadId,
+      ...failure,
+    });
+  }
 };
 
 export const ADDITIONAL_REPOSITORIES_DIRECTORY = "/home/user/workspace/repos";
@@ -501,15 +445,15 @@ export const cloneAdditionalRepositories = async (
       ) => Promise<{ readonly exitCode?: number; readonly stdout?: string }>;
     };
   },
-  readOwnerToken: (
-    provider: "github" | "bitbucket",
-    userId: string,
-  ) => Promise<string> = (provider, userId) =>
-    provider === "github"
-      ? readGitHubUserAccessToken(bindings, db, userId)
-      : bitbucketControlPlaneFor(db, bindings).then((control) =>
-          control.withConnection(userId, undefined, async (token) => token),
-        ),
+  readOwnerToken: (provider: string, userId: string) => Promise<string> = (
+    provider,
+    userId,
+  ) => {
+    const adapter = sourceControlProvider(provider);
+    return adapter === undefined
+      ? Promise.reject(new Error("Provider is not connected."))
+      : adapter.ownerClone.token({ db, bindings, userId });
+  },
   // Activation reads them beside the workspace open.
   repositories: Promise<
     ReadonlyArray<AdditionalRepositoryRow> | undefined
@@ -531,12 +475,12 @@ export const cloneAdditionalRepositories = async (
     string,
     Promise<string | "absent" | "unavailable">
   >();
-  const ownerToken = (provider: "github" | "bitbucket", userId: string) => {
+  const ownerToken = (provider: string, userId: string) => {
     const key = `${provider}:${userId}`;
     let token = ownerTokens.get(key);
     if (token === undefined) {
       token = readOwnerToken(provider, userId).catch((cause) =>
-        provider === "bitbucket" && cause instanceof BitbucketProviderError
+        sourceControlProvider(provider)?.ownerClone.unavailable(cause) === true
           ? ("unavailable" as const)
           : ("absent" as const),
       );
@@ -568,32 +512,25 @@ export const cloneAdditionalRepositories = async (
         present.push(directory);
         continue;
       }
+      const adapter = sourceControlProvider(row.provider);
       const owned =
-        row.provider === "github" || row.provider === "bitbucket"
-          ? await ownerToken(row.provider, row.owner_user_id)
-          : "absent";
+        adapter === undefined
+          ? "absent"
+          : await ownerToken(row.provider, row.owner_user_id);
       if (owned === "unavailable")
         throw new AdditionalCloneFailed("credentials-unavailable", "");
       token = owned === "absent" ? undefined : owned;
       const result = await sandbox.commands.run(ADDITIONAL_CLONE_COMMAND, {
         envs:
-          token === undefined
+          token === undefined || adapter === undefined
             ? base
-            : row.provider === "github"
-              ? {
-                  ...base,
-                  DX_SOURCE_PROVIDER: "github",
-                  DX_GIT_ALLOWED_PATH: row.full_name,
-                  GH_TOKEN: token,
-                }
-              : {
-                  // Environment configuration keeps the token out of the
-                  // command line; it applies only to this exact repository.
-                  ...base,
-                  GIT_CONFIG_COUNT: "1",
-                  GIT_CONFIG_KEY_0: `http.${row.clone_url}.extraHeader`,
-                  GIT_CONFIG_VALUE_0: `Authorization: Basic ${btoa(`x-token-auth:${token}`)}`,
-                },
+            : {
+                ...base,
+                ...adapter.ownerClone.environment(token, {
+                  fullName: row.full_name,
+                  cloneUrl: row.clone_url,
+                }),
+              },
         timeoutMs: ADDITIONAL_CLONE_TIMEOUT_MS,
       });
       if ((result.exitCode ?? 0) !== 0)

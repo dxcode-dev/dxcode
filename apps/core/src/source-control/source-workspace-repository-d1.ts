@@ -6,6 +6,7 @@ import {
   ThreadSourceSnapshot,
 } from "@dx/domain";
 import { Effect, Layer, Schema } from "effect";
+import { sourceControlProvider } from "./provider-registry.js";
 
 const SourceRow = Schema.Struct({
   owner_user_id: Schema.String,
@@ -145,21 +146,19 @@ const load = async (db: D1Database, threadId: string) => {
           privateSubmoduleRepositoryIds: ids,
         });
   const privateSubmodules = [];
+  const submodules =
+    ids.length === 0
+      ? undefined
+      : sourceControlProvider(String(row.snapshot_provider))?.privateSubmodules;
   for (const repositoryId of ids) {
-    const repository = await db
-      .prepare(`
-        SELECT full_name
-          FROM github_installation_repository
-         WHERE installation_id = ? AND provider_repository_id = ?
-           AND entitled = 1
-         LIMIT 1
-      `)
-      .bind(row.installation_id, repositoryId)
-      .first<{ full_name: string }>();
-    if (repository === null) throw new Error("submodule-not-entitled");
+    const repositoryName = await submodules?.repositoryName(db, {
+      installationId: row.installation_id,
+      repositoryId,
+    });
+    if (repositoryName === undefined) throw new Error("submodule-not-entitled");
     privateSubmodules.push({
       providerRepositoryId: repositoryId,
-      repositoryName: repository.full_name,
+      repositoryName,
     });
   }
   const preClone = row.pre_clone_script ?? undefined;

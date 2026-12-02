@@ -11,6 +11,7 @@ import {
 import * as v from "valibot";
 import type { Bindings } from "../../http/types.js";
 import type { PluginHostDependencies, PluginInstallRecord } from "./host.js";
+import { refused } from "./refusal.js";
 import type { ResolvedCodePlugin } from "./resolve.js";
 import type { PluginShellGate } from "./shell.js";
 import { messageAuthorOf } from "./thread-access.js";
@@ -657,16 +658,30 @@ export const createPluginTools = (
           ) => {
             const target = threadTools().find((tool) => tool.name === name);
             if (target === undefined)
-              throw new Error(`This Thread has no tool named ${name}.`);
+              throw refused(
+                "not_found",
+                `This Thread has no tool named ${name}.`,
+              );
             calls += 1;
             if (calls > 32)
-              throw new Error("A plugin tool call may call at most 32 tools.");
-            const result = await target.run({
-              ...context,
-              toolCallId: `${context.toolCallId}.${calls}`,
-              data: input,
-            } as never);
-            return outputOf(result);
+              throw refused(
+                "limit_reached",
+                "A plugin tool call may call at most 32 tools.",
+              );
+            try {
+              const result = await target.run({
+                ...context,
+                toolCallId: `${context.toolCallId}.${calls}`,
+                data: input,
+              } as never);
+              return outputOf(result);
+            } catch (error) {
+              // The dx tool's own failure, passed on as its message.
+              throw refused(
+                "call_failed",
+                error instanceof Error ? error.message : String(error),
+              );
+            }
           };
           const data = (context as { readonly data?: unknown }).data;
           const output = await callPluginTool(

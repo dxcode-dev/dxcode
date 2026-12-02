@@ -17,7 +17,7 @@ import { takeAdditionalRepositoryNote } from "./additional-repository-note.js";
 import {
   additionalRepositoryDirectories,
   cloneAdditionalRepositories,
-  ensureGithubCliWrapper,
+  ensureProviderClis,
 } from "./source-preparation.js";
 
 const rows = [
@@ -160,11 +160,16 @@ describe("GitHub CLI wrapper installation", () => {
     } as unknown as D1Database;
     const stderr = `${"x".repeat(4_000)}\nmktemp: failed to create file via template '/home/user/.local/bin/.gh.XXXXXX': Permission denied\n`;
     try {
-      await ensureGithubCliWrapper(db, "thr_wrapper", {
-        commands: {
-          run: async () => ({ exitCode: 1, stdout: "", stderr }),
+      await ensureProviderClis(
+        db,
+        "thr_wrapper",
+        {
+          commands: {
+            run: async () => ({ exitCode: 1, stdout: "", stderr }),
+          },
         },
-      });
+        Promise.resolve(["github"]),
+      );
       expect(warn).toHaveBeenCalledOnce();
       const [message, properties] = warn.mock.calls[0] as unknown as [
         string,

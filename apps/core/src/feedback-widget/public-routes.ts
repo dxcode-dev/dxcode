@@ -29,7 +29,7 @@ import {
   type ProjectId,
   type UserId,
 } from "@dx/domain";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Option, Result, Schema } from "effect";
 import { type Context, Hono } from "hono";
 import { createAuth } from "../auth/better-auth.js";
 import { loadAuthenticationRequirements } from "../auth/requirements.js";
@@ -40,7 +40,8 @@ import {
 } from "../http/bounded-body.js";
 import type { AppEnv } from "../http/types.js";
 import { feedbackWidgetLogger } from "../logging.js";
-import { ownerRequest } from "../threads/owner-request.js";
+import { ownerPrincipal } from "../threads/owner-principal.js";
+import { threadOpenReply, threadsOf, withThreads } from "../threads/threads.js";
 import {
   approvedPage,
   consentPage,
@@ -433,44 +434,40 @@ export const feedbackWidgetPublicRoutes = new Hono<AppEnv>()
           `You can't start Threads in ${widget.projectLabel}.`,
         );
       const threadId = newThreadId();
-      const { response, payload } = await ownerRequest(
-        {
-          bindings: context.env,
-          ownerUserId: holder.userId as UserId,
-          // A visitor's text, not the owner's: tools that act only on the
-          // owner's own word (manage_dx) refuse it.
-          automation: "external",
-          waitUntil: (promise) => context.executionCtx.waitUntil(promise),
-        },
-        "POST",
-        "/v1/threads",
-        {
-          threadId,
-          projectId: widget.projectId,
-          title: feedbackThreadTitle(comments),
-          generateTitle: false,
-          initialMessage: {
-            body: feedbackThreadPrompt(comments),
-            attachments: [],
-          },
-        },
+      const opened = await withThreads(threadsOf(context), (service) =>
+        service
+          .open({
+            actor: ownerPrincipal(holder.userId),
+            // A visitor's text, not the owner's: tools that act only on
+            // the owner's own word (manage_dx) refuse it.
+            attribution: { automation: "external" },
+            threadId,
+            projectId: widget.projectId,
+            title: feedbackThreadTitle(comments),
+            keepTitle: true,
+            message: { text: feedbackThreadPrompt(comments) },
+          })
+          .pipe(Effect.result),
       );
-      const created = (payload?.data as { id?: unknown } | undefined)?.id;
-      if (!response.ok || created !== threadId) {
-        const failure = payload?.data as
+      const reply = threadOpenReply(opened, context.get("requestId"));
+      const created = Result.isSuccess(opened)
+        ? opened.success.thread.id
+        : undefined;
+      if (created !== threadId) {
+        const failure = (reply.body as { data?: unknown }).data as
           | { code?: string; message?: string }
           | undefined;
         feedbackWidgetLogger.warn("Feedback Widget could not start a Thread.", {
           event: "feedback_widget_send_failed",
           projectId: widget.projectId,
           userId: holder.userId,
-          status: response.status,
+          status: reply.status,
           code: failure?.code,
           requestId: context.get("requestId"),
         });
         return apiError(
           context,
-          response.status === 503 ? 503 : 422,
+          reply.status === 503 ? 503 : 422,
           failure?.code ?? "THREAD_NOT_STARTED",
           failure?.message ?? "dx could not start the Thread.",
         );

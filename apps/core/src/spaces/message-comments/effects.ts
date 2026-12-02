@@ -4,12 +4,12 @@ import {
   plainCommentText,
 } from "@dx/api";
 import type { Principal, ThreadId, UserId } from "@dx/domain";
-import { Hono } from "hono";
-import type { AppEnv, Bindings } from "../../http/types.js";
+import type { Bindings } from "../../http/types.js";
 import { spaceLogger } from "../../logging.js";
 import { publishNotification } from "../../notifications/publish.js";
 import { threadReaders } from "../../thread-artifacts/ask-effects.js";
 import { sha256Hex } from "../../threads/agent-tools.js";
+import { type ThreadsLayer, withThreads } from "../../threads/threads.js";
 import { listMessageComments } from "./store.js";
 
 /**
@@ -19,7 +19,7 @@ import { listMessageComments } from "./store.js";
  *   are notified, if they can open the Space, as artifact comments notify;
  * - a comment that mentions dx (`@[dx](agent)`) is sent to the Space's agent
  *   in the main chat, as a message from the commenter through the same
- *   admission every message takes (`attributeSubmission`), so its author tag
+ *   admission every message takes (`Threads.post`), so its author tag
  *   names them and their access decides. Its tag carries `comment_on`, and
  *   the message quotes what it comments on.
  * A comment without the mention never reaches the agent. Each part is best
@@ -46,52 +46,22 @@ export type DeliverCommentToAgent = (input: {
 }) => Promise<unknown>;
 
 /**
- * Sends the message through DxAgent's routes behind dx's admission, signed
- * in as the commenter: authorization finds their access to the Space, and
- * the author tag names them.
+ * Sends the message with `Threads.post` as the commenter: authorization
+ * finds their access to the Space, and the author tag names them.
  */
 export const deliverAsCommenter =
-  (
-    bindings: Bindings,
-    waitUntil?: (promise: Promise<unknown>) => void,
-  ): DeliverCommentToAgent =>
+  (threads: ThreadsLayer): DeliverCommentToAgent =>
   async (input) => {
-    const { dxAgentRoutes } = await import("../../agents/routes.js");
-    const app = new Hono<AppEnv>();
-    app.use(async (context, next) => {
-      context.set("principal", input.actor);
-      context.set("requestId", `message_comment_${crypto.randomUUID()}`);
-      context.set("requestStartedAt", Date.now());
-      context.set("messageCommentOn", input.messageId);
-      await next();
-    });
-    app.route("/v1/agents/dx", dxAgentRoutes);
-    const response = await app.request(
-      `/v1/agents/dx/${encodeURIComponent(input.threadId)}`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          kind: "user",
-          body: input.body,
-          idempotencyKey: await sha256Hex(input.key),
-        }),
-      },
-      bindings,
-      {
-        waitUntil: (promise: Promise<unknown>) => {
-          const settled = promise.catch(() => undefined);
-          waitUntil?.(settled);
-        },
-        passThroughOnException: () => undefined,
-        props: {},
-      } as unknown as ExecutionContext,
+    const key = await sha256Hex(input.key);
+    await withThreads(threads, (service) =>
+      service.post({
+        actor: input.actor,
+        threadId: input.threadId,
+        text: input.body,
+        key,
+        attribution: { commentOn: input.messageId },
+      }),
     );
-    if (response.status !== 202)
-      throw new Error(
-        `Sending the comment to the agent failed (${response.status}).`,
-      );
-    await response.body?.cancel();
   };
 
 const attribute = (value: string) => value.replaceAll('"', "'");
@@ -148,10 +118,13 @@ export interface MessageCommentedEvent {
 export const messageCommented = async (
   bindings: Bindings,
   event: MessageCommentedEvent,
-  options: {
-    readonly deliver?: DeliverCommentToAgent;
-    readonly waitUntil?: (promise: Promise<unknown>) => void;
-  } = {},
+  /**
+   * How a comment that asks dx reaches the agent: through the Threads
+   * service of the request that made it, or a test's own delivery.
+   */
+  options:
+    | { readonly threads: ThreadsLayer; readonly deliver?: undefined }
+    | { readonly deliver: DeliverCommentToAgent; readonly threads?: undefined },
 ): Promise<{ readonly agentAsked: boolean }> => {
   const db = bindings.DB;
   if (db === undefined) return { agentAsked: false };
@@ -201,8 +174,7 @@ export const messageCommented = async (
   });
   if (!AGENT_MENTION.test(event.body)) return { agentAsked: false };
   const agentAsked = await step("agent", async () => {
-    const deliver =
-      options.deliver ?? deliverAsCommenter(bindings, options.waitUntil);
+    const deliver = options.deliver ?? deliverAsCommenter(options.threads);
     const { comments } = await listMessageComments(
       db,
       event.threadId,

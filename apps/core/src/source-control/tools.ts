@@ -12,6 +12,7 @@ import {
 } from "../execution/guest/source-command-admission.js";
 import type { Bindings } from "../http/types.js";
 import { decodeD1Binding } from "../persistence/d1-binding.js";
+import { sourceAccessDenied } from "./authority.js";
 import {
   type SourceMutationIntent,
   SourceMutationRejected,
@@ -20,6 +21,7 @@ import {
   SourceMutationServiceLive,
   type SourceReconciliation,
 } from "./operations.js";
+import { sourceControlProvider } from "./provider-registry.js";
 import { SourceWorkspaceRepositoryD1 } from "./source-workspace-repository-d1.js";
 
 export class SourceProviderUnavailable extends Schema.TaggedError<SourceProviderUnavailable>()(
@@ -218,9 +220,7 @@ export interface SourceToolMutationInput<A> {
 
 export interface SourceControlToolDependencies {
   readonly bindings?: Bindings;
-  readonly providerForThread?: (
-    threadId: string,
-  ) => Promise<"github" | "bitbucket">;
+  readonly providerForThread?: (threadId: string) => Promise<string>;
   readonly execute?: SourceCommandExecutor;
   readonly performMutation?: <A>(
     input: SourceToolMutationInput<A>,
@@ -247,14 +247,19 @@ export class SourcePushRemoteHeadChanged extends Schema.TaggedError<SourcePushRe
   {},
 ) {}
 
-const providerForThread = async (
+/** How the provider of the Thread's source takes a push. */
+const pushPolicyForThread = async (
   threadId: string,
   dependencies: SourceControlToolDependencies,
 ) => {
-  if (dependencies.providerForThread)
-    return dependencies.providerForThread(threadId);
-  return (await sourceFor(dependencies.bindings ?? (env as Bindings), threadId))
-    .snapshot.provider;
+  const provider = dependencies.providerForThread
+    ? await dependencies.providerForThread(threadId)
+    : (await sourceFor(dependencies.bindings ?? (env as Bindings), threadId))
+        .snapshot.provider;
+  const adapter = sourceControlProvider(provider);
+  if (adapter === undefined)
+    throw sourceAccessDenied("unsupported-provider", "rebind");
+  return adapter.push;
 };
 
 export const executeSourcePush = async (
@@ -299,22 +304,26 @@ export const executeSourcePush = async (
     (expectedRemoteSha ?? null) !== input.expectedRemoteHead
   )
     throw new SourcePushRemoteHeadChanged();
-  const changed = await executeTrustedLocalCommand(
-    input.sandbox,
-    expectedRemoteSha === undefined
-      ? `git ls-tree -r --name-only ${intendedSha} -- .github/workflows`
-      : `git diff --name-only ${expectedRemoteSha}..${intendedSha} -- .github/workflows`,
-    { cwd: input.sandbox.cwd, timeoutMs: 10_000, signal: input.signal },
-  );
-  if (changed.exitCode !== 0)
+  const policy = await pushPolicyForThread(input.threadId, dependencies);
+  const paths = policy.workflowPaths.join(" ");
+  const changed =
+    paths === ""
+      ? undefined
+      : await executeTrustedLocalCommand(
+          input.sandbox,
+          expectedRemoteSha === undefined
+            ? `git ls-tree -r --name-only ${intendedSha} -- ${paths}`
+            : `git diff --name-only ${expectedRemoteSha}..${intendedSha} -- ${paths}`,
+          { cwd: input.sandbox.cwd, timeoutMs: 10_000, signal: input.signal },
+        );
+  if (changed !== undefined && changed.exitCode !== 0)
     throw new Error(
       "Workflow permission proof failed; fetch the remote branch before pushing.",
     );
   const kind =
-    changed.stdout.trim() === "" ||
-    (await providerForThread(input.threadId, dependencies)) === "bitbucket"
+    changed === undefined || changed.stdout.trim() === ""
       ? "contents-push"
-      : "workflow-write";
+      : policy.workflowOperation;
   const request = {
     operation: kind,
     targetBranch: input.branch,
@@ -347,9 +356,7 @@ export const executeSourcePush = async (
         : { state: "conflict" };
     },
     execute: async () => {
-      if (
-        (await providerForThread(input.threadId, dependencies)) === "bitbucket"
-      ) {
+      if (policy.lfsBeforePush) {
         const attributes = await executeTrustedLocalCommand(
           input.sandbox,
           `git grep -l 'filter=lfs' ${intendedSha} -- .gitattributes '**/.gitattributes'`,

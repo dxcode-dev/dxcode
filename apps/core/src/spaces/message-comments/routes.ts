@@ -15,6 +15,7 @@ import { readBoundedJson } from "../../http/bounded-body.js";
 import type { AppEnv } from "../../http/types.js";
 import { spaceLogger } from "../../logging.js";
 import { scheduleRealtimeInvalidation } from "../../realtime/publication.js";
+import { threadsOf } from "../../threads/threads.js";
 import { announcePosts } from "../posts/effects.js";
 import { readSpacePost } from "../posts/store.js";
 import { messageCommented } from "./effects.js";
@@ -58,16 +59,6 @@ const refuse = (
 
 const param = (context: Context<AppEnv>, name: string) =>
   context.req.param(name) ?? "";
-
-/** Runs after the response where there is one, inline otherwise. */
-const afterResponse = (context: Context<AppEnv>, work: Promise<unknown>) => {
-  const settled = work.catch(() => undefined);
-  try {
-    context.executionCtx.waitUntil(settled);
-  } catch {
-    // No ExecutionContext (a test): the work still runs.
-  }
-};
 
 /**
  * Serves `/v1/threads/:threadId/message-comments*` behind `authorizeThread`:
@@ -198,7 +189,7 @@ const createMessageCommentRoutes = () => {
             message: added.message,
             actor,
           },
-          { waitUntil: (promise) => afterResponse(context, promise) },
+          { threads: threadsOf(context) },
         );
         context.header("Cache-Control", "no-store");
         return context.json<MessageCommentResponse>(

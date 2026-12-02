@@ -12,6 +12,10 @@ import { insertPluginAudit } from "../audit/audit.js";
 import type { PluginInstallRecord } from "../worker-host/host.js";
 import { agentSelection, type PluginAgentDefinition } from "./definition.js";
 
+/** An error whose `refusal` the plugin dispatcher answers with. */
+const refusing = (refusal: string, message: string) =>
+  Object.assign(new Error(message), { refusal });
+
 /**
  * Starting a Thread that runs a plugin's agent, and waiting for its answer.
  * The Thread is an ordinary dx Thread: its creation goes through the same
@@ -278,13 +282,15 @@ export const startAgentThread = async (
     });
   if (install.code.permissions.agents !== true) {
     await audit("rejected", undefined, { reason: "not granted agents" });
-    throw new Error(
+    throw refusing(
+      "not_granted",
       `${install.name} was not granted running agents (permissions.agents).`,
     );
   }
   if (install.scope === "repository") {
     await audit("rejected", undefined, { reason: "repository plugin" });
-    throw new Error(
+    throw refusing(
+      "wrong_context",
       "A repository's own plugin cannot start agent Threads; install the plugin to use its agents.",
     );
   }
@@ -295,7 +301,7 @@ export const startAgentThread = async (
   );
   if (depth !== undefined) {
     await audit("rejected", undefined, { reason: "nested agent Thread" });
-    throw new Error(depth);
+    throw refusing("too_deep", depth);
   }
   const selection = agentSelection(definition, input.parent?.selection);
   // A Claude Code agent with several plans to run on takes the one with the
@@ -308,7 +314,10 @@ export const startAgentThread = async (
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     await audit("failed", undefined, { reason: reason.slice(0, 300) });
-    throw new Error(`dx could not start the agent's Thread (${reason}).`);
+    throw refusing(
+      "unavailable",
+      `dx could not start the agent's Thread (${reason}).`,
+    );
   }
   const threadId = `thr_${crypto.randomUUID()}`;
   await insertAgentThread(db, {
@@ -362,7 +371,10 @@ export const startAgentThread = async (
   if (!opened.ok || opened.thread.id !== threadId) {
     const reason = opened.ok ? "HTTP 201" : opened.reason;
     await audit("failed", undefined, { reason: reason.slice(0, 300) });
-    throw new Error(`dx could not start the agent's Thread (${reason}).`);
+    throw refusing(
+      "failed",
+      `dx could not start the agent's Thread (${reason}).`,
+    );
   }
   await audit("success", threadId, {
     ...(selection === undefined ? {} : { selection }),
@@ -495,15 +507,21 @@ export const waitForAgentAnswer = async (input: {
   } finally {
     hints?.close();
   }
-  if (row === null) throw new Error("The agent's Thread is gone.");
+  if (row === null)
+    throw refusing("thread_not_found", "The agent's Thread is gone.");
   if (row.lifecycle_state !== "active")
-    throw new Error("The agent's Thread was archived before it answered.");
+    throw refusing(
+      "thread_archived",
+      "The agent's Thread was archived before it answered.",
+    );
   if (row.dispatch_state === "failed" && row.state !== "settled")
-    throw new Error(
+    throw refusing(
+      "failed",
       `dx could not deliver the agent's first message; open its Thread ${input.threadId} to see why.`,
     );
   if (row.state !== "settled")
-    throw new Error(
+    throw refusing(
+      "timed_out",
       `The agent did not answer within ${Math.round(input.timeoutMs / 1000)} seconds; its Thread ${input.threadId} keeps running.`,
     );
   const text = await lastAnswer(
@@ -512,7 +530,8 @@ export const waitForAgentAnswer = async (input: {
     input.threadId,
   );
   if (row.turn_failed === 1 && text === "")
-    throw new Error(
+    throw refusing(
+      "failed",
       `The agent's turn failed; open its Thread ${input.threadId} to see why.`,
     );
   return text;

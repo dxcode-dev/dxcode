@@ -74,7 +74,7 @@ const mocks = vi.hoisted(() => {
       ? {
           bind: vi.fn(() => ({ first: firstWorkspaceReadiness })),
         }
-      : sql.includes("github_user_authorization a")
+      : sql.includes("FROM github_user_authorization")
         ? {
             // The bootstrap's own read and activation's owner read, which
             // also carries the owner's experimental features.
@@ -85,7 +85,8 @@ const mocks = vi.hoisted(() => {
                   ? null
                   : {
                       ...row,
-                      github_connected: row.connected,
+                      // The first provider with a command-line tool.
+                      cli_0: row.connected,
                       preferences: null,
                     };
               },

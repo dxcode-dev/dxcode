@@ -43,6 +43,14 @@ export type PluginCallRefusedCode =
 
 export class PluginCallRefused extends Error {
   override readonly name = "PluginCallRefused";
+  /** The plugin operation's refusal for this code. */
+  get refusal() {
+    return this.code === "not-permitted"
+      ? "not_granted"
+      : this.code === "cycle"
+        ? "too_deep"
+        : "not_found";
+  }
   constructor(
     readonly code: PluginCallRefusedCode,
     message: string,
@@ -171,8 +179,11 @@ export const callPlugin = async (
   );
   if (ms < MIN_CALL_MS) {
     await record("failed", { reason: "no-time" }).catch(() => undefined);
-    throw new Error(
-      `${caller.name} has too little of its time limit left to call ${plugin}.${fn}.`,
+    throw Object.assign(
+      new Error(
+        `${caller.name} has too little of its time limit left to call ${plugin}.${fn}.`,
+      ),
+      { refusal: "timed_out" },
     );
   }
   // Written before the callee runs, so no call goes unaudited; a call whose
@@ -216,6 +227,8 @@ export const callPlugin = async (
     const reason =
       error instanceof Error ? error.message.slice(0, 300) : "unknown";
     await record("failed", { reason }).catch(() => undefined);
-    throw new Error(`${plugin}.${fn} failed: ${reason}`);
+    throw Object.assign(new Error(`${plugin}.${fn} failed: ${reason}`), {
+      refusal: "call_failed",
+    });
   }
 };

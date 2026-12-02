@@ -26,16 +26,16 @@ import {
   takeRequestBudget,
 } from "../security/request-budget.js";
 import { readProjectRepository } from "../source-control/admission.js";
-import { BitbucketProviderError } from "../source-control/bitbucket/provider-http.js";
 import {
   createPublicGitRepositoryReader,
   type PublicGitTip,
   PublicGitUnreachable,
   readPublicGitTip,
 } from "../source-control/git-http/public-reader.js";
-import { readGitHubUserAccessToken } from "../source-control/github/control-plane.js";
-import { GitHubProviderError } from "../source-control/github/provider-http.js";
-import { createGitHubRepositoryReader } from "../source-control/github/repository-reader.js";
+import {
+  describeSourceControlError,
+  sourceControlProviders,
+} from "../source-control/provider-registry.js";
 import {
   type RepositoryCommit,
   type RepositoryReader,
@@ -112,7 +112,7 @@ const browse = async (
     projectPersistenceLogger.info("Repository last commits were skipped.", {
       event: "project_repository_last_commits_skipped",
       provider: reader.provider,
-      error: cause instanceof GitHubProviderError ? cause.category : "other",
+      error: describeSourceControlError(cause)?.category ?? "other",
     });
   }
   const branch = identity.defaultBranch;
@@ -153,24 +153,20 @@ const unavailableReason = (
     return cause.action === "reconnect" ? "reconnect" : "access-removed";
   if (cause instanceof SourceControlProviderUnavailable)
     return "provider-unavailable";
-  if (
-    cause instanceof GitHubProviderError ||
-    cause instanceof BitbucketProviderError
-  ) {
-    if (cause.category === "rate-limited") return "rate-limited";
+  const provider = describeSourceControlError(cause);
+  if (provider !== undefined) {
+    if (provider.category === "rate-limited") return "rate-limited";
     if (
-      cause.category === "not-found" ||
-      cause.category === "forbidden" ||
-      cause.category === "unauthorized" ||
-      cause.category === "saml-required"
+      provider.category === "not-found" ||
+      provider.category === "forbidden" ||
+      provider.category === "unauthorized" ||
+      provider.category === "saml-required"
     )
       return "access-removed";
     return "provider-unavailable";
   }
   return undefined;
 };
-
-const GITHUB_FULL_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 const cacheKey = (cloneUrl: string, head: string, path: string) =>
   new Request(
@@ -275,8 +271,12 @@ const browseAnonymous = async (input: {
   readonly fetcher: typeof fetch;
   readonly db: D1Database;
   readonly userId: string;
-  /** The viewer's own GitHub user token, when they connected GitHub. */
+  /**
+   * The viewer's own token for the host's provider, when they connected it.
+   * Absent, the provider's adapter reads it.
+   */
   readonly viewerToken?: () => Promise<string | undefined>;
+  readonly bindings: Bindings;
   readonly cache?: Cache;
   readonly waitUntil?: (promise: Promise<unknown>) => void;
 }): Promise<Browse> => {
@@ -295,7 +295,14 @@ const browseAnonymous = async (input: {
     return unavailable("unsupported");
   }
   const fullName = input.host.fullName;
-  const github = cloneHost === "github.com" && GITHUB_FULL_NAME.test(fullName);
+  const viewerReader = sourceControlProviders()
+    .map((adapter) => adapter.viewerReader)
+    .find(
+      (reader) =>
+        reader !== undefined &&
+        reader.host === cloneHost &&
+        reader.accepts(fullName),
+    );
   const spend = () => spendPublicGitRead(input.db, input.userId, cloneHost);
   const limited = () => {
     projectPersistenceLogger.warn("Public Git read was rate limited.", {
@@ -313,9 +320,17 @@ const browseAnonymous = async (input: {
       input.waitUntil,
       spend,
     ),
-    github && input.viewerToken !== undefined
-      ? input.viewerToken().catch(() => undefined)
-      : Promise.resolve(undefined),
+    viewerReader === undefined
+      ? Promise.resolve(undefined)
+      : (
+          input.viewerToken ??
+          (() =>
+            viewerReader.token({
+              db: input.db,
+              bindings: input.bindings,
+              userId: input.userId,
+            }))
+        )().catch(() => undefined),
   ]);
   // A host that refuses an anonymous clone holds no public repository there.
   if (tip === undefined) return unavailable("access-removed");
@@ -323,13 +338,9 @@ const browseAnonymous = async (input: {
   const head = tip.head;
   if (head === undefined) return { state: "empty", repository: input.host };
   // A read with someone's credential is theirs alone: it is never cached.
-  if (token !== undefined)
+  if (token !== undefined && viewerReader !== undefined)
     return browse(
-      createGitHubRepositoryReader({
-        target: { fullName },
-        token,
-        fetcher: input.fetcher,
-      }),
+      viewerReader.reader({ fullName, token, fetcher: input.fetcher }),
       input.host,
       input.path,
     );
@@ -430,10 +441,10 @@ export const readProjectRepositoryBrowse = async (input: {
       fetcher,
       db: input.db,
       userId: input.userId,
-      viewerToken:
-        input.viewerToken ??
-        (() =>
-          readGitHubUserAccessToken(input.bindings, input.db, input.userId)),
+      bindings: input.bindings,
+      ...(input.viewerToken === undefined
+        ? {}
+        : { viewerToken: input.viewerToken }),
       ...(input.cache === undefined ? {} : { cache: input.cache }),
       ...(input.waitUntil === undefined ? {} : { waitUntil: input.waitUntil }),
     });

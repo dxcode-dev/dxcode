@@ -76,6 +76,7 @@ export const PLUGIN_OPERATIONS = {
       { name: "data", as: "json", default: {} },
     ],
     runtimes: IN_DX,
+    refusals: ["call_ended"],
   }),
 
   // ─── Storage ───
@@ -88,6 +89,7 @@ export const PLUGIN_OPERATIONS = {
     output: Schema.UndefinedOr(Json),
     args: [{ name: "key", as: "string" }],
     runtimes: [...IN_DX, "program"],
+    refusals: ["bad_input", "wrong_context", "call_ended"],
   }),
   "storage.set": defineOperation({
     ...experimental,
@@ -103,6 +105,13 @@ export const PLUGIN_OPERATIONS = {
       { name: "value", as: "json", default: null },
     ],
     runtimes: [...IN_DX, "program"],
+    refusals: [
+      "wrong_context",
+      "bad_input",
+      "too_large",
+      "limit_reached",
+      "call_ended",
+    ],
     limits: { keys: 1_000, keyChars: 256, valueBytes: 65_536 },
   }),
   "storage.delete": defineOperation({
@@ -113,6 +122,7 @@ export const PLUGIN_OPERATIONS = {
     output: Schema.Void,
     args: [{ name: "key", as: "string" }],
     runtimes: [...IN_DX, "program"],
+    refusals: ["bad_input", "wrong_context", "call_ended"],
   }),
   "storage.list": defineOperation({
     ...experimental,
@@ -122,6 +132,7 @@ export const PLUGIN_OPERATIONS = {
     output: Schema.Array(Str),
     args: [{ name: "prefix", as: "string", default: "" }],
     runtimes: [...IN_DX, "program"],
+    refusals: ["bad_input", "wrong_context", "call_ended"],
     limits: { keys: 1_000 },
   }),
 
@@ -134,6 +145,7 @@ export const PLUGIN_OPERATIONS = {
     output: Schema.Record(Str, PluginSettingValue),
     args: [],
     runtimes: [...IN_DX, "program"],
+    refusals: ["bad_input", "call_ended"],
   }),
 
   // ─── Network ───
@@ -162,6 +174,16 @@ export const PLUGIN_OPERATIONS = {
     grant: "network",
     permission: "network",
     runtimes: IN_DX,
+    refusals: [
+      "not_granted",
+      "bad_input",
+      "too_large",
+      "timed_out",
+      "denied",
+      "unavailable",
+      "failed",
+      "call_ended",
+    ],
     limits: { responseBytes: 1_048_576, timeoutMs: 15_000 },
   }),
 
@@ -177,6 +199,7 @@ export const PLUGIN_OPERATIONS = {
     grant: "secrets",
     permission: "secrets",
     runtimes: IN_DX,
+    refusals: ["not_granted", "wrong_context", "denied", "call_ended"],
   }),
 
   // ─── dx's tools ───
@@ -194,6 +217,14 @@ export const PLUGIN_OPERATIONS = {
     grant: "tools",
     permission: "tools",
     runtimes: IN_DX,
+    refusals: [
+      "not_granted",
+      "wrong_context",
+      "not_found",
+      "limit_reached",
+      "call_failed",
+      "call_ended",
+    ],
   }),
 
   // ─── Models ───
@@ -208,6 +239,18 @@ export const PLUGIN_OPERATIONS = {
     grant: "ai",
     permission: "ai",
     runtimes: IN_DX,
+    refusals: [
+      "not_granted",
+      "wrong_context",
+      "no_thread",
+      "bad_input",
+      "thread_not_found",
+      "timed_out",
+      "busy",
+      "unavailable",
+      "failed",
+      "call_ended",
+    ],
     limits: { maxTokens: 4_096 },
   }),
 
@@ -233,6 +276,16 @@ export const PLUGIN_OPERATIONS = {
     ],
     grant: "viewState",
     runtimes: [...IN_DX, "program"],
+    refusals: [
+      "not_granted",
+      "wrong_context",
+      "not_found",
+      "bad_input",
+      "too_large",
+      "busy",
+      "unavailable",
+      "call_ended",
+    ],
     limits: { stateBytes: 524_288 },
   }),
   "views.get": defineOperation({
@@ -247,6 +300,7 @@ export const PLUGIN_OPERATIONS = {
     ],
     grant: "viewState",
     runtimes: IN_DX,
+    refusals: ["not_granted", "not_found", "call_ended"],
   }),
 
   // ─── Threads ───
@@ -269,6 +323,20 @@ export const PLUGIN_OPERATIONS = {
     grant: "threads",
     permission: "threads:create",
     runtimes: IN_DX,
+    refusals: [
+      "not_granted",
+      "wrong_context",
+      "not_found",
+      "bad_input",
+      "too_large",
+      "limit_reached",
+      "conflict",
+      "rate_limited",
+      "denied",
+      "unavailable",
+      "failed",
+      "call_ended",
+    ],
     limits: { perDelivery: 5 },
   }),
   "threads.open": defineOperation({
@@ -287,6 +355,17 @@ export const PLUGIN_OPERATIONS = {
     grant: "threadOpen",
     permission: "threads:create",
     runtimes: ["worker", "program"],
+    refusals: [
+      "not_granted",
+      "wrong_context",
+      "bad_input",
+      "too_large",
+      "rate_limited",
+      "conflict",
+      "unavailable",
+      "failed",
+      "call_ended",
+    ],
     limits: { perHour: 20, keyChars: 200, promptChars: 32_000 },
   }),
   "threads.post": defineOperation({
@@ -308,6 +387,17 @@ export const PLUGIN_OPERATIONS = {
     grant: "threadPostOwn",
     permission: "threads:post",
     runtimes: ["worker", "program"],
+    refusals: [
+      "not_granted",
+      "bad_input",
+      "too_large",
+      "thread_not_found",
+      "read_only",
+      "thread_archived",
+      "unavailable",
+      "failed",
+      "call_ended",
+    ],
     limits: { textChars: 30_000 },
   }),
   "threads.info": defineOperation({
@@ -321,6 +411,13 @@ export const PLUGIN_OPERATIONS = {
     grant: "threadRead",
     permission: "threads:read",
     runtimes: IN_DX,
+    refusals: [
+      "not_granted",
+      "no_thread",
+      "bad_input",
+      "thread_not_found",
+      "call_ended",
+    ],
   }),
   "threads.messages": defineOperation({
     ...experimental,
@@ -339,6 +436,15 @@ export const PLUGIN_OPERATIONS = {
     grant: "threadRead",
     permission: "threads:read",
     runtimes: IN_DX,
+    refusals: [
+      "not_granted",
+      "no_thread",
+      "bad_input",
+      "thread_not_found",
+      "busy",
+      "unavailable",
+      "call_ended",
+    ],
     limits: { messages: 20 },
   }),
   "threads.append": defineOperation({
@@ -360,6 +466,21 @@ export const PLUGIN_OPERATIONS = {
     grant: "threadPost",
     permission: "threads:post",
     runtimes: IN_DX,
+    refusals: [
+      "not_granted",
+      "wrong_context",
+      "no_thread",
+      "bad_input",
+      "too_large",
+      "limit_reached",
+      "thread_not_found",
+      "read_only",
+      "thread_archived",
+      "rate_limited",
+      "failed",
+      "call_ended",
+      "unavailable",
+    ],
     limits: { perCall: 5, perMinute: 10, textChars: 30_000 },
   }),
   "thread.createQuickAction": defineOperation({
@@ -373,6 +494,13 @@ export const PLUGIN_OPERATIONS = {
     grant: "quickActions",
     permission: "ui:quick-action",
     runtimes: IN_DX,
+    refusals: [
+      "not_granted",
+      "no_thread",
+      "bad_input",
+      "limit_reached",
+      "call_ended",
+    ],
     limits: { perThread: 5, labelChars: 48 },
   }),
   "thread.removeQuickAction": defineOperation({
@@ -386,6 +514,7 @@ export const PLUGIN_OPERATIONS = {
     grant: "quickActions",
     permission: "ui:quick-action",
     runtimes: IN_DX,
+    refusals: ["not_granted", "no_thread", "call_ended"],
   }),
 
   // ─── The person in the Thread ───
@@ -411,6 +540,16 @@ export const PLUGIN_OPERATIONS = {
     grant: "prompt",
     permission: "ui:prompt",
     runtimes: IN_DX,
+    refusals: [
+      "not_granted",
+      "wrong_context",
+      "no_thread",
+      "thread_archived",
+      "bad_input",
+      "busy",
+      "limit_reached",
+      "call_ended",
+    ],
     waitsOnPeople: true,
   }),
   "ui.notify": defineOperation({
@@ -427,6 +566,13 @@ export const PLUGIN_OPERATIONS = {
     grant: "notify",
     permission: "ui:notify",
     runtimes: IN_DX,
+    refusals: [
+      "not_granted",
+      "no_thread",
+      "bad_input",
+      "rate_limited",
+      "call_ended",
+    ],
     limits: { perMinute: 10, messageChars: 500 },
   }),
 
@@ -446,6 +592,19 @@ export const PLUGIN_OPERATIONS = {
     grant: "shell",
     permission: "shell",
     runtimes: IN_DX,
+    refusals: [
+      "not_granted",
+      "wrong_context",
+      "no_thread",
+      "thread_archived",
+      "bad_input",
+      "too_large",
+      "limit_reached",
+      "denied",
+      "unavailable",
+      "failed",
+      "call_ended",
+    ],
     limits: {
       defaultTimeoutMs: 30_000,
       maxTimeoutMs: 60_000,
@@ -467,6 +626,18 @@ export const PLUGIN_OPERATIONS = {
       { name: "args", as: "json", default: null },
     ],
     runtimes: IN_DX,
+    refusals: [
+      "not_granted",
+      "wrong_context",
+      "no_thread",
+      "bad_input",
+      "not_found",
+      "busy",
+      "unavailable",
+      "call_failed",
+      "failed",
+      "call_ended",
+    ],
   }),
   "plugins.call": defineOperation({
     ...experimental,
@@ -489,6 +660,14 @@ export const PLUGIN_OPERATIONS = {
     grant: "plugins",
     permission: "plugins",
     runtimes: WORKER,
+    refusals: [
+      "not_granted",
+      "too_deep",
+      "not_found",
+      "timed_out",
+      "call_failed",
+      "call_ended",
+    ],
     limits: { depth: 3 },
   }),
 
@@ -512,6 +691,20 @@ export const PLUGIN_OPERATIONS = {
     // dx checks the grant itself, so a refused run is audited too.
     permission: "agents",
     runtimes: IN_DX,
+    refusals: [
+      "not_granted",
+      "wrong_context",
+      "no_thread",
+      "thread_archived",
+      "bad_input",
+      "too_large",
+      "thread_not_found",
+      "too_deep",
+      "timed_out",
+      "unavailable",
+      "failed",
+      "call_ended",
+    ],
     waitsOnPeople: true,
   }),
 
@@ -526,6 +719,7 @@ export const PLUGIN_OPERATIONS = {
     args: [{ name: "name", as: "string" }],
     grant: "directTriggers",
     runtimes: WORKER,
+    refusals: ["not_granted", "not_found", "unavailable", "call_ended"],
   }),
 
   // ─── Notifying people ───
@@ -564,6 +758,15 @@ export const PLUGIN_OPERATIONS = {
     grant: "notificationsSend",
     permission: "notifications",
     runtimes: WORKER,
+    refusals: [
+      "not_granted",
+      "bad_input",
+      "too_large",
+      "thread_not_found",
+      "conflict",
+      "failed",
+      "call_ended",
+    ],
   }),
   "notifications.outcome": defineOperation({
     ...experimental,
@@ -575,6 +778,7 @@ export const PLUGIN_OPERATIONS = {
     args: [{ name: "options", as: "fields" }],
     grant: "notificationsOutcome",
     runtimes: WORKER,
+    refusals: ["not_granted", "bad_input", "call_ended"],
   }),
   "notifications.respond": defineOperation({
     ...experimental,
@@ -589,6 +793,7 @@ export const PLUGIN_OPERATIONS = {
     args: [{ name: "options", as: "fields" }],
     grant: "notificationsOutcome",
     runtimes: WORKER,
+    refusals: ["not_granted", "bad_input", "call_ended"],
   }),
   "asks.get": defineOperation({
     ...experimental,
@@ -600,6 +805,7 @@ export const PLUGIN_OPERATIONS = {
     grant: "notificationsSend",
     permission: "notifications",
     runtimes: WORKER,
+    refusals: ["not_granted", "bad_input", "call_ended"],
   }),
   "asks.update": defineOperation({
     ...experimental,
@@ -614,6 +820,7 @@ export const PLUGIN_OPERATIONS = {
     grant: "notificationsSend",
     permission: "notifications",
     runtimes: WORKER,
+    refusals: ["not_granted", "bad_input", "call_ended"],
   }),
   "asks.answer": defineOperation({
     ...experimental,
@@ -629,6 +836,7 @@ export const PLUGIN_OPERATIONS = {
     grant: "notificationsSend",
     permission: "notifications",
     runtimes: WORKER,
+    refusals: ["not_granted", "bad_input", "call_ended"],
   }),
   "asks.close": defineOperation({
     ...experimental,
@@ -640,6 +848,7 @@ export const PLUGIN_OPERATIONS = {
     grant: "notificationsSend",
     permission: "notifications",
     runtimes: WORKER,
+    refusals: ["not_granted", "bad_input", "call_ended"],
   }),
 
   // ─── Linked accounts ───
@@ -669,6 +878,7 @@ export const PLUGIN_OPERATIONS = {
     args: [{ name: "options", as: "fields" }],
     grant: "accounts",
     runtimes: WORKER,
+    refusals: ["not_granted", "bad_input", "call_ended"],
   }),
 
   // ─── Identity ───
@@ -694,6 +904,14 @@ export const PLUGIN_OPERATIONS = {
     ],
     grant: "identity",
     runtimes: ["worker", "program"],
+    refusals: [
+      "not_granted",
+      "wrong_context",
+      "bad_input",
+      "denied",
+      "unavailable",
+      "call_ended",
+    ],
   }),
 
   // ─── A program's MCP servers ───
@@ -706,6 +924,7 @@ export const PLUGIN_OPERATIONS = {
     output: Struct({ servers: Schema.Array(Json) }),
     args: [],
     runtimes: ["program"],
+    refusals: ["bad_input", "not_found"],
   }),
 } as const;
 

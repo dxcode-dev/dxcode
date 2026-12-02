@@ -59,17 +59,9 @@ vi.mock("../../src/threads/routes.js", async (importOriginal) => {
   };
 });
 
-vi.mock("../../src/agents/routes.js", async () => {
+vi.mock("@flue/runtime/routing", async () => {
   const { Hono: Router } = await import("hono");
-  const { authorizeThread: authorize } = await import(
-    "../../src/auth/authorize-thread.js"
-  );
-  const { attributeSubmission } = await import(
-    "../../src/thread-sharing/middleware.js"
-  );
-  const routes = new Router<AppEnv>();
-  routes.use("/:threadId", authorize);
-  routes.use("/:threadId", attributeSubmission);
+  const routes = new Router();
   routes.post("/:threadId", async (context) => {
     const delivered = (await context.req.json()) as { body: string };
     flue.agent.push({
@@ -78,10 +70,9 @@ vi.mock("../../src/agents/routes.js", async () => {
     });
     return context.json({ submissionId: `sub_${flue.agent.length}` }, 202);
   });
-  return {
-    dxAgentRoutes: routes,
-    stopThreadAgent: async () => undefined,
-  };
+  // Stop, as archiving a Space asks.
+  routes.post("/:threadId/abort", (context) => context.body(null, 200));
+  return { createAgentRouter: () => routes };
 });
 
 const owner = "tools-owner" as UserId;

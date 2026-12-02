@@ -65,6 +65,53 @@ export interface PluginCallGrants {
 export type PluginCallGrant = keyof PluginCallGrants;
 
 /**
+ * Why dx refused an operation: one vocabulary for every operation, so a
+ * plugin handles `rate_limited` the same way wherever it comes from. Each
+ * operation lists the codes it may answer with in `refusals`.
+ */
+export const PLUGIN_REFUSALS = {
+  not_granted:
+    "The manifest does not grant the permission, or does not list this host, secret, tool, model, plugin, or wake.",
+  wrong_context:
+    "The permission is granted, but not where this call runs: a repository's or a draft's plugin, the Orb host, another plugin's call, a turn a plugin started.",
+  no_thread: "The operation needs a Thread, and this call runs in none.",
+  bad_input: "The input is missing, malformed, or out of range.",
+  too_large:
+    "A value, prompt, post, command, or answer is over its size limit.",
+  limit_reached:
+    "A count is full: keys, quick actions, waiting questions, Threads, commands, or posts in one call.",
+  rate_limited: "Too many in a window of time; try again later.",
+  busy: "Something else holds it for a moment; try again soon.",
+  not_found:
+    "The named view, trigger, tool, host entry, plugin, export, or list does not exist.",
+  thread_not_found:
+    "The Thread does not exist or is out of this plugin's reach; dx does not say which.",
+  read_only: "The Thread is shared for viewing only.",
+  thread_archived: "The Thread is archived.",
+  conflict: "An id or key already belongs to something else.",
+  denied:
+    "A rule outside the manifest refused it: a workspace policy, another plugin's tool.call handler, an attestation the audience needs.",
+  too_deep:
+    "The call would nest too far: a plugin already in the chain, or an agent's Thread starting another.",
+  timed_out: "A deadline passed.",
+  unavailable:
+    "This deployment lacks it, or something it needs cannot be reached now.",
+  failed: "A step dx took for it failed; the message says what dx was told.",
+  call_failed:
+    "Code dx ran for it threw: another plugin's export, a function in another host, a dx tool. The message carries its error.",
+  call_ended: "The plugin's call already returned, so dx no longer serves it.",
+} as const;
+
+export type PluginRefusal = keyof typeof PLUGIN_REFUSALS;
+
+/**
+ * What Core's dispatcher itself may answer for any operation, besides the
+ * operation's own `refusals`: no such operation where the code runs
+ * (`not_found`), and a call that already returned (`call_ended`).
+ */
+export const DISPATCHER_REFUSALS = ["not_found", "call_ended"] as const;
+
+/**
  * A manifest permission an install review names in one sentence; see
  * `PLUGIN_PERMISSION_REVIEW`. The keys are the install review's own keys,
  * stable across versions.
@@ -155,6 +202,12 @@ export interface PluginOperationSpec<
   readonly waitsOnPeople?: true;
   /** Its limits, by name. Core enforces them; the SDK states them. */
   readonly limits?: Readonly<Record<string, number>>;
+  /**
+   * The closed list of reasons dx may refuse it, each a code from
+   * {@link PLUGIN_REFUSALS}. Any other failure is `internal`: a bug, not an
+   * outcome a plugin handles.
+   */
+  readonly refusals: ReadonlyArray<PluginRefusal>;
 }
 
 /**

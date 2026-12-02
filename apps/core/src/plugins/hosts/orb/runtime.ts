@@ -16,7 +16,6 @@ import {
   type PluginHostDependencies,
   pluginCallMs,
 } from "../../worker-host/host.js";
-import { operationServedIn } from "../../worker-host/operations.js";
 import {
   COMMAND_TIMEOUT_MS,
   HANDLER_TIMEOUT_MS,
@@ -144,6 +143,7 @@ export class OrbCapabilities extends RpcTarget implements OrbCapabilityTarget {
     let command = shellCommandOf(request.command);
     if (++this.#shellRuns > SHELL_RUNS_PER_CALL)
       throw new PluginShellRefused(
+        "limit_reached",
         `A plugin call runs at most ${SHELL_RUNS_PER_CALL} commands.`,
       );
     this.#workspace ??= openThreadWorkspace(threadId);
@@ -175,7 +175,7 @@ export class OrbCapabilities extends RpcTarget implements OrbCapabilityTarget {
     const decision = await shellGate({ command, workdir }, sandbox);
     if (decision.kind === "reject") {
       await audit("rejected", { by: "tool.call" });
-      throw new PluginShellRefused(decision.message);
+      throw new PluginShellRefused("denied", decision.message);
     }
     if (decision.kind === "synthesize") {
       await audit("success", { synthesized: true });
@@ -197,8 +197,8 @@ export class OrbCapabilities extends RpcTarget implements OrbCapabilityTarget {
 
   /**
    * One request from the Orb process: `shellAdmit`, or `call(name, input)`
-   * for an operation the table serves an Orb (`operationServedIn`), handed
-   * to the call's `PluginHost`, so the process reaches nothing the Worker
+   * for an operation the table serves an Orb (the dispatcher refuses the
+   * rest), handed to the call's `PluginHost`, so the process reaches nothing the Worker
    * host would not. Any code with the Thread's rights in the Orb can act as
    * the process (it runs as the same user), so a plugin's secrets, which
    * the Thread itself never sees, stay with its Worker code.
@@ -208,12 +208,13 @@ export class OrbCapabilities extends RpcTarget implements OrbCapabilityTarget {
     if (method !== "call")
       throw new Error(`dx has no capability named ${method}.`);
     const [name, input] = decodeBytes(args) as unknown[];
-    const operation = operationServedIn("orb", name);
-    if (operation.name === "secrets.get" && !this.#secrets)
-      throw new Error(
-        "Secrets stay with the plugin's Worker code; the Orb host does not get them.",
-      );
-    return encodeBytes(await this.#host.call(operation.name, input));
+    if (name === "secrets.get" && !this.#secrets)
+      return {
+        refused: "wrong_context",
+        message:
+          "Secrets stay with the plugin's Worker code; the Orb host does not get them.",
+      };
+    return encodeBytes(await this.#host.call(name, input, "orb"));
   }
 }
 

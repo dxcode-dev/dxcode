@@ -7,6 +7,11 @@ import {
 import { Option, Schema } from "effect";
 import type { PromptKind, PromptSpec } from "./store.js";
 
+/** Input a plugin's UI call cannot use: the operation's `bad_input`. */
+export class PluginUiInputError extends Error {
+  readonly refusal = "bad_input";
+}
+
 /**
  * Checks what plugin code passes to `ctx.ui` and `createQuickAction`, and
  * shapes a person's answer into what the plugin's call returns. Anything
@@ -63,7 +68,7 @@ export const promptSpecOf = (
     createdAt: "",
     expiresAt: "",
   });
-  if (Option.isNone(decoded)) throw new Error(LIMITS[kind]);
+  if (Option.isNone(decoded)) throw new PluginUiInputError(LIMITS[kind]);
   const {
     id: _id,
     plugin: _plugin,
@@ -75,12 +80,14 @@ export const promptSpecOf = (
   if (kind === "confirm" && "fields" in spec && spec.fields !== undefined) {
     const keys = spec.fields.map(({ key }) => key);
     if (new Set(keys).size !== keys.length)
-      throw new Error("Each ui.confirm field needs its own key.");
+      throw new PluginUiInputError("Each ui.confirm field needs its own key.");
   }
   if (kind === "select" && "options" in spec) {
     const values = spec.options.map(({ value }) => value);
     if (new Set(values).size !== values.length)
-      throw new Error("Each ui.select option needs its own value.");
+      throw new PluginUiInputError(
+        "Each ui.select option needs its own value.",
+      );
   }
   return spec as PromptSpec;
 };
@@ -127,7 +134,7 @@ export const noticeOf = (message: unknown, level: unknown) => {
     level: level ?? "info",
   });
   if (Option.isNone(decoded))
-    throw new Error(
+    throw new PluginUiInputError(
       "ui.notify takes a message of 1 to 500 characters and a level of info, success, warning, or error.",
     );
   return { message: decoded.value.message, level: decoded.value.level };
@@ -162,7 +169,7 @@ export const quickActionOf = (options: unknown) => {
     Option.isNone(decoded) ||
     decoded.value.args[argName] === undefined
   )
-    throw new Error(
+    throw new PluginUiInputError(
       "createQuickAction takes a label (at most 48 characters) and an action: send-message or copy with args.text, open-url with args.url (https), or run-command with args.command (a command this plugin registered).",
     );
   if (argName === "url") {
@@ -173,7 +180,9 @@ export const quickActionOf = (options: unknown) => {
       url = undefined;
     }
     if (url?.protocol !== "https:")
-      throw new Error("An open-url quick action needs an https:// URL.");
+      throw new PluginUiInputError(
+        "An open-url quick action needs an https:// URL.",
+      );
   }
   return {
     label: decoded.value.label,

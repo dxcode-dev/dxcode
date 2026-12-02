@@ -979,9 +979,7 @@ export const createThreadTools = (
                 ? {}
                 : { claudeConnectionId: data.claude_plan }),
               ...(runnerProfileId === undefined ? {} : { runnerProfileId }),
-              ...(context.waitUntil === undefined
-                ? {}
-                : { waitUntil: context.waitUntil }),
+              threads: toolThreads(context),
             });
             if (outcome.kind === "not-found")
               throw new Error(`Bug report ${reportId} was not found.`);

@@ -4,12 +4,15 @@
  * `ctx`, the hosts' allowlists, and the install review are derived from it.
  */
 export {
+  DISPATCHER_REFUSALS,
   defineOperation,
+  PLUGIN_REFUSALS,
   type PluginCallGrant,
   type PluginCallGrants,
   type PluginOperationArgument,
   type PluginOperationForm,
   type PluginOperationSpec,
+  type PluginRefusal,
   type PluginReviewPermission,
   type PluginRuntime,
 } from "./operation.js";

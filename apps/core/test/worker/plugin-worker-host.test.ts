@@ -583,7 +583,60 @@ export default definePlugin((dx) => {
   );
 };
 
+/**
+ * A refused operation reaches plugin code as an Error whose `code` is one of
+ * the operation's refusals. How it could fail: the code is lost crossing
+ * from dx into the plugin's isolate (Workers RPC keeps only a message), the
+ * message changes, or a refusal arrives as some other code.
+ */
+const refusalsCase = async () => {
+  const { userId, threadId } = await person();
+  await install({ scope: "personal", id: userId } as PluginTarget, userId, [
+    {
+      name: "plugin.json",
+      content: manifest("com.acme.refusals", {
+        apiVersion: 1,
+        entry: "dev.dxcode/index.js",
+      }),
+    },
+    {
+      name: "dev.dxcode/index.js",
+      content: `export default (dx) => {
+  const attempt = async (run) => {
+    try { await run(); return null; } catch (error) { return { name: error.name, code: error.code, message: error.message }; }
+  };
+  dx.registerTool({ name: "refusals", description: "Reports refusals.", execute: async (_input, ctx) => ({
+    emptyKey: await attempt(() => ctx.storage.set("", 1)),
+    tooLarge: await attempt(() => ctx.storage.set("big", "x".repeat(70000))),
+    stored: await attempt(() => ctx.storage.set("fine", 1)),
+  }) });
+};`,
+    },
+  ]);
+  const tools = createPluginTools(
+    await runtimeFor(threadId, userId),
+    new Set(),
+    () => [],
+  );
+  const tool = tools.find(({ name }) => name === "refusals");
+  if (tool === undefined) throw new Error("The plugin's tool did not load.");
+  expect(JSON.parse(String(await call(tool, {})))).toEqual({
+    emptyKey: {
+      name: "PluginRefused",
+      code: "bad_input",
+      message: "A storage key is 1 to 256 characters.",
+    },
+    tooLarge: {
+      name: "PluginRefused",
+      code: "too_large",
+      message: "A stored value is at most 65,536 bytes of JSON.",
+    },
+    stored: null,
+  });
+};
+
 describe("plugin code on Dynamic Workers", () => {
+  it("gives plugin code each refusal's code", refusalsCase);
   it(
     "serves every value @dxcode/plugin exports, PLUGIN_OPERATION_LIMITS included",
     sdkValuesCase,
@@ -1036,6 +1089,7 @@ describe("plugin code on the QuickJS fallback (no Dynamic Worker loader)", () =>
     "serves every value @dxcode/plugin exports, PLUGIN_OPERATION_LIMITS included",
     sdkValuesCase,
   );
+  it("gives plugin code each refusal's code", refusalsCase);
   it("gates tool calls: reject, modify, synthesize, and fail closed", gateCase);
   it(
     "runs registered tools with install storage, settings, granted network, and no other way out",

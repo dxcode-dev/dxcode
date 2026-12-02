@@ -37,6 +37,7 @@ import {
 import { canUseSharedThreads } from "../thread-sharing/access.js";
 import { ownerAgentInitialization } from "../thread-sharing/admission.js";
 import { userIdentity } from "../thread-sharing/service.js";
+import { threadsOf } from "../threads/threads.js";
 import { readSpaceProject } from "./agent/prompt-data.js";
 import { buildSpaceSetupMessage } from "./agent/setup-message.js";
 import { deliverToSpaceAgent } from "./agent-delivery.js";
@@ -264,18 +265,8 @@ const creationFailure = (status: number, code: string | undefined) => {
   );
 };
 
-/** Runs work after the response, or drops it where there is no context. */
-const waitUntilOf = (context: Context<AppEnv>) => {
-  try {
-    const execution = context.executionCtx;
-    return (promise: Promise<unknown>) => execution.waitUntil(promise);
-  } catch {
-    return undefined;
-  }
-};
-
 const deliverFrom = (context: Context<AppEnv>) =>
-  deliverToSpaceAgent(context.env, waitUntilOf(context));
+  deliverToSpaceAgent(threadsOf(context));
 
 /**
  * A new Space's hidden setup message: its agent posts the welcome itself.

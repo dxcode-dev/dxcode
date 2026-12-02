@@ -136,7 +136,19 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import { AsyncLocalStorage } from "node:async_hooks";
 import * as pluginModule from ${JSON.stringify(`./${entry}`)};
 
-// The operation table: every ctx call is host.call(name, input).
+// dx answers each operation { value } or { refused, message }: a refusal
+// reaches the plugin's code as an Error whose code is the refusal.
+const answered = (answer) => {
+  if (answer !== null && typeof answer === "object" && typeof answer.refused === "string") {
+    const error = new Error(answer.message);
+    error.name = "PluginRefused";
+    error.code = answer.refused;
+    throw error;
+  }
+  return answer?.value;
+};
+const operate = (host, name, input) => Promise.resolve(host.call(name, input)).then(answered);
+// The operation table: every ctx call is operate(host, name, input).
 const OPERATIONS = new Map(${runtimeOperations});
 // A ctx method's arguments as the operation's input, each turned into JSON
 // the way its definition says.
@@ -289,7 +301,7 @@ const api = Object.freeze({
           return Promise.reject(new Error("agent.run runs only inside a Thread."));
         // dx checks the grant itself, so a refused run is audited too.
         return scope.time.waitOnPerson(() =>
-          scope.host.call("agents.run", { definition, message: String(message), options: plain(options) ?? {} }));
+          operate(scope.host, "agents.run", { definition, message: String(message), options: plain(options) ?? {} }));
       },
     });
   },
@@ -386,7 +398,8 @@ const clock = () => {
   };
 };
 
-const context = (call, host, time) => {
+const context = (call, dx, time) => {
+  const host = { call: (name, input) => operate(dx, name, input) };
   const log = (level) => (message, data) => {
     const sent = host.call("log", { level, message: String(message), data: plain(data) ?? {} }).catch(() => undefined);
     calls.getStore()?.logs?.push(sent);
@@ -492,7 +505,11 @@ const context = (call, host, time) => {
   if (call.grants.shell) {
     const run = (command, options = {}) => {
       const settings = plain(options) ?? {};
-      return host.call("exec", { command: String(command), ...(settings.cwd === undefined ? {} : { cwd: settings.cwd }), ...(settings.timeoutMs === undefined ? {} : { timeoutMs: settings.timeoutMs }) });
+      const input = { command: String(command), ...(settings.cwd === undefined ? {} : { cwd: settings.cwd }), ...(settings.timeoutMs === undefined ? {} : { timeoutMs: settings.timeoutMs }) };
+      // The Orb host runs the command in its own process and hands back the
+      // running command itself: its output streams, and kill() ends it.
+      if (dx.streamsCommands === true) return dx.call("exec", input);
+      return operate(dx, "exec", input);
     };
     const shell = (options) => {
       const tagged = (strings, ...values) => {

@@ -3,6 +3,7 @@ import type { SandboxFactory } from "@flue/runtime";
 import { environmentMaskerOf } from "../../settings/environment-variables/sandbox.js";
 import { insertPluginAudit, type PluginAuditOutcome } from "../audit/audit.js";
 import type { PluginInstallRecord } from "./host.js";
+import { PluginRefused } from "./refusal.js";
 
 /**
  * Plugin code's shell commands (`ctx.$` and `ctx.exec`, from the manifest's
@@ -79,7 +80,7 @@ export type PluginShellGate = (
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 
 /** A refusal the plugin hears as a rejected promise. */
-export class PluginShellRefused extends Error {
+export class PluginShellRefused extends PluginRefused {
   override readonly name = "PluginShellRefused";
 }
 
@@ -89,15 +90,20 @@ export const shellWorkdirOf = (cwd: unknown): string => {
     return ".";
   if (typeof cwd !== "string" || cwd.length > 512)
     throw new PluginShellRefused(
+      "bad_input",
       "cwd is a folder inside the Thread's checkout, at most 512 characters.",
     );
   const parts = cwd.split("/").filter((part) => part !== "" && part !== ".");
   if (cwd.startsWith("/") || cwd.startsWith("~") || parts.includes(".."))
     throw new PluginShellRefused(
+      "bad_input",
       "cwd is relative to the Thread's checkout and stays inside it: no leading /, ~, or ..",
     );
   if (parts.some((part) => /[\0\n\r]/.test(part)))
-    throw new PluginShellRefused("cwd holds a character dx does not allow.");
+    throw new PluginShellRefused(
+      "bad_input",
+      "cwd holds a character dx does not allow.",
+    );
   return parts.length === 0 ? "." : parts.join("/");
 };
 
@@ -105,6 +111,7 @@ export const shellTimeoutOf = (value: unknown): number => {
   if (value === undefined || value === null) return SHELL_DEFAULT_TIMEOUT_MS;
   if (typeof value !== "number" || !Number.isFinite(value) || value < 1_000)
     throw new PluginShellRefused(
+      "bad_input",
       `timeoutMs is a number of milliseconds from 1,000 to ${SHELL_MAX_TIMEOUT_MS.toLocaleString("en-US")}.`,
     );
   return Math.min(Math.floor(value), SHELL_MAX_TIMEOUT_MS);
@@ -112,13 +119,17 @@ export const shellTimeoutOf = (value: unknown): number => {
 
 export const shellCommandOf = (value: unknown): string => {
   if (typeof value !== "string" || value.trim() === "")
-    throw new PluginShellRefused("A command is non-empty text.");
+    throw new PluginShellRefused("bad_input", "A command is non-empty text.");
   if (new TextEncoder().encode(value).byteLength > SHELL_COMMAND_BYTES)
     throw new PluginShellRefused(
+      "too_large",
       `A command is at most ${SHELL_COMMAND_BYTES.toLocaleString("en-US")} bytes.`,
     );
   if (value.includes("\0"))
-    throw new PluginShellRefused("A command holds no NUL characters.");
+    throw new PluginShellRefused(
+      "bad_input",
+      "A command holds no NUL characters.",
+    );
   return value;
 };
 
@@ -231,7 +242,7 @@ const decodeHex = (text: string) => {
   for (const [index, pair] of pairs.entries()) {
     const byte = Number.parseInt(pair, 16);
     if (!/^[0-9a-f]{2}$/.test(pair) || Number.isNaN(byte))
-      throw new Error("The Orb's reply was not hex.");
+      throw new PluginShellRefused("failed", "The Orb's reply was not hex.");
     bytes[index] = byte;
   }
   return new TextDecoder().decode(bytes);
@@ -351,7 +362,8 @@ export const pluginShellRunner = (input: {
       return await workspace;
     } catch (cause) {
       workspace = undefined;
-      throw new Error(
+      throw new PluginShellRefused(
+        "unavailable",
         `dx could not reach this Thread's Orb to run the command (${cause instanceof Error ? cause.message : String(cause)}).`,
       );
     }
@@ -397,10 +409,12 @@ export const pluginShellRunner = (input: {
         timeoutMs = shellTimeoutOf(request.timeoutMs);
         if (started > SHELL_RUNS_PER_CALL)
           throw new PluginShellRefused(
+            "limit_reached",
             `A plugin call runs at most ${SHELL_RUNS_PER_CALL} commands.`,
           );
         if (running >= SHELL_CONCURRENT_PER_CALL)
           throw new PluginShellRefused(
+            "limit_reached",
             `A plugin call runs at most ${SHELL_CONCURRENT_PER_CALL} commands at once; await one before starting another.`,
           );
         running += 1;
@@ -420,7 +434,7 @@ export const pluginShellRunner = (input: {
             ...(await described()),
             by: "tool.call",
           });
-          throw new PluginShellRefused(decision.message);
+          throw new PluginShellRefused("denied", decision.message);
         }
         if (decision.kind === "synthesize") {
           await audit("success", {
@@ -447,6 +461,7 @@ export const pluginShellRunner = (input: {
           workdir = gateWorkdirOf(checkout, decision.input.workdir);
         if (stopped || !input.isOpen())
           throw new PluginShellRefused(
+            "call_ended",
             "This plugin call has ended; dx no longer serves it.",
           );
         const runId = `run-${crypto.randomUUID()}`;
@@ -460,7 +475,8 @@ export const pluginShellRunner = (input: {
             { timeoutMs: timeoutMs + GUEST_SLACK_MS },
           );
         } catch (cause) {
-          throw new Error(
+          throw new PluginShellRefused(
+            "unavailable",
             `The Orb did not run the command (${cause instanceof Error ? cause.message : String(cause)}).`,
           );
         } finally {
@@ -468,7 +484,8 @@ export const pluginShellRunner = (input: {
         }
         const parsed = parseShellReply(reply.stdout);
         if (parsed === undefined)
-          throw new Error(
+          throw new PluginShellRefused(
+            "failed",
             `The Orb did not report the command's result (exit ${String(reply.exitCode)}).`,
           );
         const masker = await environmentMaskerOf(sandbox);

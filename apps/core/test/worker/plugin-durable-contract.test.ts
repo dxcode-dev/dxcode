@@ -535,7 +535,7 @@ describe("install actions in function code", () => {
     ]);
     expect(
       await callPluginTool(dependencies, "post", { threadId: owner.threadId }),
-    ).toMatchObject({ code: "not-opened" });
+    ).toMatchObject({ code: "thread_not_found" });
   });
 
   it("posts a plugin's message under the owner's tag, which no owner-only tool takes as the owner's word", async () => {

@@ -16,6 +16,7 @@ import {
 } from "../../thread-sharing/access.js";
 import { ownerPrincipal } from "../../threads/owner-principal.js";
 import type { PluginInstallRecord } from "./host.js";
+import { refused, THREAD_POST_REFUSAL } from "./refusal.js";
 
 /**
  * A plugin's reach into Threads (`permissions.threads` `read` and `post`).
@@ -231,11 +232,14 @@ export const threadMessagesOptionsOf = (
       : {};
   const from = raw.from ?? "end";
   if (from !== "start" && from !== "end")
-    throw new Error('messages() takes from "start" or "end".');
+    throw refused("bad_input", 'messages() takes from "start" or "end".');
   const integer = (value: unknown, fallback: number, max: number) => {
     if (value === undefined) return fallback;
     if (typeof value !== "number" || !Number.isInteger(value) || value < 0)
-      throw new Error("offset and limit are whole numbers of 0 or more.");
+      throw refused(
+        "bad_input",
+        "offset and limit are whole numbers of 0 or more.",
+      );
     return Math.min(value, max);
   };
   const roles = raw.roles;
@@ -244,7 +248,7 @@ export const threadMessagesOptionsOf = (
     (!Array.isArray(roles) ||
       roles.some((role) => role !== "user" && role !== "assistant"))
   )
-    throw new Error('roles lists "user" and "assistant".');
+    throw refused("bad_input", 'roles lists "user" and "assistant".');
   return {
     from,
     offset: integer(raw.offset, 0, THREAD_MESSAGES_MAX_OFFSET),
@@ -453,9 +457,10 @@ export const readPluginThreadMessages = async (
     );
     if (read.kind === "empty") return [];
     if (read.kind === "busy")
-      throw new Error("The Thread's history is busy; try again shortly.");
+      throw refused("busy", "The Thread's history is busy; try again shortly.");
     if (read.kind === "unavailable")
-      throw new Error(
+      throw refused(
+        "unavailable",
         `dx could not read the Thread's messages (HTTP ${read.status}).`,
       );
     const messages = pluginMessagesOf(read.page);
@@ -522,11 +527,10 @@ export const postPluginThreadMessage = async (
     input.waitUntil === undefined ? {} : { waitUntil: input.waitUntil },
   ).catch((cause: unknown) => {
     if (!(cause instanceof ThreadPostRefused)) throw cause;
-    const failure = new Error(
+    throw refused(
+      THREAD_POST_REFUSAL[cause.refusal],
       `dx could not post into the Thread (${cause.refusal}: ${cause.message})`,
     );
-    (failure as Error & { code?: string }).code = cause.refusal;
-    throw failure;
   });
   const { submissionId } = posted;
   return { submissionId };

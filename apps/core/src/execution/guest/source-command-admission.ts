@@ -4,7 +4,7 @@ import type {
   SourceWorkspaceRecord,
 } from "@dx/domain";
 import type { Sandbox, SandboxFactory } from "@flue/runtime";
-import { GITHUB_CONFIG_DIRECTORY } from "../../source-control/github/runtime-adapter.js";
+import { sourceControlProviders } from "../../source-control/provider-registry.js";
 import { DX_GIT_CONFIG_GLOBAL } from "../../source-control/workspace-assets.js";
 
 interface TrustedSourceCommand {
@@ -65,20 +65,12 @@ export const nativeCommandEnvironment = Object.freeze({
 
 const protectedUnauthenticatedEnvironment = Object.freeze({
   PATH: "/usr/local/bin:/usr/bin:/bin",
-  GH_TOKEN: "",
-  GITHUB_TOKEN: "",
-  GH_ENTERPRISE_TOKEN: "",
-  GITHUB_ENTERPRISE_TOKEN: "",
-  GH_DEBUG: "",
-  GH_HOST: "github.com",
-  GH_REPO: "",
-  GH_CONFIG_DIR: GITHUB_CONFIG_DIRECTORY,
-  GH_PROMPT_DISABLED: "1",
+  ...Object.assign(
+    {},
+    ...sourceControlProviders().map((adapter) => adapter.protectedEnvironment),
+  ),
   DX_GIT_ALLOWED_PATH: "",
   DX_SOURCE_PROVIDER: "",
-  DX_BITBUCKET_GIT_TOKEN: "",
-  DX_BITBUCKET_GIT_ORIGIN: "",
-  DX_BITBUCKET_GIT_PATH: "",
   GIT_TERMINAL_PROMPT: "0",
   GIT_ASKPASS: "/bin/false",
   SSH_ASKPASS: "/bin/false",
@@ -142,10 +134,28 @@ const sanitizeFailure = (cause: unknown, secrets: ReadonlyArray<string>) => {
   return failure;
 };
 
+/**
+ * Files and patterns of a credential left behind: Git's own stores, the
+ * repository's configuration, and each provider's (GitHub's `gh` hosts file).
+ */
+const residue = () => {
+  const providers = sourceControlProviders().flatMap((adapter) =>
+    adapter.credentialResidue === undefined ? [] : [adapter.credentialResidue],
+  );
+  return {
+    files: providers.flatMap(({ files }) => files),
+    pattern: [
+      String.raw`oauth_token|authorization\s*=`,
+      ...providers.map(({ pattern }) => pattern),
+    ].join("|"),
+  };
+};
+
 const assertNoAuthenticationResidue = async (sandbox: Sandbox) => {
+  const { files, pattern } = residue();
   const result = await sandbox.exec(
     withoutLoaderVariables(
-      String.raw`node -e 'const fs=require("node:fs"),path=require("node:path");const files=["/home/user/.git-credentials","/home/user/.netrc",path.join(${JSON.stringify(GITHUB_CONFIG_DIRECTORY)},"hosts.yml"),path.join(${JSON.stringify(GITHUB_CONFIG_DIRECTORY)},"config.yml"),path.join(process.cwd(),".git/config")];for(const f of files){if(!fs.existsSync(f))continue;if(f.endsWith(".git-credentials")||f.endsWith(".netrc"))process.exit(41);const s=fs.readFileSync(f,"utf8");if(/oauth_token|authorization\s*=|https:\/\/[^/@\s]+@github\.com/i.test(s))process.exit(41)}'`,
+      String.raw`node -e 'const fs=require("node:fs"),path=require("node:path");const files=["/home/user/.git-credentials","/home/user/.netrc",${files.map((file) => `path.join(${JSON.stringify(file.slice(0, file.lastIndexOf("/")))},${JSON.stringify(file.slice(file.lastIndexOf("/") + 1))}),`).join("")}path.join(process.cwd(),".git/config")];for(const f of files){if(!fs.existsSync(f))continue;if(f.endsWith(".git-credentials")||f.endsWith(".netrc"))process.exit(41);const s=fs.readFileSync(f,"utf8");if(/${pattern}/i.test(s))process.exit(41)}'`,
     ),
     {
       cwd: sandbox.cwd,
@@ -154,7 +164,7 @@ const assertNoAuthenticationResidue = async (sandbox: Sandbox) => {
     },
   );
   if (result.exitCode !== 0)
-    throw new Error("GitHub CLI authentication residue was detected.");
+    throw new Error("Source credential residue was detected.");
 };
 
 const decorate = (

@@ -96,7 +96,7 @@ import {
 import {
   activateSourceWorkspace,
   cloneAdditionalRepositories,
-  ensureGithubCliWrapper,
+  ensureProviderClis,
   installSourceWorkspaceAssets,
   readAdditionalRepositories,
   readSourceWorkspace,
@@ -880,12 +880,13 @@ const activationFor =
         );
       // The reads of the preparation after source activation start now, so
       // their round trips overlap the checks and the workspace open.
-      // One read of the owner: their GitHub connection and their flag.
+      // One read of the owner: the providers they connected whose
+      // command-line tool dx installs, and their flag.
       const ownerSettings = readOwnerActivationSettings(db, id);
-      const githubConnected = ownerSettings.then(
-        (settings) => settings.githubConnected,
+      const connectedClis = ownerSettings.then(
+        (settings) => settings.connectedClis,
       );
-      githubConnected.catch(() => undefined);
+      connectedClis.catch(() => undefined);
       const routeFlag = ownerSettings.then(
         (settings) => settings.dxdWorkspaceRoute,
       );
@@ -1017,7 +1018,7 @@ const activationFor =
             // paths, and neither throws.
             if (source === undefined)
               await Promise.all([
-                ensureGithubCliWrapper(db, id, handle.guest, githubConnected),
+                ensureProviderClis(db, id, handle.guest, connectedClis),
                 cloneAdditionalRepositories(
                   bindings,
                   db,
@@ -1451,8 +1452,8 @@ const activationFor =
               throwIfAborted(input.signal);
               mark("source");
               if (source === undefined) {
-                await ensureGithubCliWrapper(db, input.threadId, target.guest);
-                mark("githubCli");
+                await ensureProviderClis(db, input.threadId, target.guest);
+                mark("providerClis");
                 await cloneAdditionalRepositories(
                   bindings,
                   db,

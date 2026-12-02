@@ -122,3 +122,25 @@ export const sourceControlProviderRegistry =
 /** The enabled adapter for a provider id read from D1 or a request. */
 export const sourceControlProvider = (provider: string) =>
   sourceControlProviderRegistry.adapterFor(provider);
+
+/** Every enabled adapter, in registry order. */
+export const sourceControlProviders =
+  (): ReadonlyArray<SourceControlProvider> =>
+    sourceControlProviderRegistry.enabledDescriptors.flatMap((descriptor) => {
+      const adapter = sourceControlProvider(descriptor.provider);
+      return adapter === undefined ? [] : [adapter];
+    });
+
+/** A provider's own error, described; `undefined` for any other value. */
+export const describeSourceControlError = (cause: unknown) => {
+  for (const adapter of sourceControlProviders()) {
+    const description = adapter.describeError(cause);
+    if (description !== undefined)
+      return { provider: adapter.descriptor.provider, ...description };
+  }
+  return undefined;
+};
+
+/** The provider's name for people, or `fallback` for any other value. */
+export const sourceControlProviderName = (provider: string, fallback: string) =>
+  sourceControlProvider(provider)?.descriptor.displayName ?? fallback;

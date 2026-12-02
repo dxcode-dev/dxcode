@@ -51,6 +51,8 @@ export const promptSeconds = (timeoutSeconds: unknown) =>
 
 export class PluginUiLimit extends Error {
   override readonly name = "PluginUiLimit";
+  /** The plugin operation's refusal: a count is full. */
+  readonly refusal = "limit_reached";
 }
 
 /** Adds a prompt; refuses one past the Thread's pending limit. */

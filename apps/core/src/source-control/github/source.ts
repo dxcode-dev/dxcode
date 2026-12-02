@@ -13,7 +13,10 @@ import type {
 } from "../provider.js";
 import { createGitHubAppJwt } from "./app-auth.js";
 import { loadGitHubAppConfiguration } from "./configuration.js";
-import { syncGitHubCollaboratorGrants } from "./control-plane.js";
+import {
+  readGitHubUserAccessToken,
+  syncGitHubCollaboratorGrants,
+} from "./control-plane.js";
 import {
   grantReachesRepositorySql,
   readLiveGrantAuthority,
@@ -25,6 +28,15 @@ import {
   type GitHubResolvedSource,
 } from "./provider-http.js";
 import { createGitHubRepositoryReader } from "./repository-reader.js";
+import {
+  describeGitHubError,
+  githubCli,
+  githubNativeGitCredential,
+  githubOwnerClone,
+  githubProtectedEnvironment,
+  githubRuntimeBroker,
+} from "./runtime.js";
+import { GITHUB_CONFIG_DIRECTORY } from "./runtime-adapter.js";
 
 const providerFailure = (cause: unknown) => {
   if (cause instanceof SourceControlAccessDenied) return cause;
@@ -341,4 +353,49 @@ export const githubSourceControlProvider: SourceControlProvider = {
   // installation while GitHub lists it for their own GitHub sign-in.
   refreshMemberGrants: ({ bindings, db, userId, missing }) =>
     syncGitHubCollaboratorGrants(bindings, db, userId, missing),
+  runtimeBroker: githubRuntimeBroker,
+  nativeGitCredential: githubNativeGitCredential,
+  ownerClone: githubOwnerClone,
+  describeError: describeGitHubError,
+  viewerReader: {
+    host: "github.com",
+    accepts: (fullName) => /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(fullName),
+    token: ({ bindings, db, userId }) =>
+      readGitHubUserAccessToken(bindings, db, userId),
+    reader: ({ fullName, token, fetcher }) =>
+      createGitHubRepositoryReader({
+        target: { fullName },
+        token,
+        ...(fetcher === undefined ? {} : { fetcher }),
+      }),
+  },
+  cli: githubCli,
+  push: {
+    workflowPaths: [".github/workflows"],
+    workflowOperation: "workflow-write",
+    lfsBeforePush: false,
+  },
+  privateSubmodules: {
+    repositoryName: async (db, { installationId, repositoryId }) =>
+      (
+        await db
+          .prepare(`
+            SELECT full_name
+              FROM github_installation_repository
+             WHERE installation_id = ? AND provider_repository_id = ?
+               AND entitled = 1
+             LIMIT 1
+          `)
+          .bind(installationId, repositoryId)
+          .first<{ full_name: string }>()
+      )?.full_name,
+  },
+  protectedEnvironment: githubProtectedEnvironment,
+  credentialResidue: {
+    files: [
+      `${GITHUB_CONFIG_DIRECTORY}/hosts.yml`,
+      `${GITHUB_CONFIG_DIRECTORY}/config.yml`,
+    ],
+    pattern: String.raw`https:\/\/[^/@\s]+@github\.com`,
+  },
 };

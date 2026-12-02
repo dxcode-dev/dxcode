@@ -161,6 +161,8 @@ const hostFor = (id) =>
     get(_target, method) {
       // Not a thenable: awaiting the host must not call it.
       if (typeof method !== "string" || method === "then") return undefined;
+      // The runtime asks this before ctx.$: commands run here and stream.
+      if (method === "streamsCommands") return true;
       if (method !== "call") return (...args) => ask(id, method, args);
       // Every ctx operation is call(name, input), Core's dispatcher.
       return (name, input) => {

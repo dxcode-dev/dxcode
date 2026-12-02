@@ -4,34 +4,14 @@ import type {
   ThreadId,
   ThreadModelSelection,
 } from "@dx/domain";
-import { type Context, Hono } from "hono";
+import { Effect, Result } from "effect";
+import type { Context } from "hono";
 import type { AppEnv } from "../http/types.js";
-
-let threadRouteModule:
-  | Promise<typeof import("../threads/routes.js")>
-  | undefined;
+import { threadOpenReply, threadsOf, withThreads } from "../threads/threads.js";
 
 /**
- * The Thread routes, imported lazily: they import DxAgent, whose prompt reads
- * Spaces.
- */
-const threadRoutes = async () => {
-  threadRouteModule ??= import("../threads/routes.js");
-  return (await threadRouteModule).threadRoutes;
-};
-
-/** Runs work after the response, or drops it where there is no context. */
-const executionOf = (context: Context<AppEnv>) => {
-  try {
-    return context.executionCtx;
-  } catch {
-    return undefined;
-  }
-};
-
-/**
- * Creates a Space's root Thread through `POST /v1/threads`, as the person
- * creating the Space, so it passes the same Project, policy, source, and Orb
+ * Creates a Space's root Thread with `Threads.open`, as the person creating
+ * the Space, so it passes the same Project, policy, source, and Orb
  * checks as any Thread and records `kind = 'space'` with its row, on the
  * route `resolveSpaceAgentRoute` picked: Claude Code bound to a plan, or a
  * model through Model Routing. With `coordinatorOrb` (Claude Code) it pins
@@ -61,35 +41,13 @@ export const createSpaceRootThread = async (
       readonly message: string | undefined;
     }
 > => {
-  const routes = await threadRoutes();
-  const app = new Hono<AppEnv>();
-  app.use(async (inner, next) => {
-    inner.set("principal", principal);
-    inner.set("requestId", context.get("requestId"));
-    inner.set("requestStartedAt", Date.now());
-    inner.set(
-      "threadCreation",
-      input.coordinatorOrb === undefined
-        ? { kind: "space", executionMode: "executor" }
-        : {
-            kind: "space",
-            coordinatorOrb: true,
-            ...(input.unofferedOrb === true ? { unofferedOrb: true } : {}),
-          },
-    );
-    await next();
-  });
-  app.route("/v1/threads", routes);
-  const execution = executionOf(context);
-  const response = await app.request(
-    "/v1/threads",
-    {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
+  const opened = await withThreads(threadsOf(context), (service) =>
+    service
+      .open({
+        actor: principal,
         projectId: input.projectId,
         title: input.name,
-        generateTitle: false,
+        keepTitle: true,
         selection: input.selection,
         ...(input.claudeConnectionId === undefined
           ? {}
@@ -97,31 +55,29 @@ export const createSpaceRootThread = async (
         ...(input.coordinatorOrb === undefined
           ? {}
           : { runnerProfileId: input.coordinatorOrb }),
-      }),
-    },
-    context.env,
-    {
-      waitUntil: (promise: Promise<unknown>) =>
-        execution?.waitUntil(promise.catch(() => undefined)),
-      passThroughOnException: () => undefined,
-      props: {},
-    } as unknown as ExecutionContext,
+        creation:
+          input.coordinatorOrb === undefined
+            ? { kind: "space", executionMode: "executor" }
+            : {
+                kind: "space",
+                coordinatorOrb: true,
+                ...(input.unofferedOrb === true ? { unofferedOrb: true } : {}),
+              },
+      })
+      .pipe(Effect.result),
   );
-  const payload = (await response.json().catch(() => undefined)) as
-    | {
-        readonly data?: {
-          readonly id?: string;
-          readonly code?: string;
-          readonly message?: string;
-        };
-      }
-    | undefined;
-  if (response.ok && typeof payload?.data?.id === "string")
-    return { ok: true, threadId: payload.data.id as ThreadId };
+  if (Result.isSuccess(opened))
+    return { ok: true, threadId: opened.success.thread.id as ThreadId };
+  const reply = threadOpenReply(opened, context.get("requestId"));
+  const refused = (
+    reply.body as {
+      readonly data?: { readonly code?: string; readonly message?: string };
+    }
+  ).data;
   return {
     ok: false,
-    status: response.status,
-    code: payload?.data?.code,
-    message: payload?.data?.message,
+    status: reply.status,
+    code: refused?.code,
+    message: refused?.message,
   };
 };

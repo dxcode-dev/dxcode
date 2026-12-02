@@ -1,0 +1,171 @@
+import type { PluginCodeSetting } from "@dx/domain";
+import { PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
+import { Context, Effect, Layer, Schema } from "effect";
+
+/**
+ * A plugin install's key-value storage and its settings: the one
+ * implementation behind `storage.*` and `settings.get`, for code inside dx
+ * and a program on a plugin Orb alike. Its layer takes only the D1 handle
+ * it reads (wiki/architecture-direction.md, "Module shape").
+ */
+
+/** Whose storage: an install's, or a repository's plugin's per Project. */
+export interface StoreOwner {
+  readonly pluginId: string;
+  readonly repository: boolean;
+}
+
+/** The parts of an install its settings read. */
+export interface SettingsOwner {
+  readonly pluginId: string;
+  readonly settings: ReadonlyArray<PluginCodeSetting>;
+}
+
+/** A refused write: its operation refusal and the message a person reads. */
+export class PluginStoreRefused extends Schema.TaggedError<PluginStoreRefused>()(
+  "PluginStoreRefused",
+  {
+    refusal: Schema.Literals(["bad_input", "too_large", "limit_reached"]),
+    message: Schema.String,
+  },
+) {}
+
+export interface PluginStoreShape {
+  /** The value at `key`, or undefined when none is stored. */
+  readonly get: (owner: StoreOwner, key: string) => Effect.Effect<unknown>;
+  readonly set: (
+    owner: StoreOwner,
+    key: string,
+    value: unknown,
+  ) => Effect.Effect<void, PluginStoreRefused>;
+  readonly delete: (owner: StoreOwner, key: string) => Effect.Effect<void>;
+  /** Keys that start with `prefix`, in order. */
+  readonly list: (
+    owner: StoreOwner,
+    prefix: string,
+  ) => Effect.Effect<ReadonlyArray<string>>;
+  /** The install's settings, each declared default filled in. */
+  readonly settings: (
+    owner: SettingsOwner,
+  ) => Effect.Effect<Readonly<Record<string, string | number | boolean>>>;
+}
+
+const limits = PLUGIN_OPERATIONS["storage.set"].limits;
+const tableOf = (owner: StoreOwner) =>
+  owner.repository ? "repository_plugin_storage" : "plugin_install_storage";
+const number = (value: number) => value.toLocaleString("en-US");
+
+export class PluginStore extends Context.Service<
+  PluginStore,
+  PluginStoreShape
+>()("@dx/core/plugins/PluginStore") {
+  static readonly layer = (db: D1Database) =>
+    Layer.succeed(
+      PluginStore,
+      PluginStore.of({
+        get: (owner, key) =>
+          Effect.promise(async () => {
+            const row = await db
+              .prepare(
+                `SELECT value_json FROM ${tableOf(owner)} WHERE plugin_id = ? AND key = ?`,
+              )
+              .bind(owner.pluginId, key)
+              .first<{ value_json: string }>();
+            return row === null
+              ? undefined
+              : (JSON.parse(row.value_json) as unknown);
+          }),
+        set: (owner, key, value) =>
+          Effect.gen(function* () {
+            if (key.length < 1 || key.length > limits.keyChars)
+              return yield* new PluginStoreRefused({
+                refusal: "bad_input",
+                message: `A storage key is 1 to ${limits.keyChars} characters.`,
+              });
+            const json = JSON.stringify(value ?? null);
+            if (new TextEncoder().encode(json).byteLength > limits.valueBytes)
+              return yield* new PluginStoreRefused({
+                refusal: "too_large",
+                message: `A stored value is at most ${number(limits.valueBytes)} bytes of JSON.`,
+              });
+            const table = tableOf(owner);
+            // The key limit is checked in the write itself, so concurrent
+            // writes cannot pass it together.
+            const written = yield* Effect.promise(() =>
+              db
+                .prepare(
+                  `INSERT INTO ${table} (plugin_id, key, value_json, updated_at)
+                   SELECT ?1, ?2, ?3, ?4
+                    WHERE EXISTS (SELECT 1 FROM ${table} WHERE plugin_id = ?1 AND key = ?2)
+                       OR (SELECT count(*) FROM ${table} WHERE plugin_id = ?1) < ?5
+                   ON CONFLICT (plugin_id, key) DO UPDATE SET
+                     value_json = excluded.value_json, updated_at = excluded.updated_at`,
+                )
+                .bind(
+                  owner.pluginId,
+                  key,
+                  json,
+                  new Date().toISOString(),
+                  limits.keys,
+                )
+                .run(),
+            );
+            if (written.meta.changes === 0)
+              return yield* new PluginStoreRefused({
+                refusal: "limit_reached",
+                message: `A plugin stores at most ${number(limits.keys)} keys.`,
+              });
+          }),
+        delete: (owner, key) =>
+          Effect.promise(() =>
+            db
+              .prepare(
+                `DELETE FROM ${tableOf(owner)} WHERE plugin_id = ? AND key = ?`,
+              )
+              .bind(owner.pluginId, key)
+              .run(),
+          ).pipe(Effect.asVoid),
+        list: (owner, prefix) =>
+          Effect.promise(async () => {
+            const rows = await db
+              .prepare(
+                `SELECT key FROM ${tableOf(owner)}
+                  WHERE plugin_id = ? AND substr(key, 1, length(?2)) = ?2
+                  ORDER BY key LIMIT ?3`,
+              )
+              .bind(owner.pluginId, prefix, limits.keys)
+              .all<{ key: string }>();
+            return rows.results.map(({ key }) => key);
+          }),
+        settings: (owner) =>
+          Effect.promise(async () => {
+            const rows = await db
+              .prepare(
+                "SELECT key, value_json FROM plugin_install_setting WHERE plugin_id = ?",
+              )
+              .bind(owner.pluginId)
+              .all<{ key: string; value_json: string }>();
+            const stored = new Map(
+              rows.results.map(({ key, value_json }) => [
+                key,
+                JSON.parse(value_json) as unknown,
+              ]),
+            );
+            const values: Record<string, string | number | boolean> = {};
+            for (const setting of owner.settings) {
+              const matches = (value: unknown) =>
+                value !== undefined &&
+                typeof value ===
+                  (setting.type === "string" ? "string" : setting.type);
+              // A value saved for an older version's type falls back to the
+              // default.
+              const saved = stored.get(setting.key);
+              const value = matches(saved) ? saved : setting.default;
+              if (matches(value))
+                values[setting.key] = value as string | number | boolean;
+            }
+            return values;
+          }),
+      }),
+    );
+}

@@ -25,10 +25,12 @@ import {
   principal,
   bindings as productBindings,
 } from "./product-route-fixture.js";
+import { storedFirstMessages } from "./stored-first-messages.js";
 
 /**
  * Investigate on a bug report, through Core's routes, real Thread creation
- * in D1, and the agent's tools, with only Flue's dispatch replaced: what a
+ * in D1 (`Threads.open`), and the agent's tools, with no Flue runtime: a
+ * first message waits in D1 for the agent, and the test reads it there. What a
  * click starts, who may start or open it, that a report has one Thread even
  * when many clicks race, and that sending a report starts nothing.
  */
@@ -243,7 +245,7 @@ describe("Investigating a bug report", () => {
     ).toBe(201);
     expect(await threadCount()).toBe(before + 1);
     expect(modelCalls).toEqual([]);
-    expect(flue.dispatched).toEqual([]);
+    expect(await storedFirstMessages(env.DB)).toEqual([]);
     expect(await claims(report.id)).toBe(0);
     expect((await detail(report.id)).body.data.investigation).toBeUndefined();
   });
@@ -271,9 +273,10 @@ describe("Investigating a bug report", () => {
       mode: "low",
     });
 
-    expect(flue.dispatched).toHaveLength(1);
-    const message = flue.dispatched[0]?.message.body ?? "";
-    expect(flue.dispatched[0]?.id).toBe(threadId);
+    expect(await storedFirstMessages(env.DB)).toHaveLength(1);
+    const [stored] = await storedFirstMessages(env.DB);
+    const message = stored?.message.body ?? "";
+    expect(stored?.id).toBe(threadId);
     expect(message).toContain(`Investigate bug report ${report.id}.`);
     expect(message).toContain(`read_bug_report (report: "${report.id}")`);
     expect(message).toContain(`https://dx.test/bug-reports/${report.id}`);
@@ -289,7 +292,7 @@ describe("Investigating a bug report", () => {
       status: 200,
       body: { status: "success", data: { threadId, started: false } },
     });
-    expect(flue.dispatched).toHaveLength(1);
+    expect(await storedFirstMessages(env.DB)).toHaveLength(1);
     expect((await detail(report.id)).body.data.investigation).toEqual({
       threadId,
     });
@@ -347,7 +350,7 @@ describe("Investigating a bug report", () => {
       clicks.length - 1,
     );
     expect(await investigatingThreads(report.id)).toHaveLength(1);
-    expect(flue.dispatched).toHaveLength(1);
+    expect(await storedFirstMessages(env.DB)).toHaveLength(1);
     const [threadId] = await investigatingThreads(report.id);
     const owner = (await threadRow(threadId as string))?.owner_user_id;
     // Each click by the starter returns the Thread; the other person's
@@ -496,7 +499,9 @@ describe("Investigating a bug report", () => {
       owner_user_id: otherPrincipal.userId,
       parent_thread_id: callerId,
     });
-    expect(flue.dispatched.at(-1)?.message.body).not.toContain("Images vanish");
+    expect(
+      (await storedFirstMessages(env.DB)).at(-1)?.message.body,
+    ).not.toContain("Images vanish");
 
     const second = await call({ bug_report: report.id }, "call_2");
     expect(second.output).toMatchObject({ threadId, started: false });

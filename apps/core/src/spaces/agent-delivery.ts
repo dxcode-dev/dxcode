@@ -1,14 +1,20 @@
 import type { Principal } from "@dx/domain";
-import { Hono } from "hono";
-import type { AppEnv, Bindings } from "../http/types.js";
+import { Effect, Result } from "effect";
+import type { AppEnv } from "../http/types.js";
 import { sha256Hex } from "../threads/agent-tools.js";
+import {
+  postRefusalStatus,
+  type ThreadsLayer,
+  withThreads,
+} from "../threads/threads.js";
 
 /**
- * Sends a message to a Space's agent through DxAgent's routes behind dx's
- * admission, signed in as `actor`: authorization finds their access to the
- * Space, the author tag names them, and `attributeSubmission` makes it a
- * post, a comment, or the setup message as `variables` say. Posts, `@dx`
- * comments, and a new Space's setup message all arrive this way.
+ * Sends a message to a Space's agent with `Threads.post` as `actor`:
+ * authorization finds their access to the Space, the author tag names them,
+ * and admission makes it a post, a comment, or the setup message as
+ * `variables` say. Posts, `@dx` comments, and a new Space's setup message
+ * all arrive this way. A refusal answers with the status the agent route
+ * gave it.
  */
 export interface SpaceAgentDelivery {
   readonly actor: Principal;
@@ -31,56 +37,35 @@ export type DeliverToSpaceAgent = (
 
 export const deliverToSpaceAgent =
   (
-    bindings: Bindings,
-    waitUntil?: (promise: Promise<unknown>) => void,
+    /** The Threads service of the request that sends it. */
+    threads: ThreadsLayer,
   ): DeliverToSpaceAgent =>
   async (input) => {
-    const { dxAgentRoutes } = await import("../agents/routes.js");
-    const app = new Hono<AppEnv>();
-    app.use(async (context, next) => {
-      context.set("principal", input.actor);
-      context.set("requestId", `space_agent_${crypto.randomUUID()}`);
-      context.set("requestStartedAt", Date.now());
-      const variables = input.variables ?? {};
-      if (variables.messageCommentOn !== undefined)
-        context.set("messageCommentOn", variables.messageCommentOn);
-      if (variables.spacePost !== undefined)
-        context.set("spacePost", variables.spacePost);
-      if (variables.spaceSetup === true) context.set("spaceSetup", true);
-      await next();
-    });
-    app.route("/v1/agents/dx", dxAgentRoutes);
-    const response = await app.request(
-      `/v1/agents/dx/${encodeURIComponent(input.threadId)}`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          kind: "user",
-          body: input.body,
-          idempotencyKey: await sha256Hex(input.key),
+    const variables = input.variables ?? {};
+    const key = await sha256Hex(input.key);
+    const posted = await withThreads(threads, (service) =>
+      service
+        .post({
+          actor: input.actor,
+          threadId: input.threadId,
+          text: input.body,
+          key,
+          attribution: {
+            ...(variables.messageCommentOn === undefined
+              ? {}
+              : { commentOn: variables.messageCommentOn }),
+            ...(variables.spacePost === undefined
+              ? {}
+              : { spacePost: variables.spacePost }),
+            ...(variables.spaceSetup === true ? { spaceSetup: true } : {}),
+          },
           ...(input.initialData === undefined
             ? {}
             : { initialData: input.initialData }),
-        }),
-      },
-      bindings,
-      {
-        waitUntil: (promise: Promise<unknown>) => {
-          const settled = promise.catch(() => undefined);
-          waitUntil?.(settled);
-        },
-        passThroughOnException: () => undefined,
-        props: {},
-      } as unknown as ExecutionContext,
+        })
+        .pipe(Effect.result),
     );
-    const payload = (await response.json().catch(() => undefined)) as
-      | { readonly submissionId?: unknown }
-      | undefined;
-    return {
-      status: response.status,
-      ...(typeof payload?.submissionId === "string"
-        ? { submissionId: payload.submissionId }
-        : {}),
-    };
+    return Result.isSuccess(posted)
+      ? { status: 202, submissionId: posted.success.submissionId }
+      : { status: postRefusalStatus(posted.failure.refusal) };
   };

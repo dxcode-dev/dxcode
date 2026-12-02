@@ -15,6 +15,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { DISPATCHER_REFUSALS, PLUGIN_REFUSALS } from "../src/operation.js";
 import { PLUGIN_OPERATIONS } from "../src/operations.js";
 import * as Shapes from "../src/schemas.js";
 
@@ -265,6 +266,7 @@ const method = (
     ...limitsLine(
       operation.limits as Readonly<Record<string, number>> | undefined,
     ),
+    `Refusals: ${[...new Set([...(operation.refusals as ReadonlyArray<string>), ...DISPATCHER_REFUSALS])].map((code) => `\`${code}\``).join(", ")}.`,
     ...(params.some((param) => param.doc !== undefined) ? [""] : []),
     ...params.flatMap((param) =>
       param.doc === undefined ? [] : [`@param ${param.name} ${param.doc}`],
@@ -300,9 +302,20 @@ const generate = () => {
     out += `/** What \`${name}\` returns. */\nexport type ${base}Output = ${print(operation.output.ast, "")};\n\n`;
   }
 
-  out += `/** Every operation, by its name: what it takes and returns. */
+  out += `/**
+ * Why dx refused an operation. A refused call rejects with an \`Error\`
+ * whose \`name\` is \`PluginRefused\` and whose \`code\` is one of these;
+ * each operation lists the ones it may answer with. A program gets the same
+ * code in \`{ error: { code, message } }\`.
+ */
+export type PluginRefusal =
+${Object.entries(PLUGIN_REFUSALS)
+  .map(([code, meaning]) => `  /** ${meaning} */\n  | ${JSON.stringify(code)}`)
+  .join("\n")};
+
+/** Every operation, by its name: what it takes, returns, and may refuse. */
 export interface PluginOperationTypes {
-${entries.map(([name]) => `  readonly ${JSON.stringify(name)}: { readonly input: ${pascal(name)}Input; readonly output: ${pascal(name)}Output };`).join("\n")}
+${entries.map(([name, operation]) => `  readonly ${JSON.stringify(name)}: { readonly input: ${pascal(name)}Input; readonly output: ${pascal(name)}Output; readonly refusals: ${[...new Set([...(operation.refusals as ReadonlyArray<string>), ...DISPATCHER_REFUSALS])].map((code) => JSON.stringify(code)).join(" | ")} };`).join("\n")}
 }
 
 /**
