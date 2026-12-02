@@ -746,6 +746,52 @@ const moveCommentAnchors = async (
 };
 
 /**
+ * The statement that sets an artifact's size to its current revision's and
+ * its stored bytes to the sum of its revisions, for a caller that rewrote
+ * revision rows in its own D1 batch (the artifact move in
+ * artifact-library/moves.ts).
+ */
+export const recountArtifactBytes = (db: D1Database, artifactId: string) =>
+  db
+    .prepare(
+      `UPDATE thread_artifact
+          SET size_bytes = COALESCE((
+                SELECT size_bytes FROM thread_artifact_revision
+                 WHERE artifact_id = ?1 AND revision = current_revision
+              ), size_bytes),
+              stored_bytes = (
+                SELECT COALESCE(SUM(size_bytes), 0)
+                  FROM thread_artifact_revision WHERE artifact_id = ?1
+              )
+        WHERE id = ?1`,
+    )
+    .bind(artifactId);
+
+/**
+ * Sets who besides its owner opens a standalone artifact: `none`, or every
+ * member of `workspaceId` to `view` or `edit`. Changes nothing unless
+ * `ownerUserId` owns the artifact and it is not deleted.
+ */
+export const setStandaloneArtifactAccess = (
+  db: D1Database,
+  input: {
+    readonly artifactId: string;
+    readonly ownerUserId: string;
+    readonly access: "none" | "view" | "edit";
+    readonly workspaceId: string | null;
+  },
+) =>
+  db
+    .prepare(
+      `UPDATE thread_artifact
+          SET workspace_access = ?2, shared_workspace_id = ?3
+        WHERE id = ?1 AND thread_id IS NULL AND owner_user_id = ?4
+          AND deleted_at IS NULL`,
+    )
+    .bind(input.artifactId, input.access, input.workspaceId, input.ownerUserId)
+    .run();
+
+/**
  * The statement that points one revision at a rewritten body of `sizeBytes`
  * under `sha256`, for a caller that stored the body itself and keeps the row
  * in its own D1 batch (the artifact move in artifact-library/moves.ts).

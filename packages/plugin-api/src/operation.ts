@@ -163,6 +163,35 @@ export type PluginOperationArgument<Field extends string = string> =
  */
 export type PluginOperationForm = "derived" | "custom" | "none";
 
+/**
+ * The plugin audit's row for a call (`plugin_audit`): Core's dispatcher
+ * writes one per call when it ends, `success`, `rejected` (a refusal), or
+ * `failed` (dx failed it), with what the call reached as its target.
+ */
+export interface PluginOperationAudit {
+  /** The row's action, such as `thread.post`; the input may choose it. */
+  readonly action:
+    | string
+    | ((input: Readonly<Record<string, unknown>>) => string);
+  /**
+   * The input field naming what the call reached, or how to name it. A
+   * Thread operation that names none reached the calling Thread.
+   */
+  readonly target?:
+    | string
+    | ((input: Readonly<Record<string, unknown>>) => string | undefined);
+  /**
+   * Rows the operation's own function writes instead, and why: `success`
+   * when its success row is also its rate count, written in one statement
+   * with the count until step 4 moves counting into the dispatcher; `all`
+   * when a row records more than the call can tell the dispatcher.
+   */
+  readonly writtenByFunction?: {
+    readonly rows: "success" | "all";
+    readonly why: string;
+  };
+}
+
 export interface PluginOperationSpec<
   Input extends Schema.Top = Schema.Top,
   Output extends Schema.Top = Schema.Top,
@@ -207,8 +236,13 @@ export interface PluginOperationSpec<
    * the plugin's code pauses meanwhile.
    */
   readonly waitsOnPeople?: true;
-  /** Its limits, by name. Core enforces them; the SDK states them. */
+  /**
+   * Its limits, by name, from `limits.ts`, where every limit's number is
+   * written once. Core reads them here; the SDK states them.
+   */
   readonly limits?: Readonly<Record<string, number>>;
+  /** Its row in the plugin audit; an operation without one writes none. */
+  readonly audit?: PluginOperationAudit;
   /**
    * The closed list of reasons dx may refuse it, each a code from
    * {@link PLUGIN_REFUSALS}. Any other failure is `internal`: a bug, not an

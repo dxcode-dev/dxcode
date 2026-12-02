@@ -65,6 +65,8 @@ import { runnablePluginOrb } from "./orb-owner.js";
 export interface ServiceReply {
   readonly status: number;
   readonly body: unknown;
+  /** What the call's audit row records, which Core's dispatcher writes. */
+  readonly audit?: Readonly<Record<string, unknown>>;
 }
 
 const reply = (status: number, body: unknown = {}): ServiceReply => ({
@@ -78,6 +80,8 @@ const opens = PLUGIN_OPERATIONS["threads.open"].limits;
 const THREAD_PROMPT_CHARS = opens.promptChars;
 const THREAD_KEY_CHARS = opens.keyChars;
 const POST_CHARS = PLUGIN_OPERATIONS["threads.post"].limits.textChars;
+const STATE_KEY_CHARS = PLUGIN_OPERATIONS["storage.set"].limits.keyChars;
+const words = (count: number) => count.toLocaleString("en-US");
 /** Opening Threads is bounded per install: at most this many an hour. */
 const THREAD_OPENS_PER_HOUR = opens.perHour;
 
@@ -269,6 +273,8 @@ const route = async (
     bindings,
     store: PluginStore.layer(db),
     threads,
+    // As the paths' own rows always recorded a program's call.
+    actor: { ownerUserId: actingUser(install) ?? install.targetId },
   } as const;
   // The operation form: POST /<operation> with the operation's input.
   const operation = head === undefined ? undefined : pluginOperation(head);
@@ -315,8 +321,12 @@ const route = async (
           (keys) => reply(200, { keys }),
         );
       }
-      if (second.length > 256)
-        return refuse(400, "bad-key", "A state key is 1 to 256 characters.");
+      if (second.length > STATE_KEY_CHARS)
+        return refuse(
+          400,
+          "bad-key",
+          `A state key is 1 to ${STATE_KEY_CHARS} characters.`,
+        );
       if (request.method === "GET")
         return run("storage.get", { key: second }, (value) =>
           value === undefined
@@ -439,20 +449,7 @@ export const openInstallThread = async (
   install: ServiceInstall,
   body: Record<string, unknown>,
 ): Promise<ServiceReply> => {
-  if (
-    !pluginThreadGrants(install.code.permissions.threads).includes("create")
-  ) {
-    await audit(db, install, {
-      action: "thread.open",
-      outcome: "rejected",
-      detail: { reason: "not-granted" },
-    });
-    return refuse(
-      403,
-      "not-granted",
-      `${install.displayName} was not granted opening Threads (permissions.threads: ["create"]).`,
-    );
-  }
+  // Core's dispatcher checked the grant (permissions.threads "create").
   const owner = actingUser(install);
   if (owner === undefined)
     return refuse(403, "no-owner", "No person installed this plugin.");
@@ -460,14 +457,29 @@ export const openInstallThread = async (
   if (typeof prompt !== "string" || prompt.trim() === "")
     return refuse(400, "bad-body", "Opening a Thread needs a prompt.");
   if (prompt.length > THREAD_PROMPT_CHARS)
-    return refuse(400, "too-long", "A prompt is at most 32,000 characters.");
+    return refuse(
+      400,
+      "too-long",
+      `A prompt is at most ${words(THREAD_PROMPT_CHARS)} characters.`,
+    );
   if (
     key !== undefined &&
     (typeof key !== "string" || key === "" || key.length > THREAD_KEY_CHARS)
   )
-    return refuse(400, "bad-key", "A key is text of 1 to 200 characters.");
-  if (title !== undefined && (typeof title !== "string" || title.length > 200))
-    return refuse(400, "bad-title", "A title is at most 200 characters.");
+    return refuse(
+      400,
+      "bad-key",
+      `A key is text of 1 to ${THREAD_KEY_CHARS} characters.`,
+    );
+  if (
+    title !== undefined &&
+    (typeof title !== "string" || title.length > opens.titleChars)
+  )
+    return refuse(
+      400,
+      "bad-title",
+      `A title is at most ${opens.titleChars} characters.`,
+    );
   if (
     projectId !== undefined &&
     (typeof projectId !== "string" ||
@@ -611,14 +623,10 @@ export const postInstallThread = async (
   threadId: string,
   body: Record<string, unknown>,
 ): Promise<ServiceReply> => {
+  // Core's dispatcher checked the grant ("create" or "post"); waking the
+  // agent, which this input asks for, needs "post".
   const grants = pluginThreadGrants(install.code.permissions.threads);
   const wake = body.wake === true;
-  if (!grants.includes("create") && !grants.includes("post"))
-    return refuse(
-      403,
-      "not-granted",
-      `${install.displayName} was not granted posting into Threads.`,
-    );
   if (wake && !grants.includes("post"))
     return refuse(
       403,
@@ -630,7 +638,11 @@ export const postInstallThread = async (
   if (typeof text !== "string" || text.trim() === "")
     return refuse(400, "bad-body", "A post needs text.");
   if (text.length > POST_CHARS)
-    return refuse(400, "too-long", "A post is at most 30,000 characters.");
+    return refuse(
+      400,
+      "too-long",
+      `A post is at most ${words(POST_CHARS)} characters.`,
+    );
   // A service posts only into Threads it opened and that are still open.
   const opened = await db
     .prepare(
@@ -642,12 +654,6 @@ export const postInstallThread = async (
     .bind(install.pluginId, threadId)
     .first<{ opened: number }>();
   if (opened === null || owner === undefined) {
-    await audit(db, install, {
-      action: wake ? "thread.post" : "thread.note",
-      target: threadId,
-      outcome: "rejected",
-      detail: { reason: "not-opened" },
-    });
     return refuse(
       403,
       "not-opened",
@@ -674,21 +680,14 @@ export const postInstallThread = async (
       cause instanceof Error ? cause.message : "dx could not post.",
     );
   }
-  await audit(db, install, {
-    action: wake ? "thread.post" : "thread.note",
-    target: threadId,
-    outcome: "success",
-    detail: { chars: text.length },
-    threadId,
-  });
-  return reply(200);
+  return { ...reply(200), audit: { chars: text.length } };
 };
 
 // ─── Cloud identity ────────────────────────────────────────────────────────
 
 export const issueInstallToken = async (
   bindings: Bindings,
-  db: D1Database,
+  _db: D1Database,
   install: ServiceInstall,
   body: Record<string, unknown>,
   runtime: "service" | "function" = "service",
@@ -713,23 +712,11 @@ export const issueInstallToken = async (
       },
       runtime,
     });
-    await audit(db, install, {
-      action: "identity.token",
-      target: request.value.audience,
-      outcome: "success",
-      detail: {
-        subject: issued.subject,
-        expiresAt: issued.expiresAt,
-        runtime,
-      },
-    });
-    return reply(200, { token: issued.token, expiresAt: issued.expiresAt });
+    return {
+      ...reply(200, { token: issued.token, expiresAt: issued.expiresAt }),
+      audit: { subject: issued.subject, expiresAt: issued.expiresAt, runtime },
+    };
   } catch (cause) {
-    await audit(db, install, {
-      action: "identity.token",
-      target: request.value.audience,
-      outcome: "rejected",
-    });
     return cause instanceof WorkloadIdentityUnauthorized
       ? refuse(403, "denied", "This audience needs an attested Orb.")
       : refuse(

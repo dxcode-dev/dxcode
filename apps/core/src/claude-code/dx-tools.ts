@@ -1,3 +1,4 @@
+import { agentToolEntry } from "@dx/domain";
 import { type Context, getCurrentTools, Type } from "@earendil-works/pi-ai";
 import type {
   FlueHarness,
@@ -208,27 +209,14 @@ const execute = async (
 };
 
 /**
- * Read-only dx tools. Flue runs a durable tool again when a restarted
- * submission finds its call unfinished, and records the real result in place
- * of "interrupted, outcome unknown"; the rerun answers the same call Claude
- * still waits on. Running one of these again only reads the current state;
- * a call that changes something is never repeated.
+ * Flue runs a durable tool again when a restarted submission finds its call
+ * unfinished, and records the real result in place of "interrupted, outcome
+ * unknown"; the rerun answers the same call Claude still waits on. Only a
+ * tool the catalog marks `repeatSafe` (it only reads current state) is
+ * durable; a call that changes something is never repeated.
  */
-const RERUNNABLE: ReadonlySet<string> = new Set([
-  "wait_for_threads",
-  "get_thread_status",
-  "read_thread",
-  "find_thread",
-  "list_orbs",
-  "list_agent_modes",
-  "list_bug_reports",
-  "read_bug_report",
-  // The inbox tools only read (list_emails may make the Thread's alias,
-  // which a second run finds made).
-  "list_emails",
-  "read_email",
-  "wait_for_email",
-]);
+const rerunnable = (name: string): boolean =>
+  agentToolEntry(name)?.repeatSafe === true;
 
 /**
  * Runs a dx tool for Claude's call, as Flue reaches it. Claude waits on
@@ -311,7 +299,7 @@ export const claudeCodeDxTools = (
         name: tool.name,
         input: v.looseObject({}),
         harness: true,
-        durable: RERUNNABLE.has(tool.name),
+        durable: rerunnable(tool.name),
         run: async (context: CallContext & { readonly data: unknown }) =>
           (await runForClaude(threadId, tool, context)).result,
       }) as ToolDefinition,

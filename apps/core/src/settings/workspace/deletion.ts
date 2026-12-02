@@ -6,6 +6,7 @@ import { settingsAuditLogger } from "../../logging.js";
 import { deleteWorkspaceProjects } from "../../projects/deletion.js";
 import { tombstoneStatements } from "../../thread-deletion/tombstone.js";
 import { pruneUnreadableDrafts } from "../../threads/thread-draft-store.js";
+import { deleteWorkspaceVariables } from "../environment-variables/repository-d1.js";
 import {
   requireOwner,
   type WorkspaceAccess,
@@ -144,11 +145,7 @@ export const deleteWorkspace = async (
     ),
     deleteWorkspaceProjects(db, workspaceId, now),
     // Secrets and keys.
-    statement(
-      `DELETE FROM environment_variable
-        WHERE (scope = 'workspace' AND target_id = ?1)
-           OR (scope = 'project' AND target_id IN (${workspaceProjects}))`,
-    ),
+    deleteWorkspaceVariables(db, workspaceId),
     statement(
       "DELETE FROM mcp_server WHERE scope = 'workspace' AND target_id = ?1",
     ),

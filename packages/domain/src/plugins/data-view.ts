@@ -1,3 +1,4 @@
+import { PLUGIN_LIMITS } from "@dxcode/plugin-api/limits";
 /**
  * A plugin view described as data: a JSON file in the plugin's package that
  * dx draws with its own UI parts. Parts read their data from paths in the
@@ -15,7 +16,8 @@
 /** A view file is at most this many bytes of JSON. */
 export const MAX_DATA_VIEW_BYTES = 64 * 1_024;
 /** A view's state is at most this many bytes of JSON. */
-export const MAX_DATA_VIEW_STATE_BYTES = 512 * 1_024;
+export const MAX_DATA_VIEW_STATE_BYTES: number =
+  PLUGIN_LIMITS["views.set"].stateBytes;
 /** A plugin declares at most this many views described as data. */
 export const MAX_DATA_VIEWS = 8;
 /** Parts in one view, counting those inside tabs. */

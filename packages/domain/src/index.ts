@@ -1,4 +1,15 @@
 export {
+  AGENT_TOOL_NAMES,
+  AGENT_TOOLS,
+  type AgentToolEntry,
+  type AgentToolName,
+  type AgentToolNameWhere,
+  agentTool,
+  agentToolEntry,
+  agentToolsWhere,
+  isAgentToolName,
+} from "./agent-tools/catalog.js";
+export {
   BOARD_BODY_TYPE,
   BOARD_BODY_VERSION,
   BOARD_ELEMENT_TYPES,
@@ -115,6 +126,7 @@ export {
   ExecutionPauseResumePreserves,
   executionCapabilitiesForRunnerProfile,
 } from "./plugins/execution.js";
+export * from "./plugins/limits.js";
 export {
   MAX_ORB_PROVIDER_CREDENTIAL_LENGTH,
   OrbProviderConnectionStatus,

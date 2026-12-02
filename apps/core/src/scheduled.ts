@@ -88,30 +88,30 @@ export const scheduled = (
         }),
       ),
   );
-  // Bitbucket connections renew their single-use tokens here, whether or
-  // not anyone uses dx (#1952).
+  // Every source-control provider with rotating tokens renews them here,
+  // whether or not anyone uses dx (#1952, #1953).
   context.waitUntil(
-    import("./source-control/bitbucket/token-renewer.js")
-      .then(({ sweepBitbucketRenewals }) =>
-        sweepBitbucketRenewals(bindings, controller.scheduledTime),
+    import("./source-control/provider-registry.js")
+      .then(({ sourceControlProviders }) =>
+        Promise.all(
+          sourceControlProviders().map((adapter) =>
+            adapter.tokenRenewal
+              ?.sweep(bindings, controller.scheduledTime)
+              .catch((cause) =>
+                sourceControlLogger.error(
+                  `${adapter.descriptor.displayName} renewal sweep failed.`,
+                  {
+                    event: `${adapter.descriptor.provider}_token_renewal_sweep_failed`,
+                    cause,
+                  },
+                ),
+              ),
+          ),
+        ),
       )
       .catch((cause) =>
-        sourceControlLogger.error("Bitbucket renewal sweep failed.", {
-          event: "bitbucket_token_renewal_sweep_failed",
-          cause,
-        }),
-      ),
-  );
-  // GitHub user tokens rotate the same way; their authorizations renew here
-  // too (#1953).
-  context.waitUntil(
-    import("./source-control/github/token-renewer.js")
-      .then(({ sweepGitHubRenewals }) =>
-        sweepGitHubRenewals(bindings, controller.scheduledTime),
-      )
-      .catch((cause) =>
-        sourceControlLogger.error("GitHub renewal sweep failed.", {
-          event: "github_token_renewal_sweep_failed",
+        sourceControlLogger.error("Source-control renewal sweep failed.", {
+          event: "source_control_token_renewal_sweep_failed",
           cause,
         }),
       ),

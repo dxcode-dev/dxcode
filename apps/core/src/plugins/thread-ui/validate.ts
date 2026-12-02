@@ -4,8 +4,14 @@ import {
   PluginQuickAction,
   type PluginQuickActionKind,
 } from "@dx/api";
+import { PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
 import { Option, Schema } from "effect";
 import type { PromptKind, PromptSpec } from "./store.js";
+
+const OPERATION_LIMITS = {
+  notify: PLUGIN_OPERATIONS["ui.notify"].limits,
+  quickAction: PLUGIN_OPERATIONS["thread.createQuickAction"].limits,
+};
 
 /** Input a plugin's UI call cannot use: the operation's `bad_input`. */
 export class PluginUiInputError extends Error {
@@ -135,7 +141,7 @@ export const noticeOf = (message: unknown, level: unknown) => {
   });
   if (Option.isNone(decoded))
     throw new PluginUiInputError(
-      "ui.notify takes a message of 1 to 500 characters and a level of info, success, warning, or error.",
+      `ui.notify takes a message of 1 to ${OPERATION_LIMITS.notify.messageChars} characters and a level of info, success, warning, or error.`,
     );
   return { message: decoded.value.message, level: decoded.value.level };
 };
@@ -170,7 +176,7 @@ export const quickActionOf = (options: unknown) => {
     decoded.value.args[argName] === undefined
   )
     throw new PluginUiInputError(
-      "createQuickAction takes a label (at most 48 characters) and an action: send-message or copy with args.text, open-url with args.url (https), or run-command with args.command (a command this plugin registered).",
+      `createQuickAction takes a label (at most ${OPERATION_LIMITS.quickAction.labelChars} characters) and an action: send-message or copy with args.text, open-url with args.url (https), or run-command with args.command (a command this plugin registered).`,
     );
   if (argName === "url") {
     let url: URL | undefined;

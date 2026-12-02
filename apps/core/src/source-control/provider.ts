@@ -11,6 +11,7 @@ import type {
   SourceAuthorizationPolicy,
   SourceRuntimeBrokerShape,
 } from "./runtime.js";
+import type { ProviderTokenRenewal } from "./token-renewal.js";
 
 /**
  * What one source-control provider implements. The registry
@@ -206,6 +207,12 @@ export interface SourceControlProvider {
     readonly workflowOperation: "workflow-write" | "contents-push";
     readonly lfsBeforePush: boolean;
   };
+  /**
+   * Renewal of the provider's rotating tokens, run one at a time per subject
+   * by the shared `SourceControlTokenCoordinatorObject` and by the minute
+   * cron. Absent for a provider whose tokens do not rotate.
+   */
+  readonly tokenRenewal?: ProviderTokenRenewal;
   /**
    * Values for this provider's variables in dx's protected source commands,
    * so none is inherited from the agent's environment. Example: GitHub's

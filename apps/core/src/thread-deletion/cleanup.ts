@@ -1,4 +1,5 @@
 import type { ThreadId, UserId } from "@dx/domain";
+import { unlinkThreadAttachments } from "../attachments/message.js";
 import type { Bindings } from "../http/types.js";
 import { threadDeletionLogger } from "../logging.js";
 import { deleteThreadMail } from "../mail/store.js";
@@ -76,9 +77,7 @@ const deleteAttachments = async (bindings: Bindings, threadId: ThreadId) => {
     ...results.map(({ id }) =>
       db.prepare("DELETE FROM attachments WHERE id = ?").bind(id),
     ),
-    db
-      .prepare("DELETE FROM attachment_threads WHERE thread_id = ?")
-      .bind(threadId),
+    unlinkThreadAttachments(db, threadId),
   ]);
 };
 

@@ -5,24 +5,12 @@
  * text from here, so the wording has one home.
  */
 
-export const SPACE_TOOL_NAMES = [
-  "post",
-  "edit_post",
-  "read_posts",
-  "react",
-  "unreact",
-  "list_space_threads",
-  "update_space",
-  "add_thread_to_space",
-  "set_thread_status",
-  "archive_threads",
-  "get_current_time",
-  "get_current_user_identity",
-  "list_workspace_members",
-  "search_dx_documentation",
-] as const;
+import { type AgentToolNameWhere, agentToolsWhere } from "@dx/domain";
 
-export type SpaceToolName = (typeof SPACE_TOOL_NAMES)[number];
+/** The Space's own tools, in the catalog's order. */
+export const SPACE_TOOL_NAMES = agentToolsWhere("space", "own");
+
+export type SpaceToolName = AgentToolNameWhere<"space", "own">;
 
 interface SpaceToolText {
   readonly description: string;

@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { mcpModuleIdFor } from "@dx/domain";
 import { FlueError } from "@flue/runtime";
 import { getLogger } from "@logtape/logtape";
-import { Effect } from "effect";
+import { Effect, type Layer } from "effect";
 import { readOrbThreadState } from "../agents/orb-free.js";
 import { mayUseBugReportTools } from "../bug-reports/agent-tools.js";
 import {
@@ -11,6 +11,7 @@ import {
 } from "../execution/source-preparation.js";
 import type { Bindings } from "../http/types.js";
 import { resolveAgentMailbox as resolveMailboxScope } from "../mail/agent-tools.js";
+import { LinkedAccounts } from "../notifications/accounts.js";
 import { threadRunner } from "../runners/repository.js";
 import { markRunFailure } from "../runtime/run-failure.js";
 import { waitUntil } from "../runtime/wait-until.js";
@@ -63,9 +64,17 @@ export const agentThreadToolsContext = () => ({
   ...agentPluginHostContext(),
   waitUntil,
   threads: agentThreads(),
+  accounts: agentAccounts(),
 });
 
 let builtThreads: ThreadsLayer | undefined;
+let builtAccounts: Layer.Layer<LinkedAccounts> | undefined;
+
+/** Linked accounts for the agent's tools, built once from its `env`. */
+const agentAccounts = () => {
+  builtAccounts ??= LinkedAccounts.fromEnv(env as Bindings);
+  return builtAccounts;
+};
 
 /**
  * The Threads service the agent's tools use, built once where the agent's

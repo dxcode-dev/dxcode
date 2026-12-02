@@ -1,4 +1,4 @@
-import type { ThreadId, UserId } from "@dx/domain";
+import { agentTool, type ThreadId, type UserId } from "@dx/domain";
 import type { FlueObservation } from "@flue/runtime";
 import type { Bindings } from "../http/types.js";
 import { spaceLogger } from "../logging.js";
@@ -441,7 +441,7 @@ export const toolLine = (name: string, input: unknown): string | undefined => {
   const path = field(input, "path", "file_path", "filePath");
   const command = field(input, "command", "cmd");
   if (command !== undefined) return commandLine(command);
-  if (tool === "web_search") {
+  if (tool === agentTool("web_search")) {
     const query = field(input, "query", "q");
     return (
       readable(
@@ -451,8 +451,8 @@ export const toolLine = (name: string, input: unknown): string | undefined => {
       ) ?? "Searching the web"
     );
   }
-  if (tool === "read_web_page") return "Reading a web page";
-  if (tool === "create_thread") {
+  if (tool === agentTool("read_web_page")) return "Reading a web page";
+  if (tool === agentTool("create_thread")) {
     const title = field(input, "title");
     return (
       readable(
@@ -460,10 +460,10 @@ export const toolLine = (name: string, input: unknown): string | undefined => {
       ) ?? "Starting a thread"
     );
   }
-  if (tool === "send_thread_message") return "Messaging a thread";
-  if (tool === "wait_for_threads") return "Waiting on threads";
-  if (tool === "manage_dx") return "Managing dx settings";
-  if (tool === "artifact") return "Writing an artifact";
+  if (tool === agentTool("send_thread_message")) return "Messaging a thread";
+  if (tool === agentTool("wait_for_threads")) return "Waiting on threads";
+  if (tool === agentTool("manage_dx")) return "Managing dx settings";
+  if (tool === agentTool("artifact")) return "Writing an artifact";
   if (/grep|search/.test(tool)) {
     const pattern = field(input, "pattern", "query", "regex");
     return pattern !== undefined && /^[\w .:-]{2,32}$/.test(pattern)

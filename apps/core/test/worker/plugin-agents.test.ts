@@ -357,12 +357,20 @@ describe("plugin agents and model choice", () => {
       {
         action: "ai.generate",
         outcome: "rejected",
-        detail: { reason: "model not granted", model: "openai/gpt-9" },
+        detail: {
+          reason: "model not granted",
+          model: "openai/gpt-9",
+          refusal: "not_granted",
+        },
       },
       {
         action: "ai.generate",
         outcome: "rejected",
-        detail: { reason: "claude plan", model: "claude-code/claude-opus-5-5" },
+        detail: {
+          reason: "claude plan",
+          model: "claude-code/claude-opus-5-5",
+          refusal: "wrong_context",
+        },
       },
       {
         action: "agent.run",
@@ -395,11 +403,15 @@ describe("plugin agents and model choice", () => {
     expect(await plain.call("run_reviewer")).toEqual({
       error: expect.stringContaining("was not granted running agents"),
     });
-    expect(await audit(ungranted)).toContainEqual({
-      action: "agent.run",
-      outcome: "rejected",
-      detail: { reason: "not granted agents" },
-    });
+    // One row for the call: the run's own, which the dispatcher does not
+    // write again.
+    expect(await audit(ungranted)).toEqual([
+      {
+        action: "agent.run",
+        outcome: "rejected",
+        detail: { reason: "not granted agents" },
+      },
+    ]);
     const threads = await env.DB.prepare(
       "SELECT COUNT(*) AS count FROM threads WHERE parent_thread_id IN (?, ?)",
     )
@@ -430,14 +442,17 @@ describe("plugin agents and model choice", () => {
     expect(await call("run_reviewer")).toEqual({
       error: expect.stringContaining("cannot start another agent Thread"),
     });
-    expect(await audit(id)).toContainEqual({
-      action: "agent.run",
-      outcome: "rejected",
-      detail: expect.objectContaining({
-        agent: "reviewer",
-        reason: "nested agent Thread",
-      }),
-    });
+    // One row for the call: the start's own.
+    expect(await audit(id)).toEqual([
+      {
+        action: "agent.run",
+        outcome: "rejected",
+        detail: expect.objectContaining({
+          agent: "reviewer",
+          reason: "nested agent Thread",
+        }),
+      },
+    ]);
   });
 
   it("fail closed: an agent's Thread whose plugin is gone does not run as plain dx", async () => {

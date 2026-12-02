@@ -1,8 +1,9 @@
-import { readStatePath } from "@dx/domain";
+import { pluginThreadGrants, readStatePath } from "@dx/domain";
 import {
   DISPATCHER_REFUSALS,
   PLUGIN_REFUSALS,
   type PluginCallGrants,
+  type PluginOperationAudit,
   type PluginOperationInput,
   type PluginOperationName,
   type PluginRefusal,
@@ -12,6 +13,7 @@ import {
 import { Effect, Exit, type Layer, Schema } from "effect";
 import type { Bindings } from "../../http/types.js";
 import type { ThreadsLayer } from "../../threads/threads.js";
+import { insertPluginAudit, type PluginAuditOutcome } from "../audit/audit.js";
 import { pluginMcpServerEntries } from "../services/mcp-server-list.js";
 import { PluginStore, type PluginStoreShape } from "../store/store.js";
 import type { PromptKind } from "../thread-ui/store.js";
@@ -20,6 +22,7 @@ import {
   readPluginViewState,
   setPluginViewState,
 } from "../views/state.js";
+import { Audited, audited } from "./audited.js";
 import type { PluginHost, PluginInstallRecord } from "./host.js";
 import { PluginRefused, refusalOfCode, refused } from "./refusal.js";
 
@@ -63,6 +66,24 @@ export interface OperationCall {
    * (prompts, commands, posts per call); absent for a program.
    */
   readonly host?: PluginHost;
+  /** Who the call acts as and where, for its audit row. */
+  readonly actor: CallActor;
+  /**
+   * The Orb host's admission for `exec`: its process runs the command and
+   * streams it, once this admits it (hosts/orb/runtime.ts).
+   */
+  readonly shellAdmit?: (request: unknown) => Promise<unknown>;
+}
+
+/** Whom a call acts for, as its audit row records it. */
+export interface CallActor {
+  /** The person it runs as: the Thread's owner, or the install's person. */
+  readonly ownerUserId: string;
+  /** The Thread it runs in; absent for a program or a webhook. */
+  readonly threadId?: string;
+  /** The member whose click started it, when not the owner. */
+  readonly actorUserId?: string;
+  readonly requestId?: string;
 }
 
 /** What one operation answers: its value, or one of its refusals. */
@@ -140,25 +161,32 @@ const storage = <A>(
 
 /** A program-form reply from dx's install actions, as a value or refusal. */
 const fromReply = async <A>(
-  reply: Promise<{ readonly status: number; readonly body: unknown }>,
+  reply: Promise<{
+    readonly status: number;
+    readonly body: unknown;
+    readonly audit?: Readonly<Record<string, unknown>>;
+  }>,
   read: (body: Record<string, unknown>) => A,
-): Promise<A> => {
+): Promise<A | Audited<A>> => {
   const settled = await reply;
   const body = (settled.body ?? {}) as Record<string, unknown>;
   if (settled.status >= 400) {
     const error = body.error as
       | { readonly code?: unknown; readonly message?: unknown }
       | undefined;
+    const code = typeof error?.code === "string" ? error.code : "failed";
     throw refused(
       refusalOfCode(error?.code),
       typeof error?.message === "string" ? error.message : "dx refused it.",
-      {
-        status: settled.status,
-        code: typeof error?.code === "string" ? error.code : "failed",
-      },
+      { status: settled.status, code },
+      // The function's own reason, as its rows recorded it.
+      { reason: code },
     );
   }
-  return read(body);
+  const value = read(body);
+  return settled.audit === undefined
+    ? value
+    : audited(value, { detail: settled.audit });
 };
 
 /** The install a Thread or identity action acts for: never a repository's. */
@@ -276,7 +304,7 @@ const BINDINGS: { readonly [Name in PluginOperationName]: Binding<Name> } = {
   },
   "threads.post": async (call, { threadId, text: body, wake }) => {
     const { requests, install } = await actingInstall(call);
-    await fromReply(
+    return fromReply(
       requests.postInstallThread(
         call.threads,
         call.db,
@@ -300,12 +328,23 @@ const BINDINGS: { readonly [Name in PluginOperationName]: Binding<Name> } = {
     hostOf(call).uiPrompt(kind as PromptKind, record(options)),
   "ui.notify": (call, { message, level }) =>
     hostOf(call).uiNotify(text(message), level ?? "info"),
-  exec: (call, { command, cwd, timeoutMs }) =>
-    hostOf(call).exec({
+  exec: (call, { command, cwd, timeoutMs }) => {
+    // On the Orb host the process runs the command and streams it; dx
+    // admits it here, with the Worker host's checks.
+    if (call.runtime === "orb") {
+      if (call.shellAdmit === undefined)
+        throw refused(
+          "wrong_context",
+          "Commands on the Orb host run only through ctx.$.",
+        );
+      return call.shellAdmit({ command, cwd, timeoutMs });
+    }
+    return hostOf(call).exec({
       command: text(command),
       ...(cwd === undefined ? {} : { cwd }),
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
-    }),
+    });
+  },
   "host.call": (call, { kind, fn, args }) =>
     hostOf(call).hostCall(text(kind), text(fn), args ?? null),
   "plugins.call": (call, { plugin, fn, args, budgetMs }) =>
@@ -362,6 +401,11 @@ const BINDINGS: { readonly [Name in PluginOperationName]: Binding<Name> } = {
 export const programGrants = (
   install: PluginInstallRecord,
 ): PluginCallGrants => {
+  // A program's own install actions, from its manifest as code inside dx
+  // has them (host.ts, pluginCallInfo): never a repository's plugin, which
+  // nobody installed.
+  const threads = new Set(pluginThreadGrants(install.code.permissions.threads));
+  const installed = install.scope !== "repository";
   return {
     network: false,
     secrets: false,
@@ -377,11 +421,9 @@ export const programGrants = (
     agents: false,
     // A view the manifest does not declare is not_found, as the paths said.
     viewState: true,
-    // The Thread functions check these grants themselves and audit the
-    // refusal, as the paths always did.
-    threadOpen: true,
-    threadPostOwn: true,
-    identity: true,
+    threadOpen: installed && threads.has("create"),
+    threadPostOwn: installed && (threads.has("create") || threads.has("post")),
+    identity: installed,
   };
 };
 
@@ -421,23 +463,30 @@ export const dispatchPluginOperation = async (
       operation.input as Schema.Codec<unknown>,
       { onExcessProperty: "error" },
     )(input ?? {});
-    if (Exit.isFailure(decoded))
+    if (Exit.isFailure(decoded)) {
+      await auditRow(call, operation, record(fields)).refused("bad_input");
       return {
         refused: "bad_input",
         message: `${operation.name} takes other input: ${String(decoded.cause).slice(0, 500)}`,
       };
+    }
     fields = decoded.value;
   }
-  if (operation.grant !== undefined && call.grants[operation.grant] !== true)
-    return {
-      refused: "not_granted",
-      message: `${call.install.name} was not granted ${operation.name}.`,
-    };
+  const row = auditRow(call, operation, record(fields));
+  if (operation.grant !== undefined && call.grants[operation.grant] !== true) {
+    const message = `${call.install.name} was not granted ${operation.name}.`;
+    await row.refused("not_granted");
+    return { refused: "not_granted", message };
+  }
   const binding = BINDINGS[operation.name] as Binding<PluginOperationName>;
   try {
-    return {
-      value: await binding(call, fields as Input<PluginOperationName>),
-    };
+    const answered = await binding(call, fields as Input<PluginOperationName>);
+    if (answered instanceof Audited) {
+      await row.succeeded(answered.detail, answered.target);
+      return { value: answered.value };
+    }
+    await row.succeeded();
+    return { value: answered };
   } catch (error) {
     const code = refusalOf(error);
     const message = error instanceof Error ? error.message : String(error);
@@ -445,7 +494,11 @@ export const dispatchPluginOperation = async (
       code !== undefined &&
       ((operation.refusals as ReadonlyArray<PluginRefusal>).includes(code) ||
         (DISPATCHER_REFUSALS as ReadonlyArray<PluginRefusal>).includes(code))
-    )
+    ) {
+      await row.refused(
+        code,
+        error instanceof PluginRefused ? error.audit : undefined,
+      );
       return {
         refused: code,
         message,
@@ -453,7 +506,89 @@ export const dispatchPluginOperation = async (
           ? { path: error.path }
           : {}),
       };
+    }
     // Not one of the operation's refusals: a bug, passed on as it is.
+    await row.failed(message);
     throw error;
   }
+};
+
+/** Refusals that say dx failed the call, not that it refused the plugin. */
+const DX_FAILED: ReadonlySet<PluginRefusal> = new Set([
+  "failed",
+  "call_failed",
+  "unavailable",
+  "timed_out",
+]);
+
+/**
+ * The call's row in the plugin audit, as its operation's `audit` in the
+ * table says: written here when the call ends, except the rows the table
+ * says the operation's own function writes. An operation with no `audit`
+ * writes none. A row that cannot be written is logged, never thrown.
+ */
+const auditRow = (
+  call: OperationCall,
+  operation: NonNullable<ReturnType<typeof pluginOperation>>,
+  input: Readonly<Record<string, unknown>>,
+) => {
+  const audit = operation.audit as PluginOperationAudit | undefined;
+  const byFunction = audit?.writtenByFunction?.rows;
+  const write = async (
+    outcome: PluginAuditOutcome,
+    detail: Readonly<Record<string, unknown>> | undefined,
+    reached?: string,
+  ) => {
+    if (audit === undefined || byFunction === "all") return;
+    if (outcome === "success" && byFunction === "success") return;
+    const named =
+      typeof audit.target === "function"
+        ? audit.target(input)
+        : typeof audit.target === "string"
+          ? input[audit.target]
+          : undefined;
+    // A Thread operation that names no Thread reached the calling one.
+    const target =
+      reached ??
+      (typeof named === "string" && named !== ""
+        ? named
+        : audit.target === "threadId"
+          ? call.actor.threadId
+          : undefined);
+    await insertPluginAudit(call.db, {
+      ...(call.actor.actorUserId === undefined
+        ? {}
+        : { actorUserId: call.actor.actorUserId }),
+      ...(call.actor.requestId === undefined
+        ? {}
+        : { requestId: call.actor.requestId }),
+      pluginId: call.install.pluginId,
+      pluginName: call.install.name,
+      pluginVersion: call.install.version,
+      scope: call.install.scope,
+      ownerUserId: call.actor.ownerUserId,
+      ...(call.actor.threadId === undefined
+        ? {}
+        : { threadId: call.actor.threadId }),
+      action:
+        typeof audit.action === "function" ? audit.action(input) : audit.action,
+      ...(target === undefined ? {} : { target: target.slice(0, 256) }),
+      outcome,
+      ...(detail === undefined ? {} : { detail }),
+    }).catch(() => undefined);
+  };
+  return {
+    succeeded: (detail?: Readonly<Record<string, unknown>>, target?: string) =>
+      write("success", detail, target),
+    refused: (
+      code: PluginRefusal,
+      detail?: Readonly<Record<string, unknown>>,
+    ) =>
+      write(DX_FAILED.has(code) ? "failed" : "rejected", {
+        ...detail,
+        refusal: code,
+      }),
+    failed: (message: string) =>
+      write("failed", { reason: message.slice(0, 300) }),
+  };
 };

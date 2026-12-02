@@ -550,7 +550,11 @@ describe("plugin thread access", () => {
       target: threadIds.otherOwn,
       owner_user_id: ada,
       thread_id: threadIds.home,
-      detail_json: JSON.stringify({ reason: "out_of_reach" }),
+      // Why the Thread functions refused it, and the plugin's refusal.
+      detail_json: JSON.stringify({
+        reason: "out_of_reach",
+        refusal: "thread_not_found",
+      }),
     });
   });
 

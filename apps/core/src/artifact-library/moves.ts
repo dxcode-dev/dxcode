@@ -7,6 +7,7 @@ import {
   artifactRevisionKey,
   artifactThreadPrefix,
   deletePrefix,
+  recountArtifactBytes,
   setArtifactRevisionBody,
   standaloneArtifactImageKey,
 } from "../thread-artifacts/store.js";
@@ -146,22 +147,7 @@ const moveOne = async (db: D1Database, bucket: R2Bucket, move: MoveRow) => {
         );
       }
     }
-    statements.push(
-      db
-        .prepare(
-          `UPDATE thread_artifact
-              SET size_bytes = COALESCE((
-                    SELECT size_bytes FROM thread_artifact_revision
-                     WHERE artifact_id = ?1 AND revision = current_revision
-                  ), size_bytes),
-                  stored_bytes = (
-                    SELECT COALESCE(SUM(size_bytes), 0)
-                      FROM thread_artifact_revision WHERE artifact_id = ?1
-                  )
-            WHERE id = ?1`,
-        )
-        .bind(artifactId),
-    );
+    statements.push(recountArtifactBytes(db, artifactId));
     await db.batch(statements);
   }
   // Everything the home stored goes: its artifact's old bodies and images.

@@ -18,6 +18,11 @@ export class PluginRefused extends Error {
      * had refusals, kept so a program built against a path sees no change.
      */
     readonly path?: { readonly status: number; readonly code: string },
+    /**
+     * What the call's audit row records beyond the refusal, such as the
+     * model a plugin asked for; never message text or secrets.
+     */
+    readonly audit?: Readonly<Record<string, unknown>>,
   ) {
     super(message);
     this.name = "PluginRefused";
@@ -28,7 +33,8 @@ export const refused = (
   code: PluginRefusal,
   message: string,
   path?: { readonly status: number; readonly code: string },
-) => new PluginRefused(code, message, path);
+  audit?: Readonly<Record<string, unknown>>,
+) => new PluginRefused(code, message, path, audit);
 
 /** A refusal code the program form's functions answer with, as a refusal. */
 const SERVICE_CODES: Readonly<Record<string, PluginRefusal>> = {

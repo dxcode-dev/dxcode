@@ -132,9 +132,13 @@ export class OrbCapabilities extends RpcTarget implements OrbCapabilityTarget {
     const { install, threadId, shellGate, db, ownerUserId } =
       this.#dependencies;
     if (install.code.permissions.shell !== true)
-      throw new Error(`${install.name} was not granted running commands.`);
+      throw new PluginShellRefused(
+        "not_granted",
+        `${install.name} was not granted running commands.`,
+      );
     if (threadId === undefined || shellGate === undefined)
-      throw new Error(
+      throw new PluginShellRefused(
+        "no_thread",
         "dx runs a plugin's commands only where it can check them against the Thread's tool.call plugins, and this call is not one of those.",
       );
     const request = (
@@ -195,6 +199,13 @@ export class OrbCapabilities extends RpcTarget implements OrbCapabilityTarget {
     return { kind: "run", command, workdir };
   }
 
+  /** `ctx.$` admitted through Core's dispatcher, as `exec` from the Orb. */
+  #admit(request: unknown) {
+    return this.#host.call("exec", request, "orb", {
+      shellAdmit: (raw) => this.#shellAdmit(raw),
+    });
+  }
+
   /**
    * One request from the Orb process: `shellAdmit`, or `call(name, input)`
    * for an operation the table serves an Orb (the dispatcher refuses the
@@ -204,10 +215,18 @@ export class OrbCapabilities extends RpcTarget implements OrbCapabilityTarget {
    * the Thread itself never sees, stay with its Worker code.
    */
   async call(method: string, args: ReadonlyArray<unknown>) {
-    if (method === "shellAdmit") return this.#shellAdmit(args[0]);
+    // A process started before Core's dispatcher admitted its commands
+    // asks by this name and takes the admission itself, or an error.
+    if (method === "shellAdmit") {
+      const answer = await this.#admit(args[0]);
+      if ("refused" in answer)
+        throw new PluginShellRefused(answer.refused, answer.message);
+      return answer.value;
+    }
     if (method !== "call")
       throw new Error(`dx has no capability named ${method}.`);
     const [name, input] = decodeBytes(args) as unknown[];
+    if (name === "exec") return encodeBytes(await this.#admit(input));
     if (name === "secrets.get" && !this.#secrets)
       return {
         refused: "wrong_context",

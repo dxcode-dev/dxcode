@@ -130,6 +130,16 @@ export const linkMessageAttachments = async (
   }
 };
 
+/**
+ * The statement that removes every record of files sent in one Thread, for
+ * a deleted Thread's cleanup, which keeps it in its own D1 batch with the
+ * files only that Thread was sent (thread-deletion/cleanup.ts).
+ */
+export const unlinkThreadAttachments = (db: D1Database, threadId: string) =>
+  db
+    .prepare("DELETE FROM attachment_threads WHERE thread_id = ?")
+    .bind(threadId);
+
 /** Records the message's files in the Thread, then rewrites its block. */
 export const admitMessageAttachments = async (
   bindings: Bindings,

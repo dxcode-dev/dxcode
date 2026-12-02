@@ -1,3 +1,4 @@
+import { PLUGIN_LIMITS } from "@dx/domain";
 import { Schema } from "effect";
 import { errorResponse, successResponse } from "../http/response.js";
 import { PluginDataViewOption } from "../settings/plugin-data-views.js";
@@ -17,12 +18,16 @@ import { PluginThreadTypeEntry } from "../settings/plugin-views.js";
  */
 
 /** A prompt waits this long by default, and at most this long. */
-export const PLUGIN_PROMPT_DEFAULT_SECONDS = 300;
-export const PLUGIN_PROMPT_MAX_SECONDS = 1_800;
+export const PLUGIN_PROMPT_DEFAULT_SECONDS: number =
+  PLUGIN_LIMITS["ui.prompt"].defaultSeconds;
+export const PLUGIN_PROMPT_MAX_SECONDS: number =
+  PLUGIN_LIMITS["ui.prompt"].maxSeconds;
 /** At most this many prompts wait in one Thread at once. */
-export const PLUGIN_PROMPT_PENDING_LIMIT = 8;
+export const PLUGIN_PROMPT_PENDING_LIMIT: number =
+  PLUGIN_LIMITS["ui.prompt"].waiting;
 /** At most this many plugin quick actions show in one Thread. */
-export const PLUGIN_QUICK_ACTION_LIMIT = 5;
+export const PLUGIN_QUICK_ACTION_LIMIT: number =
+  PLUGIN_LIMITS["thread.createQuickAction"].perThread;
 /** A notice shows to people who load the Thread this soon after it. */
 export const PLUGIN_NOTICE_SECONDS = 60;
 
@@ -153,7 +158,7 @@ export const PluginNotice = Schema.Struct({
   id: Text(64),
   plugin: Text(96),
   pluginName: PluginName,
-  message: Text(500),
+  message: Text(PLUGIN_LIMITS["ui.notify"].messageChars),
   level: PluginNoticeLevel,
   createdAt: Schema.String,
 });
@@ -173,7 +178,7 @@ export const PluginQuickAction = Schema.Struct({
   id: Text(64),
   plugin: Text(96),
   pluginName: PluginName,
-  label: Text(48),
+  label: Text(PLUGIN_LIMITS["thread.createQuickAction"].labelChars),
   action: PluginQuickActionKind,
   /**
    * `text` for send-message and copy, `url` for open-url, and `command`

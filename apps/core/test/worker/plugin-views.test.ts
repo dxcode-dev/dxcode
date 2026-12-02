@@ -564,6 +564,19 @@ describe("Thread types from views described as data", () => {
         payload: data,
       });
     await deliver("dlv_typed", { title: "Typed room", type: "room" });
+    // A queued trigger has no request to keep the first message's delivery
+    // alive, so the call waits for it: when it returns the delivery has
+    // finished, admitted (the row is gone) or after every attempt it makes
+    // before the sweep takes over. Here Flue's runtime is absent, so each
+    // of its three attempts fails and is counted.
+    const firstMessage = await env.DB.prepare(
+      `SELECT d.attempts FROM thread_initial_dispatch d
+         JOIN threads t ON t.id = d.thread_id
+        WHERE t.owner_user_id = ? AND t.title = 'Typed room'`,
+    )
+      .bind(owner.userId)
+      .first<{ attempts: number }>();
+    expect(firstMessage === null || firstMessage.attempts === 3).toBe(true);
     const typed = await env.DB.prepare(
       "SELECT plugin_thread_type FROM threads WHERE owner_user_id = ? AND title = 'Typed room'",
     )

@@ -2,6 +2,7 @@ import type { DeleteProjectData, DeleteProjectRequest } from "@dx/api";
 import { PROJECTLESS_PROJECT_NAME, type ThreadId } from "@dx/domain";
 import { deleteSchedulesOfThreads } from "../automations/schedules.js";
 import { projectPersistenceLogger } from "../logging.js";
+import { deleteProjectVariables } from "../settings/environment-variables/repository-d1.js";
 import { activeMemberSql } from "../settings/members/membership-sql.js";
 import { tombstoneStatements } from "../thread-deletion/tombstone.js";
 
@@ -163,10 +164,7 @@ export const deleteProject = async (
         WHERE (thread_id IN (${projectThreads}) OR project_id = ?1)
           AND ${deletedNow}`,
     ),
-    statement(
-      `DELETE FROM environment_variable
-        WHERE scope = 'project' AND target_id = ?1 AND ${deletedNow}`,
-    ),
+    deleteProjectVariables(db, projectId, now),
     // Storage of the plugins the project's repository carried.
     statement(
       `DELETE FROM repository_plugin_storage

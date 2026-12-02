@@ -16,7 +16,6 @@ import { resolveItemIcon } from "../../settings/plugins/bundles/plugin-icon.js";
 import { pluginAgentDefinitionOf } from "../agents/definition.js";
 import { retryOnDynamicWorkerLimit } from "./concurrency.js";
 import {
-  hostThreads,
   type PluginCallInfo,
   PluginHost,
   type PluginHostDependencies,
@@ -563,8 +562,6 @@ export const withHost = async <A>(
     ...dependencies,
     // Built once per call from the environment, beside the call's database.
     store: dependencies.store ?? PluginStore.layer(dependencies.db),
-    // The caller's Threads service, or one built once for this call.
-    threads: hostThreads(dependencies),
     humanWait: {
       start() {
         if (waiting++ > 0) return;

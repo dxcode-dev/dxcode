@@ -1826,17 +1826,45 @@ export const PLUGIN_OPERATION_LIMITS = {
   "storage.set": { keys: 1000, keyChars: 256, valueBytes: 65536 },
   "storage.list": { keys: 1000 },
   fetch: { responseBytes: 1048576, timeoutMs: 15000 },
-  "ai.generate": { maxTokens: 4096 },
+  "ai.generate": { maxTokens: 4096, defaultMaxTokens: 1024, timeoutMs: 60000 },
   "views.set": { stateBytes: 524288 },
-  "threads.create": { perDelivery: 5 },
-  "threads.open": { perHour: 20, keyChars: 200, promptChars: 32000 },
+  "threads.create": { perDelivery: 5, promptChars: 32000, titleChars: 200 },
+  "threads.open": {
+    perHour: 20,
+    keyChars: 200,
+    promptChars: 32000,
+    titleChars: 200,
+  },
   "threads.post": { textChars: 30000 },
-  "threads.messages": { messages: 20 },
+  "threads.messages": {
+    messages: 20,
+    defaultMessages: 10,
+    maxOffset: 1000,
+    textChars: 32000,
+    toolJsonChars: 4000,
+  },
   "threads.append": { perCall: 5, perMinute: 10, textChars: 30000 },
   "thread.createQuickAction": { perThread: 5, labelChars: 48 },
+  "ui.prompt": { waiting: 8, defaultSeconds: 300, maxSeconds: 1800 },
   "ui.notify": { perMinute: 10, messageChars: 500 },
-  exec: { defaultTimeoutMs: 30000, maxTimeoutMs: 60000, outputBytes: 131072 },
+  exec: {
+    defaultTimeoutMs: 30000,
+    maxTimeoutMs: 60000,
+    outputBytes: 131072,
+    commandBytes: 16384,
+    runsPerCall: 32,
+    concurrentPerCall: 4,
+    orbDefaultTimeoutMs: 60000,
+    orbMaxTimeoutMs: 300000,
+    orbOutputBytes: 1048576,
+  },
   "plugins.call": { depth: 3 },
+  "agents.run": {
+    messageChars: 32000,
+    titleChars: 200,
+    defaultTimeoutMs: 600000,
+    maxTimeoutMs: 1800000,
+  },
 } as const;
 
 // ─── ctx, from each derived operation ───
@@ -1933,7 +1961,7 @@ export interface PluginAi {
    * A Claude Pro/Max plan serves only Claude Code, so a plugin cannot call a
    * `claude-code/...` model here.
    *
-   * Limits: maxTokens 4,096.
+   * Limits: maxTokens 4,096, defaultMaxTokens 1,024, timeoutMs 60,000.
    * Install review, when the manifest grants `ai`: "Asks the Thread's model
    * questions".
    * Refusals: `not_granted`, `wrong_context`, `no_thread`, `bad_input`,
@@ -1975,7 +2003,7 @@ export interface PluginThreadOperations {
    * delivery. Only a call outside any Thread, such as a webhook delivery, may
    * start Threads.
    *
-   * Limits: perDelivery 5.
+   * Limits: perDelivery 5, promptChars 32,000, titleChars 200.
    * Install review, when the manifest grants `threads:create`: "Starts Threads
    * as you".
    * Refusals: `not_granted`, `wrong_context`, `not_found`, `bad_input`,
@@ -2000,7 +2028,7 @@ export interface PluginThreadOperations {
    * for that key comes back with `created: false`, so repeated incidents open
    * one Thread.
    *
-   * Limits: perHour 20, keyChars 200, promptChars 32,000.
+   * Limits: perHour 20, keyChars 200, promptChars 32,000, titleChars 200.
    * Install review, when the manifest grants `threads:create`: "Starts Threads
    * as you".
    * Refusals: `not_granted`, `wrong_context`, `bad_input`, `too_large`,

@@ -9,6 +9,7 @@ import {
   type ThreadSettlementProvenance,
   threadSettlementProvenance,
 } from "@dx/api";
+import { agentToolEntry } from "@dx/domain";
 import type {
   FlueConversationFinalOutput,
   FlueConversationMessage,
@@ -373,16 +374,8 @@ const rowVariant = <Variant>(create: (row: TranscriptRow) => Variant) => {
  * Space's child Thread answers, sends its result to the Space, and may close
  * with a line. They are not work the answer describes.
  */
-const FOLLOW_UP_TOOL_NAMES: ReadonlySet<string> = new Set([
-  "send_thread_message",
-  "notify_user",
-  "update_thread",
-  "link_github_issue",
-  "create_github_subscription",
-  "update_github_subscription",
-  "set_schedule",
-  "update_schedule",
-]);
+const isFollowUpTool = (name: string): boolean =>
+  agentToolEntry(name)?.followUp === true;
 
 /**
  * The ids of a completed turn's answer: what the agent wrote after its last
@@ -390,7 +383,7 @@ const FOLLOW_UP_TOOL_NAMES: ReadonlySet<string> = new Set([
  */
 const answerTail = (rows: ReadonlyArray<TranscriptRow>) => {
   const lastWork = rows.findLastIndex(
-    (row) => isToolRow(row) && !FOLLOW_UP_TOOL_NAMES.has(row.part.toolName),
+    (row) => isToolRow(row) && !isFollowUpTool(row.part.toolName),
   );
   return rows
     .slice(lastWork + 1)

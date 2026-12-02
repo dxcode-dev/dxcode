@@ -163,6 +163,37 @@ const insertAudit = (db: D1Database, audit: EnvironmentVariableAuditRecord) =>
       encodedTimestamp(audit.occurredAt),
     );
 
+/**
+ * The statement that erases the variables of a Project deleted at
+ * `deletedAt`, for the caller's D1 batch. It deletes nothing unless the
+ * Project's `deleted_at` is exactly `deletedAt`, so it runs only when the
+ * batch's own delete took effect.
+ */
+export const deleteProjectVariables = (
+  db: D1Database,
+  projectId: string,
+  deletedAt: string,
+) =>
+  db
+    .prepare(
+      `DELETE FROM environment_variable
+        WHERE scope = 'project' AND target_id = ?1 AND EXISTS (SELECT 1 FROM projects WHERE id = ?1 AND deleted_at = ?2)`,
+    )
+    .bind(projectId, deletedAt);
+
+/**
+ * The statement that erases a deleted workspace's variables and those of
+ * its Projects, for the caller's D1 batch.
+ */
+export const deleteWorkspaceVariables = (db: D1Database, workspaceId: string) =>
+  db
+    .prepare(
+      `DELETE FROM environment_variable
+        WHERE (scope = 'workspace' AND target_id = ?1)
+           OR (scope = 'project' AND target_id IN (SELECT id FROM projects WHERE workspace_id = ?1))`,
+    )
+    .bind(workspaceId);
+
 export const EnvironmentVariableRepositoryD1 = (db: D1Database) =>
   Layer.effect(
     EnvironmentVariableRepository,

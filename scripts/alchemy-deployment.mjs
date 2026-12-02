@@ -92,6 +92,8 @@ const preOrbProviderPreparationBindingOmission = "ORB_PROVIDER_PREPARATION";
 const preBitbucketTokenCoordinatorBindingOmission =
   "BITBUCKET_TOKEN_COORDINATOR";
 const preGitHubTokenCoordinatorBindingOmission = "GITHUB_TOKEN_COORDINATOR";
+const preSourceControlTokenCoordinatorBindingOmission =
+  "SOURCE_CONTROL_TOKEN_COORDINATOR";
 // Plugins' Durable Object host.
 const prePluginDurableHostBindingOmission = "PLUGIN_DURABLE_HOST";
 // Stages deployed before runners lack their session object.
@@ -140,6 +142,7 @@ const destroyWorkerBindingOmissions = new Set([
   "PLUGIN_DURABLE_HOST",
   "REALTIME_HUB",
   "RUNNER_SESSION",
+  "SOURCE_CONTROL_TOKEN_COORDINATOR",
   "THREAD_SEARCH_INDEX",
 ]);
 const preBranchPreviewIdentityBindingOmissions = [
@@ -171,6 +174,7 @@ const workerDurableObjectBindings = [
   ["PLUGIN_TRIGGER_DELIVERY", "PluginTriggerDeliveryObject"],
   ["REALTIME_HUB", "RealtimeHub"],
   ["RUNNER_SESSION", "RunnerSessionObject"],
+  ["SOURCE_CONTROL_TOKEN_COORDINATOR", "SourceControlTokenCoordinatorObject"],
   [
     "SUBSCRIPTION_CREDENTIAL_COORDINATOR",
     "SubscriptionCredentialCoordinatorObject",
@@ -1536,6 +1540,13 @@ const validateWorkerProps = (
           representation === "prior" ||
           allowDestroyWorkerBindingOmissions) &&
         name === preGitHubTokenCoordinatorBindingOmission
+      ) &&
+      !(
+        !current &&
+        (representation === "persisted" ||
+          representation === "prior" ||
+          allowDestroyWorkerBindingOmissions) &&
+        name === preSourceControlTokenCoordinatorBindingOmission
       ) &&
       !(
         !current &&

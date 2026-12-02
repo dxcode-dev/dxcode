@@ -5,6 +5,7 @@ import {
   type ArtifactWithMarkdown,
   type ArtifactWriter,
   createArtifact,
+  setStandaloneArtifactAccess,
 } from "../thread-artifacts/store.js";
 import { ownerWorkspaceId } from "../thread-sharing/service.js";
 
@@ -93,19 +94,11 @@ export const shareStandaloneArtifact = async (
       : await ownerWorkspaceId(db, input.ownerUserId);
   if (input.sharing !== "private" && workspaceId === undefined)
     return { kind: "no-workspace" };
-  await db
-    .prepare(
-      `UPDATE thread_artifact
-          SET workspace_access = ?2, shared_workspace_id = ?3
-        WHERE id = ?1 AND thread_id IS NULL AND owner_user_id = ?4
-          AND deleted_at IS NULL`,
-    )
-    .bind(
-      input.artifactId,
-      input.sharing === "private" ? "none" : input.sharing,
-      workspaceId ?? null,
-      input.ownerUserId,
-    )
-    .run();
+  await setStandaloneArtifactAccess(db, {
+    artifactId: input.artifactId,
+    ownerUserId: input.ownerUserId,
+    access: input.sharing === "private" ? "none" : input.sharing,
+    workspaceId: workspaceId ?? null,
+  });
   return { kind: "shared" };
 };

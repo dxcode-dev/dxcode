@@ -25,6 +25,9 @@ declare module "cloudflare:test" {
     readonly GITHUB_TOKEN_COORDINATOR: DurableObjectNamespace<
       import("../../src/source-control/github/token-coordinator.js").GitHubTokenCoordinatorObject
     >;
+    readonly SOURCE_CONTROL_TOKEN_COORDINATOR: DurableObjectNamespace<
+      import("../../src/source-control/token-coordinator.js").SourceControlTokenCoordinatorObject
+    >;
     readonly PLUGIN_DURABLE_HOST: DurableObjectNamespace<
       import("../../src/plugins/hosts/durable/object.js").PluginDurableHostObject
     >;

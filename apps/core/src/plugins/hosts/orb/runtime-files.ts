@@ -1,3 +1,4 @@
+import { PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
 import {
   apiModuleSource,
   runtimeModuleSource,
@@ -54,6 +55,9 @@ export class WorkerEntrypoint {
 }
 `;
 
+/** The exec limits the Orb process applies, from the operation table. */
+const EXEC = PLUGIN_OPERATIONS.exec.limits;
+
 const main = `// dx: the Orb host's process. Protocol: one JSON object per line on fd 3.
 import { register } from "node:module";
 import net from "node:net";
@@ -104,9 +108,9 @@ const ask = (id, method, args) =>
 // command (permissions.shell, the Thread's tool.call plugins, an audit
 // row). The promise resolves like the Worker host's ctx.$; it is also an
 // async iterable of { stream, text } chunks as they arrive, with kill().
-const SHELL_DEFAULT_MS = 60000;
-const SHELL_MAX_MS = 300000;
-const SHELL_KEPT_BYTES = 1048576;
+const SHELL_DEFAULT_MS = ${EXEC.orbDefaultTimeoutMs};
+const SHELL_MAX_MS = ${EXEC.orbMaxTimeoutMs};
+const SHELL_KEPT_BYTES = ${EXEC.orbOutputBytes};
 const shell = (id, request) => {
   const chunks = [];
   const readers = [];
@@ -118,7 +122,11 @@ const shell = (id, request) => {
     for (const wake of readers.splice(0)) wake();
   };
   const result = (async () => {
-    const admitted = await ask(id, "shellAdmit", [request]);
+    // Core's dispatcher admits it as exec from the Orb: { value } or a refusal.
+    const answer = await ask(id, "call", ["exec", request]);
+    if (answer && typeof answer === "object" && "refused" in answer)
+      throw Object.assign(new Error(answer.message), { name: "PluginRefused", code: answer.refused });
+    const admitted = answer.value;
     if (admitted.kind === "synthesize") {
       push({ stream: "stdout", text: admitted.output });
       push();

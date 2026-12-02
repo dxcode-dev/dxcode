@@ -1,8 +1,10 @@
+import { agentTool } from "@dx/domain";
 import { describe, expect, it } from "vitest";
 import {
   composeDxAgentPrompt,
   dxAgentPrompt,
 } from "../../agents/dx-agent-prompt.js";
+import { SPACE_KEPT_DX_TOOLS } from "./profile.js";
 import { buildSpaceSetupMessage } from "./setup-message.js";
 import { buildSpaceSystemPrompt } from "./system-prompt.js";
 import {
@@ -13,31 +15,14 @@ import {
 } from "./tool-descriptions.js";
 
 // The tools a Space's main thread has (tasks/spaces-v2/SPEC.md): the Space
-// tools plus the dx tools it keeps. The prompt may name only these, since a
-// rule about a missing tool sends the model looking for it.
+// tools plus the dx tools it keeps, from the agent tool catalog. The prompt
+// may name only these, since a rule about a missing tool sends the model
+// looking for it. It may also name the child-Thread tools it tells a Space
+// to ask its threads to use.
 const SPACE_THREAD_TOOLS = new Set<string>([
   ...SPACE_TOOL_NAMES,
-  "create_thread",
-  "send_thread_message",
-  "get_thread_status",
-  "find_thread",
-  "read_thread",
-  "update_thread",
-  "download_thread_changes",
-  "thread_file_url",
-  "artifact",
-  "set_schedule",
-  "get_schedule",
-  "update_schedule",
-  "clear_schedule",
-  "notify_user",
-  "view_media",
-  "code_exec",
-  "tool_search",
-  "list_agent_modes",
-  "list_orbs",
-  "list_bug_reports",
-  "read_bug_report",
+  ...SPACE_KEPT_DX_TOOLS,
+  agentTool("download_thread_changes"),
 ]);
 
 const project = {

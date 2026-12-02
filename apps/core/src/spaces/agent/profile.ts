@@ -1,3 +1,4 @@
+import { agentToolsWhere } from "@dx/domain";
 import type { ToolDefinition } from "@flue/runtime";
 import {
   buildSpaceSystemPrompt,
@@ -36,29 +37,9 @@ export interface SpaceAgentProfile {
  * hears reports), GitHub subscriptions and links, and installed plugins,
  * which run in an Orb.
  */
-export const SPACE_KEPT_DX_TOOLS: ReadonlySet<string> = new Set([
-  "create_thread",
-  "send_thread_message",
-  "get_thread_status",
-  "find_thread",
-  "read_thread",
-  "update_thread",
-  "thread_file_url",
-  "artifact",
-  "set_schedule",
-  "get_schedule",
-  "update_schedule",
-  "clear_schedule",
-  "notify_user",
-  "code_exec",
-  "tool_search",
-  "list_agent_modes",
-  "list_orbs",
-  "list_bug_reports",
-  "read_bug_report",
-  "web_search",
-  "read_web_page",
-]);
+export const SPACE_KEPT_DX_TOOLS: ReadonlySet<string> = new Set(
+  agentToolsWhere("space", "kept"),
+);
 
 /**
  * Claude Code keeps its own system prompt, written for a coding assistant

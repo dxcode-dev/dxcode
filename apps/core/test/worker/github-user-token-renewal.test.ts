@@ -394,4 +394,131 @@ it("commits GitHub's journalled answer when the object was reset before saving i
     .bind(before?.access_token_reference_id, before?.refresh_token_reference_id)
     .first<{ n: number }>();
   expect(stale?.n).toBe(0);
+  // The former object handed its journal over and forwards from now on.
+  await runInDurableObject(
+    namespace.get(namespace.idFromName(String(before?.id))),
+    async (_instance, state) => {
+      expect(await state.storage.get("retired")).toBe(true);
+    },
+  );
+});
+
+it("still commits the former object's journalled answer when the shared object lost the first hand-over", async () => {
+  const github = fakeGitHub();
+  await authorize(github, 30 * 60_000);
+  const before = await row();
+  // GitHub rotated and answered; the object journalled the answer, then was
+  // reset before its D1 batch. D1 still holds the pair GitHub disabled.
+  github.state.generation = 1;
+  github.state.accessToken = "ghu_1";
+  github.state.refreshToken = "ghr_1";
+  github.state.accessExpiresAt = Date.now() + ACCESS_LIFETIME_S * 1_000;
+  const owner = { scope: "personal" as const, id: userId as never };
+  const [access, refresh] = await Effect.runPromise(
+    Effect.gen(function* () {
+      const keyring = yield* loadConfigEncryptionKeyring(bindings);
+      return yield* Effect.all([
+        sealIntegrationCredential(keyring, owner, "access-token", "ghu_1"),
+        sealIntegrationCredential(keyring, owner, "refresh-token", "ghr_1"),
+      ]);
+    }),
+  );
+  const namespace = env.GITHUB_TOKEN_COORDINATOR;
+  await runInDurableObject(
+    namespace.get(namespace.idFromName(String(before?.id))),
+    (_instance, state) =>
+      state.storage.put("renewal-journal", {
+        stage: "answered",
+        authorizationId: before?.id,
+        userId,
+        previousAccess: before?.access_token_reference_id,
+        previousRefresh: before?.refresh_token_reference_id,
+        access,
+        refresh,
+        expiresAt: new Date(github.state.accessExpiresAt).toISOString(),
+        refreshExpiresAt: null,
+        at: new Date().toISOString(),
+      }),
+  );
+
+  // The shared object asked for the journal, and the former object retired,
+  // but the shared object reset before saving it.
+  await namespace.get(namespace.idFromName(String(before?.id))).takeJournal();
+
+  // The next use recovers the journalled pair instead of replaying the dead one.
+  await expect(token()).resolves.toBe("ghu_1");
+  expect(github.refused()).toBe(0);
+  expect(github.rotations()).toBe(0);
+  expect(await row()).toMatchObject({
+    status: "active",
+    access_token_reference_id: access.id,
+    refresh_token_reference_id: refresh.id,
+  });
+  // The replaced credentials are gone.
+  const stale = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM integration_credential WHERE id IN (?, ?)",
+  )
+    .bind(before?.access_token_reference_id, before?.refresh_token_reference_id)
+    .first<{ n: number }>();
+  expect(stale?.n).toBe(0);
+});
+
+it("commits a journalled answer the shared source-control coordinator holds after a reset", async () => {
+  const github = fakeGitHub();
+  await authorize(github, 30 * 60_000);
+  const before = await row();
+  // GitHub rotated and answered; the object journalled the answer, then was
+  // reset before its D1 batch. D1 still holds the pair GitHub disabled.
+  github.state.generation = 1;
+  github.state.accessToken = "ghu_1";
+  github.state.refreshToken = "ghr_1";
+  github.state.accessExpiresAt = Date.now() + ACCESS_LIFETIME_S * 1_000;
+  const owner = { scope: "personal" as const, id: userId as never };
+  const [access, refresh] = await Effect.runPromise(
+    Effect.gen(function* () {
+      const keyring = yield* loadConfigEncryptionKeyring(bindings);
+      return yield* Effect.all([
+        sealIntegrationCredential(keyring, owner, "access-token", "ghu_1"),
+        sealIntegrationCredential(keyring, owner, "refresh-token", "ghr_1"),
+      ]);
+    }),
+  );
+  // The shared object already took the former object's journal; GitHub's
+  // answer reached its own journal before the reset.
+  const namespace = env.SOURCE_CONTROL_TOKEN_COORDINATOR;
+  await runInDurableObject(
+    namespace.get(namespace.idFromName(`github:${String(before?.id)}`)),
+    async (_instance, state) => {
+      await state.storage.put("legacy-journal-taken", true);
+      await state.storage.put("renewal-journal", {
+        stage: "answered",
+        authorizationId: before?.id,
+        userId,
+        previousAccess: before?.access_token_reference_id,
+        previousRefresh: before?.refresh_token_reference_id,
+        access,
+        refresh,
+        expiresAt: new Date(github.state.accessExpiresAt).toISOString(),
+        refreshExpiresAt: null,
+        at: new Date().toISOString(),
+      });
+    },
+  );
+
+  // The next use recovers the journalled pair instead of replaying the dead one.
+  await expect(token()).resolves.toBe("ghu_1");
+  expect(github.refused()).toBe(0);
+  expect(github.rotations()).toBe(0);
+  expect(await row()).toMatchObject({
+    status: "active",
+    access_token_reference_id: access.id,
+    refresh_token_reference_id: refresh.id,
+  });
+  // The replaced credentials are gone.
+  const stale = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM integration_credential WHERE id IN (?, ?)",
+  )
+    .bind(before?.access_token_reference_id, before?.refresh_token_reference_id)
+    .first<{ n: number }>();
+  expect(stale?.n).toBe(0);
 });

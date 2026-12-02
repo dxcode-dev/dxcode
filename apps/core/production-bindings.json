@@ -438,6 +438,11 @@
       "optional": true
     },
     {
+      "name": "SOURCE_CONTROL_TOKEN_COORDINATOR",
+      "type": "durable-object",
+      "provenance": "authored-wrangler"
+    },
+    {
       "name": "SUBSCRIPTION_CREDENTIAL_COORDINATOR",
       "type": "durable-object",
       "provenance": "authored-wrangler"

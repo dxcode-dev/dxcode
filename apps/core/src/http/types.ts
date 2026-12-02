@@ -189,6 +189,15 @@ export interface Bindings {
     import("../source-control/github/token-coordinator.js").GitHubTokenCoordinatorObject
   >;
   /**
+   * One object per source-control provider and subject
+   * (`github:<authorization>`, `bitbucket:<connection>`), which renews its
+   * rotating tokens one at a time and keeps going when the request that
+   * asked ends. It replaces the two per-provider coordinators above.
+   */
+  readonly SOURCE_CONTROL_TOKEN_COORDINATOR?: DurableObjectNamespace<
+    import("../source-control/token-coordinator.js").SourceControlTokenCoordinatorObject
+  >;
+  /**
    * The Cloudflare Containers Orb provider: the Orb Worker's container
    * object namespace, bound across scripts. Present only when the deployment
    * installed the provider.

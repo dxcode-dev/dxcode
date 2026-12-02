@@ -17,6 +17,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import * as Hooks from "../src/hooks.js";
 import { PLUGIN_HOOKS } from "../src/hooks.js";
+import { PLUGIN_LIMITS } from "../src/limits.js";
 import { DISPATCHER_REFUSALS, PLUGIN_REFUSALS } from "../src/operation.js";
 import { PLUGIN_OPERATIONS } from "../src/operations.js";
 import * as Shapes from "../src/schemas.js";
@@ -105,6 +106,20 @@ const fieldDescription = (ast: Ast) =>
   ast?.context?.annotations?.description ??
   ownDescription(ast) ??
   (isOptional(ast) ? ownDescription(withoutOptionality(ast)) : undefined);
+
+// Every limit is written once, in limits.ts, and each operation's `limits`
+// is that entry: a number written in the table instead fails here.
+for (const [name, operation] of Object.entries(PLUGIN_OPERATIONS)) {
+  const written = (PLUGIN_LIMITS as Record<string, unknown>)[name];
+  const limits = (operation as { readonly limits?: unknown }).limits;
+  if (limits !== written)
+    throw new Error(
+      `${name}'s limits are not PLUGIN_LIMITS["${name}"] in limits.ts.`,
+    );
+}
+for (const name of Object.keys(PLUGIN_LIMITS))
+  if (!(name in PLUGIN_OPERATIONS))
+    throw new Error(`limits.ts names ${name}, which is no operation.`);
 
 const print = (ast: Ast, indent: string, top = false): string => {
   const identifier = identifierOf(ast);

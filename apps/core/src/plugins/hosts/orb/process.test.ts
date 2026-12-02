@@ -13,7 +13,9 @@ import { orbRuntimeFiles } from "./runtime-files.js";
  *    nothing, or loses `kill()` and its streamed output.
  * 2. A refusal reaches the plugin without its `code`, or a value arrives
  *    still wrapped in dx's answer.
- * 3. A command runs before dx admits it (`shellAdmit`).
+ * 3. A command runs before dx admits it: Core's dispatcher answers `exec`
+ *    from the Orb with the admission, or a refusal that reaches `ctx.$` with
+ *    its code.
  */
 
 const folders: Array<string> = [];
@@ -24,6 +26,8 @@ afterEach(async () => {
 
 const plugin = `export default (dx) => {
   dx.on("job.run", async (_event, ctx) => {
+    let denied;
+    try { await ctx.$\`rm -rf /\`; } catch (error) { denied = { name: error.name, code: error.code }; }
     const run = ctx.$\`echo hello \${"wor ld"}\`;
     const shape = { kill: typeof run.kill, stream: typeof run[Symbol.asyncIterator] };
     const chunks = [];
@@ -31,7 +35,7 @@ const plugin = `export default (dx) => {
     const result = await run;
     let refusal;
     try { await ctx.storage.set("", 1); } catch (error) { refusal = { name: error.name, code: error.code, message: error.message }; }
-    await ctx.storage.set("out", { shape, chunks, stdout: result.stdout.trim(), exitCode: result.exitCode, refusal, value: await ctx.storage.get("k") });
+    await ctx.storage.set("out", { denied, shape, chunks, stdout: result.stdout.trim(), exitCode: result.exitCode, refusal, value: await ctx.storage.get("k") });
   });
 };
 `;
@@ -58,12 +62,15 @@ const runJob = async () => {
   const lines: Array<string> = [];
   let stored: unknown;
   // What Core's dispatcher answers: { value } or { refused, message }.
-  const answer = (method: string, args: ReadonlyArray<unknown>) => {
-    if (method === "shellAdmit") {
-      const { command } = args[0] as { command: string };
-      return { kind: "run", command, workdir: folder };
-    }
-    const [name, input] = args as [string, { key?: string; value?: unknown }];
+  const answer = (_method: string, args: ReadonlyArray<unknown>) => {
+    const [name, input] = args as [
+      string,
+      { key?: string; value?: unknown; command?: string },
+    ];
+    if (name === "exec")
+      return input.command?.startsWith("rm ")
+        ? { refused: "denied", message: "A tool.call plugin refused it." }
+        : { value: { kind: "run", command: input.command, workdir: folder } };
     if (name === "storage.set" && input.key === "")
       return {
         refused: "bad_input",
@@ -127,9 +134,10 @@ describe("the Orb host's process", () => {
   it("runs ctx.$ itself once admitted, and answers operations as dx does", async () => {
     const { result, stored, lines } = await runJob();
     expect(result.ok).toBe(true);
-    // 3: admitted before it runs.
-    expect(lines[0]).toBe("shellAdmit");
+    // 3: admitted by the dispatcher before it runs, or refused with a code.
+    expect(lines.slice(0, 2)).toEqual(["exec", "exec"]);
     expect(stored).toEqual({
+      denied: { name: "PluginRefused", code: "denied" },
       // 1.
       shape: { kill: "function", stream: "function" },
       chunks: ["hello wor ld"],

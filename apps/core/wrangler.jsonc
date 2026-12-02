@@ -79,6 +79,10 @@
         "class_name": "GitHubTokenCoordinatorObject"
       },
       {
+        "name": "SOURCE_CONTROL_TOKEN_COORDINATOR",
+        "class_name": "SourceControlTokenCoordinatorObject"
+      },
+      {
         "name": "PLUGIN_DURABLE_HOST",
         "class_name": "PluginDurableHostObject"
       },
@@ -144,6 +148,10 @@
     {
       "tag": "v13-remove-plugin-stream-relay",
       "deleted_classes": ["PluginStreamRelay"]
+    },
+    {
+      "tag": "v14-source-control-token-coordinator",
+      "new_sqlite_classes": ["SourceControlTokenCoordinatorObject"]
     }
   ]
 }

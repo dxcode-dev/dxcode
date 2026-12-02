@@ -17,6 +17,7 @@ import { D1Client } from "@effect/sql-d1";
 import { getLogger } from "@logtape/logtape";
 import { Effect, Layer, Option, Result, Schema } from "effect";
 import type { Bindings } from "../../http/types.js";
+import type { LinkedAccounts } from "../../notifications/accounts.js";
 import { egressFetch } from "../../off-cloudflare/egress.js";
 import {
   decryptEnvironmentVariable,
@@ -40,12 +41,7 @@ import {
   runsOnClaudePlan,
   selectionForModel,
 } from "../agents/definition.js";
-import {
-  AGENT_RUN_DEFAULT_MS,
-  AGENT_RUN_MAX_MS,
-  startAgentThread,
-  waitForAgentAnswer,
-} from "../agents/threads.js";
+import { startAgentThread, waitForAgentAnswer } from "../agents/threads.js";
 import {
   auditDetail,
   insertPluginAudit,
@@ -76,6 +72,7 @@ import {
   quickActionOf,
 } from "../thread-ui/validate.js";
 import { callPlugin } from "../views/plugin-calls.js";
+import { type Audited, audited } from "./audited.js";
 import { dispatchPluginOperation } from "./operations.js";
 import {
   PluginRefused,
@@ -115,11 +112,14 @@ const logger = getLogger(["dx", "plugins", "worker-host"]);
 const limits = {
   fetch: PLUGIN_OPERATIONS.fetch.limits,
   append: PLUGIN_OPERATIONS["threads.append"].limits,
+  ai: PLUGIN_OPERATIONS["ai.generate"].limits,
+  create: PLUGIN_OPERATIONS["threads.create"].limits,
+  agents: PLUGIN_OPERATIONS["agents.run"].limits,
 };
 export const FETCH_RESPONSE_BYTES = limits.fetch.responseBytes;
 export const FETCH_TIMEOUT_MS = limits.fetch.timeoutMs;
-export const AI_MAX_TOKENS = PLUGIN_OPERATIONS["ai.generate"].limits.maxTokens;
-const AI_TIMEOUT_MS = 60_000;
+export const AI_MAX_TOKENS = limits.ai.maxTokens;
+const AI_TIMEOUT_MS = limits.ai.timeoutMs;
 /** A plugin shows at most this many toasts a minute in one Thread. */
 export const NOTICES_PER_MINUTE =
   PLUGIN_OPERATIONS["ui.notify"].limits.perMinute;
@@ -199,6 +199,12 @@ export interface PluginHostDependencies {
    * schedule) has none, and the call builds one (`hostThreads`).
    */
   readonly threads?: ThreadsLayer;
+  /**
+   * Linked accounts (`LinkedAccounts`) of the request or agent turn that
+   * made the call, built where it entered Core; a call that is its own
+   * entry has none, and `ctx.accounts.complete` builds one for it.
+   */
+  readonly accounts?: Layer.Layer<LinkedAccounts>;
   readonly install: PluginInstallRecord;
   /** The Thread the call runs in; absent for a webhook trigger. */
   readonly threadId?: string;
@@ -411,6 +417,17 @@ export class PluginHost extends RpcTarget {
   #threadsCreated = 0;
   #threadPosts = 0;
   readonly #dependencies: PluginHostDependencies;
+  #callThreads: ThreadsLayer | undefined;
+
+  /**
+   * The Threads service this call uses: its caller's, or one built once
+   * for the call when it entered Core on its own (an event, a trigger, a
+   * schedule).
+   */
+  #threads() {
+    this.#callThreads ??= hostThreads(this.#dependencies);
+    return this.#callThreads;
+  }
 
   constructor(dependencies: PluginHostDependencies) {
     super();
@@ -428,7 +445,13 @@ export class PluginHost extends RpcTarget {
    * Every operation the plugin's code calls, by its name in the operation
    * table (`@dxcode/plugin-api`): Core's one dispatcher (operations.ts).
    */
-  async call(name: unknown, input: unknown, from?: unknown) {
+  async call(
+    name: unknown,
+    input: unknown,
+    from?: unknown,
+    /** The Orb host's: admits a command its process runs and streams. */
+    orb?: { readonly shellAdmit: (request: unknown) => Promise<unknown> },
+  ) {
     if (!this.#open)
       return {
         refused: "call_ended",
@@ -445,11 +468,24 @@ export class PluginHost extends RpcTarget {
         db: dependencies.db,
         bindings: dependencies.bindings,
         store: dependencies.store ?? PluginStore.layer(dependencies.db),
-        threads: hostThreads(dependencies),
+        threads: this.#threads(),
         ...(dependencies.waitUntil === undefined
           ? {}
           : { waitUntil: dependencies.waitUntil }),
         host: this,
+        ...(orb === undefined ? {} : { shellAdmit: orb.shellAdmit }),
+        actor: {
+          ownerUserId: dependencies.ownerUserId,
+          ...(dependencies.threadId === undefined
+            ? {}
+            : { threadId: dependencies.threadId }),
+          ...(dependencies.actorUserId === undefined
+            ? {}
+            : { actorUserId: dependencies.actorUserId }),
+          ...(dependencies.requestId === undefined
+            ? {}
+            : { requestId: dependencies.requestId }),
+        },
       },
       name,
       input,
@@ -887,7 +923,11 @@ export class PluginHost extends RpcTarget {
     return removed;
   }
 
-  /** One audit row and log line for a capability this call used. */
+  /**
+   * One audit row for `agents.run`, whose rows its own code writes (the
+   * table's `audit.writtenByFunction`): the start's refusals here, the
+   * start in `startAgentThread`, and the answer.
+   */
   #audit(
     action: string,
     outcome: "success" | "rejected" | "failed",
@@ -919,14 +959,17 @@ export class PluginHost extends RpcTarget {
     readonly reasoningEffort?: unknown;
   }) {
     const { install, db, bindings, threadId } = this.#check();
-    const refuse = async (reason: string, message: string) => {
-      await this.#audit("ai.generate", "rejected", {
-        reason,
-        ...(typeof options.model === "string" ? { model: options.model } : {}),
-      });
+    const refuse = (reason: string, message: string) => {
       throw refused(
         reason === "claude plan" ? "wrong_context" : "not_granted",
         message,
+        undefined,
+        {
+          reason,
+          ...(typeof options.model === "string"
+            ? { model: options.model }
+            : {}),
+        },
       );
     };
     if (!install.code.permissions.ai)
@@ -977,7 +1020,7 @@ export class PluginHost extends RpcTarget {
     const maxTokens =
       typeof options.maxTokens === "number" && options.maxTokens > 0
         ? Math.min(Math.floor(options.maxTokens), AI_MAX_TOKENS)
-        : 1_024;
+        : limits.ai.defaultMaxTokens;
     const started = Date.now();
     const response = await coordinator
       .get(coordinator.idFromName(`byok-${threadId}`))
@@ -1015,19 +1058,20 @@ export class PluginHost extends RpcTarget {
       .json<{ text?: string; code?: string; message?: string }>()
       .catch(() => ({}) as { text?: string; code?: string; message?: string });
     const model = typeof options.model === "string" ? options.model : "thread";
-    if (response.ok && typeof body.text === "string") {
-      await this.#audit("ai.generate", "success", {
-        model,
-        ...(effort === undefined ? {} : { reasoningEffort: effort }),
-        durationMs: Date.now() - started,
+    if (response.ok && typeof body.text === "string")
+      return audited(body.text, {
+        detail: {
+          model,
+          ...(effort === undefined ? {} : { reasoningEffort: effort }),
+          durationMs: Date.now() - started,
+        },
       });
-      return body.text;
-    }
     const code = body.code ?? `HTTP_${response.status}`;
-    await this.#audit("ai.generate", "failed", { model, code });
     throw refused(
       refusalOfModelCode(code),
       `The model call failed (${code}${body.message === undefined ? "" : `: ${body.message}`}).`,
+      undefined,
+      { model, code },
     );
   }
 
@@ -1061,23 +1105,24 @@ export class PluginHost extends RpcTarget {
     }
     if (typeof message !== "string" || message.trim() === "")
       throw refused("bad_input", "agent.run needs a message.");
-    if (message.length > 32_000)
+    if (message.length > limits.agents.messageChars)
       throw refused(
         "too_large",
-        "agent.run's message is at most 32,000 characters.",
+        `agent.run's message is at most ${limits.agents.messageChars.toLocaleString("en-US")} characters.`,
       );
     if (
       options.title !== undefined &&
-      (typeof options.title !== "string" || options.title.length > 200)
+      (typeof options.title !== "string" ||
+        options.title.length > limits.agents.titleChars)
     )
       throw refused(
         "bad_input",
-        "agent.run's title is text of at most 200 characters.",
+        `agent.run's title is text of at most ${limits.agents.titleChars} characters.`,
       );
     const timeoutMs =
       typeof options.timeoutMs === "number" && options.timeoutMs > 0
-        ? Math.min(Math.floor(options.timeoutMs), AGENT_RUN_MAX_MS)
-        : AGENT_RUN_DEFAULT_MS;
+        ? Math.min(Math.floor(options.timeoutMs), limits.agents.maxTimeoutMs)
+        : limits.agents.defaultTimeoutMs;
     let agent: ReturnType<typeof pluginAgentDefinitionOf>;
     try {
       agent = pluginAgentDefinitionOf(install.code, definition);
@@ -1092,7 +1137,7 @@ export class PluginHost extends RpcTarget {
       throw refused("thread_not_found", "This Thread is unavailable.");
     const started = await startAgentThread({
       bindings,
-      threads: hostThreads(this.#dependencies),
+      threads: this.#threads(),
       db,
       install,
       ownerUserId,
@@ -1129,7 +1174,7 @@ export class PluginHost extends RpcTarget {
     try {
       const text = await waitForAgentAnswer({
         bindings,
-        threads: hostThreads(dependencies),
+        threads: this.#threads(),
         db,
         ownerUserId,
         threadId: started.threadId,
@@ -1201,10 +1246,10 @@ export class PluginHost extends RpcTarget {
       );
     if (typeof options.prompt !== "string" || options.prompt.trim() === "")
       throw refused("bad_input", "threads.create needs a prompt.");
-    if (options.prompt.length > 32_000)
+    if (options.prompt.length > limits.create.promptChars)
       throw refused(
         "too_large",
-        "A Thread's prompt is at most 32,000 characters.",
+        `A Thread's prompt is at most ${limits.create.promptChars.toLocaleString("en-US")} characters.`,
       );
     if (
       options.projectId !== undefined &&
@@ -1214,17 +1259,18 @@ export class PluginHost extends RpcTarget {
       throw refused("bad_input", "projectId must be a dx Project ID.");
     if (
       options.title !== undefined &&
-      (typeof options.title !== "string" || options.title.length > 200)
+      (typeof options.title !== "string" ||
+        options.title.length > limits.create.titleChars)
     )
       throw refused(
         "bad_input",
-        "A Thread title is text of at most 200 characters.",
+        `A Thread title is text of at most ${limits.create.titleChars} characters.`,
       );
     this.#threadsCreated += 1;
-    if (this.#threadsCreated > 5)
+    if (this.#threadsCreated > limits.create.perDelivery)
       throw refused(
         "limit_reached",
-        "A plugin call may start at most 5 Threads.",
+        `A plugin call may start at most ${limits.create.perDelivery} Threads.`,
       );
     // A webhook delivery's Threads have IDs its retries derive again: a
     // retry finds the Thread an earlier attempt started and returns it. The
@@ -1250,17 +1296,18 @@ export class PluginHost extends RpcTarget {
         throw refused("conflict", "dx could not start the Thread (HTTP 409).");
     }
     const outliving: Array<Promise<unknown>> = [];
-    // The caller's service; a call that entered Core on its own builds
-    // one whose follow-up work it keeps here.
+    // The call's service. A call with no request to keep work alive (a
+    // queued trigger, an event) opens on one whose follow-up work, the
+    // first message's delivery, it keeps here and waits for below.
     const threads =
-      this.#dependencies.threads ??
-      Threads.fromEnv(bindings, {
-        waitUntil:
-          this.#dependencies.waitUntil ??
-          ((promise) => {
-            outliving.push(promise);
-          }),
-      });
+      this.#dependencies.threads === undefined &&
+      this.#dependencies.waitUntil === undefined
+        ? Threads.fromEnv(bindings, {
+            waitUntil: (promise) => {
+              outliving.push(promise);
+            },
+          })
+        : this.#threads();
     // A webhook's text, not the owner's: tools that act only on the
     // owner's own word (manage_dx) refuse it.
     const opened = await withThreads(threads, (service) =>
@@ -1358,70 +1405,43 @@ export class PluginHost extends RpcTarget {
     return dependencies;
   }
 
-  /** Failures whose run already wrote their own `failed` row. */
-  readonly #failureAudited = new WeakSet<object>();
-
   /**
-   * Runs one Thread action and records it in the plugin audit, refused or
-   * not. `target` is the Thread the plugin named, or the calling Thread.
+   * Runs one Thread action. `target` is the Thread the plugin named, or the
+   * calling Thread. The dispatcher writes the call's audit row: a value
+   * with its detail, or the refusal, keeping why the Thread functions
+   * refused it.
    */
-  async #audited<T>(
-    action: string,
+  async #threadAction<T>(
     targetId: unknown,
     run: (target: string | undefined) => Promise<{
       value: T;
       detail?: Record<string, unknown>;
-      /** The run already wrote its success row. */
-      audited?: true;
     }>,
-  ): Promise<T> {
-    const { db, install, ownerUserId, threadId, actorUserId } = this.#check();
+  ): Promise<T | Audited<T>> {
+    const { threadId } = this.#check();
     const target =
       targetId === undefined || targetId === null ? threadId : targetId;
-    const audit = (
-      outcome: "success" | "rejected" | "failed",
-      detail?: Record<string, unknown>,
-    ) =>
-      insertPluginAudit(db, {
-        ...(actorUserId === undefined ? {} : { actorUserId }),
-        pluginId: install.pluginId,
-        pluginName: install.name,
-        pluginVersion: install.version,
-        scope: install.scope,
-        ownerUserId,
-        ...(threadId === undefined ? {} : { threadId }),
-        action,
-        ...(typeof target === "string" ? { target: target.slice(0, 256) } : {}),
-        outcome,
-        ...(detail === undefined ? {} : { detail }),
-      });
     try {
-      const { value, detail, audited } = await run(
+      const { value, detail } = await run(
         typeof target === "string" ? target : undefined,
       );
-      if (audited !== true) await audit("success", detail);
-      return value;
+      return detail === undefined ? value : audited(value, { detail });
     } catch (error) {
-      if (!this.#failureAudited.has(error as object))
-        await audit(
-          error instanceof ThreadAccessRefused ? "rejected" : "failed",
-          {
-            reason:
-              error instanceof ThreadAccessRefused
-                ? error.reason
-                : error instanceof Error
-                  ? error.message.slice(0, 300)
-                  : "unknown",
-          },
-        );
       // The plugin gets the refusal, never the class behind it.
       if (error instanceof ThreadAccessRefused)
-        throw refused(refusalOfThreadAccess(error.reason), error.message);
+        throw refused(
+          refusalOfThreadAccess(error.reason),
+          error.message,
+          undefined,
+          { reason: error.reason },
+        );
       if (error instanceof PluginRefused) throw error;
       throw error instanceof Error
         ? refused(
             refusalOfCode((error as Error & { readonly code?: unknown }).code),
             error.message,
+            undefined,
+            { reason: error.message.slice(0, 300) },
           )
         : refused("failed", "dx could not do it.");
     }
@@ -1448,7 +1468,7 @@ export class PluginHost extends RpcTarget {
 
   /** A Thread's details: `ctx.thread.info()` or a handle's. */
   async threadInfo(targetId?: unknown) {
-    return this.#audited("thread.read", targetId, async (target) => {
+    return this.#threadAction(targetId, async (target) => {
       this.#threadGrant("read");
       return { value: threadInfoOf(await this.#reach(target, "read")) };
     });
@@ -1456,7 +1476,7 @@ export class PluginHost extends RpcTarget {
 
   /** A page of a Thread's messages: at most 20. */
   async threadMessages(targetId: unknown, options: unknown) {
-    return this.#audited("thread.messages", targetId, async (target) => {
+    return this.#threadAction(targetId, async (target) => {
       this.#threadGrant("read");
       let checked: ReturnType<typeof threadMessagesOptionsOf>;
       try {
@@ -1469,7 +1489,7 @@ export class PluginHost extends RpcTarget {
       }
       const reach = await this.#reach(target, "read");
       const messages = await readPluginThreadMessages(
-        hostThreads(this.#check()),
+        this.#threads(),
         this.#check().ownerUserId,
         reach.id,
         checked,
@@ -1493,7 +1513,7 @@ export class PluginHost extends RpcTarget {
   async threadPost(targetId: unknown, body: unknown, note: unknown) {
     const asNote = note === true;
     const action = asNote ? "thread.note" : "thread.post";
-    return this.#audited(action, targetId, async (target) => {
+    return this.#threadAction(targetId, async (target) => {
       const dependencies = this.#threadGrant("post");
       if (dependencies.archivedLive === true)
         throw new ThreadAccessRefused(
@@ -1574,7 +1594,7 @@ export class PluginHost extends RpcTarget {
         outcome: "success",
         detail: { chars: body.length },
       });
-      const posted = await postPluginThreadMessage(hostThreads(this.#check()), {
+      const posted = await postPluginThreadMessage(this.#threads(), {
         ownerUserId,
         threadId: reach.id,
         install,
@@ -1582,7 +1602,8 @@ export class PluginHost extends RpcTarget {
         note: asNote,
         idempotencyKey: `plugin_${install.pluginId}_${crypto.randomUUID()}`,
       });
-      return { value: { submissionId: posted.submissionId }, audited: true };
+      // Its success row is the count above, written before the post.
+      return { value: { submissionId: posted.submissionId } };
     });
   }
 
@@ -1820,11 +1841,10 @@ export class PluginHost extends RpcTarget {
         "bad_input",
         "ctx.accounts.complete takes { linkId, externalId, label? } as strings.",
       );
-    const { askLinkedAccounts, LinkedAccounts } = await import(
-      "../../notifications/accounts.js"
-    );
-    return askLinkedAccounts(
-      LinkedAccounts.fromEnv(dependencies.bindings),
+    const accounts = await import("../../notifications/accounts.js");
+    return accounts.askLinkedAccounts(
+      dependencies.accounts ??
+        accounts.LinkedAccounts.fromEnv(dependencies.bindings),
       (accounts) =>
         accounts.complete({
           pluginId: dependencies.install.pluginId,

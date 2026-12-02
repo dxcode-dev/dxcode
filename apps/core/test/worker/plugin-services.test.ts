@@ -126,6 +126,8 @@ const installService = async (input: {
   readonly orb?: "shared" | "own";
   readonly app?: { readonly path: string };
   readonly keepRunning?: boolean;
+  /** `permissions.threads`; both by default. */
+  readonly threads?: ReadonlyArray<"create" | "post">;
 }) => {
   const pluginId = `plg_${crypto.randomUUID()}`;
   const name = `com.example.watch-${crypto.randomUUID().slice(0, 8)}`;
@@ -147,7 +149,7 @@ const installService = async (input: {
         secrets: [],
         tools: [],
         ai: false,
-        threads: ["create", "post"],
+        threads: input.threads ?? ["create", "post"],
       },
       settings: [],
       service: {
@@ -534,7 +536,86 @@ describe("plugin services", () => {
    * 8. An operation whose input moved from the path into the body
    *    (`views.set`, `threads.post`) or whose answer is reshaped
    *    (`threads.open`, `identity.token`) answers otherwise than its path.
+   * 9. A call's audit row is lost, or written twice: once by the function
+   *    and once by Core's dispatcher.
    */
+  /**
+   * A program's grants come from its manifest, and Core's dispatcher
+   * decides them. Ways it could fail:
+   * 1. A program the manifest does not grant `create` opens a Thread.
+   * 2. The refusal differs between the operation form and the path.
+   * 3. The refusal writes no audit row.
+   */
+  it("refuses a program what its manifest does not grant, in the dispatcher", async () => {
+    const person = await signup("svc-grants@example.com", 44);
+    await env.DB.prepare(
+      `INSERT INTO plugin_orb_choice (scope, target_id, runner_profile_id, updated_by, updated_at)
+       VALUES ('personal', ?, 'a1.medium', ?, ?)`,
+    )
+      .bind(person.userId, person.userId, now)
+      .run();
+    const notes = await installService({
+      scope: "personal",
+      targetId: person.userId,
+      installer: person.userId,
+      threads: ["post"],
+    });
+    const orb = await ensureInstallPluginOrb(deployed, notes);
+    if (!orb.ok) throw new Error("Expected an Orb.");
+    await place(notes.pluginId, orb.orb.id);
+    const request = (method: string, path: string, body?: unknown) =>
+      handleServiceRequest(bindings, {
+        orbId: orb.orb.id,
+        installId: notes.pluginId,
+        method,
+        path,
+        body,
+      });
+    // 1 and 2.
+    expect(
+      await request("POST", "/threads.open", { prompt: "Look.", key: "k" }),
+    ).toMatchObject({ status: 403, body: { error: { code: "not_granted" } } });
+    expect(
+      await request("POST", "/threads", { prompt: "Look.", key: "k" }),
+    ).toMatchObject({ status: 403, body: { error: { code: "not-granted" } } });
+    expect(
+      (
+        await env.DB.prepare(
+          "SELECT COUNT(*) AS count FROM plugin_thread_key WHERE plugin_id = ?",
+        )
+          .bind(notes.pluginId)
+          .first<{ count: number }>()
+      )?.count,
+    ).toBe(0);
+    // `post` alone passes the grant: the post is refused only because the
+    // plugin opened no such Thread.
+    expect(
+      await request("POST", "/threads.post", {
+        threadId: "thr_00000000-0000-4000-8000-000000000001",
+        text: "A note.",
+      }),
+    ).toMatchObject({
+      status: 404,
+      body: { error: { code: "thread_not_found" } },
+    });
+    // 3.
+    const rows = (
+      await env.DB.prepare(
+        `SELECT action, outcome, detail_json FROM plugin_audit
+          WHERE plugin_id = ? AND action = 'thread.open' ORDER BY created_at, rowid`,
+      )
+        .bind(notes.pluginId)
+        .all<{ action: string; outcome: string; detail_json: string }>()
+    ).results;
+    expect(rows).toEqual(
+      Array.from({ length: 2 }, () => ({
+        action: "thread.open",
+        outcome: "rejected",
+        detail_json: JSON.stringify({ refusal: "not_granted" }),
+      })),
+    );
+  });
+
   it("answers POST /<operation> with the operation's input, checked against its schema", async () => {
     const person = await signup("svc-ops@example.com", 41);
     const other = await signup("svc-ops-other@example.com", 42);
@@ -704,6 +785,47 @@ describe("plugin services", () => {
       expect(
         await request("POST", "/threads.post", { threadId, text: "A note." }),
       ).toMatchObject(notFound);
+
+      // 9. One audit row per call: the dispatcher writes a refusal's row
+      // through either form, and an open's success rows stay the open's own
+      // count (written by the function), never twice.
+      const rows = (
+        await env.DB.prepare(
+          `SELECT action, target, outcome, detail_json FROM plugin_audit
+            WHERE plugin_id = ? AND action IN ('thread.open', 'thread.note')
+            ORDER BY created_at, rowid`,
+        )
+          .bind(mine.pluginId)
+          .all<{
+            action: string;
+            target: string | null;
+            outcome: string;
+            detail_json: string | null;
+          }>()
+      ).results;
+      expect(
+        rows.filter(({ action }) => action === "thread.open"),
+      ).toMatchObject([
+        {
+          outcome: "success",
+          detail_json: expect.stringContaining('"created":true'),
+        },
+        {
+          outcome: "success",
+          detail_json: expect.stringContaining('"created":false'),
+        },
+      ]);
+      expect(rows.slice(-2)).toEqual(
+        Array.from({ length: 2 }, () => ({
+          action: "thread.note",
+          target: threadId,
+          outcome: "rejected",
+          detail_json: JSON.stringify({
+            reason: "thread_not_found",
+            refusal: "thread_not_found",
+          }),
+        })),
+      );
     } else expect(opened.body).toEqual(reopenedOld.body);
     const tokenNew = await request("POST", "/identity.token", {
       audience: "https://cloud.example",

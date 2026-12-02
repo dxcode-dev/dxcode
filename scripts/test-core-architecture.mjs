@@ -80,10 +80,31 @@ export const request = ownerRequest;`,
     `import type { Bindings as Env } from "../http/types.js";
 export const sweep = async ({ DB }: Readonly<Env>) => DB;`,
   ],
+  "tool-name-literals": [
+    "spaces/kept-tools.ts",
+    `export const kept = new Set(["create_thread", "post"]);`,
+  ],
 };
 const named = (path, entry) => entry ?? `apps/core/src/${path}`;
 
 try {
+  const catalog = join(root, "packages/domain/src/agent-tools/catalog.ts");
+  mkdirSync(dirname(catalog), { recursive: true });
+  writeFileSync(
+    catalog,
+    `export const AGENT_TOOLS = {
+  create_thread: { space: "kept" },
+  post: { space: "own" },
+} as const satisfies Record<string, object>;`,
+  );
+  // A tool's own name, an agentTool() argument, and a name with no
+  // underscore do not count.
+  write(
+    "threads/thread-tools.ts",
+    `import { agentTool } from "@dx/domain";
+export const tool = { name: "create_thread", post: "post" };
+export const named = agentTool("create_thread");`,
+  );
   write(
     "threads/owner-request.ts",
     `export const ownerRequest = async () => ({});`,
@@ -167,6 +188,7 @@ export const read = (env: Pick<Bindings, "DB">) => env.DB;`,
       "import-cycle": {},
       "table-writes-outside-owner": {},
       "bindings-parameter": {},
+      "tool-name-literals": {},
     },
     "A mounted Hono app's fetch and a wrapper's callers count; its forwarding call, comments, owners, tests, Copilot, logger names, type-only cycles, one folder's writes, SQL-like prose, and Bindings in types or a Pick do not",
   );
@@ -209,6 +231,7 @@ export const read = (env: Pick<Bindings, "DB">) => env.DB;`,
       },
       "table-writes-outside-owner": { threads: 1 },
       "bindings-parameter": { "apps/core/src/orb-metrics/sweep.ts": 1 },
+      "tool-name-literals": { "apps/core/src/spaces/kept-tools.ts": 1 },
     }),
   );
   assert.equal(check().status, 0, "The baseline allows today's violations");

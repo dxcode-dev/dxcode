@@ -33,11 +33,14 @@ export const SHELL_OUTPUT_BYTES: number =
  */
 export const SHELL_CUT_MARGIN_BYTES = 16_384;
 /** A command line is at most this long. */
-export const SHELL_COMMAND_BYTES = 16_384;
+export const SHELL_COMMAND_BYTES: number =
+  PLUGIN_OPERATIONS.exec.limits.commandBytes;
 /** One plugin call runs at most this many commands. */
-export const SHELL_RUNS_PER_CALL = 32;
+export const SHELL_RUNS_PER_CALL: number =
+  PLUGIN_OPERATIONS.exec.limits.runsPerCall;
 /** One plugin call runs at most this many commands at once. */
-export const SHELL_CONCURRENT_PER_CALL = 4;
+export const SHELL_CONCURRENT_PER_CALL: number =
+  PLUGIN_OPERATIONS.exec.limits.concurrentPerCall;
 /** What the guest gets beyond the command's own limit to start and report. */
 const GUEST_SLACK_MS = 15_000;
 

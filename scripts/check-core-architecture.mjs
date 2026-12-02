@@ -12,6 +12,11 @@
 //   writer.
 // - bindings-parameter: functions that take the whole Bindings record as a
 //   parameter.
+// - tool-name-literals: dx agent tool names written as bare strings in Core,
+//   the transcript package, and the web app, outside the tool catalog.
+//
+// The first six counts read apps/core/src; tool-name-literals also reads
+// packages/transcript/src and apps/web/src, which keep their own lists.
 //
 // A count above its baseline fails, and so does any one file, folder, or
 // table above its own baseline entry, even when the total holds. A count
@@ -29,6 +34,13 @@ import traverse from "@babel/traverse";
 const repositoryRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const CORE_SOURCE = "apps/core/src";
 const BASELINE = "scripts/core-architecture-baseline.json";
+const TOOL_CATALOG = "packages/domain/src/agent-tools/catalog.ts";
+/** Where tool-name-literals looks besides apps/core/src. */
+const TOOL_NAME_ROOTS = [
+  CORE_SOURCE,
+  "packages/transcript/src",
+  "apps/web/src",
+];
 const EXPORT_CONFIG = "internal/release/public-release/export.json";
 
 /** What each count means, printed with every failure. */
@@ -47,6 +59,8 @@ export const COUNTS = {
     "Writers of a table beyond its first: one for every top-level folder that writes (INSERT, REPLACE, UPDATE, DELETE) a table another folder also writes. Listed by table, with its writer folders less one. Call the owning module's function instead of writing its table.",
   "bindings-parameter":
     'Functions that take the whole Bindings record as a parameter (typed Bindings, Readonly<Bindings>, or a union or intersection with it). Take only what the function reads, such as Pick<Bindings, "DB"> or the one binding.',
+  "tool-name-literals":
+    'Strings equal to a dx agent tool\'s name (one with an underscore, from packages/domain/src/agent-tools/catalog.ts) in Core, the transcript package, or the web app, other than a tool\'s own `name:` and agentTool("…") arguments. Derive the list from the catalog (agentToolsWhere, agentToolEntry) or write the name as agentTool("…").',
 };
 
 /**
@@ -180,7 +194,7 @@ const parsed = (source, path) =>
   parse(source, {
     sourceType: "module",
     sourceFilename: path,
-    plugins: ["typescript"],
+    plugins: path.endsWith(".tsx") ? ["typescript", "jsx"] : ["typescript"],
   });
 
 /** Resolves a relative import to a file under the source root, or undefined. */
@@ -689,6 +703,83 @@ const entryBypasses = (specifiers, absolutePath, sourceRoot, entries) => {
 };
 
 /**
+ * The dx agent tool names in the catalog that hold an underscore: the keys
+ * of its `AGENT_TOOLS` object. Names without one ("post", "artifact") are
+ * ordinary words a string may hold for other reasons, so they are not
+ * counted. A tree with no catalog counts nothing.
+ */
+const catalogToolNames = (root) => {
+  const path = join(root, TOOL_CATALOG);
+  if (!existsSync(path)) return new Set();
+  const names = new Set();
+  traverse(parsed(readFileSync(path, "utf8"), path), {
+    VariableDeclarator(node) {
+      if (node.node.id.type !== "Identifier") return;
+      if (node.node.id.name !== "AGENT_TOOLS") return;
+      let init = node.node.init;
+      while (
+        init?.type === "TSSatisfiesExpression" ||
+        init?.type === "TSAsExpression"
+      )
+        init = init.expression;
+      for (const property of init?.properties ?? []) {
+        const key =
+          property.key?.type === "Identifier"
+            ? property.key.name
+            : property.key?.value;
+        if (typeof key === "string" && key.includes("_")) names.add(key);
+      }
+    },
+  });
+  return names;
+};
+
+/**
+ * Strings equal to a catalog tool name, except a tool's own `name:` and the
+ * argument of agentTool(), which the compiler checks against the catalog.
+ */
+const toolNameLiterals = (ast, names) => {
+  let count = 0;
+  traverse(ast, {
+    StringLiteral(node) {
+      if (!names.has(node.node.value)) return;
+      const parent = node.parent;
+      if (
+        parent.type === "ObjectProperty" &&
+        parent.value === node.node &&
+        ((parent.key.type === "Identifier" && parent.key.name === "name") ||
+          parent.key.value === "name")
+      )
+        return;
+      if (
+        parent.type === "CallExpression" &&
+        parent.callee.type === "Identifier" &&
+        parent.callee.name === "agentTool"
+      )
+        return;
+      count += 1;
+    },
+  });
+  return count;
+};
+
+/** Production sources of every tool-name root, .ts and .tsx. */
+const toolNameSources = (root) =>
+  TOOL_NAME_ROOTS.map((source) => join(root, source))
+    .filter(existsSync)
+    .flatMap(walk)
+    .filter(
+      (path) =>
+        [".ts", ".tsx"].includes(extname(path)) &&
+        !path.endsWith(".d.ts") &&
+        !path.includes(".test.") &&
+        !path.includes(".spec.") &&
+        !path.includes(".stories.") &&
+        !normalized(path).split("/").includes("testing"),
+    )
+    .sort();
+
+/**
  * Measures a repository root: every count, `{ count: { path: n } }` with
  * paths relative to the root and files with zero left out, and the files
  * that use the Threads module's agent route helpers from outside it.
@@ -762,6 +853,20 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
       writers.set(table, folders);
     }
   }
+  const toolNames = catalogToolNames(root);
+  if (toolNames.size > 0)
+    for (const absolutePath of toolNameSources(root)) {
+      const path = normalized(relative(root, absolutePath));
+      if (!exported(path)) continue;
+      const literals = toolNameLiterals(
+        parsed(
+          templates.get(path) ?? readFileSync(absolutePath, "utf8"),
+          absolutePath,
+        ),
+        toolNames,
+      );
+      if (literals > 0) counts["tool-name-literals"][path] = literals;
+    }
   for (const module of nodesInCycles(imports).sort())
     counts["import-cycle"][`${CORE_SOURCE}/${module}`] = 1;
   for (const [table, folders] of [...writers].sort(([a], [b]) =>

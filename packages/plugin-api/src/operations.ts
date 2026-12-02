@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { PLUGIN_LIMITS } from "./limits.js";
 import {
   defineOperation,
   type PluginOperationSpec,
@@ -116,7 +117,7 @@ export const PLUGIN_OPERATIONS = {
       "limit_reached",
       "call_ended",
     ],
-    limits: { keys: 1_000, keyChars: 256, valueBytes: 65_536 },
+    limits: PLUGIN_LIMITS["storage.set"],
   }),
   "storage.delete": defineOperation({
     ...experimental,
@@ -139,7 +140,7 @@ export const PLUGIN_OPERATIONS = {
     runtimes: [...IN_DX, "program"],
     review: REVIEW.storage,
     refusals: ["bad_input", "wrong_context", "call_ended"],
-    limits: { keys: 1_000 },
+    limits: PLUGIN_LIMITS["storage.list"],
   }),
 
   // ─── Settings ───
@@ -192,7 +193,7 @@ export const PLUGIN_OPERATIONS = {
       "failed",
       "call_ended",
     ],
-    limits: { responseBytes: 1_048_576, timeoutMs: 15_000 },
+    limits: PLUGIN_LIMITS.fetch,
   }),
 
   // ─── Secrets ───
@@ -250,6 +251,7 @@ export const PLUGIN_OPERATIONS = {
     permission: "ai",
     runtimes: IN_DX,
     review: REVIEW.ai,
+    audit: { action: "ai.generate" },
     refusals: [
       "not_granted",
       "wrong_context",
@@ -262,7 +264,7 @@ export const PLUGIN_OPERATIONS = {
       "failed",
       "call_ended",
     ],
-    limits: { maxTokens: 4_096 },
+    limits: PLUGIN_LIMITS["ai.generate"],
   }),
 
   // ─── Views described as data ───
@@ -298,7 +300,7 @@ export const PLUGIN_OPERATIONS = {
       "unavailable",
       "call_ended",
     ],
-    limits: { stateBytes: 524_288 },
+    limits: PLUGIN_LIMITS["views.set"],
   }),
   "views.get": defineOperation({
     ...experimental,
@@ -351,7 +353,7 @@ export const PLUGIN_OPERATIONS = {
       "failed",
       "call_ended",
     ],
-    limits: { perDelivery: 5 },
+    limits: PLUGIN_LIMITS["threads.create"],
   }),
   "threads.open": defineOperation({
     ...experimental,
@@ -370,6 +372,14 @@ export const PLUGIN_OPERATIONS = {
     permission: "threads:create",
     runtimes: ["worker", "program"],
     review: REVIEW.threadsCreate,
+    audit: {
+      action: "thread.open",
+      target: "key",
+      writtenByFunction: {
+        rows: "success",
+        why: "The success row is the per-hour count, written in one statement with it; a creation that fails after it also gets the dispatcher's failed row.",
+      },
+    },
     refusals: [
       "not_granted",
       "wrong_context",
@@ -381,7 +391,7 @@ export const PLUGIN_OPERATIONS = {
       "failed",
       "call_ended",
     ],
-    limits: { perHour: 20, keyChars: 200, promptChars: 32_000 },
+    limits: PLUGIN_LIMITS["threads.open"],
   }),
   "threads.post": defineOperation({
     ...experimental,
@@ -403,6 +413,10 @@ export const PLUGIN_OPERATIONS = {
     permission: "threads:post",
     runtimes: ["worker", "program"],
     review: REVIEW.threadsPost,
+    audit: {
+      action: (input) => (input.wake === true ? "thread.post" : "thread.note"),
+      target: "threadId",
+    },
     refusals: [
       "not_granted",
       "bad_input",
@@ -414,7 +428,7 @@ export const PLUGIN_OPERATIONS = {
       "failed",
       "call_ended",
     ],
-    limits: { textChars: 30_000 },
+    limits: PLUGIN_LIMITS["threads.post"],
   }),
   "threads.info": defineOperation({
     ...experimental,
@@ -428,6 +442,7 @@ export const PLUGIN_OPERATIONS = {
     permission: "threads:read",
     runtimes: IN_DX,
     review: REVIEW.threadsRead,
+    audit: { action: "thread.read", target: "threadId" },
     refusals: [
       "not_granted",
       "no_thread",
@@ -454,6 +469,7 @@ export const PLUGIN_OPERATIONS = {
     permission: "threads:read",
     runtimes: IN_DX,
     review: REVIEW.threadsRead,
+    audit: { action: "thread.messages", target: "threadId" },
     refusals: [
       "not_granted",
       "no_thread",
@@ -463,7 +479,7 @@ export const PLUGIN_OPERATIONS = {
       "unavailable",
       "call_ended",
     ],
-    limits: { messages: 20 },
+    limits: PLUGIN_LIMITS["threads.messages"],
   }),
   "threads.append": defineOperation({
     ...experimental,
@@ -485,6 +501,14 @@ export const PLUGIN_OPERATIONS = {
     permission: "threads:post",
     runtimes: IN_DX,
     review: REVIEW.threadsPost,
+    audit: {
+      action: (input) => (input.note === true ? "thread.note" : "thread.post"),
+      target: "threadId",
+      writtenByFunction: {
+        rows: "success",
+        why: "The success row is the per-minute count, written in one statement with it; a post that fails after it also gets the dispatcher's failed row.",
+      },
+    },
     refusals: [
       "not_granted",
       "wrong_context",
@@ -500,7 +524,7 @@ export const PLUGIN_OPERATIONS = {
       "call_ended",
       "unavailable",
     ],
-    limits: { perCall: 5, perMinute: 10, textChars: 30_000 },
+    limits: PLUGIN_LIMITS["threads.append"],
   }),
   "thread.createQuickAction": defineOperation({
     ...experimental,
@@ -521,7 +545,7 @@ export const PLUGIN_OPERATIONS = {
       "limit_reached",
       "call_ended",
     ],
-    limits: { perThread: 5, labelChars: 48 },
+    limits: PLUGIN_LIMITS["thread.createQuickAction"],
   }),
   "thread.removeQuickAction": defineOperation({
     ...experimental,
@@ -562,6 +586,7 @@ export const PLUGIN_OPERATIONS = {
     permission: "ui:prompt",
     runtimes: IN_DX,
     review: REVIEW.prompt,
+    limits: PLUGIN_LIMITS["ui.prompt"],
     refusals: [
       "not_granted",
       "wrong_context",
@@ -596,7 +621,7 @@ export const PLUGIN_OPERATIONS = {
       "rate_limited",
       "call_ended",
     ],
-    limits: { perMinute: 10, messageChars: 500 },
+    limits: PLUGIN_LIMITS["ui.notify"],
   }),
 
   // ─── Commands in the Thread's Orb ───
@@ -616,6 +641,13 @@ export const PLUGIN_OPERATIONS = {
     permission: "shell",
     runtimes: IN_DX,
     review: REVIEW.shell,
+    audit: {
+      action: "shell.exec",
+      writtenByFunction: {
+        rows: "all",
+        why: "A row records one command, with its exit; on the Orb host the command runs where the dispatcher does not see it end, and a call records at most five refused commands.",
+      },
+    },
     refusals: [
       "not_granted",
       "wrong_context",
@@ -629,11 +661,7 @@ export const PLUGIN_OPERATIONS = {
       "failed",
       "call_ended",
     ],
-    limits: {
-      defaultTimeoutMs: 30_000,
-      maxTimeoutMs: 60_000,
-      outputBytes: 131_072,
-    },
+    limits: PLUGIN_LIMITS.exec,
   }),
 
   // ─── The plugin's other hosts, and other plugins ───
@@ -686,6 +714,14 @@ export const PLUGIN_OPERATIONS = {
     permission: "plugins",
     runtimes: WORKER,
     review: REVIEW.plugins,
+    audit: {
+      action: "plugin.call",
+      target: (input) => `${String(input.plugin)}.${String(input.fn)}`,
+      writtenByFunction: {
+        rows: "all",
+        why: "The row is written after dx's checks and before the other plugin's code runs, so a call whose row cannot be written does not run.",
+      },
+    },
     refusals: [
       "not_granted",
       "too_deep",
@@ -694,7 +730,7 @@ export const PLUGIN_OPERATIONS = {
       "call_failed",
       "call_ended",
     ],
-    limits: { depth: 3 },
+    limits: PLUGIN_LIMITS["plugins.call"],
   }),
 
   // ─── Agents ───
@@ -718,6 +754,14 @@ export const PLUGIN_OPERATIONS = {
     permission: "agents",
     runtimes: IN_DX,
     review: REVIEW.agents,
+    limits: PLUGIN_LIMITS["agents.run"],
+    audit: {
+      action: "agent.run",
+      writtenByFunction: {
+        rows: "all",
+        why: "Starting the agent's Thread writes the start's rows (startAgentThread, for every entry that starts one), and the run writes the answer's row with the agent's Thread as its target.",
+      },
+    },
     refusals: [
       "not_granted",
       "wrong_context",
@@ -941,6 +985,7 @@ export const PLUGIN_OPERATIONS = {
     grant: "identity",
     runtimes: ["worker", "program"],
     review: REVIEW.identity,
+    audit: { action: "identity.token", target: "audience" },
     refusals: [
       "not_granted",
       "wrong_context",

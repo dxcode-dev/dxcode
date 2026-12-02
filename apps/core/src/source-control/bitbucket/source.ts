@@ -14,6 +14,7 @@ import {
   bitbucketRuntimeBroker,
   describeBitbucketError,
 } from "./runtime.js";
+import { bitbucketTokenRenewal } from "./token-renewer.js";
 
 /**
  * Bitbucket decides repository access on every request, so a person's grant
@@ -96,6 +97,7 @@ export const bitbucketSourceControlProvider: SourceControlProvider = {
   nativeGitCredential: bitbucketNativeGitCredential,
   ownerClone: bitbucketOwnerClone,
   describeError: describeBitbucketError,
+  tokenRenewal: bitbucketTokenRenewal,
   // Bitbucket has no workflow permission, but dx still proves the range
   // before pushing, as it always has.
   push: {

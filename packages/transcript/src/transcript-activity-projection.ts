@@ -1,8 +1,11 @@
-import type { FlueConversationPart } from "@flue/sdk";
 import {
-  ARTIFACT_TOOL_NAME,
-  isArtifactCardPart,
-} from "./artifact-tool-part.js";
+  type AgentToolEntry,
+  agentTool,
+  agentToolEntry,
+  agentToolsWhere,
+} from "@dx/domain";
+import type { FlueConversationPart } from "@flue/sdk";
+import { isArtifactCardPart } from "./artifact-tool-part.js";
 import { isMcpAppPart } from "./mcp-app-part.js";
 import { shellCommandOperations } from "./shell-command-operation.js";
 import {
@@ -36,21 +39,19 @@ export type ToolCategory =
   | "thread";
 
 /** The built-in tools that act on the owner's other Threads. */
-export const THREAD_TOOL_NAMES: ReadonlySet<string> = new Set([
-  "create_thread",
-  "send_thread_message",
-  "get_thread_status",
-  "wait_for_threads",
-  "update_thread",
-  "list_orbs",
-  "list_agent_modes",
-  "find_thread",
-  "read_thread",
-  "download_thread_file",
-  "upload_thread_file",
-  "download_thread_changes",
-  "thread_file_url",
-]);
+export const THREAD_TOOL_NAMES: ReadonlySet<string> = new Set(
+  agentToolsWhere("activity", "thread"),
+);
+
+/** The category a dx tool's catalog `activity` puts every call of it in. */
+const ACTIVITY_CATEGORY = {
+  thread: "thread",
+  read: "explore",
+  code: "generic",
+} as const satisfies Record<
+  NonNullable<AgentToolEntry["activity"]>,
+  ToolCategory
+>;
 
 export type TranscriptActivity =
   | { readonly kind: "row"; readonly row: TranscriptRow }
@@ -107,30 +108,18 @@ export const categoryForTool = (
 ): ToolCategory => {
   if (isSkillActivationTool(toolName)) return "skill";
   const name = toolName.toLowerCase();
-  if (THREAD_TOOL_NAMES.has(name)) return "thread";
-  if (name === "code_exec") return "generic";
-  if (name === ARTIFACT_TOOL_NAME) return "explore";
-  // The mail tools read the owner's Mail; waiting for one is reading too.
+  // Thread tools, the tools that only read (the mail tools, and waiting
+  // for an email, read the owner's Mail), and code_exec.
+  const activity = agentToolEntry(name)?.activity;
+  if (activity !== undefined) return ACTIVITY_CATEGORY[activity];
   if (
-    name === "list_emails" ||
-    name === "read_email" ||
-    name === "wait_for_email"
-  )
-    return "explore";
-  if (
-    name === "web_search" ||
-    name === "read_web_page" ||
-    name === "tool_search"
-  )
-    return "explore";
-  if (
-    name === "shell_command" &&
+    name === agentTool("shell_command") &&
     typeof record(input)?.command === "string" &&
     shellCommandOperations(record(input)?.command as string)
   )
     return "explore";
   if (
-    name === "shell_command_kill" ||
+    name === agentTool("shell_command_kill") ||
     name.includes("poll") ||
     name.includes("check") ||
     name.includes("status") ||

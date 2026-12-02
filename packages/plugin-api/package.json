@@ -7,7 +7,8 @@
   "sideEffects": false,
   "exports": {
     ".": "./src/index.ts",
-    "./hook-names": "./src/hook-names.ts"
+    "./hook-names": "./src/hook-names.ts",
+    "./limits": "./src/limits.ts"
   },
   "files": [
     "src",

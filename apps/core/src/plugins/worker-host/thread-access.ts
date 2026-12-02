@@ -1,5 +1,6 @@
 import { parseMessageAttachments, parseMessageAuthor } from "@dx/api";
 import type { UserId } from "@dx/domain";
+import { PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
 import {
   activeMemberSql,
   threadProjectReachableSql,
@@ -43,18 +44,23 @@ import { refused, THREAD_POST_REFUSAL } from "./refusal.js";
  * come from the Thread's agent, not D1.
  */
 
-/** Messages `messages()` returns at most at once. */
-export const THREAD_MESSAGES_LIMIT = 20;
-const DEFAULT_MESSAGES_LIMIT = 10;
-/** How far back `offset` may reach. */
-export const THREAD_MESSAGES_MAX_OFFSET = 1_000;
-const TEXT_CHARS = 32_000;
-const TOOL_JSON_CHARS = 4_000;
 /**
- * The longest message a plugin may post: room is left for the author tag
- * dx adds, within a note's 32,000 characters.
+ * `messages()`'s limits from the operation table: how many at once, how
+ * far back `offset` reaches, and where a message's text and a tool's JSON
+ * are cut.
  */
-export const THREAD_POST_MAX_CHARS = 30_000;
+const MESSAGES = PLUGIN_OPERATIONS["threads.messages"].limits;
+export const THREAD_MESSAGES_LIMIT = MESSAGES.messages;
+const DEFAULT_MESSAGES_LIMIT = MESSAGES.defaultMessages;
+export const THREAD_MESSAGES_MAX_OFFSET = MESSAGES.maxOffset;
+const TEXT_CHARS = MESSAGES.textChars;
+const TOOL_JSON_CHARS = MESSAGES.toolJsonChars;
+/**
+ * The longest message a plugin may post, from the table: room is left for
+ * the author tag dx adds, within a note's 32,000 characters.
+ */
+export const THREAD_POST_MAX_CHARS =
+  PLUGIN_OPERATIONS["threads.append"].limits.textChars;
 
 export type ThreadReachAccess = "owner" | "contribute" | "view";
 

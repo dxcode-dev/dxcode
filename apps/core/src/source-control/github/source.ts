@@ -37,6 +37,7 @@ import {
   githubRuntimeBroker,
 } from "./runtime.js";
 import { GITHUB_CONFIG_DIRECTORY } from "./runtime-adapter.js";
+import { githubTokenRenewal } from "./token-renewer.js";
 
 const providerFailure = (cause: unknown) => {
   if (cause instanceof SourceControlAccessDenied) return cause;
@@ -370,6 +371,7 @@ export const githubSourceControlProvider: SourceControlProvider = {
       }),
   },
   cli: githubCli,
+  tokenRenewal: githubTokenRenewal,
   push: {
     workflowPaths: [".github/workflows"],
     workflowOperation: "workflow-write",

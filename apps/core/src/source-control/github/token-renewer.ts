@@ -6,16 +6,20 @@ import {
   IntegrationCredentialVault,
   IntegrationCredentialVaultD1,
 } from "../../settings/integrations/credential-vault.js";
+import {
+  type ProviderTokenRenewal,
+  sweepTokenRenewals,
+  type TokenRenewalRequest,
+  tokenRenewerFor,
+} from "../token-renewal.js";
 import { loadGitHubAppConfiguration } from "./configuration.js";
 import { createGitHubProvider } from "./provider-http.js";
 import {
   createGitHubRenewal,
   type GitHubRenewer,
-  memoryRenewalJournals,
   RENEW_BEFORE_MS,
   type RenewalJournal,
-  type RenewalOutcome,
-  serializedRenewer,
+  type RenewalRequest,
 } from "./token-renewal.js";
 
 /** The renewal for one authorization, built from a deployment's bindings. */
@@ -43,100 +47,129 @@ export const renewalFor = async (
   });
 };
 
-const inProcess = new WeakMap<D1Database, GitHubRenewer>();
-
 /**
- * Who renews an authorization's user token: its Durable Object where the
- * deployment binds one, otherwise this isolate, one renewal per
- * authorization at a time.
+ * GitHub's part of token renewal (`../token-renewal.ts`): its renewal,
+ * which subjects are due, and the journal its former coordinator object may
+ * still hold.
  */
-export const githubRenewerFor = (
-  bindings: Bindings,
-  db: D1Database,
-): GitHubRenewer => {
-  const namespace = bindings.GITHUB_TOKEN_COORDINATOR;
-  if (namespace !== undefined)
-    return {
-      renew: (request) =>
-        namespace
-          .get(namespace.idFromName(request.authorizationId))
-          .renew(request) as Promise<RenewalOutcome>,
-    };
-  const cached = inProcess.get(db);
-  if (cached !== undefined) return cached;
-  const journals = memoryRenewalJournals();
-  const renewer = serializedRenewer(() => ({
-    renew: async (request) =>
-      (await renewalFor(bindings, db, journals)).renew(request),
-  }));
-  inProcess.set(db, renewer);
-  return renewer;
-};
-
-const SWEEP_LIMIT = 50;
-const SWEEP_CONCURRENCY = 5;
-
-/**
- * The cron's part: every active authorization whose renewal is due is
- * renewed, whether or not anyone is using dx. Due means an hour or less
- * before the access token expires, or a retry time after a failure has
- * passed.
- */
-export const sweepGitHubRenewals = async (
-  bindings: Bindings,
-  scheduledTime: number,
-) => {
-  const db = bindings.DB;
-  if (
-    db === undefined ||
-    bindings.DX_RUNTIME_MODE === "local" ||
-    !bindings.DX_INTEGRATION_GITHUB_APP?.trim()
-  )
-    return;
-  const due = await db
-    .prepare(
-      `SELECT id, user_id FROM github_user_authorization
+export const githubTokenRenewal: ProviderTokenRenewal = {
+  configured: (bindings) => Boolean(bindings.DX_INTEGRATION_GITHUB_APP?.trim()),
+  due: async (db, scheduledTime, limit) =>
+    (
+      await db
+        .prepare(
+          `SELECT id, user_id FROM github_user_authorization
         WHERE status = 'active'
           AND refresh_token_reference_id IS NOT NULL
           AND expires_at IS NOT NULL
           AND ((next_renewal_at IS NOT NULL AND next_renewal_at <= ?1)
                OR (next_renewal_at IS NULL AND expires_at <= ?2))
         ORDER BY COALESCE(next_renewal_at, expires_at)
-        LIMIT ${SWEEP_LIMIT}`,
-    )
-    .bind(
-      new Date(scheduledTime).toISOString(),
-      new Date(scheduledTime + RENEW_BEFORE_MS).toISOString(),
-    )
-    .all<{ id: string; user_id: string }>();
-  if (due.results.length === 0) return;
-  const renewer = githubRenewerFor(bindings, db);
-  const outcomes: Array<RenewalOutcome["outcome"]> = [];
-  const queue = [...due.results];
-  await Promise.all(
-    Array.from({ length: SWEEP_CONCURRENCY }, async () => {
-      for (let next = queue.shift(); next; next = queue.shift()) {
-        const result = await renewer
-          .renew({
-            authorizationId: next.id,
-            userId: next.user_id,
-            trigger: "schedule",
-          })
-          .catch((): RenewalOutcome => ({ outcome: "unavailable" }));
-        outcomes.push(result.outcome);
-      }
+        LIMIT ${limit}`,
+        )
+        .bind(
+          new Date(scheduledTime).toISOString(),
+          new Date(scheduledTime + RENEW_BEFORE_MS).toISOString(),
+        )
+        .all<{ id: string; user_id: string }>()
+    ).results.map((row) => ({ subjectId: row.id, userId: row.user_id })),
+  renewal: async ({ bindings, db, journalFor, fetcher }) => {
+    const renewal = await renewalFor(
+      bindings,
+      db,
+      journalFor as (subjectId: string) => RenewalJournal,
+      fetcher,
+    );
+    return { renew: (request) => renewal.renew(toProviderRequest(request)) };
+  },
+  takeLegacyJournal: async (bindings, subjectId) => {
+    const namespace = bindings.GITHUB_TOKEN_COORDINATOR;
+    return namespace === undefined
+      ? undefined
+      : namespace.get(namespace.idFromName(subjectId)).takeJournal();
+  },
+  configurationFailure: (request) =>
+    sourceControlLogger.warn("GitHub user token refresh settled.", {
+      event: "github_user_token_refresh",
+      authorizationId: request.subjectId,
+      trigger: request.trigger,
+      outcome: "retryable",
+      reason: "configuration",
     }),
-  );
-  sourceControlLogger.info("GitHub renewal sweep settled.", {
-    event: "github_token_renewal_sweep",
-    due: due.results.length,
-    renewed: outcomes.filter((outcome) => outcome === "renewed").length,
-    current: outcomes.filter((outcome) => outcome === "current").length,
-    failed: outcomes.filter(
-      (outcome) => outcome === "unavailable" || outcome === "rate-limited",
-    ).length,
-    reauthorizationRequired: outcomes.filter(
-      (outcome) => outcome === "reauthorization-required",
-    ).length,
-  });
+  sweep: (bindings, scheduledTime) =>
+    sweepGitHubRenewals(bindings, scheduledTime),
 };
+
+const toProviderRequest = (request: TokenRenewalRequest): RenewalRequest => ({
+  authorizationId: request.subjectId,
+  userId: request.userId,
+  trigger: request.trigger,
+});
+
+/**
+ * Who renews a GitHub subject's tokens: the shared coordinator object
+ * where the deployment binds one, otherwise this isolate, one renewal per
+ * subject at a time.
+ */
+export const githubRenewerFor = (
+  bindings: Bindings,
+  db: D1Database,
+  fetcher?: typeof fetch,
+): GitHubRenewer => {
+  const renewer = tokenRenewerFor("github", {
+    db,
+    coordinator: bindings.SOURCE_CONTROL_TOKEN_COORDINATOR,
+    renewHere: (journalFor) =>
+      githubTokenRenewal.renewal({
+        bindings,
+        db,
+        journalFor,
+        ...(fetcher === undefined ? {} : { fetcher }),
+      }),
+    isolated: fetcher !== undefined,
+  });
+  return {
+    renew: (request) =>
+      renewer.renew({
+        subjectId: request.authorizationId,
+        userId: request.userId,
+        trigger: request.trigger,
+      }),
+  };
+};
+
+/**
+ * The cron's part: every active subject whose renewal is due is renewed,
+ * whether or not anyone is using dx.
+ */
+export const sweepGitHubRenewals = (
+  bindings: Bindings,
+  scheduledTime: number,
+  fetcher?: typeof fetch,
+) =>
+  sweepTokenRenewals(
+    { id: "github", displayName: "GitHub" },
+    githubTokenRenewal,
+    {
+      db: bindings.DB,
+      enabled:
+        bindings.DX_RUNTIME_MODE !== "local" &&
+        githubTokenRenewal.configured(bindings),
+      renewer: () =>
+        bindings.DB === undefined
+          ? { renew: async () => ({ outcome: "unavailable" as const }) }
+          : tokenRenewerFor("github", {
+              db: bindings.DB,
+              coordinator: bindings.SOURCE_CONTROL_TOKEN_COORDINATOR,
+              renewHere: (journalFor) =>
+                githubTokenRenewal.renewal({
+                  bindings,
+                  db: bindings.DB as D1Database,
+                  journalFor,
+                  ...(fetcher === undefined ? {} : { fetcher }),
+                }),
+              isolated: fetcher !== undefined,
+            }),
+    },
+    scheduledTime,
+  );

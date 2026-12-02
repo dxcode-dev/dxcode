@@ -472,6 +472,12 @@
       "deletedClasses": ["PluginStreamRelay"],
       "sha256": "23b7fa3c0e05a980d5b54b73390909f013f00c5ead1143d0e5b84e54408b21a3",
       "classification": "destructive"
+    },
+    {
+      "tag": "v14-source-control-token-coordinator",
+      "newSqliteClasses": ["SourceControlTokenCoordinatorObject"],
+      "sha256": "b8f7ac4eb0ce761c2a4d0194790c9a53dd19287b4a5baa73add679564059ae7b",
+      "classification": "non-destructive"
     }
   ]
 }

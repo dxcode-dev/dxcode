@@ -173,8 +173,8 @@ beforeEach(async () => {
        VALUES (?1, ?3, 'Nightly', 'Run it', 'FREQ=DAILY', 'UTC', 'Daily', 'existing', 1, 'now', 'now', 'now'),
               (?2, ?3, 'Nightly', 'Run it', 'FREQ=DAILY', 'UTC', 'Daily', 'existing', 1, 'now', 'now', 'now')`,
     ).bind(memberThread.id, memberPrivateThread.id, member),
-    // Workspace secrets and keys, and the member's own personal key, which
-    // must survive.
+    // Workspace secrets and keys, and the member's own personal key and
+    // variable, which must survive.
     env.DB.prepare(
       `INSERT INTO model_credential (id, scope, target_id, name, envelope_version,
          key_version, value_nonce, ciphertext, wrapped_key_nonce, wrapped_key,
@@ -194,7 +194,9 @@ beforeEach(async () => {
          envelope_version, key_version, value_nonce, ciphertext,
          wrapped_key_nonce, wrapped_key, created_at, updated_at, rotated_at)
        VALUES ('wsdel-env-ws', 'workspace', ?1, 'TEAM_TOKEN', 'secret', 1, 1, ?3, ?4, ?5, ?6, 'now', 'now', 'now'),
-              ('wsdel-env-prj', 'project', ?2, 'PROJECT_TOKEN', 'secret', 1, 1, ?3, ?4, ?5, ?6, 'now', 'now', 'now')`,
+              ('wsdel-env-prj', 'project', ?2, 'PROJECT_TOKEN', 'secret', 1, 1, ?3, ?4, ?5, ?6, 'now', 'now', 'now'),
+              ('wsdel-env-me', 'personal', ?7, 'MY_TOKEN', 'secret', 1, 1, ?3, ?4, ?5, ?6, 'now', 'now', 'now')
+       ON CONFLICT DO NOTHING`,
     ).bind(
       workspaceId,
       workspaceProject.id,
@@ -202,6 +204,7 @@ beforeEach(async () => {
       fakeEnvelope.ciphertext,
       fakeEnvelope.wrappedNonce,
       fakeEnvelope.wrappedKey,
+      member,
     ),
     // Dictation terms for this workspace, and for another, which must survive.
     env.DB.prepare(
@@ -456,6 +459,11 @@ describe("deleting a workspace in workerd with real D1", () => {
     expect(
       await count(
         "SELECT count(*) AS n FROM model_credential WHERE id = 'wsdel-cred-me'",
+      ),
+    ).toBe(1);
+    expect(
+      await count(
+        "SELECT count(*) AS n FROM environment_variable WHERE id = 'wsdel-env-me'",
       ),
     ).toBe(1);
     expect(

@@ -14,6 +14,7 @@ export {
   type PluginHookTimeout,
   pluginHook,
 } from "./hooks.js";
+export { PLUGIN_LIMITS, type PluginLimits } from "./limits.js";
 export {
   DISPATCHER_REFUSALS,
   defineOperation,
@@ -21,6 +22,7 @@ export {
   type PluginCallGrant,
   type PluginCallGrants,
   type PluginOperationArgument,
+  type PluginOperationAudit,
   type PluginOperationForm,
   type PluginOperationSpec,
   type PluginRefusal,

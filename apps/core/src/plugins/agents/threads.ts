@@ -393,9 +393,6 @@ export const startAgentThread = async (
   };
 };
 
-/** The longest an agent's answer is waited for. */
-export const AGENT_RUN_MAX_MS = 30 * 60_000;
-export const AGENT_RUN_DEFAULT_MS = 10 * 60_000;
 const POLL_MS = 2_000;
 const HINT_RECHECK_MS = 10_000;
 
