@@ -7,6 +7,7 @@ import {
 } from "@dx/api";
 import type { FlueConversationPart } from "@flue/sdk";
 import { categoryForPart } from "./transcript-activity-projection.js";
+import { latestUpdate } from "./transcript-latest-update.js";
 import type {
   TranscriptRow,
   TranscriptViewModel,
@@ -192,8 +193,21 @@ const rowItem = (row: TranscriptRow): TranscriptItem => {
   }
 };
 
-const turnItem = (turn: TranscriptViewModel["turns"][number]) =>
-  ({
+const turnItem = (
+  turn: TranscriptViewModel["turns"][number],
+  rows: ReadonlyMap<string, TranscriptRow>,
+) => {
+  const update =
+    turn.status === "active"
+      ? latestUpdate(
+          turn,
+          turn.rowIds.flatMap((id) => {
+            const row = rows.get(id);
+            return row === undefined ? [] : [row];
+          }),
+        )
+      : undefined;
+  return {
     id: turn.id,
     status: turn.status,
     ...(turn.durationMs === undefined ? {} : { durationMs: turn.durationMs }),
@@ -208,7 +222,9 @@ const turnItem = (turn: TranscriptViewModel["turns"][number]) =>
             pinned: [...turn.workDisclosure.pinnedRowIds],
           },
         }),
-  }) satisfies TranscriptTurnItem;
+    ...(update === undefined ? {} : { update }),
+  } satisfies TranscriptTurnItem;
+};
 
 /** Items made once per row object, so an unchanged row keeps its item. */
 const items = new WeakMap<TranscriptRow, TranscriptItem>();
@@ -232,7 +248,7 @@ export const transcriptItems = (
 ): TranscriptItems => {
   const rows = new Map(model.rows.map((row) => [row.id, row] as const));
   return {
-    turns: model.turns.map(turnItem),
+    turns: model.turns.map((turn) => turnItem(turn, rows)),
     items: model.turns.flatMap((turn) =>
       turn.rowIds.flatMap((id) => {
         const row = rows.get(id);

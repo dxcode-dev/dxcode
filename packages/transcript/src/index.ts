@@ -10,6 +10,7 @@ export * from "./skill-activation.js";
 export * from "./subagent-view.js";
 export * from "./transcript-activity-projection.js";
 export * from "./transcript-items.js";
+export * from "./transcript-latest-update.js";
 export * from "./transcript-progress.js";
 export * from "./transcript-view-model.js";
 export * from "./withdrawn-sends.js";

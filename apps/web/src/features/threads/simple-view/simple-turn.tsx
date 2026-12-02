@@ -38,29 +38,43 @@ const elapsedText = (startedAt: number | undefined, now: number) => {
 };
 
 /**
- * What a running turn shows instead of its steps: a breathing dot, what
- * the agent is doing in plain words, and, after a minute, for how long.
+ * What a running turn shows instead of its steps: a breathing dot, the
+ * agent's latest message (or, before its first, what it is doing in plain
+ * words), and, after a minute, for how long.
  */
 export function SimpleWorkingLine({
   activity,
+  update,
   startedAt,
 }: {
   readonly activity: SimpleActivity;
+  /** The agent's latest message as plain words; replaces the activity. */
+  readonly update?: string;
   /** When the turn began, in epoch ms; the time shows after a minute. */
   readonly startedAt?: number;
 }) {
   const elapsed = useTimeText((now) => elapsedText(startedAt, now));
-  const text = SIMPLE_ACTIVITY_TEXT[activity];
+  const text = update ?? SIMPLE_ACTIVITY_TEXT[activity];
   return (
-    <div className="simple-turn-status" data-state="working">
+    <div
+      className="simple-turn-status"
+      data-state="working"
+      data-kind={update === undefined ? "activity" : "update"}
+    >
       <ProcessingIndicator
         accessibleLabel={elapsed === "" ? text : `${text}, ${elapsed}`}
         label={
           <span className="simple-turn-status-text">
-            {/* Keyed so each new step fades in rather than swapping. */}
-            <span key={activity} className="simple-turn-activity">
-              {text}
-            </span>
+            {/* Keyed so each new step or message fades in, not swaps. */}
+            {update === undefined ? (
+              <span key={activity} className="simple-turn-activity">
+                {text}
+              </span>
+            ) : (
+              <span key={update} className="simple-turn-update">
+                {update}
+              </span>
+            )}
             {elapsed === "" ? null : (
               <span className="simple-turn-elapsed">{elapsed}</span>
             )}
@@ -158,7 +172,7 @@ function SimpleTurnLinks({
  * One turn in the Simple thread view (Settings → Appearance → Thread View):
  * the person's message, the cards and media the agent showed, and its
  * answer. A turn that ended early adds one line saying so. While it runs, a
- * single line says what the agent is doing.
+ * single line carries the agent's latest message, or what it is doing.
  */
 export function SimpleTranscriptTurn({
   turn,
@@ -204,6 +218,7 @@ export function SimpleTranscriptTurn({
         processing ? (
           <SimpleWorkingLine
             activity={simple.activity}
+            {...(simple.update === undefined ? {} : { update: simple.update })}
             {...(simple.startedAt === undefined
               ? {}
               : { startedAt: simple.startedAt })}

@@ -98,7 +98,9 @@ export const deliver = (env) => Threads.fromEnv(env);`,
   ],
   "plugin-limit-literals": [
     "plugins/worker-host/shell.ts",
-    `export const cwdOf = (cwd) => (cwd.length > 512 ? undefined : cwd);`,
+    `import { PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
+export const exec = PLUGIN_OPERATIONS.exec;
+export const cwdOf = (cwd) => (cwd.length > 512 ? undefined : cwd);`,
   ],
   "tool-name-literals": [
     "spaces/kept-tools.ts",
@@ -932,13 +934,70 @@ export const source = \`const OUTPUT = \${limit("exec", "outputBytes")};\`;`,
     "Only the limit no code reads counts",
   );
   assert.deepEqual(counts()["plugin-limit-literals"], {});
+  // A number compared where an operation is bound counts: a binding outside
+  // plugins/, and a file beside one under plugins/. A folder that binds no
+  // operation, and a file outside plugins/ that reads no limit, do not.
+  write(
+    "notifications/plugin-send.ts",
+    `import { PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
+export const LIMITS = PLUGIN_OPERATIONS["notifications.send"];
+export const ok = (key) => key.length <= 128;`,
+  );
+  write(
+    "plugins/store/keys.ts",
+    `export const ok = (keys) => keys.length < 1000;`,
+  );
+  write(
+    "plugins/media/image.ts",
+    `export const png = (bytes) => bytes[0] === 137 && bytes.length > 8;`,
+  );
+  write("notifications/quiet.ts", `export const quiet = (hour) => hour >= 22;`);
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0);
+  assert.deepEqual(
+    counts()["plugin-limit-literals"],
+    {
+      "apps/core/src/notifications/plugin-send.ts": 1,
+      "apps/core/src/plugins/store/keys.ts": 1,
+    },
+    "Where an operation is bound, a compared number counts",
+  );
   for (const path of [
     "../../../packages/plugin-api/src/limits.ts",
     "plugins/store/store.ts",
     "plugins/worker-host/host.ts",
     "plugins/worker-host/runtime.ts",
+    "notifications/plugin-send.ts",
+    "plugins/store/keys.ts",
+    "plugins/media/image.ts",
+    "notifications/quiet.ts",
   ])
     remove(path);
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0, "The tree is clean again");
+
+  // --rises-only, as the workflow runs main's copy with main's baseline: a
+  // count that fell passes, a count that rose fails.
+  write("mail/deliver.ts", violations["route-calls"][1]);
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0);
+  remove("mail/deliver.ts");
+  assert.equal(check().status, 1, "A fall asks for --update");
+  assert.equal(
+    check("--rises-only").status,
+    0,
+    "--rises-only lets a fall pass",
+  );
+  write("mail/deliver.ts", violations["route-calls"][1]);
+  write("mail/wake.ts", violations["route-calls"][1]);
+  const risesOnly = check("--rises-only");
+  assert.equal(risesOnly.status, 1, "--rises-only fails a rise");
+  assert.match(
+    risesOnly.output,
+    /apps\/core\/src\/mail\/wake\.ts: 1 \(baseline 0\)/,
+  );
+  remove("mail/wake.ts");
+  remove("mail/deliver.ts");
   rmSync(baseline);
   assert.equal(check("--update").status, 0, "The tree is clean again");
 

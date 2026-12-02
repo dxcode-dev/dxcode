@@ -118,6 +118,14 @@ export const TranscriptTurnItemSchema = Schema.Struct({
       pinned: Schema.Array(Schema.String),
     }),
   ),
+  /**
+   * While the turn runs, the agent's latest finished message as plain
+   * words, at most 280 characters: the line a Simple view shows, such as
+   * "14 files use the old SDK. Updating them now." Absent before its first
+   * message, once the turn ends, and when that message carries a view or
+   * media, which the turn's items show already.
+   */
+  update: Schema.optional(Schema.String),
 });
 
 export type TranscriptTurnItem = typeof TranscriptTurnItemSchema.Type;

@@ -20,7 +20,8 @@
 //   X.layer of such a service) anywhere but where the Worker or a Durable
 //   Object starts.
 // - unread-plugin-limits: limits in PLUGIN_LIMITS that no code reads.
-// - plugin-limit-literals: numbers compared in plugins/worker-host/.
+// - plugin-limit-literals: numbers compared where plugin operations are
+//   bound.
 //
 // The first six counts read apps/core/src; tool-name-literals also reads
 // packages/transcript/src and apps/web/src, which keep their own lists.
@@ -75,7 +76,7 @@ export const COUNTS = {
   "unread-plugin-limits":
     "Limits in PLUGIN_LIMITS (packages/plugin-api/src/limits.ts) that no code in Core, packages/*/src, or the web app reads, listed as operation.limit. A limit nothing reads limits nothing, or is enforced by a number written elsewhere. Read it from the table: PLUGIN_OPERATIONS[op].limits.name, PLUGIN_LIMITS[op].name, or limit(op, name) in the runtime source.",
   "plugin-limit-literals":
-    "Numbers other than 0 and 1 compared with <, <=, >, or >= in plugins/worker-host/. A limit is written once, in PLUGIN_LIMITS: add it there and read it from the operation table, or name the constant where its meaning is not a plugin limit.",
+    "Numbers other than 0 and 1 compared with <, <=, >, or >= in every folder under plugins/ that holds a file reading the operation table or PLUGIN_LIMITS (where operations are bound), and in each such file elsewhere, such as notifications/plugin-send.ts. A limit is written once, in PLUGIN_LIMITS: add it there and read it from the operation table, or name the constant where its meaning is not a plugin limit.",
   "tool-name-literals":
     'Strings equal to a dx agent tool\'s name (one with an underscore, from packages/domain/src/agent-tools/catalog.ts) in Core, the transcript package, or the web app, other than a tool\'s own `name:` and agentTool("…") arguments. Derive the list from the catalog (agentToolsWhere, agentToolEntry) or write the name as agentTool("…").',
 };
@@ -158,8 +159,23 @@ const WORKER_ENTRY = "cloudflare.ts";
 /** The one place plugin limits are written, and where its readers live. */
 const PLUGIN_LIMITS_FILE = "packages/plugin-api/src/limits.ts";
 const PLUGIN_LIMIT_READERS = [CORE_SOURCE, "apps/web/src"];
-/** Where plugin-limit-literals looks, under apps/core/src. */
-const PLUGIN_HOST = "plugins/worker-host/";
+/**
+ * Whether a file reads the operation table or PLUGIN_LIMITS. plugin-limit-
+ * literals looks in every folder under plugins/ that holds such a file (an
+ * operation's binding lives there), and in each such file elsewhere, such
+ * as notifications/plugin-send.ts.
+ */
+const PLUGIN_MODULE = "plugins/";
+const readsOperationTable = (ast) => {
+  let reads = false;
+  traverse(ast, {
+    Identifier(node) {
+      if (["PLUGIN_OPERATIONS", "PLUGIN_LIMITS"].includes(node.node.name))
+        reads = true;
+    },
+  });
+  return reads;
+};
 
 /** The harness module, the one place that may read `claude-code` ids. */
 const HARNESS_OWNER = "claude-code";
@@ -1604,6 +1620,10 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
   const imports = new Map();
   const writers = new Map();
   const sources = [];
+  // plugin-limit-literals: the folders under plugins/ that bind operations,
+  // and the files that may compare a copied limit.
+  const bindingFolders = new Set();
+  const literalCandidates = [];
   for (const absolutePath of walk(sourceRoot)
     .filter(isProductionSource)
     .sort()) {
@@ -1635,8 +1655,16 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
     ))
       counts["entry-bypass"][`${path} > ${CORE_SOURCE}/${folder}`] = count;
     record("bindings-parameter", bindingsParameters(ast));
-    if (sourcePath.startsWith(PLUGIN_HOST))
-      record("plugin-limit-literals", comparedNumbers(ast));
+    const tableReader = readsOperationTable(ast);
+    if (tableReader && sourcePath.startsWith(PLUGIN_MODULE))
+      bindingFolders.add(dirname(sourcePath));
+    if (tableReader || sourcePath.startsWith(PLUGIN_MODULE))
+      literalCandidates.push({
+        path,
+        sourcePath,
+        tableReader,
+        count: comparedNumbers(ast),
+      });
     if (usesThreadAgentHelpers(ast, sourcePath)) threadAgentUses.push(path);
     if (countsPluginRates(ast, sourcePath)) rateCounts.push(path);
     const targets = imports.get(module) ?? new Set();
@@ -1671,6 +1699,9 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
       if (literals > 0) counts["tool-name-literals"][path] = literals;
     }
   counts["contract-handles"] = contractHandles(root, exported, sources);
+  for (const { path, sourcePath, tableReader, count } of literalCandidates)
+    if (count > 0 && (tableReader || bindingFolders.has(dirname(sourcePath))))
+      counts["plugin-limit-literals"][path] = count;
   counts["service-built-outside-entry"] = servicesBuiltOutsideEntries(
     sources,
     sourceRoot,
@@ -1799,30 +1830,35 @@ const mainBaseline = (root, baselinePath) => {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     });
+  let base;
   try {
     const top = git("rev-parse", "--show-toplevel").trim();
     if (resolve(top) !== resolve(root)) return undefined;
-    const base = git("merge-base", "HEAD", "origin/main").trim();
-    const path = normalized(relative(root, baselinePath));
-    // A change to this script changes what is measured, so a count may rise
-    // with it: the guard then reports instead of failing, and the change is
-    // reviewed as a change to the rules.
-    const script = normalized(relative(root, fileURLToPath(import.meta.url)));
-    let scriptChanged = false;
-    if (!script.startsWith("../"))
-      try {
-        git("diff", "--quiet", base, "--", script);
-      } catch {
-        scriptChanged = true;
-      }
-    return {
-      base: base.slice(0, 9),
-      counts: JSON.parse(git("show", `${base}:${path}`)),
-      scriptChanged,
-    };
+    base = git("merge-base", "HEAD", "origin/main").trim();
   } catch {
     return undefined;
   }
+  // From here a failure is the check's own, not a tree without main: it
+  // fails rather than skip the guard (a partial clone without credentials
+  // cannot read the blobs, and skipped it silently).
+  const path = normalized(relative(root, baselinePath));
+  // A change to this script changes what is measured, so a count may rise
+  // with it: the guard then reports instead of failing, and the change is
+  // reviewed as a change to the rules.
+  const script = normalized(relative(root, fileURLToPath(import.meta.url)));
+  let scriptChanged = false;
+  if (!script.startsWith("../"))
+    try {
+      git("diff", "--quiet", base, "--", script);
+    } catch (error) {
+      if (error.status !== 1) throw error;
+      scriptChanged = true;
+    }
+  return {
+    base: base.slice(0, 9),
+    counts: JSON.parse(git("show", `${base}:${path}`)),
+    scriptChanged,
+  };
 };
 
 /**
@@ -1962,6 +1998,14 @@ const main = () => {
     console.error("Core architecture check failed (wiki/code-ownership.md):");
     printRisen();
     process.exitCode = 1;
+  }
+  // --rises-only: the pull-request workflow runs main's copy of this script
+  // against the pull request's tree with main's baseline. There only a rise
+  // fails; a count that fell or a new module is the pull request's to record.
+  if (process.argv.includes("--rises-only")) {
+    if (process.exitCode !== 1)
+      console.log("No count rises above the given baseline.");
+    return;
   }
   if (stale.length > 0) {
     console.error(

@@ -1,6 +1,7 @@
 import { Type } from "@earendil-works/pi-ai";
 import type { Sandbox, SandboxToolFactory } from "@flue/runtime";
 import { getLogger } from "@logtape/logtape";
+import { withOneCommandLease } from "../../../execution/command-lease.js";
 import { SecretMaskingFailed } from "../../../settings/environment-variables/masking.js";
 import { environmentMaskerOf } from "../../../settings/environment-variables/sandbox.js";
 import { shellDefinitions } from "./definitions.js";
@@ -170,7 +171,7 @@ const runDirect = async (
   };
 };
 
-export const createShellTools = (
+const createCallTools = (
   sandbox: Sandbox,
   options?: { defaultWorkdir?: string },
 ): AgentTool[] =>
@@ -391,4 +392,19 @@ ${readScript(index === 2 ? 1000 : wait, context)}`,
         details: { pid, running, exitCode },
       };
     },
+  }));
+
+/**
+ * A call's start, wait, and stop share one Changes lease and one settle, so
+ * the lease covers a command from its start until the call returns. A
+ * command left running after that is followed by shell_command_status,
+ * whose read takes its own.
+ */
+export const createShellTools = (
+  sandbox: Sandbox,
+  options?: { defaultWorkdir?: string },
+): AgentTool[] =>
+  createCallTools(sandbox, options).map((tool) => ({
+    ...tool,
+    execute: (...args) => withOneCommandLease(() => tool.execute(...args)),
   }));

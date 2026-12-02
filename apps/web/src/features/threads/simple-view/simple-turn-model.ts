@@ -1,8 +1,10 @@
 import type { TranscriptRow, TranscriptTurn } from "@dx/client";
 import {
+  carriesViewOrMedia,
   categoryForPart,
   isArtifactCardPart,
   isMcpAppPart,
+  latestUpdate,
   type ToolPart,
   type WorkRow,
 } from "@dx/client";
@@ -14,7 +16,8 @@ import { toolContentText } from "../tool-output-media-model.js";
  * deliberately showed, and its answer. Tool calls, thinking, and the
  * agent's narration between them stay in the Thread (and in the model's
  * history) but are left out of the view, as a Space leaves its
- * coordinator's transcript out of its posts.
+ * coordinator's transcript out of its posts. While the turn runs, its
+ * working line carries the agent's latest message.
  */
 export interface SimpleTurn {
   /** The person's messages that opened or steered the turn. */
@@ -35,6 +38,13 @@ export interface SimpleTurn {
   readonly links: ReadonlyArray<SimpleLink>;
   /** What the agent is doing right now, in plain words. */
   readonly activity: SimpleActivity;
+  /**
+   * While the turn runs, the last message the agent finished writing, as
+   * plain words, such as "14 files use the old SDK. Updating them now."
+   * Absent before its first message, and when that message is one the
+   * view already shows. See `latestUpdate` in @dx/transcript.
+   */
+  readonly update?: string;
   readonly outcome: "working" | "done" | "stopped" | "failed";
   /** When the person's message was sent, to count a running turn's time. */
   readonly startedAt?: number;
@@ -80,13 +90,10 @@ const isWork = (row: TranscriptRow): row is WorkRow =>
 const toolOf = (row: TranscriptRow): ToolPart | undefined =>
   isWork(row) && row.part.type === "dynamic-tool" ? row.part : undefined;
 
-/** A fenced dx-view, or a Markdown image (which also plays video). */
-const RICH_MARKDOWN = /```dx-view\b|!\[[^\]]*\]\([^)\s]+/;
-
 /** A message the agent wrote to be seen: it carries a view or media. */
 export const isShownProse = (row: TranscriptRow) =>
   (row.kind === "assistant-prose" || row.kind === "final-answer") &&
-  RICH_MARKDOWN.test(row.text);
+  carriesViewOrMedia(row.text);
 
 /**
  * A card the agent made for the person: an artifact, an MCP App, or a
@@ -279,6 +286,8 @@ export const simpleTurn = (
     const part = toolOf(row);
     return part !== undefined && isMediaPart(part) ? [part] : [];
   });
+  // The same words Core sends on the turn's wire item (`latestUpdate`).
+  const update = working ? latestUpdate(turn, body) : undefined;
   const startedAt = timeOf(prompts[0]);
   const endedAt = timeOf(answer.at(-1));
   const durationMs =
@@ -294,6 +303,7 @@ export const simpleTurn = (
     mediaParts,
     links: working ? [] : linksOf(hidden, visibleText),
     activity: activityOf(body),
+    ...(update === undefined ? {} : { update }),
     outcome: working
       ? "working"
       : turn.status === "completed"

@@ -1,3 +1,4 @@
+import { agentTool } from "@dx/domain";
 import type {
   FlueConversationFinalOutput,
   FlueConversationMessage,
@@ -339,6 +340,35 @@ export const running = (minutes: number) =>
       ],
     ],
   });
+
+/**
+ * A running turn whose agent has finished one message and is writing the
+ * next: the line keeps the finished one until the next is whole.
+ */
+export const runningWhileWriting = turn({
+  id: "turn-running-writing",
+  ask: "Find out why the nightly export is empty.",
+  sent: minutesAgo(2),
+  outcome: "running",
+  steps: [
+    [
+      tool(
+        agentTool("shell_command"),
+        { command: "tail -n 50 logs/export.log" },
+        "…",
+      ),
+      text(
+        "The export job reads from the **old** `reports_v1` table, which has been empty since the migration. Checking which job still points at it.",
+      ),
+      tool(
+        agentTool("shell_command"),
+        { command: "rg -n reports_v1 jobs/" },
+        "jobs/x.ts",
+      ),
+      text("Found the job that still reads repo", true),
+    ],
+  ],
+});
 
 /** A turn that just began: only the person's message so far. */
 export const justStarted = turn({

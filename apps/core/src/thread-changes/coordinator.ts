@@ -34,6 +34,13 @@ export interface ThreadChangesCoordinator {
       readonly detectUnchanged?: boolean;
       /** A lease the caller already took (in its authorization's batch). */
       readonly lease?: ThreadChangesMutationLease;
+      /**
+       * Keeps the lease past this operation: offered the settle (release
+       * and refresh) as soon as the lease is taken, the caller returns true
+       * to run it once itself, after its later operations under the same
+       * lease. Otherwise the mutation settles after this operation.
+       */
+      readonly keep?: (settle: () => Promise<void>) => boolean;
     },
   ) => Promise<A>;
 }
@@ -366,6 +373,7 @@ export const makeThreadChangesCoordinator = (input: {
     options?: {
       readonly detectUnchanged?: boolean;
       readonly lease?: ThreadChangesMutationLease;
+      readonly keep?: (settle: () => Promise<void>) => boolean;
     },
     repair = false,
   ) => {
@@ -373,13 +381,6 @@ export const makeThreadChangesCoordinator = (input: {
       options?.lease ??
       (await repository.beginMutation(input.threadId, MUTATION_LEASE_MS));
     const stopMaintainingLease = maintainMutationLease(input.threadId, lease);
-    let operationResult: { readonly value: A } | undefined;
-    let operationFailure: unknown;
-    try {
-      operationResult = { value: await operation() };
-    } catch (cause) {
-      operationFailure = cause;
-    }
     const settle = async () => {
       await stopMaintainingLease();
       // The release and the refresh's reads share one round trip.
@@ -401,13 +402,24 @@ export const makeThreadChangesCoordinator = (input: {
     // returns while its lease settles. Its writes already happened, so the
     // Changes they make stay stale ("preview") until then, as during the
     // command itself.
-    if (repair || input.waitUntil === undefined) await settle();
-    else {
-      const settlement = settle().catch((cause: unknown) =>
-        logFailure(input.threadId, "mutation-settle", cause),
-      );
-      input.waitUntil(settlement);
+    const finish = async () => {
+      if (repair || input.waitUntil === undefined) await settle();
+      else {
+        const settlement = settle().catch((cause: unknown) =>
+          logFailure(input.threadId, "mutation-settle", cause),
+        );
+        input.waitUntil(settlement);
+      }
+    };
+    const kept = !repair && options?.keep?.(finish) === true;
+    let operationResult: { readonly value: A } | undefined;
+    let operationFailure: unknown;
+    try {
+      operationResult = { value: await operation() };
+    } catch (cause) {
+      operationFailure = cause;
     }
+    if (!kept) await finish();
     if (operationResult !== undefined) return operationResult.value;
     throw operationFailure;
   };
@@ -417,6 +429,7 @@ export const makeThreadChangesCoordinator = (input: {
     options?: {
       readonly detectUnchanged?: boolean;
       readonly lease?: ThreadChangesMutationLease;
+      readonly keep?: (settle: () => Promise<void>) => boolean;
     },
   ) => coordinateMutation(operation, options);
 

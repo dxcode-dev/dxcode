@@ -12,6 +12,8 @@ export interface D1Call {
   readonly method: string;
   /** Each statement's SQL, whitespace collapsed; one entry unless batched. */
   readonly sql: ReadonlyArray<string>;
+  /** The same statements as sent, for EXPLAIN QUERY PLAN (comments intact). */
+  readonly source: ReadonlyArray<string>;
   readonly startedAt: number;
   endedAt: number;
   /**
@@ -44,17 +46,19 @@ const compact = (sql: string) => sql.replace(/\s+/g, " ").trim();
 
 export const countD1Calls = (database: D1Database): D1CallCounter => {
   const calls: D1Call[] = [];
+  // Each wrapped statement's SQL as sent.
   const sqlOf = new WeakMap<object, string>();
   const realOf = new WeakMap<object, D1PreparedStatement>();
 
   const record = async <T>(
     method: string,
-    sql: ReadonlyArray<string>,
+    source: ReadonlyArray<string>,
     run: () => Promise<T>,
   ): Promise<T> => {
     const call: D1Call = {
       method,
-      sql,
+      sql: source.map(compact),
+      source,
       startedAt: performance.now(),
       endedAt: Number.NaN,
     };
@@ -97,7 +101,7 @@ export const countD1Calls = (database: D1Database): D1CallCounter => {
       get(inner, property) {
         const value = Reflect.get(inner, property, inner);
         if (property === "prepare")
-          return (sql: string) => statement(inner.prepare(sql), compact(sql));
+          return (sql: string) => statement(inner.prepare(sql), sql);
         if (property === "batch")
           return (statements: D1PreparedStatement[]) =>
             record(
@@ -107,8 +111,7 @@ export const countD1Calls = (database: D1Database): D1CallCounter => {
                 inner.batch(statements.map((item) => realOf.get(item) ?? item)),
             );
         if (property === "exec" && "exec" in inner)
-          return (sql: string) =>
-            record("exec", [compact(sql)], () => inner.exec(sql));
+          return (sql: string) => record("exec", [sql], () => inner.exec(sql));
         if (property === "withSession" && "withSession" in inner)
           return (constraint?: string) =>
             counted(inner.withSession(constraint));

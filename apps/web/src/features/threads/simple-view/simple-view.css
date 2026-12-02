@@ -54,6 +54,35 @@
     simple-turn-sweep 2.6s linear infinite;
 }
 
+/* The agent's latest message reads as its words: full color, no sweep, at
+   most two lines. The dot sits by its first line. */
+.simple-turn-status[data-kind="update"] {
+  align-items: flex-start;
+}
+.simple-turn-status[data-kind="update"] .processing-indicator {
+  align-items: flex-start;
+  min-width: 0;
+}
+.simple-turn-status[data-kind="update"] .processing-dot {
+  margin-top: calc((var(--leading-5) - 8px) / 2);
+}
+.simple-turn-status[data-kind="update"] .simple-turn-status-text {
+  min-width: 0;
+}
+.simple-turn-update {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  max-width: 65ch;
+  color: var(--foreground);
+  text-wrap: pretty;
+  animation: simple-turn-step-in var(--duration-normal) ease-out;
+}
+
+.simple-turn-elapsed {
+  flex: none;
+}
 .simple-turn-elapsed::before {
   margin-right: var(--space-2);
   content: "·";
@@ -126,7 +155,8 @@
 @media (prefers-reduced-motion: reduce) {
   .simple-turn-status[data-state="working"] .processing-dot,
   .simple-turn-status[data-state="working"] .processing-dot::after,
-  .simple-turn-activity {
+  .simple-turn-activity,
+  .simple-turn-update {
     animation: none;
   }
   .simple-turn-status[data-state="working"] .processing-dot::after {

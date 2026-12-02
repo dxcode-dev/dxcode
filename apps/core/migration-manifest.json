@@ -9,7 +9,8 @@
     "0022_release_v0.2.47.sql",
     "0029_release_v0.2.57.sql",
     "0066_release_v0.2.183.sql",
-    "0074_release_v0.2.215.sql"
+    "0074_release_v0.2.215.sql",
+    "0076_release_v0.2.221.sql"
   ],
   "d1": [
     {
@@ -391,6 +392,11 @@
       "filename": "0075_release_v0.2.220.sql",
       "sha256": "6db686cf41898f699dcd16bc3cc225cc34a7e4a9757e880b89496a36948bfab6",
       "classification": "non-destructive"
+    },
+    {
+      "filename": "0076_release_v0.2.221.sql",
+      "sha256": "095457480d242cb4f4ba1d87b9e1932fa15967974c470f7d534b77d8926cd15e",
+      "classification": "destructive"
     }
   ],
   "durableObjects": [

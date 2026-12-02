@@ -70,7 +70,13 @@ import type {
   CloudflareOpenPhase,
   CloudflareOpenPhaseReporter,
 } from "./cloudflare/provider.js";
-import { runWithCommandLease, takeCommandLease } from "./command-lease.js";
+import {
+  commandLeaseShared,
+  joinCommandScope,
+  runSharedMutation,
+  runWithCommandLease,
+  takeCommandLease,
+} from "./command-lease.js";
 import {
   authorizeActiveThread,
   commandEnvironmentRevision,
@@ -244,7 +250,9 @@ const kickDaemonActivation = (
  * Command authorization for a Thread whose commands Changes coordinates: a
  * command that can write files also takes its mutation lease in the same D1
  * batch, written only while the Thread is active (one round trip instead of
- * two). mkdir takes no lease, since directories never show in Changes.
+ * two). mkdir takes no lease, since directories never show in Changes, and
+ * neither does a command whose tool call already holds one
+ * (`withOneCommandLease`): it is only authorized.
  */
 export const authorizeCommandWithChangesLease =
   (
@@ -254,7 +262,7 @@ export const authorizeCommandWithChangesLease =
     admitted?: Promise<unknown>,
   ) =>
   async (kind: SandboxCommandKind) => {
-    if (kind === "mkdir") {
+    if (kind === "mkdir" || commandLeaseShared()) {
       await Promise.all([authorizeActiveThread(db, threadId), admitted]);
       return undefined;
     }
@@ -289,15 +297,15 @@ export const withCommandActivity = (
 ): SandboxFactory => ({
   async createSandbox(request) {
     const sandbox = await factory.createSandbox(request);
-    const admitted = async <A>(
-      kind: SandboxCommandKind,
-      run: () => Promise<A>,
-    ) => {
-      const lease = await authorizeCommand(kind);
-      return lease === undefined || lease === null
-        ? run()
-        : runWithCommandLease(lease, run);
-    };
+    // A command in a tool call that shares one lease is part of that call
+    // from its authorization on (see `withOneCommandLease`).
+    const admitted = <A>(kind: SandboxCommandKind, run: () => Promise<A>) =>
+      joinCommandScope(async () => {
+        const lease = await authorizeCommand(kind);
+        return lease === undefined || lease === null
+          ? run()
+          : runWithCommandLease(lease, run);
+      });
     return {
       ...sandbox,
       exec: (command, options) =>
@@ -358,18 +366,26 @@ export const withThreadChanges = (
       .catch(() => {
         // The next activation repairs a missed capture. Startup must continue.
       });
-    const runMutation = async <A>(
+    const runMutation = <A>(
       operation: () => Promise<A>,
       options?: { readonly detectUnchanged?: boolean },
-    ) => {
-      // The lease this command's authorization took, if it took one.
-      const lease = takeCommandLease();
-      await initialSync;
-      return changes.runMutation(
-        operation,
-        lease === undefined ? options : { ...options, lease },
-      );
-    };
+    ) =>
+      // A command in a tool call that already holds a lease runs under it.
+      runSharedMutation(operation, async (keep) => {
+        // The lease this command's authorization took, if it took one.
+        const lease = takeCommandLease();
+        await initialSync;
+        return changes.runMutation(
+          operation,
+          lease === undefined && keep === undefined
+            ? options
+            : {
+                ...options,
+                ...(lease === undefined ? {} : { lease }),
+                ...(keep === undefined ? {} : { keep }),
+              },
+        );
+      });
     return {
       ...sandbox,
       exec: (command, options) =>
