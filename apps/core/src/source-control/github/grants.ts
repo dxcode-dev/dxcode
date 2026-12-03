@@ -1,5 +1,10 @@
 import { type SourceOwner, sourceAccessDenied } from "../authority.js";
-import type { GrantLookup, LiveSourceGrant, MemberGrant } from "../provider.js";
+import type {
+  GrantLookup,
+  LiveSourceGrant,
+  MemberGrant,
+  SourceControlProvider,
+} from "../provider.js";
 
 export interface LiveGrantAuthority {
   readonly installation_id: string;
@@ -168,3 +173,46 @@ export const githubHealing = (db: D1Database) => ({
       .bind(grantId)
       .first()) !== null,
 });
+
+/**
+ * Which of `repositoryIds` the person reaches through their own personal
+ * grants (`SourceControlProvider.viewerReaches`), and whether they hold an
+ * active personal grant at all: one D1 round trip.
+ */
+export const githubViewerReaches =
+  (db: D1Database): NonNullable<SourceControlProvider["viewerReaches"]> =>
+  async (userId, repositoryIds) => {
+    const [reached, connected] = await db.batch<Record<string, unknown>>([
+      db
+        .prepare(`
+          SELECT DISTINCT entitlement.provider_repository_id AS repository_id
+            FROM github_owner_grant AS grant_row
+            JOIN github_installation AS installation
+              ON installation.installation_id = grant_row.installation_id
+            JOIN github_installation_repository AS entitlement
+              ON entitlement.installation_id = grant_row.installation_id
+             AND entitlement.provider_repository_id IN (
+                   SELECT value FROM json_each(?2))
+           WHERE grant_row.owner_scope = 'personal' AND grant_row.owner_id = ?1
+             AND grant_row.status = 'active' AND installation.status = 'active'
+             AND entitlement.entitled = 1
+             AND ${grantReachesRepositorySql()}
+        `)
+        .bind(userId, JSON.stringify(repositoryIds)),
+      db
+        .prepare(`
+          SELECT 1 AS connected FROM github_owner_grant
+           WHERE owner_scope = 'personal' AND owner_id = ?1 AND status = 'active'
+           LIMIT 1
+        `)
+        .bind(userId),
+    ]);
+    return {
+      reaches: new Set(
+        (reached?.results ?? []).map(({ repository_id }) =>
+          String(repository_id),
+        ),
+      ),
+      connected: (connected?.results.length ?? 0) > 0,
+    };
+  };

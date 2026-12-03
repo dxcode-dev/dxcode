@@ -24,6 +24,7 @@ export {
   type RemovedInstalls,
 } from "./deletion.js";
 export {
+  type ConversationReach,
   type ConversationReply,
   type ConversationReplyPayload,
   deliverConversationReply,

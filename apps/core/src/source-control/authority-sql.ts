@@ -60,21 +60,31 @@ export interface ProviderAuthoritySql {
     sql: SqlClient,
     grant: MemberGrantValues,
   ) => Fragment;
-  /**
-   * SQL text that holds when the person `user` (an SQL expression, such as
-   * `?1`) reaches the repository `repositoryId` (an SQL expression) through
-   * their own connection.
-   */
-  readonly viewerReachesSql: (user: string, repositoryId: string) => string;
-  /**
-   * SQL text that holds when `user` connected the provider at all. Absent
-   * when connecting reaches every repository, so a connected person who does
-   * not reach it never shows.
-   */
-  readonly viewerConnectedSql?: (user: string) => string;
 }
 
 const registrations = Object.entries(authoritySqlRegistrations);
+
+/** Only this file brands a fragment as a `WriteGuard`. */
+declare const guards: unique symbol;
+
+/**
+ * A grant check that must sit in the write binding a Project or Thread, so
+ * the check and the write commit together: in the write's own statement (a
+ * Project's `INSERT … SELECT … WHERE`), or in the assertion insert of the
+ * same D1 batch (a Thread's `source_admission_assertion`). A SQL fragment,
+ * never a string, that only source control builds, as `ThreadSelection` is
+ * for Thread deletion. Example: `projects/` writes a Project's source
+ * authority `WHERE ${projectGrantLive(sql, authority)}`.
+ *
+ * The brand is a type: nothing stops `fragment as WriteGuard` at run time,
+ * so "built only here, used only in its write" holds by its two callers,
+ * `projects/repository-d1.ts` and `threads/repository-d1.ts`, until a lint
+ * rule checks it. Every other SQL export counts against
+ * `sql-exports-outside-owner`.
+ */
+export type WriteGuard = Fragment & { readonly [guards]: "WriteGuard" };
+
+const guard = (fragment: Fragment) => fragment as WriteGuard;
 
 const never = (sql: SqlClient) => sql`0`;
 
@@ -85,11 +95,13 @@ const never = (sql: SqlClient) => sql`0`;
 export const projectGrantLive = (
   sql: SqlClient,
   authority: GrantAuthorityValues & { readonly provider: string },
-): Fragment => {
+): WriteGuard => {
   const registration = authoritySqlRegistrations[authority.provider];
-  return registration === undefined
-    ? never(sql)
-    : sql`(${registration.projectGrantLive(sql, authority)})`;
+  return guard(
+    registration === undefined
+      ? never(sql)
+      : sql`(${registration.projectGrantLive(sql, authority)})`,
+  );
 };
 
 /** Every provider's clause, each taken when `binding.provider` names it. */
@@ -112,8 +124,12 @@ const byBindingProvider = (
  * Holds when the Project binding aliased `binding` is live through its own
  * grant, as its provider's tables say.
  */
-export const bindingGrantLive = (sql: SqlClient): Fragment =>
-  byBindingProvider(sql, (registration) => registration.bindingGrantLive(sql));
+export const bindingGrantLive = (sql: SqlClient): WriteGuard =>
+  guard(
+    byBindingProvider(sql, (registration) =>
+      registration.bindingGrantLive(sql),
+    ),
+  );
 
 /**
  * Holds when the member's own grant reaches the repository of the Project
@@ -122,50 +138,9 @@ export const bindingGrantLive = (sql: SqlClient): Fragment =>
 export const memberGrantLive = (
   sql: SqlClient,
   grant: MemberGrantValues,
-): Fragment =>
-  byBindingProvider(sql, (registration) =>
-    registration.memberGrantLive(sql, grant),
+): WriteGuard =>
+  guard(
+    byBindingProvider(sql, (registration) =>
+      registration.memberGrantLive(sql, grant),
+    ),
   );
-
-/** What a Project's repository is to a viewer, from their own connection. */
-export type ViewerSourceAccess =
-  | "available"
-  | "no-repository-access"
-  | "connect";
-
-/**
- * Columns to select beside a `project_source_authority` row, and how to read
- * them: whether the viewer `user` (an SQL expression, such as `?1`) reaches
- * the repository `repositoryId` (an SQL expression) through their own
- * connection to the row's provider.
- * Example: `viewerAccessColumns("?1", "authority.provider_repository_id")`.
- */
-export const viewerAccessColumns = (user: string, repositoryId: string) => {
-  const columns = registrations.flatMap(([, registration], index) => [
-    `${registration.viewerReachesSql(user, repositoryId)} AS source_reaches_${index}`,
-    ...(registration.viewerConnectedSql === undefined
-      ? []
-      : [
-          `${registration.viewerConnectedSql(user)} AS source_connected_${index}`,
-        ]),
-  ]);
-  return {
-    /** The columns, each after a comma, to append to a select list. */
-    sql: columns.map((column) => `,\n${column}`).join(""),
-    /**
-     * The viewer's access to `provider`'s repository from the row;
-     * `available` for a provider that registers no SQL.
-     */
-    access: (
-      row: Readonly<Record<string, unknown>>,
-      provider: string,
-    ): ViewerSourceAccess => {
-      const index = registrations.findIndex(([id]) => id === provider);
-      if (index === -1 || row[`source_reaches_${index}`] === 1)
-        return "available";
-      return row[`source_connected_${index}`] === 1
-        ? "no-repository-access"
-        : "connect";
-    },
-  };
-};

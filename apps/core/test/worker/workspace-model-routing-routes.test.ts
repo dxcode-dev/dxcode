@@ -138,7 +138,7 @@ describe("workspace model routing reads", () => {
     ).toBe(workspaceId);
   });
 
-  it("accepts only admin-created custom connections on the workspace", async () => {
+  it("accepts only admin-created connections on the workspace, provider keys included", async () => {
     const post = (userId: UserId, body: Record<string, unknown>) =>
       appFor(userId).request(
         `${workspaceBase}/connections`,
@@ -149,16 +149,14 @@ describe("workspace model routing reads", () => {
         },
         bindings,
       );
-    const provider = await post(owner, {
+    const provider = {
       kind: "provider",
       name: "Workspace Anthropic",
       providerId: "anthropic",
       apiKey: "sk-workspace-provider",
-    });
-    expect(provider.status).toBe(400);
-    expect(await provider.text()).toContain(
-      "Workspace connections use a custom URL.",
-    );
+    };
+    expect((await post(member, provider)).status).toBe(403);
+    expect((await post(owner, provider)).status).toBe(200);
     const custom = {
       kind: "custom",
       name: "Workspace custom",

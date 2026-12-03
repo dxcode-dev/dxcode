@@ -14,6 +14,12 @@ import {
   SourceAuthorityRepository,
   SourceAuthorityRepositoryD1,
 } from "../../src/source-control/runtime-authority.js";
+import {
+  SourceControl,
+  sourceControlOf,
+} from "../../src/source-control/source-control.js";
+import { createTestBindings } from "../../src/testing/bindings.js";
+import { countD1Calls, summarizeD1Calls } from "./d1-call-counter.js";
 import { project, thread } from "./fixtures.js";
 import { runRepositories } from "./runtime.js";
 
@@ -135,20 +141,50 @@ const insertThread = (id: string, owner: UserId, grantId: string) => {
   ).then(() => entity);
 };
 
+/** Source control as a request builds it, over the test's D1. */
+const sourceControl = sourceControlOf(
+  SourceControl.fromEnv(createTestBindings({ DB: env.DB })),
+);
+
 describe("workspace member source access", () => {
   it("clones a workspace Project through each member's own grant", async () => {
     await seed();
 
-    const access = await projectViewerAccess(env.DB, member, [
+    const access = await projectViewerAccess(sourceControl, env.DB, member, [
       workspaceProject.id,
     ]);
     expect(access.get(workspaceProject.id)).toEqual({
       canManage: false,
       threads: { status: "available" },
     });
-    const plain = await projectViewerAccess(env.DB, unconnected, [
+    // The viewer's own connection is one read beside the Projects': the
+    // accepted extra round trip, once for the page, only for a Project bound
+    // through another member's grant.
+    const counted = countD1Calls(env.DB);
+    await projectViewerAccess(
+      sourceControlOf(
+        SourceControl.fromEnv(createTestBindings({ DB: counted.db })),
+      ),
+      counted.db,
+      member,
+      [workspaceProject.id],
+    );
+    expect(summarizeD1Calls(counted.calls)).toMatchObject({
+      roundTrips: 2,
+      sequential: 2,
+    });
+    counted.reset();
+    await projectViewerAccess(sourceControl, counted.db, creator, [
       workspaceProject.id,
     ]);
+    expect(summarizeD1Calls(counted.calls).roundTrips).toBe(1);
+
+    const plain = await projectViewerAccess(
+      sourceControl,
+      env.DB,
+      unconnected,
+      [workspaceProject.id],
+    );
     expect(plain.get(workspaceProject.id)?.threads).toEqual({
       status: "connect",
       provider: "github",

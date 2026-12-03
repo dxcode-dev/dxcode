@@ -37,6 +37,35 @@ index 9e72fc9dd121fcd820a5b70a0a76c6581d313bfc..690949bf3b04aad1fa8393385df5bdd3
          searchable: true,
          descriptionPlacement: "inline",
          options: OAUTH_SCOPE_GROUPS.flatMap((group) => group.scopes.map((value) => ({
+diff --git a/lib/Cloudflare/D1/ApplyMigrations.js b/lib/Cloudflare/D1/ApplyMigrations.js
+index cfc0079..98afff9 100644
+--- a/lib/Cloudflare/D1/ApplyMigrations.js
++++ b/lib/Cloudflare/D1/ApplyMigrations.js
+@@ -1,3 +1,4 @@
++import * as Retry from "@distilled.cloud/cloudflare/Retry";
+ import * as Effect from "effect/Effect";
+ import { inlineSqlParams, MigrationError } from "../../SQL/Migrations/index.js";
+ /**
+@@ -8,6 +9,10 @@ import { inlineSqlParams, MigrationError } from "../../SQL/Migrations/index.js";
+  * single multi-statement query: D1 over HTTP has no transactions, so one
+  * batched call is the closest available unit (matching wrangler's own
+  * behavior).
++ *
++ * dx patch: a batch is sent once, with the Cloudflare client's retries off.
++ * A retry after a transient error resends SQL the database may already have
++ * committed; the migration flow reads the ledger instead.
+  */
+ export const makeD1MigrationExecutor = (raw) => ({
+     dialect: "sqlite",
+@@ -19,7 +24,7 @@ export const makeD1MigrationExecutor = (raw) => ({
+         .map((statement) => statement.trim())
+         .filter((statement) => statement.length > 0)
+         .map((statement) => (statement.endsWith(";") ? statement : `${statement};`))
+-        .join("\n")).pipe(Effect.asVoid, Effect.mapError((cause) => new MigrationError({
++        .join("\n")).pipe(Retry.none, Effect.asVoid, Effect.mapError((cause) => new MigrationError({
+         message: `D1 migration batch failed: ${String(cause)}`,
+         cause,
+     }))),
 diff --git a/lib/Cloudflare/StateStore/State.js b/lib/Cloudflare/StateStore/State.js
 index dc3922ffd2a7460475d5caf0a49141663f35f0d7..760667b1a2d30f9b749ea1e1fd0a5e0a33986701 100644
 --- a/lib/Cloudflare/StateStore/State.js
@@ -71,6 +100,38 @@ index dc3922ffd2a7460475d5caf0a49141663f35f0d7..760667b1a2d30f9b749ea1e1fd0a5e0a
              });
          }
          // 2. Fetch the auth-token from Secrets Store with a temporary edge-preview worker.
+diff --git a/lib/SQL/Migrations/AlchemyFormat.js b/lib/SQL/Migrations/AlchemyFormat.js
+index 1faeed9..1db39bb 100644
+--- a/lib/SQL/Migrations/AlchemyFormat.js
++++ b/lib/SQL/Migrations/AlchemyFormat.js
+@@ -182,11 +182,25 @@ const applyPending = (options) => Effect.gen(function* () {
+         if (lookupApplied(applied, record.name))
+             continue;
+         const bookkeeping = insertSql(table, executor.dialect, record);
+-        yield* executor.applyMigration
++        yield* (executor.applyMigration
+             ? executor.applyMigration(record, bookkeeping)
+-            : executor.batch([...record.statements, bookkeeping]);
++            : executor.batch([...record.statements, bookkeeping])).pipe(Effect.catch((error) => appliedAfterError({ executor, table, record, error })));
+     }
+ });
++/**
++ * dx patch: a migration whose query returned an error may still have been
++ * applied, when its reply was lost after the database committed it. The
++ * ledger row is written in the same unit as the migration's statements, so
++ * the ledger says which: with the row there the deploy goes on; without it,
++ * or when the ledger cannot be read, the migration's own error fails the
++ * deploy. The migration's SQL is never sent again.
++ */
++const appliedAfterError = (options) => {
++    const { executor, table, record, error } = options;
++    return appliedHistory(executor, table).pipe(Effect.catch(() => Effect.fail(error)), Effect.flatMap((after) => lookupApplied(after, record.name)
++        ? Effect.logWarning(`Migration ${record.name} returned an error, but the ledger "${table}" records it as applied; going on. The error: ${String(error)}`)
++        : Effect.fail(error)));
++};
+ /**
+  * Apply pending migrations with Alchemy's bookkeeping. Idempotent: each
+  * migration's statements and its bookkeeping INSERT go through
 diff --git a/src/Cloudflare/Auth/AuthProvider.ts b/src/Cloudflare/Auth/AuthProvider.ts
 index cf3935e991418f8ab051e6075f648ab1ac9cae07..0d61ebec25be50486f0d89898ac73330d4680816 100644
 --- a/src/Cloudflare/Auth/AuthProvider.ts
@@ -110,6 +171,34 @@ index cf3935e991418f8ab051e6075f648ab1ac9cae07..0d61ebec25be50486f0d89898ac73330
          searchable: true,
          descriptionPlacement: "inline",
          options: OAUTH_SCOPE_GROUPS.flatMap((group) =>
+diff --git a/src/Cloudflare/D1/ApplyMigrations.ts b/src/Cloudflare/D1/ApplyMigrations.ts
+index f6bdcf8..1e72398 100644
+--- a/src/Cloudflare/D1/ApplyMigrations.ts
++++ b/src/Cloudflare/D1/ApplyMigrations.ts
+@@ -1,3 +1,4 @@
++import * as Retry from "@distilled.cloud/cloudflare/Retry";
+ import * as Effect from "effect/Effect";
+ import { inlineSqlParams, MigrationError, type SqlExecutor } from "../../SQL/Migrations/index.ts";
+ 
+@@ -30,6 +31,10 @@ export type D1SqlExecutor<E = unknown, R = never> = (
+  * single multi-statement query: D1 over HTTP has no transactions, so one
+  * batched call is the closest available unit (matching wrangler's own
+  * behavior).
++ *
++ * dx patch: a batch is sent once, with the Cloudflare client's retries off.
++ * A retry after a transient error resends SQL the database may already have
++ * committed; the migration flow reads the ledger instead.
+  */
+ export const makeD1MigrationExecutor = <E>(raw: D1SqlExecutor<E>): SqlExecutor => ({
+   dialect: "sqlite",
+@@ -52,6 +57,7 @@ export const makeD1MigrationExecutor = <E>(raw: D1SqlExecutor<E>): SqlExecutor =
+         .map((statement) => (statement.endsWith(";") ? statement : `${statement};`))
+         .join("\n"),
+     ).pipe(
++      Retry.none,
+       Effect.asVoid,
+       Effect.mapError(
+         (cause) =>
 diff --git a/src/Cloudflare/StateStore/State.ts b/src/Cloudflare/StateStore/State.ts
 index f44948ace9466d44c04e808ecd0726f7a0016d72..59b3acedf12899b37ee52c7664d2636cc0c5a7d9 100644
 --- a/src/Cloudflare/StateStore/State.ts
@@ -145,3 +234,52 @@ index f44948ace9466d44c04e808ecd0726f7a0016d72..59b3acedf12899b37ee52c7664d2636c
            });
          }
  
+diff --git a/src/SQL/Migrations/AlchemyFormat.ts b/src/SQL/Migrations/AlchemyFormat.ts
+index 3fe1458..7e17692 100644
+--- a/src/SQL/Migrations/AlchemyFormat.ts
++++ b/src/SQL/Migrations/AlchemyFormat.ts
+@@ -244,12 +244,41 @@ const applyPending = (options: {
+     for (const record of records) {
+       if (lookupApplied(applied, record.name)) continue;
+       const bookkeeping = insertSql(table, executor.dialect, record);
+-      yield* executor.applyMigration
+-        ? executor.applyMigration(record, bookkeeping)
+-        : executor.batch([...record.statements, bookkeeping]);
++      yield* (
++        executor.applyMigration
++          ? executor.applyMigration(record, bookkeeping)
++          : executor.batch([...record.statements, bookkeeping])
++      ).pipe(Effect.catch((error) => appliedAfterError({ executor, table, record, error })));
+     }
+   });
+ 
++/**
++ * dx patch: a migration whose query returned an error may still have been
++ * applied, when its reply was lost after the database committed it. The
++ * ledger row is written in the same unit as the migration's statements, so
++ * the ledger says which: with the row there the deploy goes on; without it,
++ * or when the ledger cannot be read, the migration's own error fails the
++ * deploy. The migration's SQL is never sent again.
++ */
++const appliedAfterError = <E>(options: {
++  executor: SqlExecutor;
++  table: string;
++  record: MigrationRecord;
++  error: E;
++}): Effect.Effect<void, E> => {
++  const { executor, table, record, error } = options;
++  return appliedHistory(executor, table).pipe(
++    Effect.catch(() => Effect.fail(error)),
++    Effect.flatMap((after) =>
++      lookupApplied(after, record.name)
++        ? Effect.logWarning(
++            `Migration ${record.name} returned an error, but the ledger "${table}" records it as applied; going on. The error: ${String(error)}`,
++          )
++        : Effect.fail(error),
++    ),
++  );
++};
++
+ /**
+  * Apply pending migrations with Alchemy's bookkeeping. Idempotent: each
+  * migration's statements and its bookkeeping INSERT go through

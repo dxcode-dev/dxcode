@@ -260,6 +260,17 @@ export interface SourceControlProvider extends SourceControlProviderFacts {
    */
   readonly connected: (userId: string) => Promise<boolean>;
   /**
+   * Which of `repositoryIds` the person `userId` reaches through their own
+   * connection, and whether they connected the provider at all, from the
+   * provider's own tables (no call to the provider). Example: GitHub answers
+   * the repositories an installation of the person's personal grant is
+   * entitled to and selected for. Absent, every repository is available.
+   */
+  readonly viewerReaches?: (
+    userId: string,
+    repositoryIds: ReadonlyArray<string>,
+  ) => Promise<ViewerReach>;
+  /**
    * Private submodules a Project selected, which dx initializes with the
    * Thread's own source credential. Absent, dx initializes none and every
    * submodule stays the user's to manage.
@@ -282,6 +293,17 @@ export interface SourceControlProvider extends SourceControlProviderFacts {
    * facts declare `issueTools`.
    */
   readonly issueEvents?: IssueEvents;
+}
+
+/** What a person's own connection reaches, as `viewerReaches` answers it. */
+export interface ViewerReach {
+  /** The repositories, by provider repository id, it reaches. */
+  readonly reaches: ReadonlySet<string>;
+  /**
+   * Whether the person connected the provider at all: connected and not
+   * reaching a repository is "no repository access", not "connect".
+   */
+  readonly connected: boolean;
 }
 
 export interface GitHost {

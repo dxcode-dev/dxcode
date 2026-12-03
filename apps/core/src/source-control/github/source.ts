@@ -15,6 +15,7 @@ import { githubFacts } from "./facts.js";
 import {
   githubHealing,
   githubMemberGrant,
+  githubViewerReaches,
   readLiveGrantAuthority,
   validateLiveGrantAuthority,
 } from "./grants.js";
@@ -303,6 +304,7 @@ export const githubSourceControlProvider = (
         }),
     },
     connected: githubConnected(handles),
+    viewerReaches: githubViewerReaches(db),
     tokenRenewal: githubTokenRenewal(env, db, handles.fetcher),
     issueEvents: githubIssueEvents(env, db),
     privateSubmodules: {

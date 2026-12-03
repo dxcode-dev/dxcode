@@ -20,8 +20,6 @@ import {
   type MemberGrantValues,
   memberGrantLive,
   projectGrantLive,
-  type ViewerSourceAccess,
-  viewerAccessColumns,
 } from "./authority-sql.js";
 import { loadSourceWorkspaceConfiguration } from "./configuration.js";
 import { connectedProviders, readThreadOwner } from "./connected.js";
@@ -92,6 +90,12 @@ export interface SourceControlRun {
    */
   readonly fetcher?: typeof fetch;
 }
+
+/** What a Project's repository is to a viewer, from their own connection. */
+export type ViewerSourceAccess =
+  | "available"
+  | "no-repository-access"
+  | "connect";
 
 /** A provider's own error, described, with the provider it came from. */
 export interface SourceControlErrorDescription
@@ -218,6 +222,19 @@ export interface SourceControlShape {
    */
   readonly renewTokens: (scheduledTime: number) => Promise<void>;
   /**
+   * What each of `repositoryIds` is to the viewer `userId` through their own
+   * connection to `provider`, from the provider's own tables: `available`,
+   * `no-repository-access` (connected, not reaching it), or `connect`. Every
+   * id is `available` for a provider that answers no reach. One read per
+   * provider. Example: `viewerAccess({ provider: "github", userId,
+   * repositoryIds: ["123"] })` → `Map { "123" => "available" }`.
+   */
+  readonly viewerAccess: (input: {
+    readonly provider: string;
+    readonly userId: string;
+    readonly repositoryIds: ReadonlyArray<string>;
+  }) => Promise<ReadonlyMap<string, ViewerSourceAccess>>;
+  /**
    * The reads a provider's issue tools make as a Thread's owner; undefined
    * for a provider with none or not enabled. Example: `issueEvents("github")`.
    */
@@ -329,6 +346,22 @@ const shape = (
             ];
       }),
     issueEvents: (provider) => registry.adapterFor(provider)?.issueEvents,
+    viewerAccess: async ({ provider, userId, repositoryIds }) => {
+      const reaches = registry.adapterFor(provider)?.viewerReaches;
+      if (reaches === undefined)
+        return new Map(repositoryIds.map((id) => [id, "available" as const]));
+      const reach = await reaches(userId, repositoryIds);
+      return new Map(
+        repositoryIds.map((id) => [
+          id,
+          reach.reaches.has(id)
+            ? ("available" as const)
+            : reach.connected
+              ? ("no-repository-access" as const)
+              : ("connect" as const),
+        ]),
+      );
+    },
     push: async (input) =>
       (await import("./tools.js")).executeSourcePush(input, { db, registry }),
     renewTokens: async (scheduledTime) => {
@@ -462,7 +495,6 @@ export type {
   SettingsConnection,
   SourceOwner,
   ThreadGitHost,
-  ViewerSourceAccess,
 };
 export {
   bindingGrantLive,
@@ -482,6 +514,5 @@ export {
   sourceControlDescriptors,
   sourceControlFacts,
   sourceControlReadinessCategories,
-  viewerAccessColumns,
   workspaceDeletionStatements,
 };

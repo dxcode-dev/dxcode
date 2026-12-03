@@ -1,5 +1,6 @@
 import { parseMessageAuthor } from "@dx/api";
 import type { UserId } from "@dx/domain";
+import type { ConversationReach } from "../conversations/receive.js";
 import {
   finalReplyText,
   type HistoryMessage,
@@ -76,15 +77,19 @@ export const latestAgentReply = async (
 };
 
 /**
- * Whether a message from an outside conversation is waiting on `turn`: the
- * prompt the turn answers came from it, or a message from it joined the
- * turn. The prompt is the person's message the turn's first message
+ * How a message from an outside conversation waits on `turn`: `woke` when
+ * the prompt the turn answers came from it, `joined` when the turn was
+ * woken in dx and a message from it joined the turn; undefined when none
+ * does. Both reply to the conversation (decided 2026-12-03). The prompt is the person's message the turn's first message
  * follows, so a resumed or retried turn, which adds no message of its own,
  * inherits the origin of the prompt it answers. Example: Arjun's Slack
  * mention woke a turn that failed on the plan's limit; the turn dx resumes
  * later answers his mention, and its reply goes to Slack.
  */
-const waitedOnFromConversation = (page: HistoryPage, turn: string) => {
+const waitedOnFromConversation = (
+  page: HistoryPage,
+  turn: string,
+): ConversationReach | undefined => {
   const turnOf = (message: HistoryMessage) =>
     message.submissionId === undefined
       ? undefined
@@ -95,15 +100,15 @@ const waitedOnFromConversation = (page: HistoryPage, turn: string) => {
   const prompt = page.messages
     .slice(0, first < 0 ? page.messages.length : first + 1)
     .findLast((message) => message.role === "user");
-  return (
-    (prompt !== undefined && fromChannel(prompt)) ||
-    page.messages.some(
-      (message) =>
-        message.role === "user" &&
-        turnOf(message) === turn &&
-        fromChannel(message),
-    )
-  );
+  if (prompt !== undefined && fromChannel(prompt)) return "woke";
+  return page.messages.some(
+    (message) =>
+      message.role === "user" &&
+      turnOf(message) === turn &&
+      fromChannel(message),
+  )
+    ? "joined"
+    : undefined;
 };
 
 /**
@@ -139,10 +144,10 @@ export const settledTurn = async (
   readonly read?: true;
   /**
    * A message from an outside conversation (`conversations.receive`) is
-   * waiting on the turn: the prompt it answers came from there, or a
-   * message from there joined it.
+   * waiting on the turn: `woke`, the prompt it answers came from there, or
+   * `joined`, a message from there joined it.
    */
-  readonly fromConversation?: true;
+  readonly fromConversation?: ConversationReach;
 }> => {
   const history = await readHistory(
     threads,
@@ -172,12 +177,11 @@ export const settledTurn = async (
   const own = message?.submissionId === turn ? message : undefined;
   const replyText =
     own === undefined ? "" : finalReplyText(own.parts ?? []).trim();
+  const fromConversation = waitedOnFromConversation(page, turn);
   return {
     submissionId: turn,
     read: true,
-    ...(waitedOnFromConversation(page, turn)
-      ? { fromConversation: true as const }
-      : {}),
+    ...(fromConversation === undefined ? {} : { fromConversation }),
     ...(reply === undefined ? {} : { reply }),
     ...(row === undefined ? {} : { replyRow: row }),
     ...(own === undefined || replyText === ""

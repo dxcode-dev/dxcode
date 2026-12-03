@@ -39,8 +39,22 @@ export type ReplyDelivery =
 export type ConversationReplyPayload = typeof ConversationReplyEvent.Type;
 
 /** A settled turn's reply, or a failed message, to report. */
+/**
+ * How a message from the conversation reached the turn a reply answers:
+ * `woke` it (the turn's prompt came from there) or `joined` it, woken in dx.
+ * Both reply there (decided 2026-12-03); the outbox records which, so how
+ * often a joined turn sends work typed in dx to the conversation can be
+ * counted (`channel_reply.reach`).
+ */
+export type ConversationReach = "woke" | "joined";
+
 export interface ConversationReply {
   readonly threadId: string;
+  /**
+   * How a message from the conversation reached the turn. Required, so a
+   * writer of a turn's reply cannot leave the outbox's `reach` empty.
+   */
+  readonly reach: ConversationReach;
   /**
    * Names it within its Thread: the reply message's id, `turn:<id>`, or
    * `message:<key>`. Stored and sent with the Thread in front.
@@ -246,6 +260,7 @@ const insertReply = async (
     readonly link: string;
     /** Set for a turn still to resolve (`recordUnresolvedTurn`). */
     readonly submissionId: string | null;
+    readonly reach: ConversationReach | null;
   },
   now: number,
 ) => {
@@ -258,10 +273,10 @@ const insertReply = async (
     .prepare(
       `INSERT INTO channel_reply
          (plugin_id, reply_id, kind, conversation, thread_id, owner_user_id,
-          outcome, reason, text, excerpt, link, submission_id, state,
+          outcome, reason, text, excerpt, link, submission_id, reach, state,
           attempts, next_attempt_at, created_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 'pending',
-               0, ?13, ?14)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
+               'pending', 0, ?14, ?15)
        ON CONFLICT DO NOTHING`,
     )
     .bind(
@@ -277,6 +292,7 @@ const insertReply = async (
       row.excerpt?.slice(0, REPLY_EXCERPT_CHARS) ?? null,
       row.link,
       row.submissionId,
+      row.reach,
       new Date(now + RETRY_AFTER_MS).toISOString(),
       new Date(now).toISOString(),
     )
@@ -305,6 +321,7 @@ export const recordConversationReply = (
       excerpt: reply.excerpt,
       link: reply.link,
       submissionId: null,
+      reach: reply.reach,
     },
     now,
   );
@@ -332,6 +349,8 @@ export const recordUnresolvedTurn = (
       excerpt: null,
       link: turn.link,
       submissionId: turn.submissionId,
+      // Read with the turn: the reply that replaces this row records it.
+      reach: null,
     },
     now,
   );

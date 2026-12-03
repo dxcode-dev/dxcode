@@ -1,8 +1,8 @@
 import type { ProjectViewerAccess } from "@dx/api";
 import { activeMemberSql } from "../settings/members/membership-sql.js";
-import {
-  type SourceControlShape,
-  viewerAccessColumns,
+import type {
+  SourceControlShape,
+  ViewerSourceAccess,
 } from "../source-control/source-control.js";
 
 interface AccessRow {
@@ -11,15 +11,8 @@ interface AccessRow {
   readonly authority_provider: string | null;
   readonly authority_owner_scope: string | null;
   readonly authority_owner_id: string | null;
-  /** The viewer's own connection, as `viewerAccessColumns` reads it. */
-  readonly [column: string]: unknown;
+  readonly authority_repository_id: string | null;
 }
-
-/** The viewer's own connection to a Project's provider, as columns. */
-const viewerSource = viewerAccessColumns(
-  "?1",
-  "authority.provider_repository_id",
-);
 
 const BATCH = 50;
 
@@ -27,15 +20,18 @@ const BATCH = 50;
  * Computes whether the user can manage each Project and start Threads in it,
  * from local D1 state only (no provider calls). A Project bound through
  * another member's grant needs the user's own connection that reaches the
- * repository, as the provider's own tables say (`viewerAccessColumns`).
- * Example: a GitHub grant whose installation is entitled to the repository.
+ * repository, as the provider's own tables say: source control reads them
+ * (`SourceControlShape.viewerAccess`), one read per provider for all of
+ * `projectIds` (a page of at most 100), after the Projects are read. Example: a GitHub grant whose installation is entitled
+ * to the repository.
  */
 export const projectViewerAccess = async (
+  sourceControl: Pick<SourceControlShape, "viewerAccess">,
   db: D1Database,
   userId: string,
   projectIds: ReadonlyArray<string>,
 ): Promise<ReadonlyMap<string, ProjectViewerAccess>> => {
-  const access = new Map<string, ProjectViewerAccess>();
+  const rows: AccessRow[] = [];
   for (let index = 0; index < projectIds.length; index += BATCH) {
     const ids = projectIds.slice(index, index + BATCH);
     const result = await db
@@ -51,7 +47,8 @@ export const projectViewerAccess = async (
                      THEN 1 ELSE 0 END AS can_manage,
                 authority.provider AS authority_provider,
                 authority.owner_scope AS authority_owner_scope,
-                authority.owner_id AS authority_owner_id${viewerSource.sql}
+                authority.owner_id AS authority_owner_id,
+                authority.provider_repository_id AS authority_repository_id
            FROM projects AS project
            LEFT JOIN project_repository AS repository
              ON repository.project_id = project.id
@@ -63,28 +60,58 @@ export const projectViewerAccess = async (
       )
       .bind(userId, ...ids)
       .all<AccessRow>();
-    for (const row of result.results) {
-      const provider = row.authority_provider;
-      const source =
-        provider === null ||
-        // A workspace-owned grant serves every active member.
-        row.authority_owner_scope === "workspace" ||
-        row.authority_owner_id === userId
-          ? "available"
-          : viewerSource.access(row, provider);
-      const threads: ProjectViewerAccess["threads"] =
-        provider === null || source === "available"
-          ? { status: "available" }
-          : {
-              status: source,
-              // Only a provider that registers its SQL reaches here.
-              provider: provider as Extract<
-                ProjectViewerAccess["threads"],
-                { readonly provider: unknown }
-              >["provider"],
-            };
-      access.set(row.id, { canManage: row.can_manage === 1, threads });
-    }
+    rows.push(...result.results);
+  }
+  // A Project bound through another member's personal grant needs the
+  // viewer's own connection: a workspace-owned grant serves every active
+  // member, and the viewer's own grant is theirs.
+  const needsOwn = (row: AccessRow) =>
+    row.authority_provider !== null &&
+    row.authority_owner_scope !== "workspace" &&
+    row.authority_owner_id !== userId;
+  const byProvider = new Map<string, Set<string>>();
+  for (const row of rows) {
+    if (!needsOwn(row)) continue;
+    const provider = row.authority_provider as string;
+    const repositories = byProvider.get(provider) ?? new Set<string>();
+    repositories.add(row.authority_repository_id ?? "");
+    byProvider.set(provider, repositories);
+  }
+  const viewer = new Map(
+    await Promise.all(
+      [...byProvider].map(
+        async ([provider, repositoryIds]) =>
+          [
+            provider,
+            await sourceControl.viewerAccess({
+              provider,
+              userId,
+              repositoryIds: [...repositoryIds],
+            }),
+          ] as const,
+      ),
+    ),
+  );
+  const access = new Map<string, ProjectViewerAccess>();
+  for (const row of rows) {
+    const provider = row.authority_provider;
+    const source: ViewerSourceAccess =
+      provider === null || !needsOwn(row)
+        ? "available"
+        : (viewer.get(provider)?.get(row.authority_repository_id ?? "") ??
+          "available");
+    const threads: ProjectViewerAccess["threads"] =
+      provider === null || source === "available"
+        ? { status: "available" }
+        : {
+            status: source,
+            // Only a provider that registers its SQL reaches here.
+            provider: provider as Extract<
+              ProjectViewerAccess["threads"],
+              { readonly provider: unknown }
+            >["provider"],
+          };
+    access.set(row.id, { canManage: row.can_manage === 1, threads });
   }
   return access;
 };
@@ -96,12 +123,20 @@ export const projectViewerAccess = async (
  * repository then sees it as available.
  */
 export const projectViewerAccessWithCollaborators = async (
-  sourceControl: Pick<SourceControlShape, "refreshMemberGrants">,
+  sourceControl: Pick<
+    SourceControlShape,
+    "refreshMemberGrants" | "viewerAccess"
+  >,
   db: D1Database,
   userId: string,
   projectIds: ReadonlyArray<string>,
 ) => {
-  const access = await projectViewerAccess(db, userId, projectIds);
+  const access = await projectViewerAccess(
+    sourceControl,
+    db,
+    userId,
+    projectIds,
+  );
   const providers = new Set(
     [...access.values()].flatMap((entry) =>
       entry.threads.status === "no-repository-access"
@@ -116,5 +151,5 @@ export const projectViewerAccessWithCollaborators = async (
       userId,
       missing: false,
     });
-  return projectViewerAccess(db, userId, projectIds);
+  return projectViewerAccess(sourceControl, db, userId, projectIds);
 };

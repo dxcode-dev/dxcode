@@ -1937,6 +1937,7 @@ describe("a binding's lifetime", () => {
     expect(
       await recordConversationReply(env.DB, {
         threadId,
+        reach: "woke",
         replyId: `msg_${crypto.randomUUID()}`,
         outcome: "completed",
         text: "On it.",

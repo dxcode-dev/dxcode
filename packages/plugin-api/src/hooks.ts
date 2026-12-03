@@ -366,7 +366,7 @@ export const ConversationReplyEvent = named(
     ),
     link: described(Str, "The Thread in dx."),
   }),
-  `\`conversation.reply\`: a turn that a message from one of this install's conversations woke or joined settled in its bound Thread (a turn woken only in dx, by a schedule, or by another Thread sends nothing), or a message from the conversation could not be delivered. One post per turn, its final answer only: never a tool call, its output, a file, reasoning, or text the agent wrote between tool calls. dx sends it at least once, until the handler accepts it or ${REPLY_LIMITS.giveUpMinutes} minutes passed.`,
+  `\`conversation.reply\`: a turn that a message from one of this install's conversations woke or joined settled in its bound Thread (a turn woken only in dx, by a schedule, or by another Thread sends nothing; a turn woken in dx that a message from the conversation joined replies there: Arjun typed in dx and Priya wrote in Slack before the turn ended; the one final answer is posted to Slack), or a message from the conversation could not be delivered. One post per turn, its final answer only: never a tool call, its output, a file, reasoning, or text the agent wrote between tool calls. dx sends it at least once, until the handler accepts it or ${REPLY_LIMITS.giveUpMinutes} minutes passed.`,
 );
 export const ConversationReplyResult = named(
   "ConversationReplyResult",
@@ -617,7 +617,7 @@ export const PLUGIN_HOOKS = {
   "conversation.reply": defineHook({
     ...experimental,
     since: 2,
-    summary: `For a kind that takes replies (\`receive: true\`, \`updates: ["reply"]\`): the agent settled a turn that a message from one of this install's conversations woke or joined, or dx could not deliver a message from one. It carries the turn's final answer only, one post per turn: never a tool call, its output, a file, reasoning, or text between tool calls. Post \`text\` or \`excerpt\` and \`link\` where the people are, and answer \`accepted: true\`; dx tries again later until it does, for up to ${REPLY_LIMITS.giveUpMinutes} minutes. The same reply can arrive more than once (a handler that answered late is tried again): post each \`replyId\` once and drop a repeat.`,
+    summary: `For a kind that takes replies (\`receive: true\`, \`updates: ["reply"]\`): the agent settled a turn that a message from one of this install's conversations woke or joined (Arjun typed in dx and Priya wrote in Slack before the turn ended; the one final answer is posted to Slack), or dx could not deliver a message from one. It carries the turn's final answer only, one post per turn: never a tool call, its output, a file, reasoning, or text between tool calls. Post \`text\` or \`excerpt\` and \`link\` where the people are, and answer \`accepted: true\`; dx tries again later until it does, for up to ${REPLY_LIMITS.giveUpMinutes} minutes. The same reply can arrive more than once (a handler that answered late is tried again): post each \`replyId\` once and drop a repeat.`,
     payload: ConversationReplyEvent,
     result: ConversationReplyResult,
     context: "trigger",

@@ -103,6 +103,7 @@ import {
   defaultSourceControlProvider,
   repositoryUrlProvider,
   requestSourceControl,
+  type SourceControlShape,
 } from "../source-control/source-control.js";
 import { purgeDeletedThread } from "../thread-deletion/cleanup.js";
 import { deployedThreadCleanup } from "../thread-deletion/routes.js";
@@ -186,11 +187,14 @@ const withViewerAccess = (
  * that viewer may change.
  */
 const viewedProjectData = (
+  sourceControl: Pick<SourceControlShape, "viewerAccess">,
   db: D1Database,
   userId: string,
   project: Parameters<typeof projectData>[0],
 ) =>
-  Effect.promise(() => projectViewerAccess(db, userId, [project.id])).pipe(
+  Effect.promise(() =>
+    projectViewerAccess(sourceControl, db, userId, [project.id]),
+  ).pipe(
     Effect.map((access) =>
       withViewerAccess(projectData(project), access.get(project.id)),
     ),
@@ -859,6 +863,7 @@ projectRoutes.put("/:projectId/source", async (context) => {
       )({
         status: "success",
         data: yield* viewedProjectData(
+          builtSourceControl(context),
           db,
           context.get("principal").userId,
           project,
@@ -921,6 +926,7 @@ projectRoutes.put("/:projectId/source", async (context) => {
       {
         status: "success",
         data: yield* viewedProjectData(
+          builtSourceControl(context),
           db,
           context.get("principal").userId,
           project,
@@ -1188,6 +1194,7 @@ projectRoutes.patch("/:projectId", async (context) => {
     return yield* Schema.encodeUnknownEffect(UpdateProjectResponseSchema)({
       status: "success",
       data: yield* viewedProjectData(
+        builtSourceControl(context),
         db,
         context.get("principal").userId,
         project,
@@ -1512,6 +1519,7 @@ projectRoutes.put("/:projectId/icon", async (context) => {
     return yield* Schema.encodeUnknownEffect(UpdateProjectResponseSchema)({
       status: "success",
       data: yield* viewedProjectData(
+        builtSourceControl(context),
         db,
         context.get("principal").userId,
         project,

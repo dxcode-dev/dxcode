@@ -39,6 +39,13 @@ export const bitbucketSourceControlProvider = ({
   fetcher,
 }: BitbucketHandles): SourceControlProvider => {
   const withFetch = fetcher === undefined ? {} : { fetcher };
+  const connected = async (userId: string) =>
+    (await db
+      .prepare(
+        "SELECT 1 AS connected FROM bitbucket_connection WHERE user_id = ? AND status = 'active' LIMIT 1",
+      )
+      .bind(userId)
+      .first()) !== null;
   return {
     ...bitbucketFacts,
     authorize: async (input) => {
@@ -98,13 +105,15 @@ export const bitbucketSourceControlProvider = ({
     nativeGitCredential: bitbucketNativeGitCredential(db, env),
     ownerClone: bitbucketOwnerClone(db, env),
     describeError: describeBitbucketError,
-    connected: async (userId) =>
-      (await db
-        .prepare(
-          "SELECT 1 AS connected FROM bitbucket_connection WHERE user_id = ? AND status = 'active' LIMIT 1",
-        )
-        .bind(userId)
-        .first()) !== null,
+    connected,
+    // Any active connection reaches the repository as far as dx can tell.
+    viewerReaches: async (userId, repositoryIds) => {
+      const reaches = await connected(userId);
+      return {
+        reaches: new Set(reaches ? repositoryIds : []),
+        connected: reaches,
+      };
+    },
     tokenRenewal: bitbucketTokenRenewal(env, db, fetcher),
   };
 };

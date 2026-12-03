@@ -692,12 +692,18 @@ export class ModelRoutingService {
         ? { ...request, models: customConnectionModels(request.models) }
         : request;
     const fieldErrors = this.#validateCreate(input);
-    // Workspace routing shares custom endpoints only; subscriptions and
-    // provider API keys stay personal for now.
-    if (target.scope === "workspace" && input.kind !== "custom")
+    // A workspace shares Custom URLs and provider API keys with its members.
+    // Subscriptions bill one person's own plan, so they stay personal.
+    if (
+      target.scope === "workspace" &&
+      (input.kind === "subscription" ||
+        input.kind === "deployment" ||
+        input.providerId === CLAUDE_CODE_PROVIDER_ID)
+    )
       fieldErrors.push({
         field: "kind",
-        message: "Workspace connections use a custom URL.",
+        message:
+          "Claude Pro/Max and GitHub Copilot are one person's plans, so they connect in personal model routing only.",
       });
     const existing = await loadConnectionsForTarget(this.db, target);
     if (existing.length >= MAX_MODEL_CONNECTIONS_PER_SCOPE) {

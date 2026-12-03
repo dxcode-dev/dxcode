@@ -306,6 +306,21 @@ const LOST_MODULE =
   "A module whose entry file is gone (a folder X/ that held X/X.ts, or one in MODULE_ENTRIES) loses the protection entry-bypass gives it, so it fails like a rise and --update refuses it: restore the entry file, or give the folder its new one in MODULE_ENTRIES.";
 
 /**
+ * Files beside a module's entry that callers outside may still import, by
+ * module and file name: each is rendered from a release template, so the
+ * public export swaps it for its own (decided 12-03: listed by file name,
+ * not by pattern).
+ */
+export const ENTRY_EXCEPTIONS = {
+  execution: [
+    "credit-expiry-registration.ts",
+    "deployment-orbs-registration.ts",
+    "orb-billing-registration.ts",
+    "orb-retention-registration.ts",
+  ],
+};
+
+/**
  * Modules with one way in whose entry is not named after the folder: a
  * folder under apps/core/src and its entry file. A folder X that holds X/X.ts
  * has that entry without being listed. A folder is listed here once no file
@@ -839,17 +854,74 @@ const BINDINGS_ALIASES = new Set(["bindings", "env"]);
 /** Names a Hono request context goes by in Core. */
 const REQUEST_CONTEXTS = new Set(["context", "c"]);
 
-/** Whether a type annotation names Fragment anywhere in it. */
-const namesFragment = (node) => {
+/** Whether a type annotation names the type `name` anywhere in it. */
+const namesType = (node, name) => {
   if (node === null || typeof node !== "object") return false;
-  if (Array.isArray(node)) return node.some(namesFragment);
-  if (node.type === "Identifier" && node.name === "Fragment") return true;
+  if (Array.isArray(node)) return node.some((each) => namesType(each, name));
+  if (node.type === "Identifier" && node.name === name) return true;
   return Object.entries(node).some(
     ([key, value]) =>
       !["loc", "start", "end", "leadingComments", "trailingComments"].includes(
         key,
-      ) && namesFragment(value),
+      ) && namesType(value, name),
   );
+};
+/** Whether a type annotation names Fragment anywhere in it. */
+const namesFragment = (node) => namesType(node, "Fragment");
+
+/**
+ * Branded types only their owner may put on a value: the brand exists only
+ * in types, so a cast anywhere else would forge one. A WriteGuard is a grant
+ * check source-control/ built (#2967: a branded value only source-control/
+ * can build).
+ */
+const BRAND_OWNERS = [{ type: "WriteGuard", owner: "source-control/" }];
+
+/**
+ * Casts that forge a brand outside its owner: `x as WriteGuard` (also
+ * through `unknown`), `<WriteGuard>x`, `x satisfies WriteGuard`, and a value
+ * typed WriteGuard straight from `as never`, `as any`, `as unknown`, or
+ * `JSON.parse(…)`. Listed as `file:line: type`.
+ */
+const brandForgeries = (ast, sourcePath, path) => {
+  const brands = BRAND_OWNERS.filter(
+    ({ owner }) => !sourcePath.startsWith(owner),
+  );
+  if (brands.length === 0) return [];
+  const found = [];
+  const note = (node, type) =>
+    found.push(`${path}:${node.loc?.start.line ?? 0}: ${type}`);
+  const fromEscapeHatch = (node) => {
+    let value = node;
+    while (value?.type === "TSNonNullExpression") value = value.expression;
+    if (
+      (value?.type === "TSAsExpression" || value?.type === "TSTypeAssertion") &&
+      ["TSNeverKeyword", "TSAnyKeyword", "TSUnknownKeyword"].includes(
+        value.typeAnnotation.type,
+      )
+    )
+      return true;
+    return (
+      value?.type === "CallExpression" &&
+      value.callee.type === "MemberExpression" &&
+      value.callee.object.type === "Identifier" &&
+      value.callee.object.name === "JSON" &&
+      propertyName(value.callee.property) === "parse"
+    );
+  };
+  traverse(ast, {
+    "TSAsExpression|TSTypeAssertion|TSSatisfiesExpression"(node) {
+      for (const { type } of brands)
+        if (namesType(node.node.typeAnnotation, type)) note(node.node, type);
+    },
+    VariableDeclarator(node) {
+      const annotation = node.node.id.typeAnnotation;
+      for (const { type } of brands)
+        if (namesType(annotation, type) && fromEscapeHatch(node.node.init))
+          note(node.node, type);
+    },
+  });
+  return found;
 };
 
 /** A key that holds SQL text: sql, or a name ending in Sql. */
@@ -887,12 +959,16 @@ const returnsSql = (path) => {
  */
 const sqlExports = (ast) => {
   const names = new Set();
+  // Exported functions declared to return a WriteGuard: grant checks
+  // source-control/ hands out on purpose. Listed, never counted.
+  const guards = new Set();
   const reExports = new Map();
   const stars = [];
   const local = new Map();
   // Imported bindings: `import { x } from "./y.js"; export { x }` re-exports
   // x as `export { x } from "./y.js"` does, so it is followed to y.
   const imported = new Map();
+  const guardLocals = new Set();
   traverse(ast, {
     Program(program) {
       for (const statement of program.get("body")) {
@@ -912,8 +988,11 @@ const sqlExports = (ast) => {
         const declaration = statement.isExportNamedDeclaration()
           ? statement.get("declaration")
           : statement;
-        if (declaration.isFunctionDeclaration() && declaration.node.id)
+        if (declaration.isFunctionDeclaration() && declaration.node.id) {
           local.set(declaration.node.id.name, returnsSql(declaration));
+          if (returnsGuard(declaration))
+            guardLocals.add(declaration.node.id.name);
+        }
         if (declaration.isVariableDeclaration())
           for (const declarator of declaration.get("declarations")) {
             const init = declarator.get("init");
@@ -922,6 +1001,8 @@ const sqlExports = (ast) => {
               declarator.node.id.name,
               init.isFunction() ? returnsSql(init) : false,
             );
+            if (init.isFunction() && returnsGuard(init))
+              guardLocals.add(declarator.node.id.name);
           }
       }
       program.stop();
@@ -940,6 +1021,13 @@ const sqlExports = (ast) => {
             (SQL_KEY.test(id.name) || local.get(id.name))
           )
             names.add(id.name);
+      if (declaration?.type === "FunctionDeclaration" && declaration.id)
+        if (guardLocals.has(declaration.id.name))
+          guards.add(declaration.id.name);
+      if (declaration?.type === "VariableDeclaration")
+        for (const { id } of declaration.declarations)
+          if (id.type === "Identifier" && guardLocals.has(id.name))
+            guards.add(id.name);
       for (const specifier of specifiers ?? []) {
         if (
           specifier.type !== "ExportSpecifier" ||
@@ -955,14 +1043,18 @@ const sqlExports = (ast) => {
           reExports.set(exported, imported.get(inner));
         else if (SQL_KEY.test(exported) || local.get(inner))
           names.add(exported);
+        else if (guardLocals.has(inner)) guards.add(exported);
       }
     },
     ExportAllDeclaration(node) {
       stars.push(node.node.source.value);
     },
   });
-  return { names, reExports, stars };
+  return { names, guards, reExports, stars };
 };
+
+/** Whether a function is declared to return a WriteGuard. */
+const returnsGuard = (path) => namesType(path.node.returnType, "WriteGuard");
 
 /**
  * A Flue client, by its type, its constructor, or threadFlueClient, is the
@@ -1184,7 +1276,15 @@ const entryBypasses = (specifiers, absolutePath, sourceRoot, modules) => {
       if (
         targetPath.startsWith(`${folder}/`) &&
         !from.startsWith(`${folder}/`) &&
-        targetPath !== entry
+        targetPath !== entry &&
+        // A nested module's entry is a way in too: execution/dxd/dxd.ts.
+        ![...modules].some(
+          ([nested, nestedEntry]) =>
+            nested.startsWith(`${folder}/`) && targetPath === nestedEntry,
+        ) &&
+        !(ENTRY_EXCEPTIONS[folder] ?? []).some(
+          (file) => targetPath === `${folder}/${file}`,
+        )
       )
         bypassed[folder] = (bypassed[folder] ?? 0) + 1;
   }
@@ -2057,6 +2157,7 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
   const threadAgentUses = [];
   const forbiddenImportUses = [];
   const forbiddenNameUses = [];
+  const brandForgeryUses = [];
   const rateCounts = [];
   // Folder import graph and the folders that write each table.
   const imports = new Map();
@@ -2105,6 +2206,7 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
     );
     if (sourcePath.startsWith("source-control/"))
       record("source-control-thread-reads", threadsReads(ast));
+    brandForgeryUses.push(...brandForgeries(ast, sourcePath, path));
     for (const name of forbiddenNames(ast))
       forbiddenNameUses.push(
         `${path} names ${name}: ${FORBIDDEN_NAMES.get(name)}`,
@@ -2208,6 +2310,7 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
       counts["table-writes-outside-owner"][table] = folders.size - 1;
   // sql-exports-outside-owner: imports of another folder's exports that hand
   // out SQL text, followed through re-exports to the file that defines them.
+  const writeGuardImports = [];
   const exportsByFile = new Map(
     sources.map(({ absolutePath, ast }) => [absolutePath, sqlExports(ast)]),
   );
@@ -2217,6 +2320,7 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
     if (shape === undefined || seen.has(key)) return undefined;
     seen.add(key);
     if (shape.names.has(name)) return file;
+    if (shape.guards.has(name)) return { guard: file };
     const reExport = shape.reExports.get(name);
     if (reExport !== undefined) {
       const target = resolveImport(file, reExport.specifier);
@@ -2242,7 +2346,17 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
             specifier.importKind === "type"
           )
             continue;
-          const owner = definingFile(target, propertyName(specifier.imported));
+          const name = propertyName(specifier.imported);
+          const found = definingFile(target, name);
+          if (typeof found === "object") {
+            if (
+              moduleOf(normalized(relative(sourceRoot, found.guard))) !==
+              moduleOf(sourcePath)
+            )
+              writeGuardImports.push(`${path} ← ${name}`);
+            continue;
+          }
+          const owner = found;
           if (
             owner !== undefined &&
             moduleOf(normalized(relative(sourceRoot, owner))) !==
@@ -2259,6 +2373,8 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
     threadAgentUses,
     forbiddenImportUses,
     forbiddenNameUses,
+    brandForgeryUses,
+    writeGuardImports,
     rateCounts,
     modules: [...modules.keys()].map((folder) => `${CORE_SOURCE}/${folder}`),
   };
@@ -2537,6 +2653,8 @@ const main = () => {
     modules,
     forbiddenImportUses,
     forbiddenNameUses,
+    brandForgeryUses,
+    writeGuardImports,
   } = measure({ root });
   const baseline = existsSync(baselinePath)
     ? JSON.parse(readFileSync(baselinePath, "utf8"))
@@ -2586,6 +2704,13 @@ const main = () => {
       "These imports may never be, whatever the baseline: source control hands its events to the features that follow them and never calls them or the Threads module (FORBIDDEN_IMPORTS, wiki/code-ownership.md):",
     );
     for (const line of forbiddenImportUses) console.error(`- ${line}`);
+    process.exit(1);
+  }
+  if (brandForgeryUses.length > 0) {
+    console.error(
+      "These casts forge a brand only its owner may put on a value, whatever the baseline: a WriteGuard is a grant check only source-control/ builds. Call the source-control function that returns one (BRAND_OWNERS, wiki/code-ownership.md):",
+    );
+    for (const line of brandForgeryUses) console.error(`- ${line}`);
     process.exit(1);
   }
   if (forbiddenNameUses.length > 0) {
@@ -2674,6 +2799,12 @@ const main = () => {
       .map((key) => `${key} ${total(counts[key])}`)
       .join(", ")}.`,
   );
+  // The named exception: a WriteGuard is a grant check source-control/
+  // hands out on purpose, so importing one is listed and never counted.
+  if (writeGuardImports.length > 0)
+    console.log(
+      `sql-exports-outside-owner leaves out these WriteGuard imports (a grant check only source-control/ builds): ${writeGuardImports.join(", ")}.`,
+    );
 };
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) main();

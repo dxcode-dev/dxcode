@@ -79,20 +79,4 @@ export const githubAuthoritySql: ProviderAuthoritySql = {
           AND subject_id = grant_row.installation_id), 1)
         = ${grant.installationEpoch}
   )`,
-  viewerReachesSql: (user, repositoryId) => `EXISTS (
-    SELECT 1 FROM github_owner_grant AS grant_row
-      JOIN github_installation AS installation
-        ON installation.installation_id = grant_row.installation_id
-      JOIN github_installation_repository AS entitlement
-        ON entitlement.installation_id = grant_row.installation_id
-       AND entitlement.provider_repository_id = ${repositoryId}
-     WHERE grant_row.owner_scope = 'personal' AND grant_row.owner_id = ${user}
-       AND grant_row.status = 'active' AND installation.status = 'active'
-       AND entitlement.entitled = 1
-       AND ${grantReachesRepositorySql()}
-  )`,
-  viewerConnectedSql: (user) => `EXISTS (
-    SELECT 1 FROM github_owner_grant
-     WHERE owner_scope = 'personal' AND owner_id = ${user} AND status = 'active'
-  )`,
 };

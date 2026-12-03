@@ -542,15 +542,14 @@ export const ModelRoutingSettings = ({
   const routingRows = rows.filter(
     (connection) => !isClaudeConnection(connection),
   );
-  // The deployment chooses these with DX_MODEL_DEPLOYMENT_PROVIDERS. Core
-  // accepts provider API keys on personal routing only.
-  const apiKeyProviders = personal
-    ? (catalog.data?.providers ?? []).filter(
-        (provider) =>
-          provider.connectionKind === "provider" &&
-          provider.id !== CLAUDE_CODE_PROVIDER_ID,
-      )
-    : [];
+  // The deployment chooses these with DX_MODEL_DEPLOYMENT_PROVIDERS. A
+  // workspace shares API keys as a person keeps them; the Claude Pro/Max and
+  // Copilot plans (`showClaude`, `showCopilot`) stay personal.
+  const apiKeyProviders = (catalog.data?.providers ?? []).filter(
+    (provider) =>
+      provider.connectionKind === "provider" &&
+      provider.id !== CLAUDE_CODE_PROVIDER_ID,
+  );
 
   return (
     <div className="model-routing-settings routing-parity">

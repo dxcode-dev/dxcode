@@ -65,6 +65,9 @@ import { growingTableScans } from "./query-plans.js";
  *   again;
  * - a turn woken only in dx posts into the conversation, or a turn a
  *   conversation's message joined posts nothing;
+ * - a reply's row does not say whether the conversation's message woke the
+ *   turn or joined one woken in dx (`reach`), also once an unread turn is
+ *   resolved;
  * - a turn dx resumed or retried for a conversation's message, which adds
  *   no message of its own, posts nothing;
  * - a turn whose read sees only the next turn's prompt is taken for a dx
@@ -553,6 +556,17 @@ const replyRows = async (pluginId: string) =>
       .all<Record<string, unknown>>()
   ).results;
 
+/** Each reply row's `reach`: how the conversation's message reached its turn. */
+const reachOf = async (pluginId: string) =>
+  (
+    await env.DB.prepare(
+      `SELECT reply_id, reach FROM channel_reply
+        WHERE plugin_id = ? ORDER BY created_at, reply_id`,
+    )
+      .bind(pluginId)
+      .all<Record<string, unknown>>()
+  ).results;
+
 describe("conversation.reply", () => {
   it("reaches the plugin with the whole reply, its short form, and a link, while the owner has the Thread open", async () => {
     const { person, pluginId } = await ada();
@@ -885,6 +899,7 @@ describe("conversation.reply", () => {
     const reply = (replyId: string, text: string) =>
       recordConversationReply(env.DB, {
         threadId,
+        reach: "woke",
         replyId,
         outcome: "completed",
         text,
@@ -926,6 +941,7 @@ describe("conversation.reply", () => {
     chatStatus = 503;
     await recordConversationReply(env.DB, {
       threadId,
+      reach: "woke",
       replyId: "msg_l1",
       outcome: "completed",
       text: "Late.",
@@ -996,6 +1012,7 @@ describe("conversation.reply", () => {
     for (let index = 0; index < 7; index += 1)
       await recordConversationReply(env.DB, {
         threadId,
+        reach: "woke",
         replyId: `msg_i${index}`,
         outcome: "completed",
         text: `Reply ${index}.`,
@@ -1026,6 +1043,11 @@ describe("conversation.reply", () => {
       { reply_id: idIn(threadId, "settled:sub_j1"), state: "pending" },
       { reply_id: idIn(threadId, "settled:sub_j2"), state: "pending" },
     ]);
+    // Not read yet: how the conversation reached the turn is unknown.
+    expect(await reachOf(pluginId)).toEqual([
+      { reply_id: idIn(threadId, "settled:sub_j1"), reach: null },
+      { reply_id: idIn(threadId, "settled:sub_j2"), reach: null },
+    ]);
     // Still unreadable a minute on: kept, tried again later.
     await sweepConversationReplies(replyHandles(), Date.now() + 120_000);
     expect(posted).toEqual([]);
@@ -1041,6 +1063,10 @@ describe("conversation.reply", () => {
     ]);
     expect(await replyRows(pluginId)).toMatchObject([
       { reply_id: idIn(threadId, "msg_j1"), state: "delivered" },
+    ]);
+    // The resolved reply records it, as one written at once does.
+    expect(await reachOf(pluginId)).toEqual([
+      { reply_id: idIn(threadId, "msg_j1"), reach: "woke" },
     ]);
   });
 
@@ -1252,6 +1278,11 @@ describe("conversation.reply", () => {
     expect(await replyRows(pluginId)).toMatchObject([
       { reply_id: idIn(threadId, "msg_n2") },
       { reply_id: idIn(threadId, "msg_n3") },
+    ]);
+    // Each row says how the conversation reached its turn.
+    expect(await reachOf(pluginId)).toEqual([
+      { reply_id: idIn(threadId, "msg_n2"), reach: "woke" },
+      { reply_id: idIn(threadId, "msg_n3"), reach: "joined" },
     ]);
   });
 

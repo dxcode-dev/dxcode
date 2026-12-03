@@ -871,6 +871,108 @@ export const note = "a workflow_run finished";`,
   rmSync(baseline);
   assert.equal(check("--update").status, 0, "The tree is clean again");
 
+  // A WriteGuard is a grant check only source-control/ builds (#2967):
+  // another folder importing one is listed, not counted, and a cast that
+  // forges one outside source-control/ fails whatever the baseline.
+  write(
+    "source-control/authority-sql.ts",
+    `import type { Fragment } from "effect/sql/Statement";
+export type WriteGuard = Fragment & { readonly guard: "WriteGuard" };
+const guard = (fragment: Fragment) => fragment as WriteGuard;
+export const grantLive = (sql): WriteGuard => guard(sql\`1\`);`,
+  );
+  write(
+    "source-control/grants.ts",
+    `import { grantLive } from "./authority-sql.js";
+export { grantLive };`,
+  );
+  write(
+    "projects/grant-check.ts",
+    `import { grantLive } from "../source-control/grants.js";
+export const check = (sql) => grantLive(sql);`,
+  );
+  rmSync(baseline);
+  const listed = check("--update");
+  assert.equal(listed.status, 0, "source-control/ may brand its own guard");
+  assert.equal(
+    counts()["sql-exports-outside-owner"][
+      "apps/core/src/projects/grant-check.ts"
+    ],
+    undefined,
+    "A WriteGuard import is not counted",
+  );
+  assert.equal(check().status, 0);
+  assert.match(
+    check().output,
+    /leaves out these WriteGuard imports.*apps\/core\/src\/projects\/grant-check\.ts ← grantLive/,
+    "A WriteGuard import is listed",
+  );
+  for (const forged of [
+    "export const a = (f) => f as WriteGuard;",
+    "export const b = (f) => f as unknown as WriteGuard;",
+    "export const c = (f) => <WriteGuard>f;",
+    "export const d = (f) => f satisfies WriteGuard;",
+    "export const e = (f) => { const g: WriteGuard = f as never; return g; };",
+    "export const h = (t) => { const g: WriteGuard = JSON.parse(t); return g; };",
+  ]) {
+    write("projects/forge.ts", forged);
+    const refused = check("--update");
+    assert.equal(refused.status, 1, `A forged WriteGuard fails: ${forged}`);
+    assert.match(
+      refused.output,
+      /apps\/core\/src\/projects\/forge\.ts:1: WriteGuard/,
+    );
+  }
+  remove("projects/forge.ts");
+  remove("projects/grant-check.ts");
+  remove("source-control/grants.ts");
+  remove("source-control/authority-sql.ts");
+  // A module's listed exceptions and a nested module's entry are ways in;
+  // any other inner file is not (execution/: its *-registration.ts files,
+  // rendered from release templates, and execution/dxd/dxd.ts).
+  write("execution/execution.ts", `export const run = 1;`);
+  write("execution/inner.ts", `export const inner = 1;`);
+  write("execution/deployment-orbs-registration.ts", `export const orbs = [];`);
+  write("execution/dxd/dxd.ts", `export { frame } from "./protocol.js";`);
+  write("execution/dxd/protocol.ts", `export const frame = 1;`);
+  write(
+    "mail/orbs.ts",
+    `import { frame } from "../execution/dxd/dxd.js";
+import { orbs } from "../execution/deployment-orbs-registration.js";
+import { run } from "../execution/execution.js";
+export const all = [frame, orbs, run];`,
+  );
+  write(
+    "mail/inner.ts",
+    `import { inner } from "../execution/inner.js";
+export const used = inner;`,
+  );
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0);
+  const bypasses = counts()["entry-bypass"];
+  assert.equal(
+    bypasses["apps/core/src/mail/orbs.ts > apps/core/src/execution"],
+    undefined,
+    "A listed exception and a nested module's entry are ways in",
+  );
+  assert.equal(
+    bypasses["apps/core/src/mail/inner.ts > apps/core/src/execution"],
+    1,
+    "Any other inner file is not",
+  );
+  for (const path of [
+    "mail/orbs.ts",
+    "mail/inner.ts",
+    "execution/dxd/protocol.ts",
+    "execution/dxd/dxd.ts",
+    "execution/deployment-orbs-registration.ts",
+    "execution/inner.ts",
+    "execution/execution.ts",
+  ])
+    remove(path);
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0, "The tree is clean again");
+
   // A name removed on purpose fails wherever it comes back, whatever the
   // baseline; a threads read outside source-control/ is not counted.
   write(

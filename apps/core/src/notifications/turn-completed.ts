@@ -119,7 +119,7 @@ const conversationReplyOf = (
     readonly link: string;
   },
 ): ConversationReply | "none" => {
-  if (turn.fromConversation !== true) return "none";
+  if (turn.fromConversation === undefined) return "none";
   const text =
     settled.outcome === "completed"
       ? (turn.replyText ?? FINISHED_WITHOUT_REPLY)
@@ -128,6 +128,7 @@ const conversationReplyOf = (
         : STOPPED;
   return {
     threadId: settled.threadId,
+    reach: turn.fromConversation,
     // A reply is named by its message, so messages that joined the turn
     // share it; a turn that ended with none, by the turn.
     replyId:

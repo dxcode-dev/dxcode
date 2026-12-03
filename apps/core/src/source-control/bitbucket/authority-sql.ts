@@ -47,9 +47,4 @@ export const bitbucketAuthoritySql: ProviderAuthoritySql = {
        AND connection.status = 'active'
        AND connection.authorization_epoch = ${grant.authorizationEpoch}
     )`,
-  // Any active connection reaches the repository as far as dx can tell.
-  viewerReachesSql: (user) => `EXISTS (
-    SELECT 1 FROM bitbucket_connection
-     WHERE user_id = ${user} AND status = 'active'
-  )`,
 };
