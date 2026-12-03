@@ -7,7 +7,11 @@ import {
 } from "@flue/runtime";
 import { getDurableObjectIdentity } from "@flue/runtime/cloudflare";
 import { registerClaudeCodeProvider } from "./claude-code/registration.js";
-import { ExecutionWorkspaces } from "./execution/execution-workspaces.js";
+import {
+  ExecutionWorkspaces,
+  type ExecutionWorkspacesShape,
+  executionWorkspacesOf,
+} from "./execution/execution-workspaces.js";
 import { bindThreadExecutors } from "./executor/sandbox.js";
 import type { Bindings } from "./http/types.js";
 import { settingsPersistenceLogger } from "./logging.js";
@@ -123,6 +127,16 @@ if (
   );
 }
 
+// The Thread workspaces Claude Code mode runs in, built once where the
+// Worker starts, from its `env`, at the first run that needs them.
+let builtExecutionWorkspaces: ExecutionWorkspacesShape | undefined;
+const workerExecutionWorkspaces = () => {
+  builtExecutionWorkspaces ??= executionWorkspacesOf(
+    ExecutionWorkspaces.fromEnv(bindings),
+  );
+  return builtExecutionWorkspaces;
+};
+
 // Claude Code mode runs on the owner's Claude plan, never on a dx-billed
 // provider, so local development offers it only behind its own opt-in.
 if (
@@ -133,7 +147,7 @@ if (
 ) {
   registerClaudeCodeProvider({
     coordinator: bindings.BYOK_CREDENTIAL_COORDINATOR,
-    execution: () => ExecutionWorkspaces.sandboxFactory,
+    execution: () => workerExecutionWorkspaces().sandboxFactory,
     title: {
       pendingOwner: (threadId) => pendingTitleOwner(bindings, threadId),
       store: (threadId, owner, title) =>

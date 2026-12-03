@@ -25,7 +25,7 @@ import { Effect, Schema } from "effect";
 import type { Context } from "hono";
 import { Hono } from "hono";
 import { setBrowserSessionHeaders } from "../auth/session-sockets.js";
-import { ExecutionWorkspaces } from "../execution/execution-workspaces.js";
+import { requestExecutionWorkspaces } from "../execution/execution-workspaces.js";
 import { readBoundedJson } from "../http/bounded-body.js";
 import { requestServerTiming } from "../http/server-timing.js";
 import type { AppEnv } from "../http/types.js";
@@ -455,10 +455,10 @@ threadChangesRoutes.post("/:threadId/changes/push", async (context) => {
       return error(context, "conflict");
     const branch = capture.manifest.branch;
     if (branch === undefined) return error(context, "unavailable");
-    const sandbox =
-      await ExecutionWorkspaces.existingSandboxFactory.createSandbox({
-        id: capture.threadId,
-      });
+    const workspaces = requestExecutionWorkspaces(context);
+    const sandbox = await workspaces.existingSandboxFactory.createSandbox({
+      id: capture.threadId,
+    });
     const resumedCapture = await readCapture(context);
     if (
       resumedCapture.state?.latestCaptureId === undefined ||

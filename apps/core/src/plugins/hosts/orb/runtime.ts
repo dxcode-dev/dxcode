@@ -149,7 +149,10 @@ export class OrbCapabilities extends RpcTarget implements OrbCapabilityTarget {
     let command = shellCommandOf(request.command);
     if (++this.#shellRuns > SHELL_RUNS_PER_CALL)
       throw new PluginShellRefused(shellRunsRefusal());
-    this.#workspace ??= openThreadWorkspace(threadId);
+    const { executionWorkspaces } = this.#dependencies;
+    if (executionWorkspaces === undefined)
+      throw new Error("This plugin call was handed no Thread workspaces.");
+    this.#workspace ??= openThreadWorkspace(executionWorkspaces, threadId);
     const sandbox = await this.#workspace;
     const checkout = sandbox.cwd.replace(/\/+$/, "");
     const relative = shellWorkdirOf(request.cwd);
@@ -424,8 +427,8 @@ const invokeOrb = async (
     dependencies,
     DXD_PLUGIN_START_TIMEOUT_MS + callMs,
     `${install.name}'s Orb code`,
-    async (info, host) => {
-      const capabilities = new OrbCapabilities(host, dependencies);
+    async (info, host, hostDependencies) => {
+      const capabilities = new OrbCapabilities(host, hostDependencies);
       // The execution object batches usage; nothing is written per call.
       const billing: OrbUsageBilling = {
         pluginId: install.pluginId,

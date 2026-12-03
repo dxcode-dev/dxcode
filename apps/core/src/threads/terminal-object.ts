@@ -115,7 +115,12 @@ import {
   isDxdProxyFrame,
   isDxdSandboxChunkFrame,
 } from "../execution/dxd/protocol.js";
-import { ExecutionWorkspaces } from "../execution/execution-workspaces.js";
+import {
+  ExecutionWorkspaces,
+  type ExecutionWorkspacesLayer,
+  type ExecutionWorkspacesShape,
+  executionWorkspacesOf,
+} from "../execution/execution-workspaces.js";
 import { loadDaemonReleaseMetadata } from "../execution/guest/daemon-release.js";
 import { readBoundedText } from "../http/bounded-body.js";
 import type { Bindings } from "../http/types.js";
@@ -586,6 +591,17 @@ const isTerminalControl = (
 ): control is DxdClientTerminalControl => control.type.startsWith("terminal.");
 
 export class ThreadExecutionObject extends DurableObject<Bindings> {
+  /**
+   * The Thread workspaces, built once where this object starts, from its
+   * `env`, at first use.
+   */
+  #workspacesLayer: ExecutionWorkspacesLayer | undefined;
+  #builtWorkspaces: ExecutionWorkspacesShape | undefined;
+  get #workspaces(): ExecutionWorkspacesShape {
+    this.#workspacesLayer ??= ExecutionWorkspaces.fromEnv(this.env);
+    this.#builtWorkspaces ??= executionWorkspacesOf(this.#workspacesLayer);
+    return this.#builtWorkspaces;
+  }
   readonly #terminals = new ResidentTerminals();
   readonly #proxyRelay = new ResidentProxyRelay({
     daemon: () => {
@@ -1118,9 +1134,9 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
       return { kind: "daemon", outcome: "outdated" };
     // A call keeps the Orb awake while it runs, as an MCP request does.
     const recordActivity = () =>
-      ExecutionWorkspaces.recordResidentTerminalInput(id.value).catch(
-        () => undefined,
-      );
+      this.#workspaces
+        .recordResidentTerminalInput(id.value)
+        .catch(() => undefined);
     let activity: ReturnType<typeof setInterval> | undefined;
     if (wakes) {
       await recordActivity();
@@ -1160,9 +1176,9 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
       this.#currentDaemonSocket() === undefined
     )
       return false;
-    await ExecutionWorkspaces.recordResidentTerminalInput(id.value).catch(
-      () => undefined,
-    );
+    await this.#workspaces
+      .recordResidentTerminalInput(id.value)
+      .catch(() => undefined);
     return true;
   }
 
@@ -1253,9 +1269,9 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
         : () => undefined;
     // A running call keeps the Orb awake, as an MCP request does.
     const recordActivity = () =>
-      ExecutionWorkspaces.recordResidentTerminalInput(id.value).catch(
-        () => undefined,
-      );
+      this.#workspaces
+        .recordResidentTerminalInput(id.value)
+        .catch(() => undefined);
     let activity: ReturnType<typeof setInterval> | undefined;
     if (Option.isSome(invoke)) {
       await recordActivity();
@@ -1695,9 +1711,9 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
         { status: 409 },
       );
     const recordActivity = () =>
-      ExecutionWorkspaces.recordResidentTerminalInput(threadId.value).catch(
-        () => undefined,
-      );
+      this.#workspaces
+        .recordResidentTerminalInput(threadId.value)
+        .catch(() => undefined);
     await recordActivity();
     const activity = setInterval(
       () => void recordActivity(),
@@ -1764,9 +1780,9 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
         { status: 409 },
       );
     const recordActivity = () =>
-      ExecutionWorkspaces.recordResidentTerminalInput(threadId.value).catch(
-        () => undefined,
-      );
+      this.#workspaces
+        .recordResidentTerminalInput(threadId.value)
+        .catch(() => undefined);
     await recordActivity();
     const activity = setInterval(
       () => void recordActivity(),
@@ -2441,10 +2457,12 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
     if (threadId === undefined || now - this.#proxyActivityAt < 30_000) return;
     this.#proxyActivityAt = now;
     this.ctx.waitUntil(
-      ExecutionWorkspaces.recordResidentTerminalInput(
-        Schema.decodeUnknownSync(ThreadId)(threadId),
-        { wake },
-      ).catch(() => undefined),
+      this.#workspaces
+        .recordResidentTerminalInput(
+          Schema.decodeUnknownSync(ThreadId)(threadId),
+          { wake },
+        )
+        .catch(() => undefined),
     );
   }
 
@@ -3250,7 +3268,7 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
         throw new Error("activation deadline exceeded");
       stage = "install";
       const installStartedAt = Date.now();
-      const installation = await ExecutionWorkspaces.ensureDaemon({
+      const installation = await this.#workspaces.ensureDaemon({
         threadId,
         ...(this.#pluginOrb ? { pluginOrb: true as const } : {}),
         endpoint,
@@ -3787,7 +3805,7 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
     if (!this.#environmentReady) await this.#activateEnvironment(threadId);
     // Terminal input holds no Changes lease: dxd's filesystem observer
     // reports every mutation it causes, so captures stay complete.
-    await ExecutionWorkspaces.recordResidentTerminalInput(threadId);
+    await this.#workspaces.recordResidentTerminalInput(threadId);
   }
 
   async #requestDaemon(request: Request): Promise<Response> {
@@ -4426,10 +4444,7 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
     this.#clearTerminalHeartbeats();
     this.#environmentReady = false;
     this.#appliedEnvironment = undefined;
-    ExecutionWorkspaces.recordResidentTerminalHeartbeat(
-      threadId.value,
-      undefined,
-    );
+    this.#workspaces.recordResidentTerminalHeartbeat(threadId.value, undefined);
     await Promise.all([
       this.ctx.storage.delete(AUTHORITY_STORAGE_KEY),
       this.ctx.storage.delete(APPLIED_ENVIRONMENT_STORAGE_KEY),
@@ -5103,7 +5118,7 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
     const stored: OrbProviderId | undefined = known?.runtimeProvider;
     if (stored !== undefined) return stored;
     try {
-      return await ExecutionWorkspaces.pinnedProvider(threadId);
+      return await this.#workspaces.pinnedProvider(threadId);
     } finally {
       resolved();
     }
@@ -5527,9 +5542,9 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
         }
       };
       // Answered as it settles; a request keeps the Orb awake meanwhile.
-      void ExecutionWorkspaces.recordResidentTerminalInput(
-        authority.threadId as ThreadId,
-      ).catch(() => undefined);
+      void this.#workspaces
+        .recordResidentTerminalInput(authority.threadId as ThreadId)
+        .catch(() => undefined);
       void handleServiceRequest(this.env, {
         orbId: authority.threadId,
         installId: request.value.installId,
@@ -5810,7 +5825,7 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
           foregroundCommand: control.value.foregroundCommand,
           restartRequired: control.value.restartRequired,
         });
-        ExecutionWorkspaces.recordResidentTerminalHeartbeat(
+        this.#workspaces.recordResidentTerminalHeartbeat(
           Schema.decodeUnknownSync(ThreadId)(authority.threadId),
           this.#terminalForegroundCommand(),
         );
@@ -5857,7 +5872,7 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
       ),
     );
     this.#terminals.daemonHeartbeat();
-    ExecutionWorkspaces.recordResidentTerminalHeartbeat(
+    this.#workspaces.recordResidentTerminalHeartbeat(
       Schema.decodeUnknownSync(ThreadId)(authority.threadId),
       this.#terminalForegroundCommand(),
     );
@@ -6008,7 +6023,7 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
       notifiedBrowsers,
     });
     const threadId = Schema.decodeUnknownSync(ThreadId)(authority.threadId);
-    ExecutionWorkspaces.recordResidentTerminalHeartbeat(threadId, undefined);
+    this.#workspaces.recordResidentTerminalHeartbeat(threadId, undefined);
     if (close)
       try {
         socket.close(1012, "");

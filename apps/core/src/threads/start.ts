@@ -54,7 +54,7 @@ import {
   loadDeploymentOrbs,
 } from "../execution/deployment-orbs.js";
 import { registeredClosedOrbProviders } from "../execution/deployment-orbs-registration.js";
-import { ExecutionWorkspaces } from "../execution/execution-workspaces.js";
+import type { ExecutionWorkspacesShape } from "../execution/execution-workspaces.js";
 import { orbProviderConnectors } from "../execution/orb-providers.js";
 import {
   loadRunnerProfileCatalog,
@@ -318,6 +318,14 @@ export interface ThreadOpenRun {
   readonly runtime?: Partial<ThreadOpenRuntime>;
   /** Source control, as the entry built it (`Threads.fromEnv`). */
   readonly sourceControl: SourceControlShape;
+  /**
+   * The Thread workspaces the new Thread's Orb starts in, as the entry built
+   * them (`Threads.fromEnv`).
+   */
+  readonly executionWorkspaces: Pick<
+    ExecutionWorkspacesShape,
+    "prestart" | "destroy"
+  >;
 }
 
 type CreateThreadResponse = typeof CreateThreadResponseSchema.Encoded;
@@ -436,10 +444,13 @@ export const noInitialThreadOrb: InitialThreadOrb = {
   stop: async () => undefined,
 };
 
-export const initialThreadOrb: InitialThreadOrb = {
-  start: (threadId) => ExecutionWorkspaces.prestart(threadId),
-  stop: (threadId) => ExecutionWorkspaces.destroy(threadId),
-};
+/** The new Thread's Orb, in the Thread workspaces the open was handed. */
+export const initialThreadOrbOf = (
+  workspaces: Pick<ExecutionWorkspacesShape, "prestart" | "destroy">,
+): InitialThreadOrb => ({
+  start: (threadId) => workspaces.prestart(threadId),
+  stop: (threadId) => workspaces.destroy(threadId),
+});
 
 const resolveCreationResponseDetail = <
   Detail,
@@ -582,11 +593,10 @@ const createPhase = (name: string) =>
   });
 
 /** What `POST /v1/threads` runs in production. */
-const threadOpenRuntime: ThreadOpenRuntime = {
+const threadOpenRuntime: Omit<ThreadOpenRuntime, "initialOrb"> = {
   dispatchInitialMessage: dispatchInitialThreadMessage,
   titleAgent: runDxTitleAgent,
   warmInitialAgent: warmInitialThreadAgent,
-  initialOrb: initialThreadOrb,
   warmThreadObjects: warmInitialThreadObjects,
 };
 
@@ -619,7 +629,11 @@ const startThread = async (
     warmInitialAgent,
     initialOrb,
     warmThreadObjects,
-  } = { ...threadOpenRuntime, ...run.runtime };
+  } = {
+    ...threadOpenRuntime,
+    initialOrb: initialThreadOrbOf(run.executionWorkspaces),
+    ...run.runtime,
+  };
   const requestId = start.requestId;
   const marks = run.marks ?? {};
   const executionCtx = run.executionCtx ?? noExecutionContext;

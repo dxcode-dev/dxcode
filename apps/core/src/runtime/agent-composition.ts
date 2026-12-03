@@ -6,7 +6,11 @@ import {
   type SandboxFactory,
 } from "@flue/runtime";
 import { Effect } from "effect";
-import { ExecutionWorkspaces } from "../execution/execution-workspaces.js";
+import {
+  ExecutionWorkspaces,
+  type ExecutionWorkspacesShape,
+  executionWorkspacesOf,
+} from "../execution/execution-workspaces.js";
 import type { Bindings } from "../http/types.js";
 import { agentModelLogger } from "../logging.js";
 import { askModels } from "../models/models.js";
@@ -232,7 +236,28 @@ export const makeAgentRuntimeComposition = (
   return { ...selected, capabilities: "workspace" as const };
 };
 
+/**
+ * The Thread workspaces the agent's runs use, built once where the agent's
+ * Durable Object starts (Flue generates it from agents/dx-agent.ts), from its
+ * `env`, at the first sandbox it opens.
+ */
+let builtExecutionWorkspaces: ExecutionWorkspacesShape | undefined;
+const agentExecutionWorkspaces = () => {
+  builtExecutionWorkspaces ??= executionWorkspacesOf(
+    ExecutionWorkspaces.fromEnv(env as Bindings),
+  );
+  return builtExecutionWorkspaces;
+};
+
 export const agentRuntimeComposition = makeAgentRuntimeComposition(
   env as Bindings,
-  ExecutionWorkspaces.sandboxFactory,
+  {
+    createSandbox: (options) =>
+      agentExecutionWorkspaces().sandboxFactory.createSandbox(options),
+    // The shell and file tools the agent gets with its sandbox. Without them
+    // a Thread's agent has no shell (the #2936 preview caught it).
+    get tools() {
+      return agentExecutionWorkspaces().sandboxFactory.tools;
+    },
+  },
 );

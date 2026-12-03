@@ -1,4 +1,5 @@
-import { Hono } from "hono";
+import { env } from "cloudflare:workers";
+import { Hono, type MiddlewareHandler } from "hono";
 import { artifactLibraryRoutes } from "./artifact-library/routes.js";
 import { askAnswerRoutes, askRoutes } from "./asks/routes.js";
 import { LOCAL_R2_BUCKET, localR2Routes } from "./attachments/local-r2.js";
@@ -24,6 +25,11 @@ import {
 } from "./bug-reports/routes.js";
 import { dictationRoutes } from "./dictation/routes.js";
 import { threadOrbFaultRoutes } from "./execution/cloudflare/orb-fault-route.js";
+import {
+  ExecutionWorkspaces,
+  type ExecutionWorkspacesShape,
+  executionWorkspacesOf,
+} from "./execution/execution-workspaces.js";
 import { feedbackWidgetPublicRoutes } from "./feedback-widget/public-routes.js";
 import { healthHandler } from "./health/handler.js";
 import { errorHandler, notFoundHandler } from "./http/http-errors.js";
@@ -148,6 +154,22 @@ const app = new Hono<AppEnv>();
 app.use("*", portalHostRouting);
 app.use("*", requestId);
 app.use("*", requestLogging);
+// The Thread workspaces service, built once for the Worker from its `env`
+// where it starts (its first request) and handed to every request's routes
+// (execution/execution-workspaces.ts). Built from the Worker's own `env`,
+// before the request's D1 session, as the module-level service was.
+let workerExecutionWorkspaces: ExecutionWorkspacesShape | undefined;
+const provideExecutionWorkspaces: MiddlewareHandler<AppEnv> = async (
+  context,
+  next,
+) => {
+  workerExecutionWorkspaces ??= executionWorkspacesOf(
+    ExecutionWorkspaces.fromEnv(env as Bindings),
+  );
+  context.set("executionWorkspaces", workerExecutionWorkspaces);
+  await next();
+};
+app.use("*", provideExecutionWorkspaces);
 app.use("*", d1Session);
 // The Threads service, built once per request (threads/threads.ts), after
 // the request's D1 session replaced `env.DB`, so it and the source control

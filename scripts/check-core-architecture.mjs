@@ -15,6 +15,8 @@
 // - folders-without-entry: top-level folders with no entry file.
 // - limit-text-literals: limits written as text in plugin-api's operations
 //   and hooks.
+// - worker-env-imports: files that read env from cloudflare:workers outside
+//   the Worker's entry.
 // - tool-name-literals: dx agent tool names written as bare strings in Core,
 //   the transcript package, and the web app, outside the tool catalog.
 // - contract-handles: Bindings, D1 handles, and members named …Sql in a
@@ -84,6 +86,8 @@ export const COUNTS = {
     "Top-level folders of apps/core/src with no entry file: no X/X.ts and no entry in MODULE_ENTRIES. Listed by folder. A new folder arrives with its entry file, so entry-bypass keeps its inner files private from the start; an existing one gains an entry when its owner gives it one.",
   "limit-text-literals":
     'Numbers (in digits or words, or "a"/"an" before a duration) followed by a unit (characters, seconds, minutes, hours, days) written in a string or template text in packages/plugin-api/src/hooks.ts, operations.ts, or packages/client/src. A limit an operation or hook states is a number in PLUGIN_LIMITS: write the sentence with a template that reads it, such as PLUGIN_LIMITS["threads.post"].textChars before the word characters.',
+  "worker-env-imports":
+    "Files outside the Worker's entry (app.ts, cloudflare.ts) that read env from cloudflare:workers: a named env import, or env on a namespace import. A module that reads the platform's env at load is state an installation on another platform cannot hand it. Take what the code needs as a parameter, or a service built where the Worker or a Durable Object starts.",
   "tool-name-literals":
     'Strings equal to a dx agent tool\'s name (one with an underscore, from packages/domain/src/agent-tools/catalog.ts) in Core, the transcript package, or the web app, other than a tool\'s own `name:` and agentTool("…") arguments. Derive the list from the catalog (agentToolsWhere, agentToolEntry) or write the name as agentTool("…").',
 };
@@ -1691,6 +1695,41 @@ const comparedNumbers = (ast) => {
   return count;
 };
 
+/** Whether a file reads `env` from cloudflare:workers. */
+const readsWorkerEnv = (ast) => {
+  const namespaces = new Set();
+  let reads = false;
+  for (const statement of ast.program.body) {
+    if (
+      statement.type !== "ImportDeclaration" ||
+      statement.source.value !== "cloudflare:workers"
+    )
+      continue;
+    for (const specifier of statement.specifiers) {
+      if (
+        specifier.type === "ImportSpecifier" &&
+        propertyName(specifier.imported) === "env"
+      )
+        reads = true;
+      if (specifier.type === "ImportNamespaceSpecifier")
+        namespaces.add(specifier.local.name);
+    }
+  }
+  if (reads || namespaces.size === 0) return reads;
+  traverse(ast, {
+    MemberExpression(node) {
+      const { object, property } = node.node;
+      if (
+        object.type === "Identifier" &&
+        namespaces.has(object.name) &&
+        propertyName(property) === "env"
+      )
+        reads = true;
+    },
+  });
+  return reads;
+};
+
 /** Production sources of every tool-name root, .ts and .tsx. */
 const toolNameSources = (root) =>
   TOOL_NAME_ROOTS.map((source) => join(root, source))
@@ -1781,6 +1820,8 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
     ))
       counts["entry-bypass"][`${path} > ${CORE_SOURCE}/${folder}`] = count;
     record("bindings-parameter", bindingsParameters(ast));
+    if (!COMPOSITION_ROOTS.includes(sourcePath) && readsWorkerEnv(ast))
+      record("worker-env-imports", 1);
     const tableReader = readsOperationTable(ast);
     if (tableReader && sourcePath.startsWith(PLUGIN_MODULE))
       bindingFolders.add(dirname(sourcePath));

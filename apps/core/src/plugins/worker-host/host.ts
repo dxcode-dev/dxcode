@@ -21,6 +21,7 @@ import {
 import { D1Client } from "@effect/sql-d1";
 import { getLogger } from "@logtape/logtape";
 import { Effect, Layer, Option, Result, Schema } from "effect";
+import type { ExecutionWorkspacesShape } from "../../execution/execution-workspaces.js";
 import type { Bindings } from "../../http/types.js";
 import type { LinkedAccounts } from "../../notifications/notifications.js";
 import { egressFetch } from "../../off-cloudflare/egress.js";
@@ -85,6 +86,7 @@ import {
   refusedThreadOpen,
 } from "./refusal.js";
 import {
+  openThreadWorkspace,
   type PluginShellGate,
   type PluginShellRunner,
   pluginShellRunner,
@@ -198,6 +200,11 @@ export interface PluginHostDependencies {
    * a call that is its own entry (a trigger, an event, a schedule).
    */
   readonly accounts?: Layer.Layer<LinkedAccounts>;
+  /**
+   * The Thread workspaces a plugin's commands run in, built once for the
+   * call where it enters (`withHost`), at its first command.
+   */
+  readonly executionWorkspaces?: () => Promise<ExecutionWorkspacesShape>;
   readonly install: PluginInstallRecord;
   /** The Thread the call runs in; absent for a webhook trigger. */
   readonly threadId?: string;
@@ -1368,8 +1375,15 @@ export class PluginHost extends RpcTarget {
         "wrong_context",
         "dx runs a plugin's commands only where it can check them against the Thread's tool.call plugins, and this call is not one of those.",
       );
+    const { executionWorkspaces } = dependencies;
     this.#shell ??= pluginShellRunner({
       db: dependencies.db,
+      ...(executionWorkspaces === undefined
+        ? {}
+        : {
+            openWorkspace: (id: string) =>
+              openThreadWorkspace(executionWorkspaces, id),
+          }),
       install,
       threadId,
       ownerUserId: dependencies.ownerUserId,

@@ -5,9 +5,13 @@ vi.mock("cloudflare:workers", () => ({
   env: { DX_RUNTIME_MODE: "deployed" },
 }));
 vi.mock("../execution/execution-workspaces.js", () => ({
-  ExecutionWorkspaces: {
+  ExecutionWorkspaces: { fromEnv: () => undefined },
+  executionWorkspacesOf: () => ({
     sandboxFactory: { createSandbox: vi.fn() },
-  },
+  }),
+  requestExecutionWorkspaces: () => ({
+    sandboxFactory: { createSandbox: vi.fn() },
+  }),
 }));
 
 import {

@@ -10,6 +10,7 @@ import type { BrowserSessionLookup } from "../auth/request-auth.js";
 import type { BrowserSessionBinding } from "../auth/session-sockets.js";
 import type { OrbContainerObject } from "../execution/cloudflare/orb-container-object.js";
 import type { LinkedAccountsLayer } from "../notifications/notifications.js";
+import type { ExecutionWorkspaces as ExecutionWorkspacesShape } from "../plugins/execution/provider.js";
 import type {
   ProviderWebhookChanges,
   SourceControlBindings,
@@ -274,6 +275,11 @@ export interface Variables {
    * first use, after the request's D1 session (`requestSourceControl`).
    */
   readonly sourceControl?: SourceControlShape;
+  /**
+   * The Thread workspaces service, built once for the Worker from its `env`
+   * where `app.ts` starts (`requestExecutionWorkspaces` reads it).
+   */
+  readonly executionWorkspaces?: ExecutionWorkspacesShape;
   /**
    * What hears each provider's verified webhook, as the provider translated
    * it: the features that follow outside events, which `app.ts` sets. A

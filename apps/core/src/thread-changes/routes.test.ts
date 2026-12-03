@@ -40,9 +40,13 @@ vi.mock("./capture.js", () => ({
   loadThreadChangesPatch: mocks.patch,
 }));
 vi.mock("../execution/execution-workspaces.js", () => ({
-  ExecutionWorkspaces: {
+  ExecutionWorkspaces: { fromEnv: () => undefined },
+  executionWorkspacesOf: () => ({
     existingSandboxFactory: { createSandbox: mocks.createSandbox },
-  },
+  }),
+  requestExecutionWorkspaces: () => ({
+    existingSandboxFactory: { createSandbox: mocks.createSandbox },
+  }),
 }));
 vi.mock("../source-control/tools.js", () => {
   class SourcePushHeadChanged extends Error {}

@@ -12,9 +12,18 @@ import {
 import { Effect, Schema } from "effect";
 import { describe, expect, it, vi } from "vitest";
 import app from "../../src/app.js";
+import {
+  ExecutionWorkspaces,
+  executionWorkspacesOf,
+} from "../../src/execution/execution-workspaces.js";
 import type { Bindings } from "../../src/http/types.js";
 import { loadRunningInstall } from "../../src/plugins/services/installs.js";
 import { sweepPluginServices } from "../../src/plugins/services/lifecycle.js";
+
+/** The Thread workspaces a cron run builds where it starts. */
+const workspacesOf = (env: Parameters<typeof ExecutionWorkspaces.fromEnv>[0]) =>
+  executionWorkspacesOf(ExecutionWorkspaces.fromEnv(env));
+
 import { ensureInstallPluginOrb } from "../../src/plugins/services/plugin-orbs.js";
 import { handleServiceRequest } from "../../src/plugins/services/requests.js";
 import { sweepServiceSchedules } from "../../src/plugins/services/schedules.js";
@@ -360,7 +369,9 @@ describe("schedules for function code", () => {
     expect(loaded?.code.service).toBeUndefined();
 
     const start = new Date("2026-11-25T12:00:00.000Z");
-    await sweep((waitUntil) => sweepPluginServices(bindings, start, waitUntil));
+    await sweep((waitUntil) =>
+      sweepPluginServices(bindings, start, waitUntil, workspacesOf(bindings)),
+    );
     const rows = await env.DB.prepare(
       "SELECT name, spec, next_run_at FROM plugin_service_schedule WHERE plugin_id = ?",
     )
@@ -379,6 +390,7 @@ describe("schedules for function code", () => {
         bindings,
         new Date(start.getTime() + 60_000),
         waitUntil,
+        workspacesOf(bindings),
       ),
     );
     expect(
@@ -735,7 +747,9 @@ describe("the Log Watch example as function code", () => {
       )
       .run();
     const start = new Date(now);
-    await sweep((waitUntil) => sweepPluginServices(bindings, start, waitUntil));
+    await sweep((waitUntil) =>
+      sweepPluginServices(bindings, start, waitUntil, workspacesOf(bindings)),
+    );
     await sweep((waitUntil) =>
       sweepServiceSchedules(bindings, new Date(now + 16 * 60_000), waitUntil),
     );

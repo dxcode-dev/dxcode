@@ -11,6 +11,7 @@ import type {
 } from "@flue/sdk";
 import { Context, Effect, Layer, Result, Schema } from "effect";
 import type { Context as HonoContext, MiddlewareHandler } from "hono";
+import type { ExecutionWorkspacesShape } from "../execution/execution-workspaces.js";
 import type { AppEnv, Bindings } from "../http/types.js";
 import { threadPersistenceLogger } from "../logging.js";
 import {
@@ -214,6 +215,11 @@ export interface ThreadsRun {
    * Project's source through. Unset, `fromEnv` builds one for this layer.
    */
   readonly sourceControl?: SourceControlShape;
+  /**
+   * The entry's Thread workspaces, which a new Thread's Orb starts in.
+   * Unset, `fromEnv` builds them for this layer at its first open.
+   */
+  readonly executionWorkspaces?: ExecutionWorkspacesShape;
 }
 
 /** What `openThread` opens, from the options, before it is decoded. */
@@ -274,6 +280,7 @@ const open =
     bindings: Bindings,
     run: ThreadsRun,
     sourceControl: () => SourceControlShape,
+    executionWorkspaces: () => Promise<ExecutionWorkspacesShape>,
   ) =>
   (input: ThreadOpenOptions) =>
     Effect.promise(async () => {
@@ -307,6 +314,7 @@ const open =
         {
           env: bindings,
           sourceControl: sourceControl(),
+          executionWorkspaces: await executionWorkspaces(),
           executionCtx: () => ({
             waitUntil: (promise) => waitUntil(promise.catch(logOpenWork)),
           }),
@@ -375,10 +383,29 @@ export class Threads extends Context.Service<Threads, ThreadsShape>()(
       sourceControl ??= sourceControlOf(SourceControl.fromEnv(bindings));
       return sourceControl;
     };
+    // The Thread workspaces a new Thread's Orb starts in: the entry's, else
+    // built at this layer's first open. Imported then, as the open is: it
+    // composes every Orb provider.
+    let executionWorkspaces = run.executionWorkspaces;
+    const executionWorkspacesForOpens =
+      async (): Promise<ExecutionWorkspacesShape> => {
+        if (executionWorkspaces === undefined) {
+          const module = await import("../execution/execution-workspaces.js");
+          executionWorkspaces = module.executionWorkspacesOf(
+            module.ExecutionWorkspaces.fromEnv(bindings),
+          );
+        }
+        return executionWorkspaces;
+      };
     return Layer.succeed(
       Threads,
       Threads.of({
-        open: open(bindings, run, sourceControlForOpens),
+        open: open(
+          bindings,
+          run,
+          sourceControlForOpens,
+          executionWorkspacesForOpens,
+        ),
         sourceControl: sourceControlForOpens,
         post: (input) =>
           posted(async () => (await postModule()).postThread(input, postRun)),
@@ -417,8 +444,10 @@ const requestWaitUntil = (context: HonoContext<AppEnv>) => {
 /** The service for one request, from its `env` and ExecutionContext. */
 const requestThreads = (context: HonoContext<AppEnv>) => {
   const waitUntil = requestWaitUntil(context);
+  const executionWorkspaces = context.get("executionWorkspaces");
   return Threads.fromEnv(context.env, {
     sourceControl: requestSourceControl(context),
+    ...(executionWorkspaces === undefined ? {} : { executionWorkspaces }),
     ...(waitUntil === undefined ? {} : { waitUntil }),
     origin: new URL(context.req.url).origin,
   });

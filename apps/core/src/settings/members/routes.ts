@@ -17,7 +17,7 @@ import {
 import type { ThreadId, UserId } from "@dx/domain";
 import { Schema } from "effect";
 import { type Context, Hono } from "hono";
-import { ExecutionWorkspaces } from "../../execution/execution-workspaces.js";
+import { requestExecutionWorkspaces } from "../../execution/execution-workspaces.js";
 import { readBoundedJson } from "../../http/bounded-body.js";
 import type { AppEnv } from "../../http/types.js";
 import { httpErrorLogger } from "../../logging.js";
@@ -125,10 +125,11 @@ const releaseThreads = (
   threadIds: ReadonlyArray<string>,
 ) => {
   if (threadIds.length === 0) return;
+  const workspaces = requestExecutionWorkspaces(c);
   c.executionCtx.waitUntil(
     Promise.allSettled(
       threadIds.map((threadId) =>
-        ExecutionWorkspaces.archive(threadId as ThreadId).catch((error) => {
+        workspaces.archive(threadId as ThreadId).catch((error) => {
           httpErrorLogger.warn("Departed member Thread release failed.", {
             event: "workspace_member_thread_release_failed",
             requestId: c.get("requestId"),
@@ -240,7 +241,10 @@ workspaceMemberRoutes.post("/delete", (c) =>
     releaseThreads(c, deletion.runningKeptThreadIds);
     const pending = [...deletion.deletedThreads];
     if (pending.length > 0) {
-      const cleanup = deployedThreadCleanup(c.env);
+      const cleanup = deployedThreadCleanup(
+        c.env,
+        requestExecutionWorkspaces(c),
+      );
       // A few at a time: each one calls its Orb provider.
       c.executionCtx.waitUntil(
         Promise.all(

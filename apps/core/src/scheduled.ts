@@ -4,6 +4,11 @@ import { purgeUnsentAttachments } from "./attachments/store.js";
 import { attachmentTransfer } from "./attachments/transfer.js";
 import { sweepAutomations } from "./automations/sweep.js";
 import { sweepBugReportForwards } from "./bug-reports/forwarding.js";
+import {
+  ExecutionWorkspaces,
+  type ExecutionWorkspacesLayer,
+  executionWorkspacesOf,
+} from "./execution/execution-workspaces.js";
 import { sweepIdleDeadlines } from "./execution/idle-deadlines.js";
 import type { Bindings } from "./http/types.js";
 import {
@@ -59,6 +64,13 @@ export const scheduled = (
   const threads = Threads.fromEnv(bindings, {
     waitUntil: (promise) => context.waitUntil(promise),
   });
+  // The Thread workspaces this cron run's sweeps stop and destroy Orbs in,
+  // built once, at the first sweep that needs them.
+  let executionWorkspacesLayer: ExecutionWorkspacesLayer | undefined;
+  const executionWorkspaces = () => {
+    executionWorkspacesLayer ??= ExecutionWorkspaces.fromEnv(bindings);
+    return executionWorkspacesOf(executionWorkspacesLayer);
+  };
   // Telling someone their snoozed Thread is back cannot wait for a daily
   // pass, so it runs on every tick; the heavy retention work does not.
   context.waitUntil(
@@ -149,7 +161,7 @@ export const scheduled = (
   context.waitUntil(
     sweepThreadDeletions(
       bindings,
-      deployedThreadCleanup(bindings),
+      deployedThreadCleanup(bindings, executionWorkspaces()),
       new Date(controller.scheduledTime),
     ).catch((cause) =>
       threadDeletionLogger.error("Thread deletion sweep failed.", {
@@ -359,6 +371,7 @@ export const scheduled = (
         bindings,
         new Date(controller.scheduledTime),
         (promise) => context.waitUntil(promise),
+        executionWorkspaces(),
       ),
     ]).catch((cause: unknown) =>
       pluginServiceLogger.error("Plugin service sweep failed.", {

@@ -1,4 +1,4 @@
-import { makeExecutionWorkspaces } from "../../execution/execution-workspaces.js";
+import type { ExecutionWorkspacesShape } from "../../execution/execution-workspaces.js";
 import type { Bindings } from "../../http/types.js";
 import { pluginRunsForOwnerSql } from "../../settings/plugins/bundles/overlap.js";
 import { ensureService, stopService } from "./host.js";
@@ -52,6 +52,8 @@ export const sweepPluginServices = async (
   bindings: Bindings,
   now: Date,
   waitUntil: (promise: Promise<unknown>) => void,
+  /** The Thread workspaces the cron built where it started. */
+  workspaces: Pick<ExecutionWorkspacesShape, "archive" | "destroy">,
 ) => {
   const db = bindings.DB;
   if (db === undefined) return;
@@ -272,7 +274,6 @@ export const sweepPluginServices = async (
     );
   }
 
-  const workspaces = makeExecutionWorkspaces(bindings);
   const stopOrb = (id: string, reason: "services-off" | "payer-left") =>
     waitUntil(
       (async () => {

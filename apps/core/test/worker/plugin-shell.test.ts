@@ -64,7 +64,8 @@ const hex = (text: string) =>
 const unquote = (text: string) => text.replaceAll("'\\''", "'");
 
 vi.mock("../../src/execution/execution-workspaces.js", () => ({
-  ExecutionWorkspaces: {
+  ExecutionWorkspaces: { fromEnv: () => undefined },
+  executionWorkspacesOf: () => ({
     existingSandboxFactory: {
       createSandbox: async ({ id }: { id: string }) => ({
         cwd: "/workspace/repo",
@@ -92,7 +93,36 @@ vi.mock("../../src/execution/execution-workspaces.js", () => ({
         },
       }),
     },
-  },
+  }),
+  requestExecutionWorkspaces: () => ({
+    existingSandboxFactory: {
+      createSandbox: async ({ id }: { id: string }) => ({
+        cwd: "/workspace/repo",
+        exec: async (script: string) => {
+          const inner = unquote(script.slice("bash -c '".length, -1));
+          const command = unquote(
+            /timeout -k 2s \d+s bash -c '((?:[^']|'\\'')*)' <\/dev\/null/.exec(
+              inner,
+            )?.[1] ?? "",
+          );
+          const directory = unquote(
+            /cd -- '((?:[^']|'\\'')*)'/.exec(inner)?.[1] ?? "",
+          );
+          orbRuns.push({ threadId: id, command, directory });
+          const out = command.startsWith("git status")
+            ? " M src/app.ts\n"
+            : `ran: ${command}\n`;
+          const err = command.includes("fail") ? "boom\n" : "";
+          const code = command.includes("fail") ? 2 : 0;
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: `login noise\nDXSHELL2 ${code} ${out.length} ${err.length} 0\n${hex(out)}\n${hex(err)}\n`,
+          };
+        },
+      }),
+    },
+  }),
 }));
 
 const bindings = {

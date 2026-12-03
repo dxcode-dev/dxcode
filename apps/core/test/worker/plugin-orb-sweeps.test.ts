@@ -1,11 +1,20 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import {
+  ExecutionWorkspaces,
+  executionWorkspacesOf,
+} from "../../src/execution/execution-workspaces.js";
+import {
   pauseConnectionOrbs,
   sweepIdleDeadlines,
 } from "../../src/execution/idle-deadlines.js";
 import type { Bindings } from "../../src/http/types.js";
 import { sweepPluginServices } from "../../src/plugins/services/lifecycle.js";
+
+/** The Thread workspaces a cron run builds where it starts. */
+const workspacesOf = (env: Parameters<typeof ExecutionWorkspaces.fromEnv>[0]) =>
+  executionWorkspacesOf(ExecutionWorkspaces.fromEnv(env));
+
 import { createTestBindings } from "../../src/testing/bindings.js";
 
 /**
@@ -162,8 +171,11 @@ describe("Orb jobs over a plugin Orb", () => {
       ).bind(unused, iso(now - 20 * DAY), busy, iso(now - 60_000)),
     ]);
     const work: Array<Promise<unknown>> = [];
-    await sweepPluginServices(bindings, new Date(now), (promise) =>
-      work.push(promise),
+    await sweepPluginServices(
+      bindings,
+      new Date(now),
+      (promise) => work.push(promise),
+      workspacesOf(bindings),
     );
     await Promise.allSettled(work);
 

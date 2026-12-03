@@ -5,6 +5,7 @@ import {
 } from "@dxcode/plugin-api";
 import type { SandboxFactory } from "@flue/runtime";
 import { Schema } from "effect";
+import type { ExecutionWorkspacesShape } from "../../execution/execution-workspaces.js";
 import { environmentMaskerOf } from "../../settings/environment-variables/sandbox.js";
 import { insertPluginAudit, type PluginAuditOutcome } from "../audit/audit.js";
 import type { PluginInstallRecord } from "./host.js";
@@ -328,18 +329,17 @@ const sha256Hex = async (text: string) =>
     (byte) => byte.toString(16).padStart(2, "0"),
   ).join("");
 
-/** Opens the Thread's existing workspace, waking its Orb when it sleeps. */
+/**
+ * Opens the Thread's existing workspace, waking its Orb when it sleeps, in
+ * the Thread workspaces the plugin call was handed (`withHost`).
+ */
 export const openThreadWorkspace = async (
+  executionWorkspaces: () => Promise<ExecutionWorkspacesShape>,
   threadId: string,
-): Promise<Sandbox> => {
-  // Loaded on first use: it composes every Orb provider.
-  const { ExecutionWorkspaces } = await import(
-    "../../execution/execution-workspaces.js"
-  );
-  return ExecutionWorkspaces.existingSandboxFactory.createSandbox({
+): Promise<Sandbox> =>
+  (await executionWorkspaces()).existingSandboxFactory.createSandbox({
     id: threadId,
   });
-};
 
 export interface PluginShellRunner {
   run(request: unknown): Promise<PluginShellResult>;
@@ -363,7 +363,7 @@ export const pluginShellRunner = (input: {
   readonly actorUserId?: string;
   readonly gate: PluginShellGate;
   readonly isOpen: () => boolean;
-  /** Tests replace the Orb. */
+  /** Opens the Thread's Orb: the call's Thread workspaces, or a test's. */
   readonly openWorkspace?: (threadId: string) => Promise<Sandbox>;
 }): PluginShellRunner => {
   let started = 0;
@@ -374,7 +374,12 @@ export const pluginShellRunner = (input: {
   let stopped = false;
   /** Commands in the guest now, by run ID. */
   const inFlight = new Set<string>();
-  const open = input.openWorkspace ?? openThreadWorkspace;
+  const open =
+    input.openWorkspace ??
+    (() =>
+      Promise.reject(
+        new Error("This plugin call was handed no Thread workspaces."),
+      ));
   const audit = (
     outcome: PluginAuditOutcome,
     detail: Readonly<Record<string, unknown>>,

@@ -205,7 +205,18 @@ vi.mock("../thread-changes/coordinator.js", () => ({
   })),
 }));
 
-import { ExecutionWorkspaces } from "./execution-workspaces.js";
+import { env } from "cloudflare:workers";
+import type { Bindings } from "../http/types.js";
+import {
+  ExecutionWorkspaces as ExecutionWorkspacesService,
+  executionWorkspacesOf,
+} from "./execution-workspaces.js";
+
+// The service as the Worker builds it where it starts, from its env.
+const ExecutionWorkspaces = executionWorkspacesOf(
+  ExecutionWorkspacesService.fromEnv(env as Bindings),
+);
+
 import { executeTrustedSourceCommand } from "./guest/source-command-admission.js";
 
 beforeEach(() => {

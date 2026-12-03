@@ -11,6 +11,7 @@ import {
 } from "@dx/domain";
 import { getLogger } from "@logtape/logtape";
 import { Option, Schema } from "effect";
+import type { ExecutionWorkspacesShape } from "../../execution/execution-workspaces.js";
 import type { Bindings } from "../../http/types.js";
 import { LinkedAccounts } from "../../notifications/notifications.js";
 import { resolveItemIcon } from "../../settings/plugins/bundles/plugin-icon.js";
@@ -534,7 +535,11 @@ export const withHost = async <A>(
   dependencies: PluginHostDependencies,
   ms: number,
   what: string,
-  run: (call: PluginCallInfo, host: PluginHost) => Promise<A>,
+  run: (
+    call: PluginCallInfo,
+    host: PluginHost,
+    hostDependencies: PluginHostDependencies,
+  ) => Promise<A>,
 ) => {
   let remaining = ms;
   let started = 0;
@@ -560,8 +565,24 @@ export const withHost = async <A>(
       remaining,
     );
   };
-  const host = new PluginHost({
+  // The Thread workspaces the call's commands run in, built once for this
+  // call at its first command. Imported then: they compose every Orb
+  // provider.
+  let builtExecutionWorkspaces: Promise<ExecutionWorkspacesShape> | undefined;
+  const hostDependencies: PluginHostDependencies = {
     ...dependencies,
+    executionWorkspaces:
+      dependencies.executionWorkspaces ??
+      (() => {
+        builtExecutionWorkspaces ??= import(
+          "../../execution/execution-workspaces.js"
+        ).then((module) =>
+          module.executionWorkspacesOf(
+            module.ExecutionWorkspaces.fromEnv(dependencies.bindings),
+          ),
+        );
+        return builtExecutionWorkspaces;
+      }),
     // Built once per call from the environment, beside the call's database.
     store: dependencies.store ?? PluginStore.layer(dependencies.db),
     // The caller's linked accounts, or built here once for a call that is
@@ -581,13 +602,16 @@ export const withHost = async <A>(
     // A plugin call spends this call's time, never more.
     remainingMs: () =>
       waiting > 0 ? remaining : remaining - (Date.now() - started),
-  });
+  };
+  const host = new PluginHost(hostDependencies);
   start();
   try {
     return await Promise.race([
       // Refused at the door by the per-request Dynamic Worker limit, the
       // call never started: wait for a slot and try again.
-      retryOnDynamicWorkerLimit(() => run(pluginCallInfo(dependencies), host)),
+      retryOnDynamicWorkerLimit(() =>
+        run(pluginCallInfo(dependencies), host, hostDependencies),
+      ),
       timedOut,
     ]);
   } catch (error) {

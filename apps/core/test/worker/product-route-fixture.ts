@@ -11,6 +11,7 @@ import type { AppEnv, Bindings } from "../../src/http/types.js";
 import { projectRoutes } from "../../src/projects/routes.js";
 import { TEST_RUNNER_PROFILE_CATALOG } from "../../src/testing/bindings.js";
 import { threadRoutes } from "../../src/threads/routes.js";
+import { provideExecutionWorkspaces } from "./runtime.js";
 
 export const owner = Schema.decodeUnknownSync(UserId)("product-route-owner");
 const otherOwner = Schema.decodeUnknownSync(UserId)("product-route-other");
@@ -53,6 +54,7 @@ beforeEach(async () => {
 export const createProductApp = (requestPrincipal = principal) => {
   const productApp = new Hono<AppEnv>();
   productApp.use("*", requestId);
+  productApp.use("*", provideExecutionWorkspaces);
   productApp.use("*", async (context, next) => {
     context.set("principal", requestPrincipal);
     await next();

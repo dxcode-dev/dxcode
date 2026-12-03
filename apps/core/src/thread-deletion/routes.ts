@@ -10,7 +10,10 @@ import { ThreadId, type UserId } from "@dx/domain";
 import { Effect, Option, Schema } from "effect";
 import { Hono } from "hono";
 import { authorizeThreadRequest } from "../auth/authorize-thread.js";
-import { ExecutionWorkspaces } from "../execution/execution-workspaces.js";
+import {
+  type ExecutionWorkspacesShape,
+  requestExecutionWorkspaces,
+} from "../execution/execution-workspaces.js";
 import type { AppEnv, Bindings } from "../http/types.js";
 import { threadDeletionLogger } from "../logging.js";
 import { scheduleRealtimeInvalidation } from "../realtime/publication.js";
@@ -24,9 +27,12 @@ import {
 } from "./tombstone.js";
 
 /** The deployment's cleanup: Flue's agent object and the Thread's Orb. */
-export const deployedThreadCleanup = (bindings: Bindings): ThreadCleanup => ({
+export const deployedThreadCleanup = (
+  bindings: Bindings,
+  workspaces: Pick<ExecutionWorkspacesShape, "destroy">,
+): ThreadCleanup => ({
   eraseAgentHistory: (threadId) => eraseAgentHistory(bindings, threadId),
-  destroySandbox: (threadId) => ExecutionWorkspaces.destroy(threadId),
+  destroySandbox: (threadId) => workspaces.destroy(threadId),
 });
 
 /**
@@ -39,7 +45,10 @@ export const deployedThreadCleanup = (bindings: Bindings): ThreadCleanup => ({
  * deletes the children listed under it, in the same transaction.
  */
 export const createThreadDeletionRoutes = (
-  cleanupFor: (bindings: Bindings) => ThreadCleanup = deployedThreadCleanup,
+  cleanupFor: (
+    bindings: Bindings,
+    workspaces: ExecutionWorkspacesShape,
+  ) => ThreadCleanup = deployedThreadCleanup,
 ) => {
   const routes = new Hono<AppEnv>();
   routes.delete("/:threadId", async (context) => {
@@ -192,7 +201,10 @@ export const createThreadDeletionRoutes = (
         id,
         "thread.invalidated",
       );
-    const cleanup = cleanupFor(context.env);
+    const cleanup = cleanupFor(
+      context.env,
+      requestExecutionWorkspaces(context),
+    );
     const purge = (id: ThreadId) =>
       purgeDeletedThread(context.env, cleanup, id, ownerUserId).catch(
         (cause) => {

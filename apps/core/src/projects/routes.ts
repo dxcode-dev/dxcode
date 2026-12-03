@@ -73,7 +73,7 @@ import { D1Client } from "@effect/sql-d1";
 import { Effect, Layer, Match, Option, Result, Schema } from "effect";
 import { Hono } from "hono";
 import { sniffAttachmentType } from "../attachments/store.js";
-import { ExecutionWorkspaces } from "../execution/execution-workspaces.js";
+import { requestExecutionWorkspaces } from "../execution/execution-workspaces.js";
 import {
   loadRunnerProfileCatalog,
   selectRunnerProfile,
@@ -1795,9 +1795,10 @@ projectRoutes.post("/:projectId/move", async (context) => {
 
   const background = (task: () => Promise<unknown>) =>
     context.executionCtx.waitUntil(task().catch(() => undefined));
+  const workspaces = requestExecutionWorkspaces(context);
   for (const threadId of move.personalOrbThreadIds)
     background(() =>
-      ExecutionWorkspaces.archive(threadId).catch((cause) => {
+      workspaces.archive(threadId).catch((cause) => {
         projectPersistenceLogger.warn("Moved project Orb stop failed.", {
           event: "project_move_orb_stop_failed",
           requestId,
@@ -1922,9 +1923,10 @@ projectRoutes.post("/:projectId/delete", async (context) => {
   }
   const background = (task: () => Promise<unknown>) =>
     context.executionCtx.waitUntil(task().catch(() => undefined));
+  const workspaces = requestExecutionWorkspaces(context);
   for (const threadId of deletion.runningKeptThreadIds)
     background(() =>
-      ExecutionWorkspaces.archive(threadId).catch((cause) => {
+      workspaces.archive(threadId).catch((cause) => {
         projectPersistenceLogger.warn("Kept Thread Orb stop failed.", {
           event: "project_delete_orb_stop_failed",
           requestId,
@@ -1934,7 +1936,7 @@ projectRoutes.post("/:projectId/delete", async (context) => {
       }),
     );
   if (deletion.deletedThreads.length > 0) {
-    const cleanup = deployedThreadCleanup(context.env);
+    const cleanup = deployedThreadCleanup(context.env, workspaces);
     const pending = [...deletion.deletedThreads];
     // A few at a time: each one calls its Orb provider.
     background(() =>

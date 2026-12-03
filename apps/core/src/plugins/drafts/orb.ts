@@ -152,8 +152,8 @@ export const invokeDraft = async (
     dependencies,
     DXD_PLUGIN_START_TIMEOUT_MS + callMs,
     `${install.displayName}'s code`,
-    async (info, host) => {
-      const capabilities = new OrbCapabilities(host, dependencies, {
+    async (info, host, hostDependencies) => {
+      const capabilities = new OrbCapabilities(host, hostDependencies, {
         secrets: true,
       });
       let result = await execution.orbPlugin(

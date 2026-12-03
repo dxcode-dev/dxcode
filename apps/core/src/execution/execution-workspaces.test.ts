@@ -257,6 +257,8 @@ vi.mock("../source-control/tools.js", () => ({
   executeSourcePush: mocks.executeSourcePush,
 }));
 
+import { env } from "cloudflare:workers";
+import type { Bindings } from "../http/types.js";
 import { composeExecutionWorkspaces } from "../plugins/execution/provider.js";
 import { FIRST_PARTY_PLUGINS } from "../plugins/registry.js";
 import {
@@ -265,9 +267,15 @@ import {
   withThreadChanges,
 } from "./activation.js";
 import {
-  ExecutionWorkspaces,
+  ExecutionWorkspaces as ExecutionWorkspacesService,
   executionProviders,
+  executionWorkspacesOf,
 } from "./execution-workspaces.js";
+
+// The service as the Worker builds it where it starts, from its env.
+const ExecutionWorkspaces = executionWorkspacesOf(
+  ExecutionWorkspacesService.fromEnv(env as Bindings),
+);
 
 const thread = (value: string) => Schema.decodeUnknownSync(ThreadId)(value);
 

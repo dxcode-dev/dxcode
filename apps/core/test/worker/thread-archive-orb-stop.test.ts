@@ -55,37 +55,41 @@ vi.mock("../../src/execution/execution-workspaces.js", async () => {
   );
   const { env } = await import("cloudflare:workers");
   const unused = () => Promise.reject(new Error("not used by this test"));
+  // The deployment's Cloudflare Orbs, as a deployment that binds them
+  // composes them; the activation pipeline is not under test.
+  const workspaces = composeExecutionWorkspaces(
+    env as Bindings,
+    { cloudflare },
+    () => ({
+      activate: unused,
+      reconnect: unused,
+      ensureDaemon: unused,
+      recordResidentTerminalInput: unused,
+      recordResidentTerminalHeartbeat: () => undefined,
+    }),
+    [
+      {
+        providerId: "cloudflare",
+        capabilities: ["execution.workspace", "execution.pause-resume"],
+        pauseResumePreserves: "filesystem",
+      },
+    ],
+    async () => ({
+      profile: cloudflareProfile,
+      credential: { scope: "deployment" },
+    }),
+    () => true,
+    {},
+  );
   return {
     executionProviders: { cloudflare },
     makeExecutionWorkspaces: () => {
       throw new Error("not used by this test");
     },
-    // The deployment's Cloudflare Orbs, as a deployment that binds them
-    // composes them; the activation pipeline is not under test.
-    ExecutionWorkspaces: composeExecutionWorkspaces(
-      env as Bindings,
-      { cloudflare },
-      () => ({
-        activate: unused,
-        reconnect: unused,
-        ensureDaemon: unused,
-        recordResidentTerminalInput: unused,
-        recordResidentTerminalHeartbeat: () => undefined,
-      }),
-      [
-        {
-          providerId: "cloudflare",
-          capabilities: ["execution.workspace", "execution.pause-resume"],
-          pauseResumePreserves: "filesystem",
-        },
-      ],
-      async () => ({
-        profile: cloudflareProfile,
-        credential: { scope: "deployment" },
-      }),
-      () => true,
-      {},
-    ),
+    // Every entry builds the service from env; here each gets these.
+    ExecutionWorkspaces: { fromEnv: () => undefined },
+    executionWorkspacesOf: () => workspaces,
+    requestExecutionWorkspaces: () => workspaces,
   };
 });
 

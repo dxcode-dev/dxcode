@@ -3,6 +3,10 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import { serviceClient } from "../../../../packages/plugin/src/service.js";
 import app from "../../src/app.js";
+import {
+  ExecutionWorkspaces,
+  executionWorkspacesOf,
+} from "../../src/execution/execution-workspaces.js";
 import { resolveExecutionTarget } from "../../src/execution/runner-profiles/execution.js";
 import type { Bindings } from "../../src/http/types.js";
 import {
@@ -12,6 +16,11 @@ import {
 import { callService } from "../../src/plugins/services/host.js";
 import { loadServiceInstall } from "../../src/plugins/services/installs.js";
 import { sweepPluginServices } from "../../src/plugins/services/lifecycle.js";
+
+/** The Thread workspaces a cron run builds where it starts. */
+const workspacesOf = (env: Parameters<typeof ExecutionWorkspaces.fromEnv>[0]) =>
+  executionWorkspacesOf(ExecutionWorkspaces.fromEnv(env));
+
 import { resolveExecutionOwner } from "../../src/plugins/services/orb-owner.js";
 import { ensureInstallPluginOrb } from "../../src/plugins/services/plugin-orbs.js";
 import { handleServiceRequest } from "../../src/plugins/services/requests.js";
@@ -1254,8 +1263,11 @@ describe("plugin services", () => {
         .first();
     const sweep = async (at: number) => {
       const work: Array<Promise<unknown>> = [];
-      await sweepPluginServices(woken, new Date(at), (promise) =>
-        work.push(promise),
+      await sweepPluginServices(
+        woken,
+        new Date(at),
+        (promise) => work.push(promise),
+        workspacesOf(woken),
       );
       await Promise.allSettled(work);
     };

@@ -116,6 +116,11 @@ export const read = \`Up to \${LIMIT} characters.\`;
 export const connect = "Answer within 20 seconds.";`,
     "packages/plugin-api/src/hooks.ts",
   ],
+  "worker-env-imports": [
+    "spaces/worker-env.ts",
+    `import * as workers from "cloudflare:workers";
+export const db = () => workers.env.DB;`,
+  ],
   "tool-name-literals": [
     "spaces/kept-tools.ts",
     `export const kept = new Set(["create_thread", "post"]);`,
@@ -260,6 +265,7 @@ export const read = (env: Pick<Bindings, "DB">) => env.DB;`,
       "tool-name-literals": {},
       "contract-handles": {},
       "limit-text-literals": {},
+      "worker-env-imports": {},
       "service-built-outside-entry": {},
       "unread-plugin-limits": {},
       "plugin-limit-literals": {},
@@ -317,6 +323,7 @@ export const read = (env: Pick<Bindings, "DB">) => env.DB;`,
       "entry-modules": modules,
       "folders-without-entry": withoutEntry,
       "limit-text-literals": { "packages/plugin-api/src/hooks.ts": 1 },
+      "worker-env-imports": { "apps/core/src/spaces/worker-env.ts": 1 },
       "unread-plugin-limits": { "storage.list.keys": 1 },
       "plugin-limit-literals": {
         "apps/core/src/plugins/worker-host/shell.ts": 1,
@@ -962,7 +969,12 @@ export interface ChannelProvider {
 }
 export interface Unregistered { readonly files: R2Bucket }`,
   );
-  assert.equal(check().status, 0, "An unregistered type is not a contract");
+  rmSync(baseline);
+  assert.equal(
+    check("--update").status,
+    0,
+    "An unregistered type is not a contract",
+  );
   write(
     "notifications/channel-registry.ts",
     `import type { ContractTakesValues } from "../source-control/contract-takes-values.js";

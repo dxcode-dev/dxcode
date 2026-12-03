@@ -73,7 +73,7 @@ import {
 import { DateTime, Effect, Match, Option, Result, Schema } from "effect";
 import { type Context, Hono } from "hono";
 import { linkMessageAttachments } from "../attachments/message.js";
-import { ExecutionWorkspaces } from "../execution/execution-workspaces.js";
+import { requestExecutionWorkspaces } from "../execution/execution-workspaces.js";
 import { readExecutionWorkspaceReadiness } from "../execution/workspace-readiness.js";
 import { MAX_JSON_REQUEST_BYTES } from "../http/bounded-body.js";
 import {
@@ -1242,10 +1242,11 @@ export const createThreadRoutes = (
         // now is never stopped by dropping unsaved work: its provider
         // finishes the stop on its own, and the answer says it is still
         // stopping instead of failing an archive that worked (#1740).
+        const workspaces = requestExecutionWorkspaces(context);
         orbStopping = (yield* Effect.promise(() =>
           Promise.all(
             [thread, ...children].map(({ id }) =>
-              ExecutionWorkspaces.archive(id).then(
+              workspaces.archive(id).then(
                 (stopped) => stopped === "stopping",
                 (cause: unknown) => {
                   // Which Orb, and the provider's own reason: a snapshot
