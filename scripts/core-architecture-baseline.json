@@ -410,10 +410,11 @@
     "apps/core/src/plugins/worker-host/resolve.ts": 2,
     "apps/core/src/plugins/worker-host/thread-access.ts": 4,
     "apps/core/src/plugins/worker-host/triggers.ts": 1,
-    "apps/core/src/projects/access.ts": 1,
+    "apps/core/src/projects/access.ts": 2,
     "apps/core/src/projects/deletion.ts": 1,
     "apps/core/src/projects/move.ts": 1,
     "apps/core/src/projects/orb-script-store.ts": 1,
+    "apps/core/src/projects/repository-d1.ts": 1,
     "apps/core/src/realtime/realtime-hub.ts": 4,
     "apps/core/src/settings/members/service.ts": 1,
     "apps/core/src/spaces/agent/prompt-data.ts": 1,
@@ -430,7 +431,7 @@
     "apps/core/src/thread-sharing/service.ts": 3,
     "apps/core/src/threads/agent-tools.ts": 1,
     "apps/core/src/threads/list-projection-d1.ts": 3,
-    "apps/core/src/threads/repository-d1.ts": 1,
+    "apps/core/src/threads/repository-d1.ts": 3,
     "apps/core/src/threads/thread-draft-store.ts": 3,
     "apps/core/src/workload-identity/broker.ts": 1
   },
@@ -531,6 +532,7 @@
     "packages/plugin-api/src/hooks.ts": 8,
     "packages/plugin-api/src/operations.ts": 5
   },
+  "inner-app-services": {},
   "worker-env-imports": {
     "apps/core/src/execution/activation.ts": 1,
     "apps/core/src/execution/agent37/provider.ts": 1,
@@ -550,6 +552,16 @@
     "apps/core/src/runtime/agent-composition.ts": 1,
     "apps/core/src/settings/skills/execution.ts": 1,
     "apps/core/src/source-control/tools.ts": 1
+  },
+  "source-control-thread-reads": {
+    "apps/core/src/source-control/admission.ts": 2,
+    "apps/core/src/source-control/bitbucket/control-plane.ts": 1,
+    "apps/core/src/source-control/bitbucket/runtime.ts": 2,
+    "apps/core/src/source-control/connected.ts": 1,
+    "apps/core/src/source-control/github/thread-token-cache.ts": 3,
+    "apps/core/src/source-control/heal.ts": 1,
+    "apps/core/src/source-control/runtime-authority.ts": 1,
+    "apps/core/src/source-control/source-workspace-repository-d1.ts": 1
   },
   "tool-name-literals": {
     "apps/core/src/agents/dx-agent-prompt.ts": 25,

@@ -623,6 +623,9 @@ const archiveLimits = {
   maxEntries: MAX_PLUGIN_ARCHIVE_ENTRIES,
 };
 
+/** Files a preview lists as left out; the rest go unlisted. */
+const MAX_SKIPPED_FILES = 100;
+
 const parent = (path: string) =>
   path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
 
@@ -688,24 +691,38 @@ export const previewGitHubSkill = Effect.fn("previewGitHubSkill")(function* (
     (candidate) => candidate !== folder && candidate.startsWith(prefix),
   );
   const skipped: Array<SkippedFile> = [];
+  const skip = (path: string, reason: string) => {
+    if (skipped.length < MAX_SKIPPED_FILES) skipped.push({ path, reason });
+  };
   const files: Array<SkillFileInput> = [];
+  // A small archive can hold thousands of copies of one large file, so the
+  // skill's limits hold before each read, not after (#2958). The reader never
+  // inflates past an entry's declared size, so counting it bounds the work.
+  let inflated = 0;
   for (const { entry, path } of inFolder) {
     if (!path.startsWith(prefix)) continue;
     if (nested.some((candidate) => path.startsWith(`${candidate}/`))) continue;
     const relative = path.slice(prefix.length);
     const reason = skipReason(relative, entry.size);
     if (reason !== undefined) {
-      skipped.push({ path: relative, reason });
+      skip(relative, reason);
       continue;
+    }
+    inflated += entry.size;
+    if (files.length >= MAX_SKILL_FILES || inflated > MAX_SKILL_TOTAL_BYTES) {
+      return yield* new SkillImportRejected({
+        field: "files",
+        reason: `A skill has at most ${MAX_SKILL_FILES} files and ${MAX_SKILL_TOTAL_BYTES.toLocaleString("en-US")} bytes.`,
+      });
     }
     const text = yield* archive.readText(entry, MAX_SKILL_FILE_BYTES);
     if (!text.ok) {
-      skipped.push({ path: relative, reason: text.reason });
+      skip(relative, text.reason);
       continue;
     }
     const unread = contentSkipReason(text.text);
     if (unread !== undefined) {
-      skipped.push({ path: relative, reason: unread });
+      skip(relative, unread);
       continue;
     }
     files.push({ path: relative, content: text.text });

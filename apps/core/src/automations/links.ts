@@ -1,8 +1,9 @@
-import type {
-  FilterKind,
-  ItemKind,
-  ItemSubject,
-  SubscriptionFilter,
+import {
+  type FilterKind,
+  type ItemKind,
+  type ItemSubject,
+  issueRowsDefaultProvider,
+  type SubscriptionFilter,
 } from "../source-control/source-control.js";
 import type { ThreadSelection } from "../thread-deletion/thread-selection.js";
 
@@ -23,10 +24,11 @@ export type LinkKind = ItemKind;
 
 /**
  * The provider of a row written without one: every row from before the
- * tables held the provider is GitHub's (migration 0271), and so is a write
- * whose caller names none. Each provider's tools name their own.
+ * tables held the provider (migration 0271) is the provider's whose facts
+ * say so (`ownsRowsBeforeProviderColumn`, GitHub's), and so is a write whose
+ * caller names none. Each provider's tools name their own.
  */
-export const DEFAULT_PROVIDER = "github";
+export const DEFAULT_PROVIDER = issueRowsDefaultProvider;
 
 export interface LinkRow {
   readonly provider: string;

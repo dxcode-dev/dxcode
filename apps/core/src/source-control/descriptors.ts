@@ -21,6 +21,7 @@ class SourceControlRegistryInvalid extends Schema.TaggedError<SourceControlRegis
       "provider-not-enabled",
       "undeclared-capability",
       "version-mismatch",
+      "issue-rows-owner",
     ]),
   },
 ) {}
@@ -156,6 +157,39 @@ export const linkedSourceControlFacts: ReadonlyArray<SourceControlProviderFacts>
  * before a second provider existed name none.
  */
 export const defaultSourceControlProvider = githubFacts.descriptor.provider;
+
+/**
+ * The provider whose facts say it owns the subscription and link rows saved
+ * before those tables held the provider (`ownsRowsBeforeProviderColumn`).
+ * Exactly one linked provider declares it, enabled or not: those rows are
+ * its whatever else changes (migration 0271's SQL default), so the registry
+ * refuses to load otherwise. Example: "github".
+ */
+export const issueRowsDefaultProvider: string = (() => {
+  const owners = providerFacts.filter(
+    ({ issueTools }) => issueTools?.ownsRowsBeforeProviderColumn === true,
+  );
+  const [owner] = owners;
+  if (owner === undefined || owners.length !== 1)
+    throw new SourceControlRegistryInvalid({ reason: "issue-rows-owner" });
+  return owner.descriptor.provider;
+})();
+
+/**
+ * An issue's or pull request's page on its provider, as the provider's
+ * issue tools say, enabled or not; undefined for a provider without them.
+ * Example: `issueItemUrl("github", "acme/widgets", 12, "pull")` →
+ * `https://github.com/acme/widgets/pull/12`.
+ */
+export const issueItemUrl = (
+  provider: string,
+  repository: string,
+  number: number,
+  kind: "issue" | "pull",
+) =>
+  providerFacts
+    .find(({ descriptor }) => descriptor.provider === provider)
+    ?.issueTools?.urls.item(repository, number, kind);
 
 /**
  * The linked provider whose Project source kind is `kind` (a public API

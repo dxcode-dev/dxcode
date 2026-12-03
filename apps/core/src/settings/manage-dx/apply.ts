@@ -1,5 +1,6 @@
 import { getLogger } from "@logtape/logtape";
 import { type Context, Hono } from "hono";
+import { inheritRequestServices } from "../../http/request-services.js";
 import type { AppEnv } from "../../http/types.js";
 import {
   claimDxPrompt,
@@ -129,6 +130,7 @@ const settingsClient = async (context: Context<AppEnv>) => {
   const app = new Hono<AppEnv>();
   app.use(async (inner, next) => {
     inner.set("principal", principal);
+    inheritRequestServices(context, inner);
     inner.set("requestId", `${context.get("requestId")}_dx`);
     inner.set("requestStartedAt", Date.now());
     const auth = context.get("auth");

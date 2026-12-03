@@ -363,34 +363,22 @@ export class McpServerService extends Context.Service<
           );
           const checkedAt = yield* DateTime.now;
           if (Result.isFailure(result)) {
-            const failed = yield* Schema.decodeEffect(
-              Schema.toType(StoredMcpServer),
-            )({
-              ...current,
+            yield* repository.recordDiscovery(current, {
               healthStatus: "unhealthy",
-              healthCheckedAt: checkedAt,
               healthErrorCode:
                 result.failure instanceof McpDiscoveryFailed
                   ? result.failure.code
                   : "DISCOVERY_FAILED",
-              updatedAt: checkedAt,
+              checkedAt,
             });
-            yield* repository.replace(failed);
             return yield* result.failure;
           }
-          yield* repository.replaceDiscovery(id, result.success, {
+          yield* repository.recordDiscovery(current, {
+            healthStatus: "healthy",
+            checkedAt,
+            tools: result.success,
             approveNew: options.approveNew === true,
           });
-          const healthy = yield* Schema.decodeEffect(
-            Schema.toType(StoredMcpServer),
-          )({
-            ...current,
-            healthStatus: "healthy",
-            healthCheckedAt: checkedAt,
-            healthErrorCode: undefined,
-            updatedAt: checkedAt,
-          });
-          yield* repository.replace(healthy);
           yield* audit("mcp_server.discover", target, auditContext, { id });
           return yield* repository.find(target, id);
         }),

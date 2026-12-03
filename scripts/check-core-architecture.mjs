@@ -77,7 +77,7 @@ export const COUNTS = {
   "sql-exports-outside-owner":
     'Imports, from outside the top-level folder that defines it, of an exported member that hands out SQL text: one named …Sql, a function declared to return a Fragment, or a function that returns an object with an sql (or …Sql) member, followed through re-exports. Listed by importing file, one per imported member. Ask the owning module a question (a function that takes values and answers) instead of splicing its SQL into yours (wiki/architecture-direction.md, "An owner function takes values, not SQL text").',
   "contract-handles":
-    'References to Bindings, D1Database, or D1PreparedStatement, and members whose name ends in Sql, in a contract a provider or plugin implements (CONTRACTS in this script, and every type passed to ContractTakesValues<…>, as a registry does) or any type it reaches in its own file or a relative import. A contract takes values: ids and plain data. Let the adapter build what it needs from handles it is given where the service is built, and replace an SQL fragment with a function that answers the question (wiki/architecture-direction.md, "An owner function takes values, not SQL text").',
+    'References to Bindings, D1Database, or D1PreparedStatement, members whose name ends in Sql or is secret or schemaObjects, typeof env and typeof fetch, and parameters typed as a string-index record (Record<string, …>), in a contract a provider or plugin implements (CONTRACTS in this script, and every type passed to ContractTakesValues<…>, as a registry does) or any type it reaches in its own file or a relative import. A contract takes values: ids and plain data. Let the adapter build what it needs from handles it is given where the service is built, and replace an SQL fragment with a function that answers the question (wiki/architecture-direction.md, "An owner function takes values, not SQL text").',
   "service-built-outside-entry":
     "Calls that build a service outside the entry points. A build is any call of fromEnv (X.fromEnv, X[\"fromEnv\"], a namespace's, import()'s, or one destructured or aliased), and X.layer or X.make on a service class (a static fromEnv, or Context.Service, Context.Tag, Effect.Service) outside its own file, or a layer or make imported from one. The entry points: a class cloudflare.ts exports, where only a field's initialiser or ??= builds once; its scheduled and email handlers; ENTRY_BUILDERS in this script; and a service's own static fromEnv, which composes the services it needs (fromEnv itself counts where it is called). A call to a top-level function (exported or local) that builds one counts at each caller. Build the service where the Worker or the Durable Object starts and hand it to the code that needs it (wiki/architecture-direction.md, decided 12-02: a module is handed what it needs through an Effect layer).",
   "unread-plugin-limits":
@@ -88,8 +88,12 @@ export const COUNTS = {
     "Top-level folders of apps/core/src with no entry file: no X/X.ts and no entry in MODULE_ENTRIES. Listed by folder. A new folder arrives with its entry file, so entry-bypass keeps its inner files private from the start; an existing one gains an entry when its owner gives it one.",
   "limit-text-literals":
     'Numbers (in digits or words, or "a"/"an" before a duration) followed by a unit (characters, seconds, minutes, hours, days) written in a string or template text in packages/plugin-api/src/hooks.ts, operations.ts, or packages/client/src. A limit an operation or hook states is a number in PLUGIN_LIMITS: write the sentence with a template that reads it, such as PLUGIN_LIMITS["threads.post"].textChars before the word characters.',
+  "inner-app-services":
+    'Files that mount /v1/ routes on a Hono app of their own (`.route("/v1/…", …)`) and give its requests none of the services app.ts gives every request: no call of inheritRequestServices (http/request-services.ts) for an app that runs inside a request, and not both provideThreads and provideLinkedAccounts as middleware for one that is a request of its own. A route there takes a service app.ts provided and finds none (linkedAccountsOf throws). Copy them from the request it runs inside with inheritRequestServices, or provide them as app.ts does.',
   "worker-env-imports":
     "Files outside the Worker's entry (app.ts, cloudflare.ts) that read env from cloudflare:workers: a named env import, or env on a namespace import. A module that reads the platform's env at load is state an installation on another platform cannot hand it. Take what the code needs as a parameter, or a service built where the Worker or a Durable Object starts.",
+  "source-control-thread-reads":
+    "Reads of the threads table (FROM or JOIN threads, in a string or template) in source-control/. Source control answers questions about repositories and connections and is handed the Thread's ids and owner; dx picks the Thread (#2947 moved openingThread to automations/). Take the value as a parameter instead of reading threads.",
   "tool-name-literals":
     'Strings equal to a dx agent tool\'s name (one with an underscore, from packages/domain/src/agent-tools/catalog.ts) in Core, the transcript package, or the web app, other than a tool\'s own `name:` and agentTool("…") arguments. Derive the list from the catalog (agentToolsWhere, agentToolEntry) or write the name as agentTool("…").',
 };
@@ -148,7 +152,33 @@ export const CONTRACTS = {
   "source-control/token-renewal.ts": ["ProviderTokenRenewal"],
 };
 /** Counts at zero that may never rise again: --update cannot record them. */
-const ZERO_COUNTS = ["contract-handles"];
+const ZERO_COUNTS = ["contract-handles", "inner-app-services"];
+/**
+ * Members a contract may not have: a Worker secret's name, and the names of
+ * the deployment's D1 objects, are the installation's, not the provider's.
+ */
+const CONTRACT_MEMBER_NAMES = new Set(["secret", "schemaObjects"]);
+
+/** Whether a type is a string-index record: `{ [k: string]: T }` or `Record<string, T>`. */
+const stringIndexRecord = (type) =>
+  (type?.type === "TSTypeLiteral" &&
+    type.members.some(
+      (member) =>
+        member.type === "TSIndexSignature" &&
+        member.parameters[0]?.typeAnnotation?.typeAnnotation?.type ===
+          "TSStringKeyword",
+    )) ||
+  (type?.type === "TSTypeReference" &&
+    type.typeName.type === "Identifier" &&
+    ["Record", "Readonly"].includes(type.typeName.name) &&
+    ((type.typeName.name === "Record" &&
+      (type.typeArguments ?? type.typeParameters)?.params?.[0]?.type ===
+        "TSStringKeyword") ||
+      (type.typeName.name === "Readonly" &&
+        stringIndexRecord(
+          (type.typeArguments ?? type.typeParameters)?.params?.[0],
+        ))));
+
 const PLATFORM_HANDLES = new Set([
   "Bindings",
   "D1Database",
@@ -860,9 +890,25 @@ const sqlExports = (ast) => {
   const reExports = new Map();
   const stars = [];
   const local = new Map();
+  // Imported bindings: `import { x } from "./y.js"; export { x }` re-exports
+  // x as `export { x } from "./y.js"` does, so it is followed to y.
+  const imported = new Map();
   traverse(ast, {
     Program(program) {
       for (const statement of program.get("body")) {
+        if (
+          statement.isImportDeclaration() &&
+          statement.node.importKind !== "type"
+        )
+          for (const specifier of statement.node.specifiers)
+            if (
+              specifier.type === "ImportSpecifier" &&
+              specifier.importKind !== "type"
+            )
+              imported.set(specifier.local.name, {
+                specifier: statement.node.source.value,
+                imported: propertyName(specifier.imported),
+              });
         const declaration = statement.isExportNamedDeclaration()
           ? statement.get("declaration")
           : statement;
@@ -905,6 +951,8 @@ const sqlExports = (ast) => {
         const inner = propertyName(specifier.local);
         if (source)
           reExports.set(exported, { specifier: source.value, imported: inner });
+        else if (imported.has(inner))
+          reExports.set(exported, imported.get(inner));
         else if (SQL_KEY.test(exported) || local.get(inner))
           names.add(exported);
       }
@@ -975,6 +1023,48 @@ const countsPluginRates = (ast, sourcePath) => {
     },
   });
   return counts;
+};
+
+/**
+ * Files that mount `/v1/` paths on an app of their own and run no dx route
+ * there, by file under apps/core/src, with why (inner-app-services).
+ */
+export const INNER_APPS_WITHOUT_ROUTES = {
+  "threads/agent-routes.ts":
+    "maps Flue's own handler to the path a browser reads; no dx route runs in it",
+};
+
+/**
+ * inner-app-services: 1 when the file mounts `/v1/` routes on an app of its
+ * own and gives its requests none of app.ts's request services.
+ */
+const innerAppWithoutServices = (ast) => {
+  let mounts = false;
+  let inherits = false;
+  const provided = new Set();
+  const isV1 = (node) =>
+    (node?.type === "StringLiteral" && node.value.startsWith("/v1/")) ||
+    (node?.type === "TemplateLiteral" &&
+      (node.quasis[0]?.value.cooked ?? "").startsWith("/v1/"));
+  traverse(ast, {
+    CallExpression(node) {
+      const { callee, arguments: args } = node.node;
+      if (
+        callee.type === "Identifier" &&
+        callee.name === "inheritRequestServices"
+      )
+        inherits = true;
+      if (callee.type !== "MemberExpression") return;
+      const name = propertyName(callee.property);
+      if (name === "route" && isV1(args[0])) mounts = true;
+      if (name === "use")
+        for (const arg of args)
+          if (arg.type === "Identifier") provided.add(arg.name);
+    },
+  });
+  const provides =
+    provided.has("provideThreads") && provided.has("provideLinkedAccounts");
+  return mounts && !inherits && !provides ? 1 : 0;
 };
 
 const readsHarness = (ast) => {
@@ -1383,19 +1473,56 @@ const contractHandles = (root, exported, sources, contracts = CONTRACTS) => {
         )
           count(path);
       }
+      // `typeof env`, and `typeof fetch`: the Worker's network door, which
+      // the installation hands a service where it is built, not a contract.
       if (
         node.type === "TSTypeQuery" &&
         node.exprName.type === "Identifier" &&
-        isEnv(node.exprName.name)
+        (isEnv(node.exprName.name) || node.exprName.name === "fetch")
       )
         count(path);
       if (
         (node.type === "TSPropertySignature" ||
           node.type === "TSMethodSignature") &&
         !node.computed &&
-        String(propertyName(node.key)).endsWith("Sql")
+        (String(propertyName(node.key)).endsWith("Sql") ||
+          CONTRACT_MEMBER_NAMES.has(propertyName(node.key)))
       )
         count(path);
+      // A member function's parameter typed as a string-index record (inline,
+      // Record<string, …>, or an interface or alias in this file that is one)
+      // hands the provider the deployment's bindings or settings by another
+      // name. Parameters of callbacks the provider calls are not its input.
+      const memberFunction =
+        node.type === "TSMethodSignature"
+          ? node
+          : node.type === "TSPropertySignature" &&
+              node.typeAnnotation?.typeAnnotation?.type === "TSFunctionType"
+            ? node.typeAnnotation.typeAnnotation
+            : undefined;
+      for (const parameter of memberFunction?.parameters ??
+        memberFunction?.params ??
+        []) {
+        const type = (
+          parameter.typeAnnotation ?? parameter.left?.typeAnnotation
+        )?.typeAnnotation;
+        const named =
+          type?.type === "TSTypeReference" &&
+          type.typeName.type === "Identifier"
+            ? declared.get(type.typeName.name)
+            : undefined;
+        if (
+          stringIndexRecord(type) ||
+          (named?.type === "TSInterfaceDeclaration" &&
+            stringIndexRecord({
+              type: "TSTypeLiteral",
+              members: named.body.body,
+            })) ||
+          (named?.type === "TSTypeAliasDeclaration" &&
+            stringIndexRecord(named.typeAnnotation))
+        )
+          count(path);
+      }
       for (const child of childNodes(node)) visit(child);
     };
     if (declared.has(name)) visit(declared.get(name));
@@ -1929,6 +2056,7 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
   };
   const threadAgentUses = [];
   const forbiddenImportUses = [];
+  const forbiddenNameUses = [];
   const rateCounts = [];
   // Folder import graph and the folders that write each table.
   const imports = new Map();
@@ -1954,6 +2082,8 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
       if (value > 0) counts[key][path] = value;
     };
     record("route-calls", routeCalls(ast, absolutePath));
+    if (INNER_APPS_WITHOUT_ROUTES[sourcePath] === undefined)
+      record("inner-app-services", innerAppWithoutServices(ast));
     if (module !== HARNESS_OWNER)
       record("harness-by-model-id", readsHarness(ast));
     record(
@@ -1973,6 +2103,12 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
     forbiddenImportUses.push(
       ...forbiddenImports(importSpecifiers(ast), absolutePath, sourceRoot),
     );
+    if (sourcePath.startsWith("source-control/"))
+      record("source-control-thread-reads", threadsReads(ast));
+    for (const name of forbiddenNames(ast))
+      forbiddenNameUses.push(
+        `${path} names ${name}: ${FORBIDDEN_NAMES.get(name)}`,
+      );
     if (!COMPOSITION_ROOTS.includes(sourcePath) && readsWorkerEnv(ast))
       record("worker-env-imports", 1);
     const tableReader = readsOperationTable(ast);
@@ -2122,6 +2258,7 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
     counts,
     threadAgentUses,
     forbiddenImportUses,
+    forbiddenNameUses,
     rateCounts,
     modules: [...modules.keys()].map((folder) => `${CORE_SOURCE}/${folder}`),
   };
@@ -2226,6 +2363,48 @@ const ROUTE_FREE = [
   `${CORE_SOURCE}/threads/post.ts`,
   `${CORE_SOURCE}/threads/start.ts`,
 ];
+
+/** SQL text that reads the threads table. */
+const THREADS_READ = /\b(?:FROM|JOIN)\s+threads\b/gi;
+
+/** Reads of the threads table in a file's string and template text. */
+const threadsReads = (ast) => {
+  let count = 0;
+  const scan = (text) => {
+    count += [...text.matchAll(THREADS_READ)].length;
+  };
+  traverse(ast, {
+    StringLiteral(node) {
+      scan(node.node.value);
+    },
+    TemplateElement(node) {
+      scan(node.node.value.raw);
+    },
+  });
+  return count;
+};
+
+/**
+ * Names that may never appear in Core, whatever the baseline: each was
+ * removed on purpose, and its return means the shape it named is back.
+ */
+const FORBIDDEN_NAMES = new Map([
+  [
+    "threadsSourceControl",
+    "agent tools take source control from their context; Threads does not hand it out (#2947)",
+  ],
+]);
+
+/** Identifiers in a file that FORBIDDEN_NAMES refuses. */
+const forbiddenNames = (ast) => {
+  const found = new Set();
+  traverse(ast, {
+    Identifier(node) {
+      if (FORBIDDEN_NAMES.has(node.node.name)) found.add(node.node.name);
+    },
+  });
+  return [...found];
+};
 
 /**
  * Imports that may never be: a folder and the modules it may not import,
@@ -2351,8 +2530,14 @@ const main = () => {
   // --root and --baseline let the test run the check on a fixture tree.
   const root = resolve(option("--root") ?? repositoryRoot);
   const baselinePath = resolve(root, option("--baseline") ?? BASELINE);
-  const { counts, threadAgentUses, rateCounts, modules, forbiddenImportUses } =
-    measure({ root });
+  const {
+    counts,
+    threadAgentUses,
+    rateCounts,
+    modules,
+    forbiddenImportUses,
+    forbiddenNameUses,
+  } = measure({ root });
   const baseline = existsSync(baselinePath)
     ? JSON.parse(readFileSync(baselinePath, "utf8"))
     : {};
@@ -2401,6 +2586,13 @@ const main = () => {
       "These imports may never be, whatever the baseline: source control hands its events to the features that follow them and never calls them or the Threads module (FORBIDDEN_IMPORTS, wiki/code-ownership.md):",
     );
     for (const line of forbiddenImportUses) console.error(`- ${line}`);
+    process.exit(1);
+  }
+  if (forbiddenNameUses.length > 0) {
+    console.error(
+      "These names were removed on purpose and may not come back, whatever the baseline (FORBIDDEN_NAMES, wiki/code-ownership.md):",
+    );
+    for (const line of forbiddenNameUses) console.error(`- ${line}`);
     process.exit(1);
   }
   if (threadAgentUses.length > 0) {

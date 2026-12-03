@@ -8,6 +8,7 @@ import {
 import { Schema } from "effect";
 import { type Context, Hono } from "hono";
 import { errorHandler, notFoundHandler } from "../http/http-errors.js";
+import { inheritRequestServices } from "../http/request-services.js";
 import type { AppEnv } from "../http/types.js";
 import { notificationRoutes } from "../notifications/notifications.js";
 import { projectRoutes } from "../projects/routes.js";
@@ -34,6 +35,7 @@ parts.use(async (context, next) => {
   context.set("requestStartedAt", parent.get("requestStartedAt"));
   context.set("authenticatedAt", parent.get("authenticatedAt"));
   context.set("principal", parent.get("principal"));
+  inheritRequestServices(parent, context);
   const browserSession = parent.get("browserSession");
   if (browserSession !== undefined)
     context.set("browserSession", browserSession);

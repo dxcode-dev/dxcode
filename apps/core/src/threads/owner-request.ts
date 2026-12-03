@@ -9,6 +9,8 @@ let ownerRouteModules:
         typeof import("./routes.js"),
         typeof import("./agent-routes.js"),
         typeof import("../settings/routes.js"),
+        typeof import("./threads.js"),
+        typeof import("../notifications/notifications.js"),
       ]
     >
   | undefined;
@@ -22,6 +24,8 @@ const ownerRoutes = () => {
     import("./routes.js"),
     import("./agent-routes.js"),
     import("../settings/routes.js"),
+    import("./threads.js"),
+    import("../notifications/notifications.js"),
   ]);
   return ownerRouteModules;
 };
@@ -55,9 +59,19 @@ export const ownerRequest = async (
   /** A ZIP archive sent as the request body instead of JSON. */
   zip?: Uint8Array,
 ) => {
-  const [{ threadRoutes }, { dxAgentRoutes }, { settingsRoutes }] =
-    await ownerRoutes();
+  const [
+    { threadRoutes },
+    { dxAgentRoutes },
+    { settingsRoutes },
+    { provideThreads },
+    { provideLinkedAccounts },
+  ] = await ownerRoutes();
   const app = new Hono<AppEnv>();
+  // A request of its own, with no browser request to inherit from: it
+  // builds the services app.ts gives every request, with app.ts's own
+  // middleware (http/request-services.ts).
+  app.use(provideThreads);
+  app.use(provideLinkedAccounts);
   app.use(async (honoContext, next) => {
     honoContext.set("principal", {
       userId: context.ownerUserId,

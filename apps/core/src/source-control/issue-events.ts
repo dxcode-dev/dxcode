@@ -189,6 +189,15 @@ export type IssueToolField =
 export interface IssueToolFacts {
   /** The wake tag a delivery carries: `automation="github"`. */
   readonly automation: MessageAutomation;
+  /**
+   * The subscription and link rows saved before those tables held the
+   * provider (migration 0271) are this provider's. Its rows are the default
+   * for a write that names no provider, its subscription keys name no
+   * provider (they predate the column), and the automations API, whose
+   * route and field were named for it, shows its subscriptions. One
+   * provider declares it. Example: GitHub.
+   */
+  readonly ownsRowsBeforeProviderColumn?: true;
   /** Whether `value` names one of its repositories as owner/name. */
   readonly isRepository: (value: string) => boolean;
   /**

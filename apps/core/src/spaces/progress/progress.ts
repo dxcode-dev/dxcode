@@ -6,10 +6,15 @@ import type {
 import type { ThreadId } from "@dx/domain";
 import { DateTime } from "effect";
 import { zoneFormatterCache } from "../../automations/recurrence.js";
+import {
+  issueItemUrl,
+  issueRowsDefaultProvider,
+} from "../../source-control/source-control.js";
 
 export { markMergedPullRequestShipped } from "./shipped.js";
 
 const DAY_MS = 86_400_000;
+
 /** A Space's chart reads at most this many pull requests and pushes. */
 const MAX_CHANGES = 2_000;
 
@@ -67,9 +72,9 @@ const readChanges = async (
                        ) AS rank
                   FROM thread_github_link AS link
                   JOIN child ON child.id = link.thread_id
-                 -- The changes link to github.com, so GitHub's pull requests.
+                 -- The changes link to the provider's own pages (urls.item).
                  WHERE link.kind = 'pull' AND link.verified = 1
-                   AND link.provider = 'github'
+                   AND link.provider = ?3
               )
          SELECT repository, number, title, state, changed_at, linked_at,
                 thread_id, thread_title
@@ -81,7 +86,7 @@ const readChanges = async (
           ORDER BY COALESCE(changed_at, linked_at) DESC
           LIMIT ${MAX_CHANGES}`,
       )
-      .bind(spaceThreadId, since),
+      .bind(spaceThreadId, since, issueRowsDefaultProvider),
     db
       .prepare(
         `WITH child AS (${SPACE_CHILDREN})
@@ -161,11 +166,17 @@ export const spaceProgress = async (
       const merged = row.state === "merged";
       const at = instant(row.changed_at, row.linked_at);
       const openedAt = merged ? Date.parse(row.linked_at) : at;
+      const url = issueItemUrl(
+        issueRowsDefaultProvider,
+        row.repository,
+        row.number,
+        "pull",
+      );
       const change: SpaceProgressChange = {
         id: `${row.repository}#${row.number}`,
         kind: "pull_request",
         number: row.number,
-        url: `https://github.com/${row.repository}/pull/${row.number}`,
+        ...(url === undefined ? {} : { url }),
         title: (row.title ?? `Pull request #${row.number}`).slice(0, 512),
         state: merged ? "merged" : "open",
         at: timestamp(at),

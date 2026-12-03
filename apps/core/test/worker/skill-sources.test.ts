@@ -166,6 +166,12 @@ const app = (userId: UserId) => {
   };
 };
 
+/** Archives served for repositories besides anthropics/skills, by owner/repo. */
+const otherRepos = new Map<string, Uint8Array>();
+/** Files dx inflated from an archive since the test began. */
+let inflatedFiles = 0;
+const RealDecompressionStream = DecompressionStream;
+
 const repoArchive = async () =>
   buildZip([
     { name: "skills-main/README.md", content: "# Skills\n" },
@@ -186,6 +192,16 @@ beforeEach(async () => {
   await clearDirectoryCache();
   fetched.length = 0;
   endlessBytes = 0;
+  inflatedFiles = 0;
+  vi.stubGlobal(
+    "DecompressionStream",
+    class extends RealDecompressionStream {
+      constructor(format: CompressionFormat) {
+        super(format);
+        inflatedFiles += 1;
+      }
+    },
+  );
   await (caches as unknown as { default: Cache }).default.delete(ENDLESS_INDEX);
   const archive = await repoArchive();
   vi.stubGlobal(
@@ -286,7 +302,8 @@ beforeEach(async () => {
         return endless();
       }
       if (url.hostname === "codeload.github.com") {
-        const bytes = archive.slice();
+        const repository = url.pathname.split("/").slice(1, 3).join("/");
+        const bytes = (otherRepos.get(repository) ?? archive).slice();
         return new Response(bytes, {
           headers: { "content-type": "application/zip" },
         });
@@ -599,6 +616,65 @@ describe("skills from skills.sh and GitHub", () => {
     if (commit !== undefined) {
       expect(fetched.at(-1)).toContain(commit);
     }
+  });
+
+  it("stops inflating a GitHub archive at a skill's limits (#2958)", async () => {
+    const skillMd = {
+      name: "bomb-main/SKILL.md",
+      content: "---\nname: bomb\ndescription: Bomb.\n---\n\nUse it.\n",
+    };
+    // Forty copies of one large file: a small archive that inflates to 40 MB.
+    const large = "a".repeat(1_000_000);
+    otherRepos.set(
+      "acme/bomb",
+      await buildZip([
+        skillMd,
+        ...Array.from({ length: 40 }, (_, index) => ({
+          name: `bomb-main/copy-${index}.md`,
+          content: large,
+        })),
+      ]),
+    );
+    // More small files than a skill holds.
+    otherRepos.set(
+      "acme/many",
+      await buildZip([
+        { ...skillMd, name: "many-main/SKILL.md" },
+        ...Array.from({ length: MAX_SKILL_FILES + 100 }, (_, index) => ({
+          name: `many-main/f-${index}.md`,
+          content: "x",
+        })),
+      ]),
+    );
+    // Thousands of files left out, and one real skill.
+    otherRepos.set(
+      "acme/noisy",
+      await buildZip([
+        { ...skillMd, name: "noisy-main/SKILL.md" },
+        ...Array.from({ length: 2_000 }, (_, index) => ({
+          name: `noisy-main/.hidden-${index}`,
+          content: "x",
+        })),
+      ]),
+    );
+    const preview = (repo: string) =>
+      app(owner)(`${personal}/sources/preview`, "POST", {
+        source: { kind: "github", url: `https://github.com/acme/${repo}` },
+      });
+
+    const bomb = await preview("bomb");
+    expect(bomb.status).toBe(400);
+    // About 5 MB of files, not all 40 MB.
+    expect(inflatedFiles).toBeLessThanOrEqual(7);
+
+    inflatedFiles = 0;
+    const many = await preview("many");
+    expect(many.status).toBe(400);
+    expect(inflatedFiles).toBeLessThanOrEqual(MAX_SKILL_FILES + 1);
+
+    const noisy = await preview("noisy");
+    expect(noisy.status).toBe(200);
+    expect(noisy.body.data.skipped.length).toBeLessThanOrEqual(100);
   });
 
   it("serves a Thread only the files of skills in its snapshot, R2 ones intact", async () => {

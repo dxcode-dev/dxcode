@@ -1,10 +1,11 @@
-import type {
-  FilterKind,
-  Happening,
-  IssueToolProvider,
-  ItemSubject,
-  SourceEvent,
-  SubscriptionFilter,
+import {
+  type FilterKind,
+  type Happening,
+  type IssueToolProvider,
+  type ItemSubject,
+  issueRowsDefaultProvider,
+  type SourceEvent,
+  type SubscriptionFilter,
 } from "../source-control/source-control.js";
 import type { ThreadSelection } from "../thread-deletion/thread-selection.js";
 import { sha256Hex } from "../threads/agent-tools.js";
@@ -74,11 +75,11 @@ export interface SubscriptionInput {
 }
 
 /**
- * The provider whose keys name no provider: GitHub's were saved before the
- * table held the provider (migration 0271), and an equal subscription must
- * still find them, whatever `DEFAULT_PROVIDER` becomes.
+ * The provider whose keys name no provider: its were saved before the table
+ * held the provider (migration 0271, `ownsRowsBeforeProviderColumn`), and an
+ * equal subscription must still find them. Example: GitHub's.
  */
-const KEYS_WITHOUT_PROVIDER = "github";
+const KEYS_WITHOUT_PROVIDER = issueRowsDefaultProvider;
 
 /**
  * Names a subscription by what it watches and where it delivers, so

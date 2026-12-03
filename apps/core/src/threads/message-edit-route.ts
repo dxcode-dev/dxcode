@@ -5,11 +5,13 @@ import {
   EditThreadMessageResponseSchema,
   parseMessageAuthor,
   THREAD_MESSAGE_ENTRY_ID,
+  typedInDx,
 } from "@dx/api";
 import { ThreadId } from "@dx/domain";
 import { Option, Schema } from "effect";
 import { type Context, Hono } from "hono";
 import { readBoundedJson } from "../http/bounded-body.js";
+import { inheritRequestServices } from "../http/request-services.js";
 import type { AppEnv, Bindings } from "../http/types.js";
 import { threadPersistenceLogger } from "../logging.js";
 import { enqueueThreadSearchIndex } from "../thread-search/enqueue.js";
@@ -94,6 +96,7 @@ export const sendThreadMessageAs = async (
   const app = new Hono<AppEnv>();
   app.use(async (inner, next) => {
     inner.set("principal", actor);
+    inheritRequestServices(context, inner);
     inner.set("requestId", context.get("requestId"));
     inner.set("requestStartedAt", Date.now());
     if (input.edit) inner.set("messageEdit", true);
@@ -195,19 +198,12 @@ export const reindexAfterRewind = (
 
 /**
  * Whether `original` (a message as Flue holds it) is one the actor typed
- * themselves: not chat, nor one an automation, another Thread, a comment,
- * or a plugin sent.
+ * themselves in dx (`typedInDx`): not chat, nor one an automation, another
+ * Thread, a comment, a plugin, or an outside conversation sent.
  */
 export const sentByActor = (original: string, actorUserId: string) => {
   const sent = parseMessageAuthor(original);
-  return (
-    sent.author?.userId === actorUserId &&
-    sent.chat !== true &&
-    sent.automation === undefined &&
-    sent.sourceThreadId === undefined &&
-    sent.commentOn === undefined &&
-    sent.plugin === undefined
-  );
+  return sent.author?.userId === actorUserId && typedInDx(sent);
 };
 
 /**

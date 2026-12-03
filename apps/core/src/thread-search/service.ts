@@ -5,6 +5,7 @@ import {
 } from "@dx/domain";
 import type { Bindings } from "../http/types.js";
 import { threadProjectReachableSql } from "../settings/members/membership-sql.js";
+import { issueRowsDefaultProvider } from "../source-control/source-control.js";
 import { spacesEnabled } from "../spaces/availability.js";
 import { sharedThreadVisibleSql } from "../thread-sharing/access.js";
 import { ownerSearchIndex } from "./index-client.js";
@@ -205,7 +206,7 @@ const filterClauses = (
       WHERE link.thread_id = thread.id
         AND link.repository_key = ${parameters.add(filters.issue.repository)}
         AND link.number = ${parameters.add(filters.issue.number)}
-        AND link.provider = 'github')`);
+        AND link.provider = ${parameters.add(issueRowsDefaultProvider)})`);
   if (filters.pinned !== undefined)
     clauses.push(
       filters.pinned

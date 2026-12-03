@@ -662,19 +662,33 @@ export const createGitHubControlPlane = (input: {
     );
   };
 
+  /**
+   * Uninstalls the App from installations the user left behind. Only their
+   * own GitHub user account's installation qualifies: an organization admin
+   * can't be verified here, so organization installations, and anyone
+   * else's, keep the App and lose only the user's already disconnected grant.
+   */
   const removeOrphanedInstallations = async (userId: string) => {
     const installations = await db
       .prepare(`
         SELECT DISTINCT stale.installation_id
           FROM github_owner_grant AS stale
+          JOIN github_installation AS installation
+            ON installation.installation_id = stale.installation_id
          WHERE stale.owner_scope = 'personal' AND stale.owner_id = ?
            AND stale.status = 'disconnected'
            AND stale.repository_scope = 'installation'
+           AND installation.provider_account_type = 'user'
+           AND EXISTS (
+             SELECT 1 FROM github_user_authorization AS authorization
+              WHERE authorization.user_id = stale.owner_id
+                AND authorization.provider_account_id =
+                    installation.provider_account_id
+           )
            AND NOT EXISTS (
              SELECT 1 FROM github_owner_grant AS current
               WHERE current.installation_id = stale.installation_id
                 AND current.status != 'disconnected'
-                AND current.repository_scope = 'installation'
            )
       `)
       .bind(userId)

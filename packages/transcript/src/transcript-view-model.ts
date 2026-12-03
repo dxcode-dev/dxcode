@@ -59,6 +59,11 @@ export type TranscriptRow =
       readonly commentOn?: string;
       /** An installed plugin's code posted it on the owner's behalf. */
       readonly plugin?: MessagePlugin;
+      /**
+       * The outside conversation's kind it came from, such as `slack`
+       * (`conversations.receive`).
+       */
+      readonly channel?: string;
       /** dx's name for a message that tags someone; notifications link to it. */
       readonly dxMessageId?: string;
       /**
@@ -294,6 +299,7 @@ const messageRows = (
           automation,
           commentOn,
           plugin,
+          channel,
         } = parsedAuthor;
         const { attachments, text } = parseMessageAttachments(
           parsedAuthor.text,
@@ -315,6 +321,7 @@ const messageRows = (
           ...(automation === undefined ? {} : { automation }),
           ...(commentOn === undefined ? {} : { commentOn }),
           ...(plugin === undefined ? {} : { plugin }),
+          ...(channel === undefined ? {} : { channel }),
           ...(messageId === undefined ? {} : { dxMessageId: messageId }),
           ...(flueMessageId === undefined || flueMessageId === message.id
             ? {}

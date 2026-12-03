@@ -14,6 +14,7 @@ import {
   type CiDetail,
   type IssueToolFacts,
   type ItemSubject,
+  issueRowsDefaultProvider,
   issueToolProviders,
 } from "../source-control/source-control.js";
 import { type LinkRow, threadLinks } from "./links.js";
@@ -166,7 +167,7 @@ type ListedSubscription = Awaited<
  * subscription of another provider is neither listed there nor changed
  * through it until the API names the provider.
  */
-const LISTED_PROVIDER = "github";
+const LISTED_PROVIDER = issueRowsDefaultProvider;
 
 /** What a row's provider says about its issue tools, if it has them. */
 const factsOf = (provider: string): IssueToolFacts | undefined =>

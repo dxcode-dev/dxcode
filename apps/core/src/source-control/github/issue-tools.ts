@@ -563,6 +563,7 @@ const ci: IssueToolFacts["ci"] = {
 /** GitHub's part of the issue tools dx builds under its name. */
 export const githubIssueTools: IssueToolFacts = {
   automation: "github",
+  ownsRowsBeforeProviderColumn: true,
   isRepository,
   translate: translateGitHubWebhook,
   formatDelivery: (delivery) =>

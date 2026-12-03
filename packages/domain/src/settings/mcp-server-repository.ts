@@ -69,6 +69,21 @@ export interface McpServerRepositoryShape {
     /** `approveNew` allows tools not seen before; changed tools still need review. */
     options?: { readonly approveNew?: boolean },
   ) => Effect.Effect<void, McpRepositoryFailure | McpServerNotFound>;
+  /**
+   * Records a discovery of `snapshot`: its health and, when it listed them,
+   * its tools. Writes nothing and returns false when the server changed
+   * since `snapshot` was read.
+   */
+  readonly recordDiscovery: (
+    snapshot: StoredMcpServer,
+    outcome: {
+      readonly healthStatus: StoredMcpServer["healthStatus"];
+      readonly healthErrorCode?: StoredMcpServer["healthErrorCode"];
+      readonly checkedAt: StoredMcpServer["updatedAt"];
+      readonly tools?: ReadonlyArray<StoredMcpTool>;
+      readonly approveNew?: boolean;
+    },
+  ) => Effect.Effect<boolean, McpRepositoryFailure>;
   readonly reviewTool: (
     target: McpServerTarget,
     id: McpServerId,

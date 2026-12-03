@@ -131,6 +131,10 @@ export const db = () => workers.env.DB;`,
     `import { activeMemberSql } from "../settings/members/membership-sql.js";
 export const members = activeMemberSql("m.workspace_id", "?1");`,
   ],
+  "source-control-thread-reads": [
+    "source-control/owner.ts",
+    `export const owner = (db, id) => db.prepare("SELECT owner_user_id FROM threads WHERE id = ?").bind(id);`,
+  ],
 };
 const named = (path, entry) => entry ?? `apps/core/src/${path}`;
 
@@ -214,8 +218,10 @@ export const tools = { send, list: (context) => ownerRequest(context, "/v1/threa
   write(
     "shell/routes.ts",
     `import { Hono } from "hono";
+import { inheritRequestServices } from "../http/request-services.js";
 import { threadRoutes } from "../threads/routes.js";
 const parts = new Hono();
+parts.use((context, next) => { inheritRequestServices(parent, context); return next(); });
 parts.route("/v1/threads", threadRoutes);
 export const read = (path) => parts.fetch(new Request(path));`,
   );
@@ -274,12 +280,14 @@ export const read = (env: Pick<Bindings, "DB">) => env.DB;`,
       "bindings-parameter": {},
       "tool-name-literals": {},
       "contract-handles": {},
+      "inner-app-services": {},
       "limit-text-literals": {},
       "worker-env-imports": {},
       "service-built-outside-entry": {},
       "unread-plugin-limits": {},
       "plugin-limit-literals": {},
       "sql-exports-outside-owner": {},
+      "source-control-thread-reads": {},
     },
     "A mounted Hono app's fetch and a wrapper's callers count; its forwarding call, comments, owners, tests, Copilot, logger names, type-only cycles, one folder's writes, SQL-like prose, and Bindings in types or a Pick do not",
   );
@@ -340,6 +348,9 @@ export const read = (env: Pick<Bindings, "DB">) => env.DB;`,
         "apps/core/src/plugins/worker-host/shell.ts": 1,
       },
       "sql-exports-outside-owner": { "apps/core/src/mail/members.ts": 1 },
+      "source-control-thread-reads": {
+        "apps/core/src/source-control/owner.ts": 1,
+      },
     }),
   );
   assert.equal(check().status, 0, "The baseline allows today's violations");
@@ -784,7 +795,9 @@ export const d = (context) => { const db = context.env.DB; return db; };`,
 
   // An export that hands out SQL text, imported from another folder:
   // named …Sql, declared to return a Fragment, or returning { sql },
-  // followed through the owner's entry. Its own folder may import it.
+  // followed through the owner's entry, whether it re-exports with
+  // `export { x } from` or imports x and exports it by name (#2967's
+  // source-control.ts). Its own folder may import it.
   write(
     "ledger/ledger-sql.ts",
     `import type { Fragment } from "effect/sql/Statement";
@@ -795,7 +808,9 @@ export const plain = () => 1;`,
   );
   write(
     "ledger/ledger.ts",
-    `export { columns, personSql } from "./ledger-sql.js";`,
+    `import { grantLive } from "./ledger-sql.js";
+export { columns, personSql } from "./ledger-sql.js";
+export { grantLive };`,
   );
   write(
     "ledger/report.ts",
@@ -804,8 +819,8 @@ export const report = personSql("?1");`,
   );
   write(
     "mail/digest.ts",
-    `import { columns, personSql } from "../ledger/ledger.js";
-import { grantLive, plain } from "../ledger/ledger-sql.js";
+    `import { columns, grantLive, personSql } from "../ledger/ledger.js";
+import { plain } from "../ledger/ledger-sql.js";
 export const digest = [columns, personSql, grantLive, plain];`,
   );
   rmSync(baseline);
@@ -853,6 +868,36 @@ export const note = "a workflow_run finished";`,
   );
   remove("automations/ci.ts");
   remove("source-control/github/events.ts");
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0, "The tree is clean again");
+
+  // A name removed on purpose fails wherever it comes back, whatever the
+  // baseline; a threads read outside source-control/ is not counted.
+  write(
+    "plugins/agent-tools-context.ts",
+    `export const threadsSourceControl = (threads) => threads.sourceControl;`,
+  );
+  const refusedName = check("--update");
+  assert.equal(refusedName.status, 1, "threadsSourceControl may not come back");
+  assert.match(
+    refusedName.output,
+    /apps\/core\/src\/plugins\/agent-tools-context\.ts names threadsSourceControl/,
+  );
+  remove("plugins/agent-tools-context.ts");
+  write(
+    "automations/opening-thread.ts",
+    `export const opening = \`SELECT id FROM threads AS thread JOIN projects ON 1\`;`,
+  );
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0);
+  assert.equal(
+    counts()["source-control-thread-reads"][
+      "apps/core/src/automations/opening-thread.ts"
+    ],
+    undefined,
+    "dx's own folders may read threads",
+  );
+  remove("automations/opening-thread.ts");
   rmSync(baseline);
   assert.equal(check("--update").status, 0, "The tree is clean again");
 
@@ -1082,6 +1127,78 @@ export interface TokenRenewerHandles { readonly db: D1Database }`,
   contracts();
   assert.equal(check().status, 0, "Contracts of values pass");
 
+  // inner-app-services holds at zero: an app of its own that mounts /v1/
+  // routes gives its requests app.ts's services, by inheriting them from the
+  // request it runs inside or providing both as app.ts does. One that only
+  // provides Threads still fails; a listed app that maps Flue's own handler
+  // does not count.
+  write(
+    "shell/settings-client.ts",
+    `import { Hono } from "hono";
+import { settingsRoutes } from "../settings/routes.js";
+export const client = (context) => {
+  const app = new Hono();
+  app.use(async (inner, next) => { inner.set("principal", context.get("principal")); await next(); });
+  app.route("/v1/settings", settingsRoutes);
+  return app;
+};`,
+  );
+  write(
+    "threads/owner-call.ts",
+    `import { Hono } from "hono";
+import { provideThreads } from "./threads.js";
+const app = new Hono();
+app.use(provideThreads);
+app.route(\`/v1/threads\`, {});`,
+  );
+  write(
+    "threads/agent-routes.ts",
+    `import { Hono } from "hono";
+export const flueAtAgentPath = new Hono().route("/v1/agents/dx", {});`,
+  );
+  for (const flags of [[], ["--update"]]) {
+    const refused = check(...flags);
+    assert.equal(refused.status, 1, "inner-app-services holds at zero");
+    assert.match(refused.output, /hold at zero[\s\S]*- inner-app-services:/);
+    assert.match(refused.output, /shell\/settings-client\.ts: 1/);
+    assert.match(refused.output, /threads\/owner-call\.ts: 1/);
+    assert.doesNotMatch(refused.output, /agent-routes\.ts: 1/);
+  }
+  write(
+    "shell/settings-client.ts",
+    `import { Hono } from "hono";
+import { inheritRequestServices } from "../http/request-services.js";
+import { settingsRoutes } from "../settings/routes.js";
+export const client = (context) => {
+  const app = new Hono();
+  app.use(async (inner, next) => { inheritRequestServices(context, inner); await next(); });
+  app.route("/v1/settings", settingsRoutes);
+  return app;
+};`,
+  );
+  write(
+    "threads/owner-call.ts",
+    `import { Hono } from "hono";
+import { provideLinkedAccounts } from "../notifications/notifications.js";
+import { provideThreads } from "./threads.js";
+const app = new Hono();
+app.use(provideThreads);
+app.use(provideLinkedAccounts);
+app.route(\`/v1/threads\`, {});`,
+  );
+  const served = check();
+  assert.equal(
+    served.status,
+    0,
+    `Inner apps that inherit or provide the request's services pass\n${served.output}`,
+  );
+  for (const path of [
+    "shell/settings-client.ts",
+    "threads/owner-call.ts",
+    "threads/agent-routes.ts",
+  ])
+    remove(path);
+
   // A listed contract renamed away fails, so the rule cannot measure
   // nothing. A type a registry passes to ContractTakesValues<…> is measured, and so is what
   // it reaches in a workspace package through `export *`. Cloudflare.Env,
@@ -1146,6 +1263,36 @@ export const register = (build: () => ContractTakesValues<ChannelProvider>) => b
   rmSync(join(root, "packages/domain/package.json"));
   rmSync(baseline);
   assert.equal(check("--update").status, 0, "The tree is clean again");
+
+  // A contract takes no Worker secret's name, no D1 object names, no
+  // typeof fetch, and no
+  // string-index record of settings as a parameter (inline, Record<string,
+  // …>, or a named type in its file). A callback's parameter is not its
+  // input.
+  write(
+    "source-control/provider.ts",
+    `interface DeploymentSettings { readonly [name: string]: string | undefined }
+type Variables = Readonly<Record<string, string>>;
+export interface SourceControlProvider {
+  readonly threadId: string;
+  readonly secret: string;
+  readonly schemaObjects: readonly string[];
+  readonly problem: (settings: DeploymentSettings) => string | undefined;
+  readonly read: (values: Variables) => void;
+  lookup(map: { readonly [key: string]: number }): void;
+  readonly run: (callback: (environment: Record<string, string>) => void) => void;
+  readonly fetcher?: typeof fetch;
+}`,
+  );
+  const records = check();
+  assert.equal(
+    records.status,
+    1,
+    "Secrets, D1 names, and settings records fail",
+  );
+  assert.match(records.output, /source-control\/provider\.ts: 6\n/);
+  contracts();
+  assert.equal(check().status, 0, "Contracts of values pass");
 
   // A service is built where the Worker or a Durable Object starts: inside a
   // class cloudflare.ts exports, its handlers, and ENTRY_BUILDERS. A helper

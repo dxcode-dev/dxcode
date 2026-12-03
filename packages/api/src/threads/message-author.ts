@@ -220,6 +220,30 @@ const pluginOf = (
     : undefined;
 };
 
+/**
+ * Whether a message is one a person typed in dx themselves, so they may edit
+ * or delete it there: not chat, and not one an automation, another Thread, a
+ * comment, a plugin, or an outside conversation (`channel`) sent. A message
+ * from an outside conversation stays as it was written there: an edit in dx
+ * would be answered in that conversation under a message that says
+ * something else (decided 2026-12-03). Core's edit routes and the
+ * transcript's message menu both ask.
+ */
+export const typedInDx = (sent: {
+  readonly chat?: true;
+  readonly automation?: unknown;
+  readonly sourceThreadId?: string;
+  readonly commentOn?: string;
+  readonly plugin?: unknown;
+  readonly channel?: string;
+}) =>
+  sent.chat !== true &&
+  sent.automation === undefined &&
+  sent.sourceThreadId === undefined &&
+  sent.commentOn === undefined &&
+  sent.plugin === undefined &&
+  sent.channel === undefined;
+
 /** Splits a leading author tag from a user message. */
 export const parseMessageAuthor = (
   text: string,

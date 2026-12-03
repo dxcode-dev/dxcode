@@ -70,7 +70,10 @@ import { runRepositories } from "./runtime.js";
  * - an @dx in a bound conversation, or an unlinked stranger, spends the
  *   rates of real starts and messages;
  * - messages the cron cannot deliver hold back the rest, or one that can
- *   never be delivered is retried for an hour.
+ *   never be delivered is retried for an hour;
+ * - the sender edits a message from the conversation in dx, waiting or
+ *   read, and the agent answers the new text in the conversation, under a
+ *   message there that says something else.
  *
  * The artifact of a run is the D1 rows each case asserts and the messages
  * Flue admitted, in order.
@@ -83,6 +86,13 @@ const flue = vi.hoisted(() => ({
   keys: new Set<string>(),
   /** Threads whose agent answers 503: a post retries. */
   down: new Set<string>(),
+  /** Each Thread's messages waiting for its agent, as Flue lists them. */
+  queued: new Map<
+    string,
+    Array<{ submissionId: string; body: string; acceptedAt: string }>
+  >(),
+  /** Flue calls that change a Thread's messages: stop, rewind, replace. */
+  changed: [] as string[],
 }));
 
 vi.mock("@flue/runtime", async (importOriginal) => {
@@ -143,6 +153,19 @@ vi.mock("../../src/threads/agent-routes.js", async (importOriginal) => {
         { submissionId: `sub-${flue.admitted.length}`, deduplicated },
         { status: 202 },
       );
+    },
+    listQueuedThreadMessages: async (threadId: string) =>
+      flue.queued.get(threadId) ?? [],
+    replaceQueuedThreadMessage: async (threadId: string) => {
+      flue.changed.push(`${threadId} replace`);
+      return { replaced: true };
+    },
+    stopThreadAgent: async (threadId: string) => {
+      flue.changed.push(`${threadId} stop`);
+    },
+    rewindThreadAgent: async (threadId: string) => {
+      flue.changed.push(`${threadId} rewind`);
+      return new Response(null, { status: 200 });
     },
     readThreadAgent: async (threadId: string) =>
       flue.agents.has(threadId)
@@ -1163,6 +1186,83 @@ describe("channel Threads", () => {
         .bind(threadId)
         .first(),
     ).toEqual({ owner_user_id: ada.userId });
+  });
+
+  it("leave a member's message from the conversation as written there: neither edit route changes it", async () => {
+    const { ben, pluginId } = await acme();
+    const conversation = "T1:C9:1050.1";
+    const threadId = await openIn(pluginId, conversation);
+    await vi.waitFor(() => expect(admittedIn(threadId)).toHaveLength(1));
+    await deliver(pluginId, {
+      conversation,
+      from: "T1:U43",
+      key: `${conversation}:2`,
+      text: "check the migration step too",
+    });
+    // Ben's message as Flue holds it: his author tag, from the conversation.
+    const body = admittedIn(threadId)[1]?.replace(/^\S+ user: /, "") ?? "";
+    expect(body).toMatch(
+      new RegExp(
+        `^<dx_message_author [^>]*user_id="${ben.userId}"[^>]* channel="chat"`,
+      ),
+    );
+    flue.queued.set(threadId, [
+      {
+        submissionId: "sub_from_chat",
+        body,
+        acceptedAt: new Date().toISOString(),
+      },
+    ]);
+    const edit = (path: string, payload: Record<string, unknown>) =>
+      app.request(
+        `/v1/threads/${threadId}/messages/${path}/edit`,
+        {
+          method: "POST",
+          headers: {
+            cookie: ben.cookie,
+            origin,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify(payload),
+        },
+        bindings,
+      );
+    for (const [path, payload] of [
+      [
+        "queued/sub_from_chat",
+        { body: "something else", idempotencyKey: "e1" },
+      ],
+      [
+        "entry_direct_sub_from_chat",
+        { body: "something else", idempotencyKey: "e2", original: body },
+      ],
+    ] as const) {
+      const response = await edit(path, payload);
+      expect(response.status, path).toBe(403);
+      expect(
+        (await response.json<{ data: { code: string } }>()).data.code,
+      ).toBe("MESSAGE_NOT_YOURS");
+    }
+    expect(flue.changed.filter((call) => call.startsWith(threadId))).toEqual(
+      [],
+    );
+    expect(admittedIn(threadId)).toHaveLength(2);
+
+    // The same message typed in dx, with no channel: Ben may edit it.
+    const typed = body.replace(' channel="chat"', "");
+    flue.queued.set(threadId, [
+      {
+        submissionId: "sub_typed",
+        body: typed,
+        acceptedAt: new Date().toISOString(),
+      },
+    ]);
+    const own = await edit("queued/sub_typed", {
+      body: "something else",
+      idempotencyKey: "e3",
+    });
+    expect(own.status, await own.clone().text()).toBe(200);
+    expect(flue.changed).toContain(`${threadId} replace`);
   });
 
   it("refuse a linked person who left the workspace", async () => {

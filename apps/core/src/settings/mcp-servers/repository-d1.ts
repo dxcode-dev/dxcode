@@ -286,6 +286,59 @@ const encodedTimestamp = (value: Timestamp) =>
   Schema.encodeSync(Timestamp)(value);
 
 /**
+ * Statements that make a server's tools the discovered `tools`. Each runs
+ * only while `guard` holds, when one is given.
+ */
+const discoveryStatements = (
+  db: D1Database,
+  id: McpServerId,
+  tools: ReadonlyArray<StoredMcpTool>,
+  approveNew: boolean | undefined,
+  guard: { readonly sql: string; readonly values: ReadonlyArray<string> } = {
+    sql: "1",
+    values: [],
+  },
+): Array<D1PreparedStatement> => [
+  // A tool missing from one listing goes, unless a person revoked it: the
+  // revocation must still hold if the tool comes back (#2959).
+  db
+    .prepare(
+      `DELETE FROM mcp_tool
+        WHERE server_id = ?
+          ${tools.length === 0 ? "" : `AND name NOT IN (${tools.map(() => "?").join(", ")})`}
+          AND NOT (approved_schema_hash IS NULL AND reviewed_at IS NOT NULL)
+          AND ${guard.sql}`,
+    )
+    .bind(id, ...tools.map(({ name }) => name), ...guard.values),
+  ...tools.map((tool) =>
+    db
+      .prepare(
+        `INSERT INTO mcp_tool (
+           server_id, name, description, input_schema_json,
+           schema_hash, discovered_at, approved_schema_hash
+         ) SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${guard.sql}
+         ON CONFLICT(server_id, name) DO UPDATE SET
+           description = excluded.description,
+           input_schema_json = excluded.input_schema_json,
+           schema_hash = excluded.schema_hash,
+           discovered_at = excluded.discovered_at`,
+      )
+      .bind(
+        id,
+        tool.name,
+        tool.description,
+        tool.inputSchemaJson,
+        tool.schemaHash,
+        encodedTimestamp(tool.discoveredAt),
+        // New tools start allowed when the person connecting asked for it; a
+        // changed contract on a known tool never does.
+        approveNew === true ? tool.schemaHash : null,
+        ...guard.values,
+      ),
+  ),
+];
+
+/**
  * auth_type, client_name, oauth_client_id, headers_json, module_id,
  * plugin_run_json.
  */
@@ -607,49 +660,61 @@ export const McpServerRepositoryD1 = (db: D1Database) =>
         ),
         replaceDiscovery: Effect.fn("McpServerRepository.replaceDiscovery")(
           function* (id, tools, options = {}) {
-            const approveNew = options.approveNew === true;
-            const statements: Array<D1PreparedStatement> = [
-              tools.length === 0
-                ? db
-                    .prepare("DELETE FROM mcp_tool WHERE server_id = ?")
-                    .bind(id)
-                : db
-                    .prepare(
-                      `DELETE FROM mcp_tool
-                        WHERE server_id = ?
-                          AND name NOT IN (${tools.map(() => "?").join(", ")})`,
-                    )
-                    .bind(id, ...tools.map(({ name }) => name)),
-              ...tools.map((tool) =>
-                db
-                  .prepare(
-                    `INSERT INTO mcp_tool (
-                       server_id, name, description, input_schema_json,
-                       schema_hash, discovered_at, approved_schema_hash
-                     ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                     ON CONFLICT(server_id, name) DO UPDATE SET
-                       description = excluded.description,
-                       input_schema_json = excluded.input_schema_json,
-                       schema_hash = excluded.schema_hash,
-                       discovered_at = excluded.discovered_at`,
-                  )
-                  .bind(
-                    id,
-                    tool.name,
-                    tool.description,
-                    tool.inputSchemaJson,
-                    tool.schemaHash,
-                    encodedTimestamp(tool.discoveredAt),
-                    // New tools start allowed when the person connecting asked
-                    // for it; a changed contract on a known tool never does.
-                    approveNew ? tool.schemaHash : null,
-                  ),
-              ),
-            ];
             yield* Effect.tryPromise({
-              try: () => db.batch(statements),
+              try: () =>
+                db.batch(
+                  discoveryStatements(db, id, tools, options.approveNew),
+                ),
               catch: unavailable("settings.mcpServers.replaceDiscovery"),
             });
+          },
+        ),
+        recordDiscovery: Effect.fn("McpServerRepository.recordDiscovery")(
+          function* (snapshot, outcome) {
+            // Discovery can take minutes. Its writes land only while the row
+            // is as discovery read it, so a decision made meanwhile, such as
+            // disabling the server, is never written back over (#2959).
+            const unchanged =
+              "id = ? AND scope = ? AND target_id = ? AND updated_at = ?";
+            const guard = {
+              sql: `EXISTS (SELECT 1 FROM mcp_server WHERE ${unchanged})`,
+              values: [
+                snapshot.id,
+                snapshot.target.scope,
+                snapshot.target.id,
+                encodedTimestamp(snapshot.updatedAt),
+              ],
+            };
+            const results = yield* Effect.tryPromise({
+              try: () =>
+                db.batch([
+                  ...(outcome.tools === undefined
+                    ? []
+                    : discoveryStatements(
+                        db,
+                        snapshot.id,
+                        outcome.tools,
+                        outcome.approveNew,
+                        guard,
+                      )),
+                  db
+                    .prepare(
+                      `UPDATE mcp_server
+                          SET health_status = ?, health_checked_at = ?,
+                              health_error_code = ?, updated_at = ?
+                        WHERE ${unchanged}`,
+                    )
+                    .bind(
+                      outcome.healthStatus,
+                      encodedTimestamp(outcome.checkedAt),
+                      outcome.healthErrorCode ?? null,
+                      encodedTimestamp(outcome.checkedAt),
+                      ...guard.values,
+                    ),
+                ]),
+              catch: unavailable("settings.mcpServers.recordDiscovery"),
+            });
+            return (results.at(-1)?.meta.changes ?? 0) === 1;
           },
         ),
         reviewTool: Effect.fn("McpServerRepository.reviewTool")(

@@ -39,6 +39,8 @@ import {
 } from "./deployments.js";
 import {
   defaultSourceControlProvider,
+  issueItemUrl,
+  issueRowsDefaultProvider,
   issueToolProviders,
   linkedSourceControlFacts,
   publicFilesProvider,
@@ -467,6 +469,8 @@ export {
   defaultSourceControlProvider,
   githubToken,
   IntegrationProviderRequestFailed,
+  issueItemUrl,
+  issueRowsDefaultProvider,
   issueToolProviders,
   linkedSourceControlFacts,
   memberGrantLive,

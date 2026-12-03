@@ -13,6 +13,10 @@ import { ownerTimeZone } from "../../automations/schedules.js";
 import { userImageSql } from "../../avatars/storage.js";
 import { countFamilyMailReadsBeyondSharedScope } from "../../mail/store.js";
 import { publishRealtimeInvalidation } from "../../realtime/publication.js";
+import {
+  issueItemUrl,
+  issueRowsDefaultProvider,
+} from "../../source-control/source-control.js";
 import { searchThreadsItem } from "../../thread-search/routes.js";
 import { searchThreads } from "../../thread-search/service.js";
 import {
@@ -349,15 +353,16 @@ export const createSpaceTools = (
                                  AND schedule.next_run_at IS NOT NULL) AS scheduled,
                       (SELECT json_object(
                                 'state', json_extract(link.subject_json, '$.state'),
-                                'url', 'https://github.com/' || link.repository || '/pull/' || link.number)
+                                'repository', link.repository,
+                                'number', link.number)
                          FROM thread_github_link AS link
                         WHERE link.thread_id = thread.id AND link.kind = 'pull'
-                          AND link.verified = 1 AND link.provider = 'github'
+                          AND link.verified = 1 AND link.provider = ?2
                         ORDER BY link.created_at DESC LIMIT 1) AS pull_request
                  FROM threads AS thread
                 WHERE thread.id IN (SELECT value FROM json_each(?1))`,
             )
-            .bind(ids),
+            .bind(ids, issueRowsDefaultProvider),
           context.db
             .prepare(
               `SELECT ${displayNameSql('"user"', "account")} AS name,
@@ -403,8 +408,18 @@ export const createSpaceTools = (
               ? null
               : (JSON.parse(row.pull_request) as {
                   state: string | null;
-                  url: string;
+                  repository: string;
+                  number: number;
                 });
+          const pullUrl =
+            pull === null
+              ? undefined
+              : issueItemUrl(
+                  issueRowsDefaultProvider,
+                  pull.repository,
+                  pull.number,
+                  "pull",
+                );
           return [
             {
               thread_id: item.id,
@@ -426,9 +441,9 @@ export const createSpaceTools = (
                     },
               request_post_id: row?.request_post_id ?? null,
               pull_request:
-                pull === null
+                pull === null || pullUrl === undefined
                   ? null
-                  : { state: pull.state ?? "unknown", url: pull.url },
+                  : { state: pull.state ?? "unknown", url: pullUrl },
               scheduled: row?.scheduled === 1,
               commits_landed: row?.ship_reason === "default_branch",
               shipped: item.shippedAt !== null,

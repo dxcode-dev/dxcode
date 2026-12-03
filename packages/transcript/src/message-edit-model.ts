@@ -5,6 +5,7 @@ import {
   type MessageAttachment,
   parseMessageAuthor,
   type ThreadQueuedMessage,
+  typedInDx,
 } from "@dx/api";
 import type { FlueConversationMessage } from "@flue/sdk";
 import type {
@@ -94,8 +95,9 @@ export const messageEntryId = (row: UserPromptRow) => {
 
 /**
  * A message the viewer typed themselves, which Flue holds or which waits for
- * the agent to read it: not a chat between members, nor one an automation,
- * another Thread, or a comment sent.
+ * the agent to read it (`typedInDx`): not a chat between members, nor one
+ * an automation, another Thread, a comment, a plugin, or an outside
+ * conversation sent.
  */
 export const canEditMessage = (
   row: TranscriptRow,
@@ -103,11 +105,7 @@ export const canEditMessage = (
 ): row is UserPromptRow =>
   editing !== undefined &&
   row.kind === "user-prompt" &&
-  row.chat !== true &&
-  row.automation === undefined &&
-  row.sourceThreadId === undefined &&
-  row.commentOn === undefined &&
-  row.plugin === undefined &&
+  typedInDx(row) &&
   ((row.admitted &&
     row.author?.userId === editing.viewerId &&
     messageEntryId(row) !== undefined) ||

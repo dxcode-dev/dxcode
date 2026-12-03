@@ -542,8 +542,8 @@ const mountConnectionRoutes = (
         target,
         await decodeBody(c, DiscoverModelsRequestSchema),
       );
-      await spendBudget(c, "check", MODEL_CONNECTION_CHECK_BUDGET);
-      if (input.connectionId !== undefined)
+      if (input.connectionId !== undefined) {
+        await spendBudget(c, "check", MODEL_CONNECTION_CHECK_BUDGET);
         return c.json(
           respond(DiscoverModelsResponseSchema, {
             models: await discoverModels(
@@ -556,6 +556,7 @@ const mountConnectionRoutes = (
           }),
           200,
         );
+      }
       const missing = [
         ...(input.baseUrl === undefined
           ? [{ field: "baseUrl", message: "Base URL is required." }]
@@ -574,6 +575,8 @@ const mountConnectionRoutes = (
         input.apiKey === undefined
       )
         throw new ModelRoutingValidationError(missing);
+      // A draft key has not been saved, so it spends the key budget (#2964).
+      await spendBudget(c, "key", MODEL_CONNECTION_KEY_BUDGET);
       return c.json(
         respond(DiscoverModelsResponseSchema, {
           models: await discoverModels(
