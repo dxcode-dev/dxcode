@@ -1,3 +1,4 @@
+import type { CreateProjectRequestSchema } from "@dx/api";
 import type {
   SourceControlAdapterDescriptorType,
   SourceControlProviderId,
@@ -5,6 +6,7 @@ import type {
 } from "@dx/domain";
 import type { Config, Layer } from "effect";
 import type { SourceOwner } from "./authority.js";
+import type { IssueEvents, IssueToolFacts } from "./issue-events.js";
 import type { RepositoryReader } from "./repository-reader.js";
 import type {
   SourceAuthorizationPolicy,
@@ -69,6 +71,53 @@ export interface SourceControlProviderFacts {
    * names them. Absent, every submodule stays the user's to manage.
    */
   readonly privateSubmodulesSupported?: true;
+  /**
+   * What the provider says about the issue and event tools dx builds under
+   * its name (`issue-events.ts`). Absent, it has no such tools; present,
+   * its adapter supplies `issueEvents`.
+   */
+  readonly issueTools?: IssueToolFacts;
+  /**
+   * A Project created from a repository URL on the provider's host: the
+   * request's source kind, a public API literal, and the canonical locator it
+   * maps a URL to (`undefined` for a URL it refuses).
+   * Example: GitHub's `{ sourceKind: "github-url", locator }` turns
+   * `https://github.com/acme/app.git` into `acme/app` and its clone URL.
+   */
+  readonly repositoryUrl?: {
+    readonly sourceKind: RepositoryUrlSourceKind;
+    readonly locator: (url: string) => RepositoryLocator | undefined;
+  };
+  /**
+   * Files of a public repository on the provider's host, read without
+   * credentials: the host, whether a full name is one it serves, and the URL
+   * of a file on the default branch.
+   * Example: GitHub's `https://raw.githubusercontent.com/acme/app/HEAD/.agents/setup`.
+   */
+  readonly publicFiles?: {
+    readonly host: string;
+    readonly accepts: (fullName: string) => boolean;
+    readonly url: (fullName: string, path: string) => string;
+  };
+}
+
+/**
+ * The Project source kinds, as `@dx/api` defines them, that name a repository
+ * by URL on one provider's host. Example: `github-url`.
+ */
+export type RepositoryUrlSourceKind = Exclude<
+  Extract<
+    NonNullable<(typeof CreateProjectRequestSchema.Type)["source"]>,
+    { readonly url: string }
+  >["kind"],
+  "public-git-url"
+>;
+
+/** A repository on a provider's host, by name and URLs. */
+export interface RepositoryLocator {
+  readonly fullName: string;
+  readonly webUrl: string;
+  readonly cloneUrl: string;
 }
 
 /**
@@ -113,7 +162,6 @@ export interface SourceControlProvider extends SourceControlProviderFacts {
   readonly recheckThreadSource?: (input: {
     readonly threadId: string;
     readonly ownerUserId: string;
-    readonly fetcher?: typeof fetch;
   }) => Promise<void>;
   /**
    * Admits a run at Orb start from D1 alone: the grant the Thread captured is
@@ -196,7 +244,6 @@ export interface SourceControlProvider extends SourceControlProviderFacts {
     readonly reader: (input: {
       readonly fullName: string;
       readonly token: string;
-      readonly fetcher?: typeof fetch;
     }) => RepositoryReader;
   };
   /**
@@ -230,6 +277,11 @@ export interface SourceControlProvider extends SourceControlProviderFacts {
    * cron. Absent for a provider whose tokens do not rotate.
    */
   readonly tokenRenewal?: ProviderTokenRenewal;
+  /**
+   * The reads the issue tools make as a Thread's owner, for a provider whose
+   * facts declare `issueTools`.
+   */
+  readonly issueEvents?: IssueEvents;
 }
 
 export interface GitHost {
@@ -305,7 +357,6 @@ export interface AuthorizeSourceInput {
   readonly repositoryId: string;
   readonly workspaceId?: string;
   readonly readFiles?: ReadFilesRequest;
-  readonly fetcher?: typeof fetch;
   readonly waitUntil?: (promise: Promise<unknown>) => void;
 }
 
@@ -314,7 +365,6 @@ export interface ReadRepositoryInput {
   readonly grantId: string;
   readonly repositoryId: string;
   readonly workspaceId?: string;
-  readonly fetcher?: typeof fetch;
   readonly waitUntil?: (promise: Promise<unknown>) => void;
 }
 

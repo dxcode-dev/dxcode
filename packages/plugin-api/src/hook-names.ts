@@ -21,6 +21,7 @@ export const PLUGIN_HOOK_NAMES = [
   "notification.withdraw",
   "account.link",
   "account.unlinked",
+  "conversation.reply",
   "ask.answered",
   "ask.deadline",
   "ask.expired",

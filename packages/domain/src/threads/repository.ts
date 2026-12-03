@@ -54,6 +54,12 @@ export interface ThreadExecutionPin {
   readonly credentialOwnerId: string | null;
   readonly credentialAccount: string | null;
   readonly providerTemplate: string | null;
+  /**
+   * Which of the owner's connections of the provider pays, when it is not
+   * their first (a named connection added beside it). Absent or null: the
+   * first, as every pin before named connections.
+   */
+  readonly credentialConnectionId?: string | null;
 }
 
 /**

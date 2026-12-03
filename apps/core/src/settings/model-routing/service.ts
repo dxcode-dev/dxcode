@@ -8,6 +8,7 @@ import type {
 } from "@dx/api";
 import {
   CLAUDE_CODE_PROVIDER_ID,
+  CUSTOM_MODEL_PROVIDER,
   connectionDisplayName,
   customModelBaseUrlForFormatChange,
   EnvironmentVariableId,
@@ -22,6 +23,7 @@ import {
   ModelConnectionId,
   ModelConnectionTarget,
   ModelCredentialId,
+  ModelId,
   ModelRoutingRepository,
   ModeProfileOverrideRepository,
   modelMappingLineError,
@@ -51,6 +53,7 @@ import {
   type ProviderFieldSpec,
   pickerProviders,
   providerFieldValueValid,
+  routedProviderIds,
   supportedProvider,
 } from "./catalog.js";
 import {
@@ -86,10 +89,10 @@ import {
 } from "./model-credential-repository-d1.js";
 import { ModelRoutingRepositoryD1 } from "./repository-d1.js";
 import {
-  canonicalCapabilities,
   canonicalModelKnown,
   canonicalModelName,
   findServingConnection,
+  servedCapabilities,
 } from "./resolver.js";
 
 export type CreateConnectionInput = typeof CreateConnectionRequestSchema.Type;
@@ -189,6 +192,7 @@ const toConnectionData = (
   models: connection.models.map((model) => ({
     canonical: model.canonical,
     ...(model.upstream === undefined ? {} : { upstream: model.upstream }),
+    ...(model.spec === undefined ? {} : { spec: model.spec }),
   })),
   enabled: connection.enabled,
   priority: connection.priority,
@@ -342,10 +346,20 @@ const validateModels = (
         field: `models.${index}.canonical`,
         message: DX_MODEL_ONLY,
       });
-    } else if (!canonicalModelKnown(model.canonical)) {
+    } else if (!Schema.is(ModelId)(model.canonical)) {
       fieldErrors.push({
         field: `models.${index}.canonical`,
-        message: `Unknown model ${model.canonical} — pick a model from the catalog.`,
+        message: `Model id ${model.canonical} is too long or has spaces.`,
+      });
+    }
+    // A custom endpoint may serve any model, catalog-listed or self-hosted.
+    if (
+      model.upstream !== undefined &&
+      (model.upstream.trim() === "" || model.upstream.length > 256)
+    ) {
+      fieldErrors.push({
+        field: `models.${index}.upstream`,
+        message: "Upstream ids are 1 to 256 characters.",
       });
     }
     if (seen.has(model.canonical)) {
@@ -358,9 +372,31 @@ const validateModels = (
   });
 };
 
+/**
+ * A Custom URL's models as dx stores them. A model whose prefix is no
+ * provider dx routes (such as `meta-llama/Llama-3.1-70B` on a vLLM server)
+ * goes under `custom/`, so dx sends exactly what was typed.
+ */
+const customConnectionModels = <
+  Model extends { readonly canonical: string; readonly upstream?: string },
+>(
+  models: ReadonlyArray<Model>,
+): ReadonlyArray<Model> => {
+  const routed = new Set([...routedProviderIds(), CLAUDE_CODE_PROVIDER_ID]);
+  return models.map((model) =>
+    routed.has(model.canonical.slice(0, model.canonical.indexOf("/")))
+      ? model
+      : { ...model, canonical: `${CUSTOM_MODEL_PROVIDER}/${model.canonical}` },
+  );
+};
+
 /** A provider connection's model mapping lines; none serves its catalog. */
 const validateProviderMapping = (
-  lines: ReadonlyArray<{ canonical: string; upstream?: string }>,
+  lines: ReadonlyArray<{
+    canonical: string;
+    upstream?: string;
+    spec?: unknown;
+  }>,
   fieldErrors: SettingsFieldError[],
 ) => {
   if (lines.length > MAX_CONNECTION_MODELS) {
@@ -378,12 +414,18 @@ const validateProviderMapping = (
         : undefined);
     if (message !== undefined)
       fieldErrors.push({ field: `models.${index}.canonical`, message });
+    if (line.spec !== undefined)
+      fieldErrors.push({
+        field: `models.${index}.spec`,
+        message: "Model details apply to Custom URL models only.",
+      });
     seen.add(line.canonical);
   });
 };
 
 const validateModeConfig = (
   config: ModeConfig,
+  connections: ReadonlyArray<StoredModelConnection>,
   fieldErrors: SettingsFieldError[],
 ) => {
   const slots = [
@@ -394,7 +436,10 @@ const validateModeConfig = (
   for (const [field, model] of slots) {
     if (model !== undefined && isClaudeCodeModel(model)) {
       fieldErrors.push({ field, message: CLAUDE_CODE_MODEL_ONLY });
-    } else if (model !== undefined && !canonicalModelKnown(model)) {
+    } else if (
+      model !== undefined &&
+      !canonicalModelKnown(model, connections)
+    ) {
       fieldErrors.push({
         field,
         message: `Unknown model ${model} — pick a model from the catalog.`,
@@ -640,8 +685,12 @@ export class ModelRoutingService {
 
   async createConnection(
     target: ModelConnectionTarget,
-    input: CreateConnectionInput,
+    request: CreateConnectionInput,
   ): Promise<ConnectionData> {
+    const input =
+      request.kind === "custom" && request.models !== undefined
+        ? { ...request, models: customConnectionModels(request.models) }
+        : request;
     const fieldErrors = this.#validateCreate(input);
     // Workspace routing shares custom endpoints only; subscriptions and
     // provider API keys stay personal for now.
@@ -725,7 +774,7 @@ export class ModelRoutingService {
   async updateConnection(
     target: ModelConnectionTarget,
     id: string,
-    input: UpdateConnectionInput,
+    request: UpdateConnectionInput,
   ): Promise<ConnectionData> {
     const current = await this.#run(
       Effect.gen(function* () {
@@ -744,6 +793,10 @@ export class ModelRoutingService {
         },
       ]);
     }
+    const input =
+      current.kind === "custom" && request.models !== undefined
+        ? { ...request, models: customConnectionModels(request.models) }
+        : request;
     const fieldErrors: SettingsFieldError[] = [];
     const merged = { ...current, ...input };
     if (input.name !== undefined) validateName(input.name, fieldErrors);
@@ -1262,15 +1315,7 @@ export class ModelRoutingService {
         };
       }),
       models: [...served].map(([canonical, { connection }]) => {
-        const capabilities = canonicalCapabilities(
-          canonical,
-          connection.kind === "subscription",
-        ) ?? {
-          contextWindow: 0,
-          maxOutputTokens: 0,
-          reasoning: false,
-          vision: false,
-        };
+        const capabilities = servedCapabilities(connection, canonical);
         return {
           canonical,
           name: canonicalModelName(canonical),
@@ -1318,7 +1363,11 @@ export class ModelRoutingService {
       ]);
     }
     const fieldErrors: SettingsFieldError[] = [];
-    validateModeConfig(decoded.value, fieldErrors);
+    validateModeConfig(
+      decoded.value,
+      await loadRoutableConnections(this.db, userId),
+      fieldErrors,
+    );
     if (fieldErrors.length > 0)
       throw new ModelRoutingValidationError(fieldErrors);
     await this.#run(
@@ -1362,7 +1411,14 @@ export class ModelRoutingService {
       ]);
     }
     const fieldErrors: SettingsFieldError[] = [];
-    validateModeConfig(decoded.value, fieldErrors);
+    validateModeConfig(
+      decoded.value,
+      await loadConnectionsForTarget(this.db, {
+        scope: "workspace",
+        id: workspaceId,
+      } as ModelConnectionTarget),
+      fieldErrors,
+    );
     if (fieldErrors.length > 0)
       throw new ModelRoutingValidationError(fieldErrors);
     await this.db

@@ -21,6 +21,7 @@ import worker from "../../src/cloudflare.js";
 import { errorHandler } from "../../src/http/http-errors.js";
 import { requestId } from "../../src/http/request-id.js";
 import type { AppEnv, Bindings } from "../../src/http/types.js";
+import { provideLinkedAccounts } from "../../src/notifications/accounts.js";
 import {
   notificationPreferenceRoutes,
   notificationRoutes,
@@ -431,6 +432,8 @@ const createApp = (userId: UserId, relay: Relay = {}) => {
       context.set("messageAutomation", relay.automation);
     await next();
   });
+  // As app.ts does: linked accounts are built once where a request enters.
+  app.use("*", provideLinkedAccounts);
   app.route("/v1/notifications", notificationRoutes);
   app.route(
     "/v1/settings/personal/notifications",

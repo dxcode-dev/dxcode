@@ -8,6 +8,8 @@ import type {
 import { Effect, Redacted } from "effect";
 import type { Bindings } from "../http/types.js";
 import { loadConfigEncryptionKeyring } from "../settings/config-encryption.js";
+import type { DeploymentSpeechUpstream } from "./deployment-speech.js";
+import { registeredDeploymentSpeech } from "./deployment-speech-registration.js";
 import { recordMeteredCallSafely } from "./metering.js";
 import { findProvider, isLocalRuntime } from "./registry.js";
 import {
@@ -16,8 +18,6 @@ import {
   resolveThreadCapabilities,
 } from "./resolution.js";
 import { decryptPluginCredential } from "./settings-store-d1.js";
-import type { DeploymentSpeechUpstream } from "./speech/deployment-speech.js";
-import { registeredDeploymentSpeech } from "./speech/deployment-speech-registration.js";
 
 export type ThreadPlugin = FirstPartyPluginTools;
 

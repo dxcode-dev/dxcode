@@ -1,5 +1,7 @@
 import {
   AccountLinkParamsSchema,
+  AccountLinkTokenParamsSchema,
+  ConfirmAccountLinkResponseSchema,
   ListNotificationsResponseSchema,
   MarkNotificationsReadRequestSchema,
   MarkNotificationsReadResponseSchema,
@@ -9,23 +11,32 @@ import {
   NotificationPreferencesResponseSchema,
   type NotificationSubscriptionData,
   PhoneStateResponseSchema,
+  PresentAccountLinkResponseSchema,
   PushStateResponseSchema,
   RegisterPushDeviceRequestSchema,
   RemovePushDeviceRequestSchema,
   SendTestPushResponseSchema,
   SetPhoneNumberRequestSchema,
+  SignedOutAccountLinkResponseSchema,
   StartAccountLinkResponseSchema,
   UpdateNotificationPreferenceRequestSchema,
 } from "@dx/api";
 import type { UserId } from "@dx/domain";
 import { Option, Schema } from "effect";
 import { type Context, Hono } from "hono";
+import { getCookie, setCookie } from "hono/cookie";
 import { readBoundedJson } from "../http/bounded-body.js";
 import type { AppEnv, Bindings } from "../http/types.js";
 import { notificationLogger } from "../logging.js";
 import { publishNotificationsInvalidation } from "../realtime/publication.js";
 import { userIdentity } from "../thread-sharing/service.js";
-import { askLinkedAccounts, LinkedAccounts } from "./accounts.js";
+import {
+  ACCOUNT_LINK_COOKIE_PATH,
+  accountLinkCookie,
+  askLinkedAccounts,
+  LINK_TTL_MS,
+  linkedAccountsOf,
+} from "./accounts.js";
 import { ChannelNotReachable } from "./channels/channel.js";
 import { deploymentVapidKeys, notificationChannels } from "./channels/index.js";
 import {
@@ -201,13 +212,58 @@ const channelsResponse = async (context: Context<AppEnv>, userId: UserId) =>
       status: "success",
       data: {
         channels: await askLinkedAccounts(
-          LinkedAccounts.fromEnv(context.env),
+          linkedAccountsOf(context),
           (accounts) => accounts.state(userId),
         ),
       },
     }),
     200,
   );
+
+/** The confirm screen's two routes: shown (GET) and Confirm (POST). */
+const accountLinkScreen = (
+  context: Context<AppEnv>,
+  step: "present" | "confirm",
+) =>
+  handle(context, async (_db, userId) => {
+    const params = Schema.decodeUnknownOption(AccountLinkTokenParamsSchema)(
+      context.req.param(),
+    );
+    if (Option.isNone(params))
+      return failure(
+        context,
+        "INVALID_REQUEST",
+        400,
+        "Request validation failed.",
+      );
+    const input = {
+      userId,
+      token: params.value.token,
+      browserValue: (linkId: string) =>
+        getCookie(context, accountLinkCookie(linkId)),
+    };
+    const accounts = linkedAccountsOf(context);
+    context.header("cache-control", "no-store");
+    return step === "present"
+      ? context.json(
+          Schema.encodeUnknownSync(PresentAccountLinkResponseSchema)({
+            status: "success",
+            data: await askLinkedAccounts(accounts, (linked) =>
+              linked.present(input),
+            ),
+          }),
+          200,
+        )
+      : context.json(
+          Schema.encodeUnknownSync(ConfirmAccountLinkResponseSchema)({
+            status: "success",
+            data: await askLinkedAccounts(accounts, (linked) =>
+              linked.confirm(input),
+            ),
+          }),
+          200,
+        );
+  });
 
 /** Mounted at `/v1/notifications`: the signed-in person's inbox. */
 export const notificationRoutes = new Hono<AppEnv>()
@@ -464,7 +520,7 @@ export const notificationRoutes = new Hono<AppEnv>()
         new URL(context.req.url).origin;
       const name = (await userIdentity(db, userId)).name;
       const started = await askLinkedAccounts(
-        LinkedAccounts.fromEnv(context.env),
+        linkedAccountsOf(context),
         (accounts) =>
           accounts.start({
             userId,
@@ -482,19 +538,36 @@ export const notificationRoutes = new Hono<AppEnv>()
               429,
               "Finish or wait out the links you started, then try again.",
             )
-          : started.refused === "unavailable"
+          : started.refused === "code_not_allowed"
             ? failure(
-                context,
-                "CHANNEL_UNAVAILABLE",
-                400,
-                "No plugin installed for you or your workspace links that kind of account.",
-              )
-            : failure(
                 context,
                 "ACCOUNT_LINK_FAILED",
                 400,
-                "The plugin could not start the link. Try again, or check the plugin's settings.",
-              );
+                "This plugin offered a code to send its bot, which dx takes only for accounts that receive notifications, not ones that write to dx. Ask whoever installed it to use its sign-in page.",
+              )
+            : started.refused === "unavailable"
+              ? failure(
+                  context,
+                  "CHANNEL_UNAVAILABLE",
+                  400,
+                  "No plugin installed for you or your workspace links that kind of account.",
+                )
+              : failure(
+                  context,
+                  "ACCOUNT_LINK_FAILED",
+                  400,
+                  "The plugin could not start the link. Try again, or check the plugin's settings.",
+                );
+      // The one-time value this browser shows the confirm screen: script
+      // cannot read it, plain http never carries it, it goes only to the
+      // confirm screen's routes, and it lapses with the request.
+      setCookie(context, started.cookie.name, started.cookie.value, {
+        httpOnly: true,
+        secure: true,
+        sameSite: "Lax",
+        path: ACCOUNT_LINK_COOKIE_PATH,
+        maxAge: LINK_TTL_MS / 1000,
+      });
       return context.json(
         Schema.encodeUnknownSync(StartAccountLinkResponseSchema)({
           status: "success",
@@ -503,6 +576,19 @@ export const notificationRoutes = new Hono<AppEnv>()
         200,
       );
     }),
+  )
+  /**
+   * The confirm screen a plugin sent the browser to after the outside
+   * sign-in. The first time dx is shown it uses the request up, pass or
+   * fail; it passes only in the browser that pressed Connect, signed in as
+   * the person who did, before the link expires.
+   */
+  .get("/account-links/:token", (context) =>
+    accountLinkScreen(context, "present"),
+  )
+  /** Confirm on that screen, a POST: the link is written only now. */
+  .post("/account-links/:token/confirm", (context) =>
+    accountLinkScreen(context, "confirm"),
   )
   .delete("/channels/:kind/links/:pluginId", (context) =>
     handle(context, async (_db, userId) => {
@@ -517,7 +603,7 @@ export const notificationRoutes = new Hono<AppEnv>()
           "Request validation failed.",
         );
       const telling = await askLinkedAccounts(
-        LinkedAccounts.fromEnv(context.env),
+        linkedAccountsOf(context),
         (accounts) =>
           accounts.remove(userId, link.value.kind, link.value.pluginId),
       );
@@ -564,14 +650,15 @@ export const notificationRoutes = new Hono<AppEnv>()
   );
 
 const subscriptions = async (
+  context: Context<AppEnv>,
   db: D1Database,
-  bindings: Bindings,
   userId: UserId,
 ): Promise<ReadonlyArray<NotificationSubscriptionData>> => {
+  const bindings = context.env;
   const [preferences, declared, linked] = await Promise.all([
     notificationPreferences(db, [userId]),
     declaredChannels(db, userId),
-    askLinkedAccounts(LinkedAccounts.fromEnv(bindings), (accounts) =>
+    askLinkedAccounts(linkedAccountsOf(context), (accounts) =>
       accounts.activeKinds(userId),
     ),
   ]);
@@ -615,7 +702,7 @@ const preferencesResponse = async (
   context.json(
     Schema.encodeUnknownSync(NotificationPreferencesResponseSchema)({
       status: "success",
-      data: { subscriptions: await subscriptions(db, context.env, userId) },
+      data: { subscriptions: await subscriptions(context, db, userId) },
     }),
     200,
   );
@@ -661,6 +748,64 @@ export const notificationPreferenceRoutes = new Hono<AppEnv>()
       return preferencesResponse(context, db, userId);
     }),
   );
+
+/**
+ * Mounted at `/v1/notifications/account-links` before sign-in, under the
+ * cookie Connect set: the confirm URL opened in a browser with no dx
+ * session. Without the cookie it uses the request up, so a URL that never
+ * reached a signed-in screen cannot be passed back to the person who
+ * pressed Connect; with it, the browser is asked to sign in.
+ */
+export const accountLinkSignedOutRoutes = new Hono<AppEnv>().get(
+  "/:token/signed-out",
+  async (context) => {
+    const params = Schema.decodeUnknownOption(AccountLinkTokenParamsSchema)(
+      context.req.param(),
+    );
+    if (Option.isNone(params))
+      return failure(
+        context,
+        "INVALID_REQUEST",
+        400,
+        "Request validation failed.",
+      );
+    if (context.env.DB === undefined)
+      return failure(
+        context,
+        "PERSISTENCE_UNAVAILABLE",
+        503,
+        "Persistence is temporarily unavailable.",
+      );
+    context.header("cache-control", "no-store");
+    try {
+      return context.json(
+        Schema.encodeUnknownSync(SignedOutAccountLinkResponseSchema)({
+          status: "success",
+          data: await askLinkedAccounts(linkedAccountsOf(context), (accounts) =>
+            accounts.checkSignedOut({
+              token: params.value.token,
+              browserValue: (linkId) =>
+                getCookie(context, accountLinkCookie(linkId)),
+            }),
+          ),
+        }),
+        200,
+      );
+    } catch (cause) {
+      notificationLogger.error("Notification request failed.", {
+        event: "notification_request_failed",
+        requestId: context.get("requestId"),
+        cause,
+      });
+      return failure(
+        context,
+        "PERSISTENCE_UNAVAILABLE",
+        503,
+        "Persistence is temporarily unavailable.",
+      );
+    }
+  },
+);
 
 /** A small page dx serves without sign-in: unsubscribe, an ask answered by link. */
 export const page = (

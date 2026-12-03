@@ -25,6 +25,7 @@ import {
   SettingsRow,
 } from "../settings-primitives.js";
 import type { SettingsSectionProps } from "../settings-registration.js";
+import { OrbConnectionForm, OrbConnectionRows } from "./orb-connections.js";
 import {
   type OrbProviderAction,
   orbProvidersMutationOptions,
@@ -37,6 +38,7 @@ import {
   orbFieldPlaceholder,
   orbProviderSource,
   preparationStep,
+  shownConnections,
 } from "./orb-providers-status.js";
 import { PluginOrbCard } from "./plugin-orb.js";
 import { RunnersSettings } from "./runners-settings.js";
@@ -75,7 +77,7 @@ const rowStatus = (data: OrbProviderListData, provider: OrbProviderData) => {
     : source;
 };
 
-function OrbProviderRow({
+export function OrbProviderRow({
   data,
   provider,
   onOpen,
@@ -84,7 +86,15 @@ function OrbProviderRow({
   readonly provider: OrbProviderData;
   readonly onOpen: (trigger: HTMLButtonElement) => void;
 }) {
-  const action = rowAction(provider);
+  // A provider that takes several connections lists them below its row,
+  // which then only adds another.
+  const named = provider.multipleConnections === true;
+  const listed =
+    named && shownConnections(data, provider).connections.length > 0;
+  const action =
+    named && (provider.connections ?? []).length > 0
+      ? "Add"
+      : rowAction(provider);
   return (
     <div className="orb-provider-row" data-provider={provider.id}>
       <span className="orb-provider-mark">
@@ -97,7 +107,7 @@ function OrbProviderRow({
             <span className="orb-provider-beta">Beta</span>
           )}
         </strong>
-        <p>{rowStatus(data, provider)}</p>
+        {listed ? null : <p>{rowStatus(data, provider)}</p>}
       </div>
       {provider.fields.length === 0 ? null : (
         <Button
@@ -107,7 +117,9 @@ function OrbProviderRow({
           aria-label={
             action === "Use own account"
               ? `Use own account for ${provider.displayName}`
-              : `${action} ${provider.displayName}`
+              : action === "Add"
+                ? `Add ${provider.displayName} connection`
+                : `${action} ${provider.displayName}`
           }
           onClick={(event) => onOpen(event.currentTarget)}
         >
@@ -159,7 +171,7 @@ const refusedSizes = (
     })
     .join(" ");
 
-function OrbConnectionForm({
+function OrbProviderForm({
   data,
   provider,
   busy,
@@ -304,7 +316,12 @@ export function OrbProvidersSettings({
   );
   const [busy, setBusy] = React.useState(false);
   const [message, setMessage] = React.useState<string>();
-  const [editing, setEditing] = React.useState<string>();
+  // A provider's own connection form, or one named connection's (`new`
+  // adds one).
+  const [editing, setEditing] = React.useState<{
+    readonly provider: string;
+    readonly connection?: string;
+  }>();
   const finalFocus = React.useRef<HTMLElement | null>(null);
   const run: Run = async (action, success) => {
     setBusy(true);
@@ -323,7 +340,15 @@ export function OrbProvidersSettings({
     onDirtyChange(false);
   };
   const data = resource.data;
-  const editingProvider = data?.providers.find(({ id }) => id === editing);
+  const editingProvider = data?.providers.find(
+    ({ id }) => id === editing?.provider,
+  );
+  const editingConnection =
+    editing?.connection === undefined || editing.connection === "new"
+      ? undefined
+      : editingProvider?.connections?.find(
+          ({ id }) => id === editing.connection,
+        );
   const policy = data?.personalKeysOnWorkspaceProjects;
   // The policy on members' own accounts matters only where one can connect.
   const connectable =
@@ -355,15 +380,31 @@ export function OrbProvidersSettings({
       {data === undefined ? null : (
         <SettingsCard>
           {data.providers.map((provider) => (
-            <OrbProviderRow
-              key={provider.id}
-              data={data}
-              provider={provider}
-              onOpen={(trigger) => {
-                finalFocus.current = trigger;
-                setEditing(provider.id);
-              }}
-            />
+            <React.Fragment key={provider.id}>
+              <OrbProviderRow
+                data={data}
+                provider={provider}
+                onOpen={(trigger) => {
+                  finalFocus.current = trigger;
+                  setEditing({
+                    provider: provider.id,
+                    ...(provider.multipleConnections === true
+                      ? { connection: "new" }
+                      : {}),
+                  });
+                }}
+              />
+              {provider.multipleConnections === true ? (
+                <OrbConnectionRows
+                  data={data}
+                  provider={provider}
+                  onOpen={(connection, trigger) => {
+                    finalFocus.current = trigger;
+                    setEditing({ provider: provider.id, connection });
+                  }}
+                />
+              ) : null}
+            </React.Fragment>
           ))}
         </SettingsCard>
       )}
@@ -427,16 +468,34 @@ export function OrbProvidersSettings({
       >
         {editingProvider === undefined || data === undefined ? null : (
           <DialogContent finalFocus={finalFocus} className="orb-key-dialog">
-            <DialogTitle>{editingProvider.displayName}</DialogTitle>
-            <OrbConnectionForm
-              key={editingProvider.id}
-              data={data}
-              provider={editingProvider}
-              busy={busy}
-              run={run}
-              onDirtyChange={onDirtyChange}
-              onDone={close}
-            />
+            <DialogTitle>
+              {editing?.connection === undefined
+                ? editingProvider.displayName
+                : (editingConnection?.name ??
+                  `Add ${editingProvider.displayName} connection`)}
+            </DialogTitle>
+            {editing?.connection === undefined ? (
+              <OrbProviderForm
+                key={editingProvider.id}
+                data={data}
+                provider={editingProvider}
+                busy={busy}
+                run={run}
+                onDirtyChange={onDirtyChange}
+                onDone={close}
+              />
+            ) : (
+              <OrbConnectionForm
+                key={`${editingProvider.id}:${editing.connection}`}
+                data={data}
+                provider={editingProvider}
+                connection={editingConnection}
+                busy={busy}
+                run={run}
+                onDirtyChange={onDirtyChange}
+                onDone={close}
+              />
+            )}
           </DialogContent>
         )}
       </DialogRoot>

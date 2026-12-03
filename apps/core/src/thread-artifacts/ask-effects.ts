@@ -1,7 +1,10 @@
 import type { ThreadId, UserId } from "@dx/domain";
 import { deliverMessage } from "../automations/wake.js";
 import type { Bindings } from "../http/types.js";
-import { mentionFrom, publishNotification } from "../notifications/publish.js";
+import {
+  mentionFrom,
+  publishNotification,
+} from "../notifications/notifications.js";
 import { publishRealtimeInvalidation } from "../realtime/publication.js";
 import type { ThreadSelection } from "../thread-deletion/thread-selection.js";
 import { threadMembers } from "../thread-sharing/members.js";

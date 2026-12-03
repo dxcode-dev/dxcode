@@ -29,11 +29,13 @@ vi.mock("./auth/better-auth.js", async (importOriginal) => {
 
 import { DxAgent } from "./agents/dx-agent.js";
 import app from "./app.js";
+import { d1Session } from "./persistence/d1-session.js";
 import {
   createTestBindings,
   TEST_API_TOKEN,
   TEST_USER_ID,
 } from "./testing/bindings.js";
+import { provideThreads } from "./threads/threads.js";
 
 const threadId = "thr_00000000-0000-4000-8000-000000000051";
 const timingSafeEqual = vi.fn(
@@ -189,5 +191,17 @@ describe("application route map", () => {
         submissionId: receipt.submissionId,
       })),
     );
+  });
+});
+
+describe("request services", () => {
+  // A request's Threads service, and the source control it carries, are
+  // built from `env.DB` once; built before the D1 session replaces it, they
+  // would read and write past the request's bookmark.
+  it("are built after the request's D1 session", () => {
+    const at = (handler: unknown) =>
+      app.routes.findIndex((route) => route.handler === handler);
+    expect(at(d1Session)).toBeGreaterThanOrEqual(0);
+    expect(at(provideThreads)).toBeGreaterThan(at(d1Session));
   });
 });

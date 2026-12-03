@@ -5,6 +5,8 @@ import {
   MAX_MCP_TIMEOUT_MS,
   MAX_MCP_TOOLS_PER_SERVER,
 } from "@dx/domain";
+import { type JsonObject, validateToolArguments } from "@earendil-works/pi-ai";
+import { toJsonSchema } from "@valibot/to-json-schema";
 import { Option, Schema } from "effect";
 import * as v from "valibot";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -1025,6 +1027,79 @@ describe("DxAgent", () => {
           "Does link_github_issue. Look up its parameters with tool_search before you call it.",
         listed: ["link_github_issue"],
       });
+    });
+
+    it("runs a named tool with numbers and booleans the model sent as strings, as pi converts them for every other tool", async () => {
+      const subscribe = vi.fn(
+        async (_context: { data: unknown }) => "subscribed",
+      );
+      hooks.useTool.mockClear();
+      hooks.usePromptData.mockReturnValueOnce({
+        route: dxModel,
+        plugins: {
+          submissionId: "sub_named",
+          tools: [code],
+          mcpConnections: [],
+        },
+      } as never);
+      automationTools.createAutomationTools.mockImplementation(() => [
+        {
+          name: "create_github_subscription",
+          description: "Subscribes this thread to a pull request.",
+          input: v.object({
+            pr_number: v.pipe(v.number(), v.integer()),
+            automatic: v.boolean(),
+          }),
+          run: subscribe,
+        },
+      ]);
+      try {
+        DxAgent({ id: "thr_named_coerce" });
+      } finally {
+        automationTools.createAutomationTools.mockImplementation(() => []);
+      }
+      const mounted = hooks.useTool.mock.calls
+        .map(
+          ([tool]) =>
+            tool as unknown as {
+              name: string;
+              description: string;
+              input: v.GenericSchema;
+              run: (context: { data: unknown }) => Promise<unknown>;
+            },
+        )
+        .find((tool) => tool.name === "create_github_subscription");
+      // As the agent loop calls a tool: pi checks the model's arguments
+      // against the mounted input's JSON Schema, then the tool runs.
+      const call = async (data: JsonObject) =>
+        mounted?.run({
+          data: validateToolArguments(
+            {
+              name: mounted.name,
+              description: mounted.description,
+              parameters: toJsonSchema(mounted.input, {
+                errorMode: "ignore",
+              }) as never,
+            },
+            {
+              type: "toolCall",
+              id: "call_1",
+              name: mounted.name,
+              arguments: data,
+            },
+          ),
+        });
+
+      expect(await call({ pr_number: "13", automatic: "true" })).toBe(
+        "subscribed",
+      );
+      expect(subscribe.mock.calls.map(([context]) => context.data)).toEqual([
+        { pr_number: 13, automatic: true },
+      ]);
+      await expect(call({ pr_number: "abc", automatic: true })).rejects.toThrow(
+        'create_github_subscription does not take that input (× Invalid type: Expected number but received "abc"\n  → at pr_number). Its parameters: create_github_subscription({ "pr_number": number; "automatic": boolean; [key: string]: unknown })',
+      );
+      expect(subscribe).toHaveBeenCalledTimes(1);
     });
   });
 

@@ -2,16 +2,14 @@ import { type DxChangeItem, PluginPrompt } from "@dx/api";
 import { Option, Schema } from "effect";
 import type { Bindings } from "../../http/types.js";
 import {
-  promptPollDelay,
-  waitForPromptAnswer,
-} from "../../plugins/thread-ui/prompt-wake.js";
-import {
   expirePrompt,
   insertPrompt,
   invalidatePluginUi,
   type PromptSpec,
+  promptPollDelay,
   takePromptAnswer,
-} from "../../plugins/thread-ui/store.js";
+  waitForPromptAnswer,
+} from "../../plugins/thread-ui/thread-ui.js";
 import type { DxChangePlan, DxOutcome, DxSecretPlan } from "./apply.js";
 
 /**

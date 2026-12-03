@@ -4,6 +4,7 @@ import {
   ASK_SENDER_EVENTS,
   CHANNEL_DELIVER_EVENT,
   CHANNEL_WITHDRAW_EVENT,
+  CONVERSATION_REPLY_EVENT,
   DIRECT_TRIGGER_EVENT,
   directTriggerHeaderRefusal,
   MAX_DIRECT_TRIGGER_HEADERS,
@@ -48,7 +49,7 @@ import {
   RETIRED_PLUGIN_UI_GRANT,
 } from "@dx/domain";
 import { Effect, Option, Schema } from "effect";
-import { lucideIconExists } from "../../../plugins/icons/lucide.js";
+import { lucideIconExists } from "../../../plugins/icons/icons.js";
 import { everyMs, parseCron } from "../../../plugins/services/schedule-spec.js";
 import {
   type BundleFolder,
@@ -227,6 +228,28 @@ export const codeNeedsPluginFiles = (code: ReadPluginCode | undefined) =>
   (code?.binaries ?? []).some(
     ({ url, path }) => url === undefined && path !== undefined,
   );
+
+/**
+ * Why a bundle is refused for its channels: a kind that brings
+ * conversations in (`receive: true`) also takes the agent's replies
+ * (`updates: ["reply"]`), or a message dx could not deliver would tell
+ * nobody. A plugin that wants silence accepts the reply and posts nothing.
+ * Refused whole, never by turning the code layer off, so an update that
+ * drops replies is refused and the installed version keeps running.
+ */
+export const channelsRefusal = (block: unknown): string | undefined => {
+  const channels = isRecord(block) ? block.channels : undefined;
+  if (!Array.isArray(channels)) return undefined;
+  const index = channels.findIndex(
+    (channel: unknown) =>
+      isRecord(channel) &&
+      channel.receive === true &&
+      !(Array.isArray(channel.updates) && channel.updates.includes("reply")),
+  );
+  return index < 0
+    ? undefined
+    : `plugin.json#extensions.${DX_EXTENSION_NAMESPACE}.channels[${index}]: a kind that receives also takes the agent's replies; add updates: ["reply"] and handle conversation.reply (answer accepted: true to post nothing).`;
+};
 
 export const readDxExtension = Effect.fn("readDxExtension")(function* (
   folder: BundleFolder,
@@ -502,6 +525,17 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
       (channel: unknown) => isRecord(channel) && channel.address === "account",
     )
       ? [ACCOUNT_LINK_EVENT, ACCOUNT_UNLINKED_EVENT]
+      : []),
+    // And for a kind whose conversations take replies, the agent's replies.
+    ...(Array.isArray(block.channels) &&
+    block.channels.some(
+      (channel: unknown) =>
+        isRecord(channel) &&
+        channel.receive === true &&
+        Array.isArray(channel.updates) &&
+        channel.updates.includes("reply"),
+    )
+      ? [CONVERSATION_REPLY_EVENT]
       : []),
     // A plugin that notifies people hears about the asks it opens.
     ...(rawPermissions.notifications === true ? ASK_SENDER_EVENTS : []),
@@ -876,7 +910,7 @@ const readChannels = (
     skipUnknownFields(
       skipField,
       item,
-      ["kind", "title", "address", "receive"],
+      ["kind", "title", "address", "receive", "updates"],
       `${label}[${index}]`,
     );
     if (!isRecord(item))
@@ -937,11 +971,29 @@ const readChannels = (
         ok: false,
         reason: `${at}: only a kind on "account" receives messages; dx finds each sender by the account they linked.`,
       };
+    // The agent's replies go back only to a conversation the kind brings in.
+    const updates = item.updates;
+    if (
+      updates !== undefined &&
+      (!Array.isArray(updates) ||
+        updates.some((update: unknown) => update !== "reply"))
+    )
+      return {
+        ok: false,
+        reason: `${at}.updates is a list of "reply".`,
+      };
+    const replies = Array.isArray(updates) && updates.length > 0;
+    if (replies && item.receive !== true)
+      return {
+        ok: false,
+        reason: `${at}: updates go back to the conversations a kind brings in; set receive: true.`,
+      };
     value.push({
       kind: kind.value,
       title,
       address,
       ...(item.receive === true ? { receive: true as const } : {}),
+      ...(replies ? { updates: ["reply" as const] } : {}),
     });
   }
   return { ok: true, value };

@@ -213,7 +213,12 @@ export const reportTurnToSpace = async (
 
 /** How a thread came to count as shipped, as the report says it. */
 export type ShipSignal =
-  | { readonly reason: "pull_request_merged"; readonly pullRequest: string }
+  | {
+      readonly reason: "pull_request_merged";
+      readonly pullRequest: string;
+      /** The source-control provider it merged on, such as "github". */
+      readonly provider: string;
+    }
   | { readonly reason: "ship_archived" };
 
 /**
@@ -244,6 +249,7 @@ export const reportShippedToSpace = async (
                      AND s.enabled = 1 AND s.state = 'active'
                      AND lower(s.repository) || '#' ||
                          json_extract(s.filter_json, '$.prNumber') = lower(?2)
+                     AND s.provider = ?3
                 ) AS wakes
            FROM threads AS child
            JOIN threads AS space ON space.id = child.parent_thread_id
@@ -252,6 +258,7 @@ export const reportShippedToSpace = async (
       .bind(
         threadId,
         signal.reason === "pull_request_merged" ? signal.pullRequest : "",
+        signal.reason === "pull_request_merged" ? signal.provider : "",
       )
       .first<{ ownerUserId: UserId; spaceThreadId: ThreadId; wakes: number }>();
     if (row === null || row.wakes === 1) return;

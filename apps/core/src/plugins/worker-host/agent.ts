@@ -1,6 +1,6 @@
 import { parseMessageAuthor } from "@dx/api";
 import type { PluginCodeEvent } from "@dx/domain";
-import { PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
+import { limitRefusal, PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
 import {
   type AgentFinishContext,
   type AgentStartContext,
@@ -670,8 +670,12 @@ export const createPluginTools = (
             calls += 1;
             if (calls > TOOL_CALLS)
               throw refused(
-                "limit_reached",
-                `A plugin tool call may call at most ${TOOL_CALLS} tools.`,
+                limitRefusal(
+                  "limit_reached",
+                  TOOL_CALLS,
+                  (most) =>
+                    `A plugin tool call may call at most ${most} tools.`,
+                ),
               );
             try {
               const result = await target.run({

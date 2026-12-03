@@ -1,6 +1,8 @@
 import { Schema } from "effect";
 import { defineEndpoint } from "../http/endpoint.js";
 import {
+  CreateOrbProviderConnectionRequestSchema,
+  OrbProviderConnectionParamsSchema,
   OrbProviderCredentialsRejectedResponseSchema,
   OrbProviderForbiddenResponseSchema,
   OrbProviderInvalidRequestResponseSchema,
@@ -11,6 +13,7 @@ import {
   OrbProviderUnavailableResponseSchema,
   SetOrbProviderConnectionRequestSchema,
   SetOrbProviderPolicyRequestSchema,
+  UpdateOrbProviderConnectionRequestSchema,
   WorkspaceOrbProviderParamsSchema,
 } from "./orb-providers.js";
 
@@ -130,3 +133,93 @@ export const SetWorkspaceOrbProviderPolicyEndpoint = defineEndpoint({
   success: OrbProviderListResponseSchema,
   refusals: orbProviderRefusals,
 });
+
+/**
+ * Named connections: a provider a scope can connect more than once
+ * (`multipleConnections`), each connection addressed by its ID.
+ */
+const WorkspaceOrbProviderConnectionParamsSchema = Schema.Struct({
+  ...WorkspaceOrbProviderParamsSchema.fields,
+  ...OrbProviderConnectionParamsSchema.fields,
+});
+
+export const CreatePersonalOrbProviderConnectionEndpoint = defineEndpoint({
+  id: "orbProviders.personal.createConnection",
+  method: "POST",
+  path: `${OrbProvidersPersonalPath}/:providerId/connections`,
+  params: OrbProviderParamsSchema,
+  body: CreateOrbProviderConnectionRequestSchema,
+  success: OrbProviderListResponseSchema,
+  refusals: connectionSaveRefusals,
+});
+
+export const CreateWorkspaceOrbProviderConnectionEndpoint = defineEndpoint({
+  id: "orbProviders.workspace.createConnection",
+  method: "POST",
+  path: `${OrbProvidersWorkspacePath}/:providerId/connections`,
+  params: Schema.Struct({
+    ...WorkspaceOrbProviderParamsSchema.fields,
+    ...OrbProviderParamsSchema.fields,
+  }),
+  body: CreateOrbProviderConnectionRequestSchema,
+  success: OrbProviderListResponseSchema,
+  refusals: connectionSaveRefusals,
+});
+
+export const UpdatePersonalOrbProviderConnectionEndpoint = defineEndpoint({
+  id: "orbProviders.personal.updateConnection",
+  method: "PUT",
+  path: `${OrbProvidersPersonalPath}/:providerId/connections/:connectionId`,
+  params: OrbProviderConnectionParamsSchema,
+  body: UpdateOrbProviderConnectionRequestSchema,
+  success: OrbProviderListResponseSchema,
+  refusals: connectionSaveRefusals,
+});
+
+export const UpdateWorkspaceOrbProviderConnectionEndpoint = defineEndpoint({
+  id: "orbProviders.workspace.updateConnection",
+  method: "PUT",
+  path: `${OrbProvidersWorkspacePath}/:providerId/connections/:connectionId`,
+  params: WorkspaceOrbProviderConnectionParamsSchema,
+  body: UpdateOrbProviderConnectionRequestSchema,
+  success: OrbProviderListResponseSchema,
+  refusals: connectionSaveRefusals,
+});
+
+export const RetryPersonalOrbProviderNamedConnectionEndpoint = defineEndpoint({
+  id: "orbProviders.personal.retryNamedConnection",
+  method: "POST",
+  path: `${OrbProvidersPersonalPath}/:providerId/connections/:connectionId/retry`,
+  params: OrbProviderConnectionParamsSchema,
+  success: OrbProviderListResponseSchema,
+  refusals: orbProviderRefusals,
+});
+
+export const RetryWorkspaceOrbProviderNamedConnectionEndpoint = defineEndpoint({
+  id: "orbProviders.workspace.retryNamedConnection",
+  method: "POST",
+  path: `${OrbProvidersWorkspacePath}/:providerId/connections/:connectionId/retry`,
+  params: WorkspaceOrbProviderConnectionParamsSchema,
+  success: OrbProviderListResponseSchema,
+  refusals: orbProviderRefusals,
+});
+
+export const DeletePersonalOrbProviderNamedConnectionEndpoint = defineEndpoint({
+  id: "orbProviders.personal.deleteNamedConnection",
+  method: "DELETE",
+  path: `${OrbProvidersPersonalPath}/:providerId/connections/:connectionId`,
+  params: OrbProviderConnectionParamsSchema,
+  success: OrbProviderListResponseSchema,
+  refusals: orbProviderRefusals,
+});
+
+export const DeleteWorkspaceOrbProviderNamedConnectionEndpoint = defineEndpoint(
+  {
+    id: "orbProviders.workspace.deleteNamedConnection",
+    method: "DELETE",
+    path: `${OrbProvidersWorkspacePath}/:providerId/connections/:connectionId`,
+    params: WorkspaceOrbProviderConnectionParamsSchema,
+    success: OrbProviderListResponseSchema,
+    refusals: orbProviderRefusals,
+  },
+);

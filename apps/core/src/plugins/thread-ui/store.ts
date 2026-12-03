@@ -8,7 +8,8 @@ import {
   PluginPrompt,
   PluginQuickAction,
 } from "@dx/api";
-import type { ThreadId } from "@dx/domain";
+import { PluginOperationRefusal, type ThreadId } from "@dx/domain";
+import { type LimitRefusal, limitRefusal } from "@dxcode/plugin-api";
 import { Option, Schema } from "effect";
 import type { Bindings } from "../../http/types.js";
 import { publishRealtimeInvalidation } from "../../realtime/publication.js";
@@ -49,10 +50,14 @@ export const promptSeconds = (timeoutSeconds: unknown) =>
     ? Math.min(Math.ceil(timeoutSeconds), PLUGIN_PROMPT_MAX_SECONDS)
     : PLUGIN_PROMPT_DEFAULT_SECONDS;
 
-export class PluginUiLimit extends Error {
+export class PluginUiLimit extends PluginOperationRefusal {
   override readonly name = "PluginUiLimit";
   /** The plugin operation's refusal: a count is full. */
-  readonly refusal = "limit_reached";
+  readonly refusal: LimitRefusal;
+  constructor(limit: LimitRefusal) {
+    super(limit.message);
+    this.refusal = limit;
+  }
 }
 
 /** Adds a prompt; refuses one past the Thread's pending limit. */
@@ -100,7 +105,11 @@ export const insertPrompt = async (
     .run();
   if (result.meta.changes === 0)
     throw new PluginUiLimit(
-      `At most ${PLUGIN_PROMPT_PENDING_LIMIT} questions wait in a Thread at once.`,
+      limitRefusal(
+        "limit_reached",
+        PLUGIN_PROMPT_PENDING_LIMIT,
+        (most) => `At most ${most} questions wait in a Thread at once.`,
+      ),
     );
   return id;
 };
@@ -442,7 +451,12 @@ export const insertQuickAction = async (
     .run();
   if (result.meta.changes === 0)
     throw new PluginUiLimit(
-      `A Thread shows at most ${PLUGIN_QUICK_ACTION_LIMIT} plugin quick actions. Remove one first.`,
+      limitRefusal(
+        "limit_reached",
+        PLUGIN_QUICK_ACTION_LIMIT,
+        (most) =>
+          `A Thread shows at most ${most} plugin quick actions. Remove one first.`,
+      ),
     );
   return id;
 };

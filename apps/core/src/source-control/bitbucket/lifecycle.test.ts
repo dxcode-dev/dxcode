@@ -928,12 +928,15 @@ describe("Bitbucket OAuth and source lifecycle with migrated SQLite", () => {
       authorizeProjectSource(
         {
           db: f.db,
-          registry: createSourceControlRegistry({ db: f.db, env: bindings }),
+          registry: createSourceControlRegistry({
+            db: f.db,
+            env: bindings,
+            fetcher: f.fetcher,
+          }),
         },
         {
           projectId,
           ownerUserId: userId,
-          fetcher: f.fetcher,
         },
       );
     const runCommand = () =>
@@ -1043,7 +1046,10 @@ describe("Bitbucket OAuth and source lifecycle with migrated SQLite", () => {
       const result = await ensureRepositoryOrbFilesImported({
         db: f.db,
         sourceControl: sourceControlOf(
-          SourceControl.fromEnv({ ...bindings, DB: f.db }),
+          SourceControl.fromEnv(
+            { ...bindings, DB: f.db },
+            { fetcher: f.fetcher },
+          ),
         ),
         projectId,
         userId,

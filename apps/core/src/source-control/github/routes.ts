@@ -23,7 +23,6 @@ import {
 } from "../../auth/browser-session.js";
 import { requestAuth } from "../../auth/request-auth.js";
 import { loadAuthenticationRequirements } from "../../auth/requirements.js";
-import { deliverGitHubWebhook } from "../../automations/deliver.js";
 import type { AppEnv } from "../../http/types.js";
 import { sourceControlLogger } from "../../logging.js";
 import { decodeD1Binding } from "../../persistence/d1-binding.js";
@@ -37,7 +36,6 @@ import { SettingsService } from "../../settings/service.js";
 import { WorkspaceRepositoryD1 } from "../../settings/workspace/repository-d1.js";
 import { WorkspacePolicyRepositoryD1 } from "../../settings/workspace-policy/repository-d1.js";
 import { WorkspacePolicyService } from "../../settings/workspace-policy/service.js";
-import { threadsOf } from "../../threads/threads.js";
 import { loadGitHubAppConfiguration } from "./configuration.js";
 import {
   createGitHubControlPlane,
@@ -47,6 +45,8 @@ import {
   listGitHubGrants,
   readGitHubUserAuthorizationStatus,
 } from "./control-plane.js";
+import { githubFacts } from "./facts.js";
+import { githubIssueTools } from "./issue-tools.js";
 import { GitHubProviderError } from "./provider-http.js";
 import { githubRenewerFor } from "./token-renewer.js";
 import {
@@ -545,17 +545,37 @@ githubWebhookRoutes.post("/webhooks", (context) =>
           signature: context.req.header("x-hub-signature-256") ?? "",
           body,
           // Waking Threads outlasts GitHub's 10-second webhook budget.
+          // What it says goes, translated, to the features that follow
+          // outside events (`providerWebhooks`, set where the app is built).
           onSubscriptionEvent: async (event, action, payload) => {
+            const heard = context.get("providerWebhooks");
+            if (heard === undefined) {
+              sourceControlLogger.warn(
+                "A GitHub webhook had no listener; nothing follows it.",
+                { event: "github_webhook_unheard", githubEvent: event },
+              );
+              return;
+            }
             const waitUntil = (promise: Promise<unknown>) =>
               context.executionCtx.waitUntil(promise);
             waitUntil(
-              deliverGitHubWebhook(
-                context.env,
-                threadsOf(context),
-                event,
-                action,
-                payload,
-                waitUntil,
+              (async () =>
+                heard(
+                  context,
+                  {
+                    provider: githubFacts.descriptor.provider,
+                    ...githubIssueTools.translate(event, action, payload),
+                  },
+                  waitUntil,
+                ))().catch((cause) =>
+                sourceControlLogger.warn(
+                  "Delivering a GitHub webhook failed.",
+                  {
+                    event: "github_webhook_delivery_failed",
+                    githubEvent: event,
+                    cause,
+                  },
+                ),
               ),
             );
           },

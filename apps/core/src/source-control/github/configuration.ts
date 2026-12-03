@@ -34,12 +34,15 @@ export type GitHubAppEnv = Pick<
 
 /**
  * What GitHub's adapter reads from a deployment's env: the App
- * configuration, the key that encrypts its tokens, and the token objects.
+ * configuration, the key that encrypts its tokens, the token objects, and
+ * the Portal domain a Thread's environment adds (its issue tools read the
+ * owner's GITHUB_TOKEN there).
  */
 export type GitHubEnv = GitHubAppEnv &
   Pick<
     Bindings,
     | "DX_CONFIG_ENCRYPTION_KEYS"
+    | "DX_PORTAL_DOMAIN"
     | "DX_RUNTIME_MODE"
     | "SOURCE_CONTROL_TOKEN_COORDINATOR"
     | "GITHUB_TOKEN_COORDINATOR"

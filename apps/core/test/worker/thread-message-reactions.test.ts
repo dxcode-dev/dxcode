@@ -6,6 +6,7 @@ import {
   ThreadRepository,
   type UserId,
 } from "@dx/domain";
+import { MAX_REACTIONS_PER_PERSON } from "@dx/api";
 import { Effect, Schema } from "effect";
 import { Hono } from "hono";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -29,7 +30,9 @@ import { runRepositories } from "./runtime.js";
  * reaction is filed under the owner they act as; a reaction counts twice or
  * `mine` marks someone else's; taking one back removes another person's; a
  * malformed message id or reaction is stored; an archived Thread takes one;
- * nobody watching hears a change, or everyone hears a no-op; unsharing
+ * nobody watching hears a change, or everyone hears a no-op; one member
+ * floods reactions on made-up messages until the others' fall off the list;
+ * unsharing
  * loses the reactions instead of hiding them; deleting the Thread or an
  * account leaves them behind.
  */
@@ -267,6 +270,42 @@ describe("Reactions on a Thread's messages", () => {
     expect(counts((await list(owner)).body.data.items, replyId)).toEqual({
       wave: [1, false],
     });
+  });
+
+  it("cap each person's reactions in a Thread, so a flood hides nobody else's", async () => {
+    await share("view");
+    // The viewer has given all but one of their reactions, on made-up ids.
+    await env.DB.batch(
+      Array.from({ length: MAX_REACTIONS_PER_PERSON - 1 }, (_, index) =>
+        env.DB.prepare(
+          `INSERT INTO thread_reaction
+             (thread_id, message_id, user_id, reaction, created_at)
+           VALUES (?1, ?2, ?3, 'eyes', ?4)`,
+        ).bind(threadId, `entry_junk${index}`, viewer, index),
+      ),
+    );
+    expect((await react(viewer, replyId, "joy")).status).toBe(200);
+    const flooded = await react(viewer, "entry_junkmore", "joy");
+    expect(flooded.status).toBe(409);
+    expect(flooded.body.data.code).toBe("REACTION_LIMIT_REACHED");
+    // Giving one they already gave again, or taking one back, still works.
+    expect((await react(viewer, replyId, "joy")).status).toBe(200);
+    expect((await react(viewer, "entry_junk0", "eyes", false)).status).toBe(
+      200,
+    );
+    expect((await react(viewer, "entry_junkmore", "joy")).status).toBe(200);
+    // Everyone else still reacts, and sees it.
+    expect((await react(owner, replyId, "heart")).status).toBe(200);
+    expect(counts((await list(owner)).body.data.items, replyId)).toEqual({
+      joy: [1, false],
+      heart: [1, true],
+    });
+    const stored = await env.DB.prepare(
+      "SELECT count(*) AS n FROM thread_reaction WHERE thread_id = ? AND user_id = ?",
+    )
+      .bind(threadId, viewer)
+      .first<{ n: number }>();
+    expect(stored?.n).toBe(MAX_REACTIONS_PER_PERSON);
   });
 
   it("are not taken on an archived Thread", async () => {

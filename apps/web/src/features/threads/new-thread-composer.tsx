@@ -59,6 +59,7 @@ export function NewThreadComposer({
   runnerProviders,
   runnerOrbs,
   runnerProfileId,
+  orbConnectionId,
   runnerProfileLoading,
   allowedRunnerProfileIds,
   onRunnerProfileChange,
@@ -108,7 +109,12 @@ export function NewThreadComposer({
   readonly runnerProfileId?: RunnerProfileId;
   readonly runnerProfileLoading: boolean;
   readonly allowedRunnerProfileIds?: ReadonlyArray<RunnerProfileId> | null;
-  readonly onRunnerProfileChange: (runnerProfileId: RunnerProfileId) => void;
+  readonly onRunnerProfileChange: (
+    runnerProfileId: RunnerProfileId,
+    orbConnectionId?: string,
+  ) => void;
+  /** The named Orb connection the chosen size runs on. */
+  readonly orbConnectionId?: string;
   readonly onRunnerProfileRetry?: () => void;
   readonly onConnectOrbProvider?: () => void;
   /** The person's own machines, while the runner provider is on for them. */
@@ -273,6 +279,7 @@ export function NewThreadComposer({
         runnerOrbsFailed={runnerOrbsFailed}
         onRunnerOrbsRetry={() => void orbProvidersQuery.refetch()}
         runnerProfileId={runnerProfileId}
+        {...(orbConnectionId === undefined ? {} : { orbConnectionId })}
         runnerProfileLoading={runnerProfileLoading}
         allowedRunnerProfileIds={allowedRunnerProfileIds}
         onRunnerProfileChange={onRunnerProfileChange}

@@ -14,7 +14,7 @@ import { D1Client } from "@effect/sql-d1";
 import { DateTime, Effect, Layer, Option, Schema } from "effect";
 import type { Bindings } from "../../http/types.js";
 import { decodeD1Binding } from "../../persistence/d1-binding.js";
-import { readRepositoryMcpConnection } from "../../plugins/repository/repository-mcp.js";
+import { readRepositoryMcpConnection } from "../../plugins/repository/repository.js";
 import { SettingsAudit } from "../audit.js";
 import type { ConfigEncryptionKeyring } from "../config-encryption.js";
 import {

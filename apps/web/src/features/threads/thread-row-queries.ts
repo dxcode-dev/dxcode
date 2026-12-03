@@ -20,6 +20,7 @@ import {
   requestedChanges,
   withChanges,
 } from "./thread-requested-change-queries.js";
+import { openThreadSeen } from "./thread-seen-mutations.js";
 
 type Row = ThreadListClientItem;
 type ListData = InfiniteData<ThreadPage, unknown>;
@@ -151,6 +152,7 @@ export class ThreadListRows {
   readonly #client: QueryClient;
   readonly #userId: UserId;
   readonly #fetchRow: (threadId: ThreadId) => Promise<Row>;
+  readonly #isViewing: (threadId: ThreadId) => boolean;
   readonly #pending = new Map<ThreadId, PendingRow>();
   /** Bumped by `stop`, so a read that outlives it patches nothing. */
   #generation = 0;
@@ -159,10 +161,12 @@ export class ThreadListRows {
     client: QueryClient,
     userId: UserId,
     fetchRow: (threadId: ThreadId) => Promise<Row> = getThreadListItem,
+    isViewing: (threadId: ThreadId) => boolean = () => false,
   ) {
     this.#client = client;
     this.#userId = userId;
     this.#fetchRow = fetchRow;
+    this.#isViewing = isViewing;
   }
 
   /** The Thread changed: its row, detail, or both. */
@@ -291,6 +295,16 @@ export class ThreadListRows {
       return refetchLists();
     }
     if (generation !== this.#generation) return;
+    // The Thread settled while this viewer already had it open and visible,
+    // e.g. a brief presence drop or reconnect raced with settlement: mark it
+    // seen right away so leaving the Thread does not reveal a stale blue dot.
+    if (row.unread === true && this.#isViewing(threadId)) {
+      const { unread: _unread, ...seen } = row;
+      row = seen;
+      openThreadSeen(client, userId, threadId, { force: true });
+      if (row.parentThreadId !== undefined)
+        this.threadChanged(row.parentThreadId);
+    }
     if (
       seenEcho &&
       cached.some((cachedRow) => changedBeyondSeen(cachedRow, row))

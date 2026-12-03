@@ -37,6 +37,32 @@ export type SetUpOrbSizeGroup = {
   /** False for a saved size whose provider is no longer set up. */
   readonly available: boolean;
   readonly profiles: ReadonlyArray<RunnerProfile>;
+  /**
+   * The named connection these sizes run on, when the provider has several
+   * ("E2B Cloud", "Self-hosted Mumbai"): one group each, so a size is chosen
+   * together with its connection.
+   */
+  readonly connectionId?: string;
+};
+
+/**
+ * The resolved accounts that run `profile`'s group: one, or one per named
+ * connection when the person or workspace connected the provider more than
+ * once.
+ */
+const accountsForProfile = (
+  profile: RunnerProfile,
+  resolved: ReadonlyArray<OrbResolvedProvider>,
+): ReadonlyArray<OrbResolvedProvider> => {
+  const first = orbAccountForProfile(profile, resolved);
+  if (first?.connectionId === undefined)
+    return first === undefined ? [] : [first];
+  return resolved.filter(
+    (account) =>
+      account.providerId === first.providerId &&
+      account.connectionId !== undefined &&
+      account.namedSizes === first.namedSizes,
+  );
 };
 
 /**
@@ -50,7 +76,8 @@ export const setUpOrbSizeGroups = (
   catalog: RunnerProfileCatalog,
   resolved: ReadonlyArray<OrbResolvedProvider>,
   savedProfileId: RunnerProfileId,
-  label: (providerName: string | undefined) => string,
+  /** The group's label; `name` is its provider's or connection's name. */
+  label: (shownName: string | undefined, name: string) => string,
 ): ReadonlyArray<SetUpOrbSizeGroup> => {
   const groups = [...new Set(catalog.profiles.map(orbSizeGroupKey))].flatMap(
     (key) => {
@@ -65,10 +92,35 @@ export const setUpOrbSizeGroups = (
       const provider = catalog.providers?.find(
         (provider) => provider.adapter === adapter,
       );
-      const account = orbAccountForProfile(first, resolved);
+      const accounts = accountsForProfile(first, resolved);
+      const account = accounts[0];
       // The deployment's own name for its account (a hosted offer), else the
       // provider's.
       const name = account?.displayName ?? provider?.displayName ?? adapter;
+      // Several named connections: one group each, named after it, with
+      // the sizes it offers.
+      if (accounts.length > 1)
+        return accounts.map((connection) => {
+          const billing = orbBillingNote(
+            connection.scope,
+            provider?.shortName ?? name,
+          );
+          return {
+            key: `${key}:${connection.connectionId ?? ""}`,
+            name: connection.connectionName ?? name,
+            beta: orbProviderBetaFeature(adapter) !== undefined,
+            ...(billing === undefined ? {} : { billing }),
+            deploymentProvided: false,
+            available: true,
+            profiles: profiles.filter(
+              ({ id }) =>
+                !connection.unavailableSizes.some((size) => size.id === id),
+            ),
+            ...(connection.connectionId === undefined
+              ? {}
+              : { connectionId: connection.connectionId }),
+          };
+        });
       if (account !== undefined) {
         const billing = orbBillingNote(
           account.scope,
@@ -109,6 +161,6 @@ export const setUpOrbSizeGroups = (
   return groups.map(({ name, ...group }) => ({
     ...group,
     ...(labelled ? { name } : {}),
-    label: label(labelled ? name : undefined),
+    label: label(labelled ? name : undefined, name),
   }));
 };

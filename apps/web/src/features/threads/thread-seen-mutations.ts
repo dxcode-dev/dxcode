@@ -76,11 +76,13 @@ export const openThreadSeen = (
   client: QueryClient,
   userId: UserId,
   threadId: ThreadId,
+  options?: { readonly force?: boolean },
 ) => {
   const row = cachedRow(client, userId, threadId);
   // A Thread still being created has finished nothing; having it open as
   // its first turn settles marks it seen.
   if (row !== undefined && isOptimisticThread(row)) return;
+  const force = options?.force === true;
   if (row?.unread === true) {
     const parentId = row.parentThreadId;
     const change = (rows: ReadonlyArray<Row>) =>
@@ -113,7 +115,10 @@ export const openThreadSeen = (
   // A listed row that is not unread has nothing to record, nor has one this
   // client created. Any other might be: holding its detail says nothing,
   // since a Space's tab shows a thread and a hover preloads one unseen.
-  if (row === undefined ? wasCreatedHere(threadId) : row.unread !== true)
+  if (
+    !force &&
+    (row === undefined ? wasCreatedHere(threadId) : row.unread !== true)
+  )
     return;
   const mark = () => {
     expectSeenEcho(threadId);
@@ -122,6 +127,7 @@ export const openThreadSeen = (
     );
   };
   if (
+    force ||
     row !== undefined ||
     client.getQueryState(threadKeys.detail(userId, threadId))?.status ===
       "success"

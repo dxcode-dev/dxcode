@@ -12,8 +12,9 @@ import {
  * or clears it: restoring an archived thread keeps it shipped, because the
  * work it landed stays landed. Three signals write it:
  *
- * - `pull_request_merged`: GitHub's `pull_request` webhook says a pull
- *   request merged, and the thread is linked to it (`thread_github_link`).
+ * - `pull_request_merged`: a provider's webhook says a pull request merged
+ *   (`automations/source-events.ts`, as the provider translated it), and the
+ *   thread is linked to it (`thread_github_link`).
  *   A thread is linked when it subscribes to the PR's comments, as its agent
  *   does after opening one, when dx follows a PR its owner's login opened
  *   from the thread, or when the agent calls `link_github_issue`.
@@ -51,6 +52,8 @@ export const markThreadsShipped = async (
  */
 export const markMergedPullRequestShipped = async (
   db: D1Database,
+  /** The source-control provider the pull request is on, such as "github". */
+  provider: string,
   repository: string,
   number: number,
   mergedAt: number,
@@ -62,41 +65,12 @@ export const markMergedPullRequestShipped = async (
           WHERE shipped_at IS NULL AND lifecycle_state != 'deleted'
             AND id IN (SELECT thread_id FROM thread_github_link
                         WHERE repository_key = lower(?1) AND number = ?2
-                          AND verified = 1)
+                          AND verified = 1 AND provider = ?4)
           RETURNING id`,
       )
-      .bind(repository, number, mergedAt)
+      .bind(repository, number, mergedAt, provider)
       .all<{ id: ThreadId }>()
   ).results.map(({ id }) => id);
-
-/** The threads a merged `pull_request` webhook ships, if it is one. */
-export const shipFromPullRequestWebhook = async (
-  db: D1Database,
-  action: string,
-  payload: Record<string, unknown>,
-  now: Date,
-): Promise<ReadonlyArray<ThreadId>> => {
-  const pull = payload.pull_request as
-    | { number?: unknown; merged?: unknown; merged_at?: unknown }
-    | undefined;
-  const repository = (payload.repository as { full_name?: unknown } | undefined)
-    ?.full_name;
-  if (
-    action !== "closed" ||
-    pull?.merged !== true ||
-    typeof pull.number !== "number" ||
-    typeof repository !== "string"
-  )
-    return [];
-  const mergedAt =
-    typeof pull.merged_at === "string" ? Date.parse(pull.merged_at) : NaN;
-  return markMergedPullRequestShipped(
-    db,
-    repository,
-    pull.number,
-    Number.isFinite(mergedAt) ? mergedAt : now.getTime(),
-  );
-};
 
 /** What a Changes capture says about where the thread's commits are. */
 export interface CaptureFacts {

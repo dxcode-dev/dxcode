@@ -5,7 +5,7 @@ import { spaceLogger } from "../../logging.js";
 import {
   mentionFrom,
   publishNotification,
-} from "../../notifications/publish.js";
+} from "../../notifications/notifications.js";
 import { publishRealtimeInvalidation } from "../../realtime/publication.js";
 import { threadMembers } from "../../thread-sharing/members.js";
 import { spaceAppOrigin } from "../agent-prompt.js";

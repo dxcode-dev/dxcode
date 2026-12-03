@@ -10,7 +10,8 @@ import {
   Timestamp,
 } from "@dx/domain";
 import { Effect, Layer, Schema } from "effect";
-import { pluginIconStatements } from "../../../plugins/icons/store.js";
+import { deleteConversationsOfRemovedInstalls } from "../../../conversations/receive.js";
+import { pluginIconStatements } from "../../../plugins/icons/icons.js";
 import {
   directTriggerStatements,
   revokeDirectTriggers,
@@ -338,6 +339,13 @@ export const PluginBundleRepositoryD1 = (
                              AND removed_at = ?1)`,
                   )
                   .bind(at, id, target.scope, target.id),
+                // Its conversations go with it: a binding lives as long as
+                // its install.
+                ...deleteConversationsOfRemovedInstalls(
+                  db,
+                  { pluginId: id },
+                  at,
+                ),
               ]),
             catch: unavailable("settings.pluginBundles.remove"),
           });

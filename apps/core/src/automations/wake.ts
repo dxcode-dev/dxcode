@@ -1,3 +1,4 @@
+import type { MessageAutomation } from "@dx/api";
 import { THREAD_TITLE_MAX_LENGTH, type ThreadModelSelection } from "@dx/domain";
 import { Effect, Result } from "effect";
 import {
@@ -32,7 +33,11 @@ export interface WakeTarget {
   /** The Threads service, built where the wake's work entered Core. */
   readonly threads: ThreadsLayer;
   readonly ownerUserId: string;
-  readonly automation: "schedule" | "github" | "artifact" | "settings";
+  /**
+   * What fired: a schedule, an artifact, a settings decision, or a
+   * provider's events, which carry the tag its issue tools declare.
+   */
+  readonly automation: MessageAutomation;
 }
 
 /** A refused delivery as the sweep logs it: what failed, then why. */

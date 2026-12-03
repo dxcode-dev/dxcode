@@ -5,6 +5,7 @@ import { EnvironmentVariableConfigReference } from "./environment-variable.js";
 import { McpServerId } from "./mcp-server.js";
 import {
   PLUGIN_CALL_ID_MAX_CHARS,
+  PLUGIN_ID_COLUMNS_HELD_SHORTER,
   PluginCallId,
   PluginId,
 } from "./plugin-id.js";
@@ -22,7 +23,12 @@ export const MAX_PLUGIN_SECRET_REFERENCES = 20;
 export const MAX_PLUGIN_MCP_REFERENCES = 10;
 export const MAX_PLUGIN_TRIGGERS = 20;
 
-export { PLUGIN_CALL_ID_MAX_CHARS, PluginCallId, PluginId };
+export {
+  PLUGIN_CALL_ID_MAX_CHARS,
+  PLUGIN_ID_COLUMNS_HELD_SHORTER,
+  PluginCallId,
+  PluginId,
+};
 
 /**
  * A plugin's portable name, by the Agent Plugins rule: lowercase letters,

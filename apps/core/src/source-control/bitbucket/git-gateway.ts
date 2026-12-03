@@ -1,9 +1,9 @@
 import { SourceControlAccessDenied } from "@dx/domain";
 import { Effect } from "effect";
 import { Hono } from "hono";
+import { hashOAuthState } from "../../encoding/oauth-proof.js";
 import type { AppEnv } from "../../http/types.js";
 import { decodeD1Binding } from "../../persistence/d1-binding.js";
-import { hashOAuthState } from "../../settings/integrations/provider-registry.js";
 import { sourceAccessDenied } from "../authority.js";
 import { bitbucketControlPlaneFor } from "./control-plane.js";
 import { handleBitbucketLfs } from "./lfs-gateway.js";

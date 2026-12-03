@@ -4,6 +4,9 @@ import {
   ConnectionResponseSchema,
   CreateConnectionRequestSchema,
   DeleteConnectionResponseSchema,
+  type DiscoveredModelData,
+  DiscoverModelsRequestSchema,
+  DiscoverModelsResponseSchema,
   GraphResponseSchema,
   ListConnectionsResponseSchema,
   ModelConnectionNotFoundResponseSchema,
@@ -22,6 +25,7 @@ import {
   WorkspaceModelRoutingParamsSchema,
 } from "@dx/api";
 import {
+  type CustomApiFormat,
   ModeId,
   type ModelConnectionTarget,
   SettingsScopeForbidden,
@@ -41,6 +45,7 @@ import {
 } from "../../security/request-budget.js";
 import { SettingsService } from "../service.js";
 import { WorkspaceRepositoryD1 } from "../workspace/repository-d1.js";
+import { secretApiKey } from "./secret-api-key.js";
 import {
   ModelConnectionNotFoundError,
   type ModelRoutingService,
@@ -309,6 +314,101 @@ export const choicesRoute =
       return c.json(respond(ChoicesResponseSchema, choices), 200);
     });
 
+/**
+ * A request whose key is a dx secret of the connection's scope
+ * (`apiKeySecret`), with the secret's value as its `apiKey`.
+ */
+const withSecretKey = async <
+  Input extends {
+    readonly apiKey?: string;
+    readonly apiKeySecret?: { readonly id: string };
+  },
+>(
+  c: Context<AppEnv>,
+  target: ModelConnectionTarget,
+  input: Input,
+): Promise<Omit<Input, "apiKeySecret">> => {
+  const { apiKeySecret, ...rest } = input;
+  if (apiKeySecret === undefined) return rest;
+  if (input.apiKey !== undefined)
+    throw new ModelRoutingValidationError([
+      { field: "apiKeySecret", message: "Give the key or a secret, not both." },
+    ]);
+  const apiKey = await secretApiKey(c.env, target, apiKeySecret.id);
+  if (apiKey === undefined)
+    throw new ModelRoutingValidationError([
+      {
+        field: "apiKeySecret",
+        message: "No turned-on secret with that reference in this scope.",
+      },
+    ]);
+  return { ...rest, apiKey };
+};
+
+/** What a model list refusal means for the person, by the coordinator's code. */
+const DISCOVERY_REFUSALS: Readonly<
+  Record<string, { readonly field: string; readonly message: string }>
+> = {
+  AUTH_REJECTED: { field: "apiKey", message: "The endpoint refused the key." },
+  ENDPOINT_NOT_ALLOWED: {
+    field: "baseUrl",
+    message: "This deployment does not allow that endpoint.",
+  },
+  NETWORK_ERROR: { field: "baseUrl", message: "The endpoint did not answer." },
+  MODEL_LIST_UNREADABLE: {
+    field: "baseUrl",
+    message: "The endpoint's model list is not one dx can read.",
+  },
+  CREDENTIAL_UNAVAILABLE: {
+    field: "apiKey",
+    message: "The connection's stored key could not be read.",
+  },
+  CONNECTION_NOT_FOUND: {
+    field: "connectionId",
+    message: "No such Custom URL connection here.",
+  },
+};
+
+/**
+ * Lists an endpoint's models through the coordinator, which applies the
+ * endpoint policy, public DNS, and no redirects, as an access check does.
+ */
+const discoverModels = async (
+  namespace: Bindings["BYOK_CREDENTIAL_COORDINATOR"],
+  target: ModelConnectionTarget,
+  request:
+    | { readonly connectionId: string }
+    | {
+        readonly draft: {
+          readonly baseUrl: string;
+          readonly format: CustomApiFormat;
+          readonly apiKey: string;
+        };
+      },
+) => {
+  if (namespace === undefined) throw new ModelRoutingUnavailableError();
+  const name = `model-list-${target.scope}-${target.id}`;
+  const response = await namespace
+    .get(namespace.idFromName(name), { locationHint: "enam" })
+    .fetch("https://dx-byok.invalid/list-models", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        target: { scope: target.scope, id: target.id },
+        ...request,
+      }),
+    });
+  const body = (await response.json().catch(() => ({}))) as {
+    readonly models?: ReadonlyArray<DiscoveredModelData>;
+    readonly code?: string;
+  };
+  if (response.ok && body.models !== undefined) return body.models;
+  const refusal =
+    DISCOVERY_REFUSALS[body.code ?? ""] ?? DISCOVERY_REFUSALS.NETWORK_ERROR;
+  if (refusal === undefined) throw new ModelRoutingUnavailableError();
+  throw new ModelRoutingValidationError([refusal]);
+};
+
 /** Connection CRUD shared by personal and workspace mounts. */
 const mountConnectionRoutes = (
   app: Hono<AppEnv>,
@@ -331,7 +431,11 @@ const mountConnectionRoutes = (
     handle(c, async () => {
       const { target, canMutate } = await resolveTarget(c);
       if (!canMutate) throw new MutationForbidden();
-      const input = await decodeBody(c, CreateConnectionRequestSchema);
+      const input = await withSecretKey(
+        c,
+        target,
+        await decodeBody(c, CreateConnectionRequestSchema),
+      );
       if (input.apiKey !== undefined && input.apiKey !== "")
         await spendBudget(c, "key", MODEL_CONNECTION_KEY_BUDGET);
       const deps = await dependencies(c);
@@ -349,7 +453,11 @@ const mountConnectionRoutes = (
     handle(c, async () => {
       const { target, canMutate } = await resolveTarget(c);
       if (!canMutate) throw new MutationForbidden();
-      const input = await decodeBody(c, UpdateConnectionRequestSchema);
+      const input = await withSecretKey(
+        c,
+        target,
+        await decodeBody(c, UpdateConnectionRequestSchema),
+      );
       if (input.apiKey !== undefined && input.apiKey !== "")
         await spendBudget(c, "key", MODEL_CONNECTION_KEY_BUDGET);
       const deps = await dependencies(c);
@@ -418,6 +526,66 @@ const mountConnectionRoutes = (
           connections: await deps.service.reorderConnections(
             target,
             input.orderedIds,
+          ),
+        }),
+        200,
+      );
+    }),
+  );
+
+  app.post("/discover-models", (c) =>
+    handle(c, async () => {
+      const { target, canMutate } = await resolveTarget(c);
+      if (!canMutate) throw new MutationForbidden();
+      const input = await withSecretKey(
+        c,
+        target,
+        await decodeBody(c, DiscoverModelsRequestSchema),
+      );
+      await spendBudget(c, "check", MODEL_CONNECTION_CHECK_BUDGET);
+      if (input.connectionId !== undefined)
+        return c.json(
+          respond(DiscoverModelsResponseSchema, {
+            models: await discoverModels(
+              c.env.BYOK_CREDENTIAL_COORDINATOR,
+              target,
+              {
+                connectionId: input.connectionId,
+              },
+            ),
+          }),
+          200,
+        );
+      const missing = [
+        ...(input.baseUrl === undefined
+          ? [{ field: "baseUrl", message: "Base URL is required." }]
+          : []),
+        ...(input.format === undefined
+          ? [{ field: "format", message: "Pick the API format." }]
+          : []),
+        ...(input.apiKey === undefined
+          ? [{ field: "apiKey", message: "API key is required." }]
+          : []),
+      ];
+      if (
+        missing.length > 0 ||
+        input.baseUrl === undefined ||
+        input.format === undefined ||
+        input.apiKey === undefined
+      )
+        throw new ModelRoutingValidationError(missing);
+      return c.json(
+        respond(DiscoverModelsResponseSchema, {
+          models: await discoverModels(
+            c.env.BYOK_CREDENTIAL_COORDINATOR,
+            target,
+            {
+              draft: {
+                baseUrl: input.baseUrl,
+                format: input.format,
+                apiKey: input.apiKey,
+              },
+            },
           ),
         }),
         200,

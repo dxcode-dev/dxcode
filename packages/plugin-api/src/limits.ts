@@ -1,6 +1,7 @@
 /**
- * Every plugin operation's limits, by operation and name: the one place
- * their numbers are written (wiki/plugin-api-design.md, step 1). The
+ * Every plugin operation's limits, by operation and name, and a hook's
+ * where it has any (`conversation.reply`): the one place their numbers are
+ * written (wiki/plugin-api-design.md, step 1). The
  * operation table (`operations.ts`) takes each operation's `limits` from
  * here, Core reads them from the table, and the SDK states them. It holds
  * no schema, so a package the web app loads first (`@dx/domain`,
@@ -11,8 +12,16 @@
  * the operation's `rates`, which Core's dispatcher counts (decided
  * 2026-12-02); `generate` fails one that no rate counts. Counts within one
  * call (`perCall`, `perDelivery`) stay with the call.
+ *
+ * Each number here is a `PluginLimit`, a brand only this file can put on a
+ * number, and a refusal for a limit (`limit_reached`, `too_large`) is built
+ * only from one (`limitRefusal`), which writes its sentence: a local
+ * `const N = 64` does not compile as a limit (decided 2026-12-03). Core's
+ * `refused` takes those codes only as a `LimitRefusal`, `textOfAtMost`
+ * takes only a limit, and `scripts/check-limit-casts.mjs` refuses a cast
+ * to either brand outside this file.
  */
-export const PLUGIN_LIMITS = {
+const LIMITS = {
   "storage.set": { keys: 1_000, keyChars: 256, valueBytes: 65_536 },
   "storage.list": { keys: 1_000 },
   "tools.call": { perCall: 32 },
@@ -55,6 +64,8 @@ export const PLUGIN_LIMITS = {
     orbDefaultTimeoutMs: 60_000,
     orbMaxTimeoutMs: 300_000,
     orbOutputBytes: 1_048_576,
+    /** A command's `cwd`, a folder in the Thread's checkout. */
+    cwdChars: 512,
   },
   "plugins.call": { depth: 3 },
   "notifications.send": {
@@ -62,6 +73,21 @@ export const PLUGIN_LIMITS = {
     subjectChars: 100,
     messageChars: 300,
     keyChars: 128,
+    threadIdChars: 128,
+    /** Each entry of `to`: a user id or an `@handle`. */
+    personChars: 128,
+    askIdChars: 128,
+  },
+  "asks.get": { idChars: 128 },
+  "asks.update": { idChars: 128 },
+  "asks.answer": { idChars: 128 },
+  "asks.close": { idChars: 128 },
+  "accounts.complete": {
+    /**
+     * Minutes from Connect within which the link completes and, after a
+     * sign-in page, the person confirms it in dx.
+     */
+    linkMinutes: 15,
   },
   "conversations.receive": {
     startsPerHour: 20,
@@ -71,6 +97,25 @@ export const PLUGIN_LIMITS = {
     keyChars: 200,
     conversationChars: 256,
     fromChars: 256,
+    projectIdChars: 128,
+    /** Threads one conversation may have had deleted before it opens no more. */
+    threadsPerConversation: 64,
+    /** Days dx keeps a received message's key, so the same key repeats. */
+    keyDays: 7,
+  },
+  /**
+   * The `conversation.reply` hook's limits, which Core's outbox
+   * (`conversations/replies.ts`) and the hook's descriptions read. How long
+   * a reply's id is kept, so a late retry repeats, is
+   * `conversations.receive`'s `keyDays`.
+   */
+  "conversation.reply": {
+    /** The longest reply text sent; a longer one is cut. */
+    textChars: 100_000,
+    /** The reply's short plain form, as dx's notifications cut it. */
+    excerptChars: 280,
+    /** How long dx keeps trying to deliver a reply. */
+    giveUpMinutes: 60,
   },
   "agents.run": {
     messageChars: 32_000,
@@ -80,4 +125,59 @@ export const PLUGIN_LIMITS = {
   },
 } as const;
 
+/**
+ * The brand a limit carries. Its private member makes it nominal: no plain
+ * number has it, and only a cast puts it on one, so a limit comes from this
+ * table. Never a value: it is only declared.
+ */
+export declare abstract class PluginLimitBrand {
+  private readonly pluginLimit: true;
+}
+
+/** A number `limits.ts` wrote; only this file makes one. */
+export type PluginLimit = number & PluginLimitBrand;
+
+/** The table's numbers, each branded as a limit. */
+type Branded<T> = {
+  readonly [Operation in keyof T]: {
+    readonly [Name in keyof T[Operation]]: T[Operation][Name] & PluginLimit;
+  };
+};
+
+export const PLUGIN_LIMITS = LIMITS as Branded<typeof LIMITS>;
+
 export type PluginLimits = typeof PLUGIN_LIMITS;
+
+/**
+ * The brand a limit's refusal carries, so `limitRefusal` is its only
+ * constructor: an object literal with the same fields does not type-check
+ * as one. Never a value: it is only declared.
+ */
+export declare abstract class LimitRefusalBrand {
+  private readonly limitRefusal: true;
+}
+
+/** A refusal for a limit: its code, the limit, and what the plugin reads. */
+export type LimitRefusal = LimitRefusalBrand & {
+  readonly refusal: "limit_reached" | "too_large";
+  readonly limit: PluginLimit;
+  readonly message: string;
+};
+
+/**
+ * The one way to refuse for a limit: from a limit this table wrote, with a
+ * sentence the limit's number is written into. Example:
+ * `limitRefusal("too_large", PLUGIN_LIMITS["threads.post"].textChars,
+ * (most) => \`A post is at most ${most} characters.\`)`.
+ */
+export const limitRefusal = (
+  refusal: LimitRefusal["refusal"],
+  limit: PluginLimit,
+  sentence: (limit: string) => string,
+): LimitRefusal =>
+  // The one place the brand is put on a refusal.
+  ({
+    refusal,
+    limit,
+    message: sentence(limit.toLocaleString("en-US")),
+  }) as LimitRefusal;

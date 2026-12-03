@@ -91,7 +91,7 @@ import {
   startupServerTiming,
 } from "../observability/startup-runtime.js";
 import { decodeD1Binding } from "../persistence/d1-binding.js";
-import { notifyPluginsOfArchive } from "../plugins/thread-ui/archive.js";
+import { notifyPluginsOfArchive } from "../plugins/thread-ui/thread-ui.js";
 import {
   publishRealtimeInvalidation,
   scheduleRealtimeInvalidation,
@@ -220,6 +220,9 @@ const threadOpenOptions = (
   ...(request.runnerMachineId === undefined
     ? {}
     : { runnerMachineId: request.runnerMachineId }),
+  ...(request.orbConnectionId === undefined
+    ? {}
+    : { orbConnectionId: request.orbConnectionId }),
   ...(request.title === undefined ? {} : { title: request.title }),
   ...(request.generateTitle === false ? { keepTitle: true } : {}),
   ...(request.selection === undefined ? {} : { selection: request.selection }),

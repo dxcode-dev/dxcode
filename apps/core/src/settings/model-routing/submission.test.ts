@@ -13,6 +13,7 @@ const connection = (kind: "custom" | "subscription"): StoredModelConnection =>
     baseUrl: kind === "custom" ? "https://models.example.test/v1" : undefined,
     format: kind === "custom" ? "openai-responses" : undefined,
     fields: {},
+    models: [] as StoredModelConnection["models"],
   }) as StoredModelConnection;
 
 describe("connectionModel", () => {
@@ -58,6 +59,7 @@ describe("connectionModel", () => {
         baseUrl: "https://ai.example.test/v1",
         format: "anthropic-messages",
         fields: {},
+        models: [] as StoredModelConnection["models"],
       } as StoredModelConnection,
       "anthropic/claude-opus-5",
     );

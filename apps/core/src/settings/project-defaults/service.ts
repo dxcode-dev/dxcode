@@ -169,6 +169,14 @@ const resolveOverrides = (
     overrides.runnerProfileId === null
       ? current.runnerProfileId
       : { value: overrides.runnerProfileId, source },
+  // The connection comes from the layer that chose the size.
+  ...(overrides.runnerProfileId === null
+    ? current.orbConnectionId == null
+      ? {}
+      : { orbConnectionId: current.orbConnectionId }
+    : overrides.orbConnectionId == null
+      ? {}
+      : { orbConnectionId: overrides.orbConnectionId }),
   dxCoAuthor:
     overrides.dxCoAuthor === null
       ? current.dxCoAuthor
@@ -188,7 +196,7 @@ const resolveWorkspace = (
   resolveOverrides(
     resolveOverrides(
       deploymentResolved(defaultProfileId),
-      { ...personal, runnerProfileId: null },
+      { ...personal, runnerProfileId: null, orbConnectionId: null },
       "personal",
     ),
     workspace,
@@ -538,10 +546,10 @@ export class ProjectDefaultsService extends Context.Service<
             resolved = workspace.resolved;
             restrictions = workspace.restrictions;
             workspaceId = workspace.settings.workspaceId;
-            const personalSize = input.projectless
+            const personalOverrides = input.projectless
               ? (yield* defaults.getPersonal(principal.userId)).overrides
-                  .runnerProfileId
-              : null;
+              : undefined;
+            const personalSize = personalOverrides?.runnerProfileId ?? null;
             const allowed = restrictions.allowedRunnerProfileIds;
             if (
               personalSize !== null &&
@@ -551,9 +559,15 @@ export class ProjectDefaultsService extends Context.Service<
                   id === personalSize && availability === "available",
               )
             ) {
+              const { orbConnectionId: _workspace, ...rest } = resolved;
+              const personalConnection =
+                personalOverrides?.orbConnectionId ?? null;
               resolved = {
-                ...resolved,
+                ...rest,
                 runnerProfileId: { value: personalSize, source: "personal" },
+                ...(personalConnection === null
+                  ? {}
+                  : { orbConnectionId: personalConnection }),
               };
             }
           }
@@ -595,6 +609,9 @@ export class ProjectDefaultsService extends Context.Service<
               commitAuthor,
               signingPreference,
               runnerProfileId: resolved.runnerProfileId.value,
+              ...(resolved.orbConnectionId == null
+                ? {}
+                : { orbConnectionId: resolved.orbConnectionId }),
               publicCodeEnabled: input.publicCodeEnabled,
               dxCoAuthor: resolved.dxCoAuthor.value,
             },

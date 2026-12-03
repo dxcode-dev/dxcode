@@ -5,7 +5,7 @@ import {
   claimDxPrompt,
   type PendingDxPrompt,
   settleDxPrompt,
-} from "../../plugins/thread-ui/store.js";
+} from "../../plugins/thread-ui/thread-ui.js";
 
 /**
  * Applying what `manage_dx` asked for, when the Thread's owner answers its

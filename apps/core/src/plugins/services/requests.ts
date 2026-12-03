@@ -76,12 +76,7 @@ const reply = (status: number, body: unknown = {}): ServiceReply => ({
 const refuse = (status: number, code: string, message: string) =>
   reply(status, { error: { code, message } });
 
-const opens = PLUGIN_OPERATIONS["threads.open"].limits;
-const THREAD_PROMPT_CHARS = opens.promptChars;
-const THREAD_KEY_CHARS = opens.keyChars;
-const POST_CHARS = PLUGIN_OPERATIONS["threads.post"].limits.textChars;
 const STATE_KEY_CHARS = PLUGIN_OPERATIONS["storage.set"].limits.keyChars;
-const words = (count: number) => count.toLocaleString("en-US");
 
 /** The install as the worker host's helpers expect it. */
 export const installRecord = (
@@ -271,13 +266,22 @@ const route = async (
     badBody?: { readonly status: number; readonly code: string },
     /** The code a path gave a refused field, by field. */
     badField?: Readonly<Record<string, string>>,
+    /**
+     * The code a path gave a field over its length, by field, at 400: the
+     * schema now refuses it `too_large`, and the path keeps its answer.
+     */
+    longField?: Readonly<Record<string, string>>,
   ): Promise<ServiceReply> => {
     const answer = await dispatchPluginOperation(call, name, input);
     if (!("refused" in answer)) return answered(answer.value);
     const fieldCode =
-      answer.refused === "bad_input" && answer.field !== undefined
-        ? badField?.[answer.field]
-        : undefined;
+      answer.field === undefined
+        ? undefined
+        : answer.refused === "bad_input"
+          ? badField?.[answer.field]
+          : answer.refused === "too_large"
+            ? longField?.[answer.field]
+            : undefined;
     const path = answer.path ??
       (fieldCode === undefined
         ? undefined
@@ -345,6 +349,7 @@ const route = async (
           (opened) => reply(200, opened),
           BAD_BODY,
           { key: "bad-key", title: "bad-title", projectId: "bad-project" },
+          { prompt: "too-long", key: "bad-key", title: "bad-title" },
         );
       if (third === "messages")
         return run(
@@ -352,6 +357,8 @@ const route = async (
           { threadId: second, text: body.text, wake: body.wake === true },
           () => reply(200),
           BAD_BODY,
+          undefined,
+          { text: "too-long" },
         );
       break;
     case "settings":
@@ -449,30 +456,9 @@ export const openInstallThread = async (
   const { key, title, prompt, projectId } = body;
   if (typeof prompt !== "string" || prompt.trim() === "")
     return refuse(400, "bad-body", "Opening a Thread needs a prompt.");
-  if (prompt.length > THREAD_PROMPT_CHARS)
-    return refuse(
-      400,
-      "too-long",
-      `A prompt is at most ${words(THREAD_PROMPT_CHARS)} characters.`,
-    );
-  if (
-    key !== undefined &&
-    (typeof key !== "string" || key === "" || key.length > THREAD_KEY_CHARS)
-  )
-    return refuse(
-      400,
-      "bad-key",
-      `A key is text of 1 to ${THREAD_KEY_CHARS} characters.`,
-    );
-  if (
-    title !== undefined &&
-    (typeof title !== "string" || title.length > opens.titleChars)
-  )
-    return refuse(
-      400,
-      "bad-title",
-      `A title is at most ${opens.titleChars} characters.`,
-    );
+  // Core's dispatcher checked the input against the operation's schema,
+  // lengths included, and left optional fields out rather than null.
+  if (key === "") return refuse(400, "bad-key", "A key is not empty.");
   if (
     projectId !== undefined &&
     (typeof projectId !== "string" ||
@@ -598,12 +584,6 @@ export const postInstallThread = async (
   const text = body.text;
   if (typeof text !== "string" || text.trim() === "")
     return refuse(400, "bad-body", "A post needs text.");
-  if (text.length > POST_CHARS)
-    return refuse(
-      400,
-      "too-long",
-      `A post is at most ${words(POST_CHARS)} characters.`,
-    );
   // A service posts only into Threads it opened and that are still open.
   const opened = await db
     .prepare(

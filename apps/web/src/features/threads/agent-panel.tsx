@@ -582,6 +582,13 @@ const orbStartDenial = (error: unknown) => {
       title: typeof message === "string" ? message : "Orb template missing",
       message: typeof details === "string" ? details : "",
     };
+  // A self-hosted Orb server had no room for the size: Retry once an Orb
+  // pauses, or start the Thread on another size or connection.
+  if (type === "orb_full")
+    return {
+      title: typeof message === "string" ? message : "The Orb server is full",
+      message: typeof details === "string" ? details : "",
+    };
   if (type === "orb_start_refused") {
     const action = (error as { meta?: ThreadErrorPresentation["link"] }).meta;
     return {

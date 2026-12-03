@@ -122,8 +122,8 @@ for (const [name, operation] of Object.entries(PLUGIN_OPERATIONS)) {
     );
 }
 for (const name of Object.keys(PLUGIN_LIMITS))
-  if (!(name in PLUGIN_OPERATIONS))
-    throw new Error(`limits.ts names ${name}, which is no operation.`);
+  if (!(name in PLUGIN_OPERATIONS) && !(name in PLUGIN_HOOKS))
+    throw new Error(`limits.ts names ${name}, which is no operation or hook.`);
 
 // Every count over time is counted by Core's dispatcher: each `perMinute`
 // or `perHour` limit is the `max` of one of its operation's own rates that

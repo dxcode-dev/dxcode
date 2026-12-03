@@ -1,23 +1,13 @@
-import type {
-  OrbResolvedProvider,
-  ProjectData,
-  SettingsContextData,
-} from "@dx/api";
+import type { ProjectData, SettingsContextData } from "@dx/api";
 import {
   builtInShipPrompt,
   type CommitAuthorPreference,
   canonicalGitRemoteAlias,
   MAX_PROJECT_REMOTE_ALIASES,
   MAX_SHIP_PROMPT_LENGTH,
-  orbAccountForProfile,
-  orbProviderBetaFeature,
-  orbSizeGroupKey,
-  type PluginScope,
   type ProjectId,
   type ProjectShipAction,
   type ProviderRepositoryId,
-  type RunnerProfile,
-  type RunnerProfileCatalog,
   type RunnerProfileId,
   type UserId,
 } from "@dx/domain";
@@ -44,6 +34,7 @@ import { copyText } from "../../shared/copy-text.js";
 import { EXECUTION_ENVIRONMENT_DISPLAY_NAME } from "../../shared/execution-environment-copy.js";
 import { useCloseSettingsOnEscape } from "../../shared/navigation/close-settings-on-escape.js";
 import { settingsNavigationState } from "../../shared/navigation/settings-return.js";
+import { setUpOrbSizeGroups } from "../../shared/orb-size-groups.js";
 import { settle } from "../../shared/settle.js";
 import { Button } from "../../shared/ui/button.js";
 import { buttonVariants } from "../../shared/ui/button-variants.js";
@@ -1337,102 +1328,6 @@ function useAuthorizedRepositories(userId: UserId) {
   };
 }
 
-/**
- * Who bills an Orb on the account a Thread in this project starts on: the
- * provider, for a person's or workspace's own connection. Deployment-owned
- * sizes use their own cost label, or a provision note when none is supplied.
- */
-const orbBillingNote = (scope: PluginScope, providerName: string) =>
-  scope === "deployment"
-    ? undefined
-    : `Billed by ${providerName} to ${
-        scope === "workspace" ? "the workspace's" : "your"
-      } account, paused when inactive`;
-
-type OrbSizeGroupDraft = {
-  /** The provider, or `named` for the deployment's named sizes. */
-  readonly key: string;
-  readonly name: string;
-  readonly hint?: string;
-  /** A beta provider (#1924) the person turned on: a Beta label follows its name. */
-  readonly beta?: boolean;
-  readonly billing?: string;
-  readonly deploymentProvided?: boolean;
-  readonly available: boolean;
-  readonly profiles: ReadonlyArray<RunnerProfile>;
-};
-
-/**
- * The Orb sizes this person can choose for the project, grouped by provider in
- * catalog order: only providers in the resolved set (the same set the
- * new-Thread picker offers). A saved default on a provider outside that set
- * keeps a group holding just that size, marked not available, so it is not
- * silently lost. One available provider needs no heading.
- */
-const orbSizeGroups = (
-  catalog: RunnerProfileCatalog,
-  resolved: ReadonlyArray<OrbResolvedProvider>,
-  savedProfileId: RunnerProfileId,
-) => {
-  const groups = [...new Set(catalog.profiles.map(orbSizeGroupKey))].flatMap(
-    (key): ReadonlyArray<OrbSizeGroupDraft> => {
-      // A deployment's named sizes (a hosted offer's) are a group of their
-      // own, on the deployment's account, apart from any key for the provider.
-      const profiles = catalog.profiles.filter(
-        (profile) => orbSizeGroupKey(profile) === key,
-      );
-      const first = profiles[0];
-      if (first === undefined) return [];
-      const adapter = first.adapter;
-      const provider = catalog.providers?.find(
-        (provider) => provider.adapter === adapter,
-      );
-      const account = orbAccountForProfile(first, resolved);
-      // The deployment's own name for its account (a hosted offer), else the
-      // provider's.
-      const name = account?.displayName ?? provider?.displayName ?? adapter;
-      if (account !== undefined) {
-        const billing = orbBillingNote(
-          account.scope,
-          provider?.shortName ?? name,
-        );
-        return [
-          {
-            key,
-            name,
-            beta:
-              orbProviderBetaFeature(adapter) !== undefined &&
-              account.displayName === undefined,
-            ...(billing === undefined ? {} : { billing }),
-            deploymentProvided: account.scope === "deployment",
-            available: true,
-            profiles,
-          },
-        ];
-      }
-      const saved = profiles.filter(({ id }) => id === savedProfileId);
-      return saved.length === 0
-        ? []
-        : [
-            {
-              key,
-              name,
-              hint: "Not available",
-              available: false,
-              profiles: saved,
-            },
-          ];
-    },
-  );
-  const labelled =
-    groups.length > 1 || groups.some((group) => !group.available);
-  return groups.map(({ name, ...group }) => ({
-    ...group,
-    ...(labelled ? { name } : {}),
-    label: `${name} sizes`,
-  }));
-};
-
 function OrbProjectSettings({
   project,
   workspace,
@@ -1495,35 +1390,48 @@ function ResolvedOrbProjectSettings({
     updateProjectMutationOptions(queryClient, userId, project.id),
   );
   const [baseline, setBaseline] = React.useState(project);
-  const [runnerProfileId, setRunnerProfileId] = React.useState<RunnerProfileId>(
-    project.configuration.runnerProfileId,
-  );
+  // The size picked here and the named connection it runs on (null: the
+  // first that offers it); undefined until the person picks one.
+  const [draft, setDraft] = React.useState<{
+    readonly runnerProfileId: RunnerProfileId;
+    readonly orbConnectionId: string | null;
+  }>();
+  const runnerProfileId =
+    draft?.runnerProfileId ?? baseline.configuration.runnerProfileId;
+  const orbConnectionId =
+    draft === undefined
+      ? (baseline.configuration.orbConnectionId ?? null)
+      : draft.orbConnectionId;
   const allowedIds = defaults.data?.restrictions.allowedRunnerProfileIds;
   const allowedRunnerProfileIds =
     allowedIds == null ? undefined : new Set(allowedIds);
   const saving = updateMutation.isPending;
-  const dirty = runnerProfileId !== baseline.configuration.runnerProfileId;
+  const dirty =
+    runnerProfileId !== baseline.configuration.runnerProfileId ||
+    orbConnectionId !== (baseline.configuration.orbConnectionId ?? null);
   if (baseline.revision < project.revision && !dirty && !saving) {
     setBaseline(project);
-    setRunnerProfileId(project.configuration.runnerProfileId);
+    setDraft(undefined);
   }
   const save = async () => {
     try {
       const saved = await updateMutation.mutateAsync({
         revision: baseline.revision,
         runnerProfileId,
+        orbConnectionId,
       });
       setBaseline(saved);
-      setRunnerProfileId(saved.configuration.runnerProfileId);
+      setDraft(undefined);
     } catch {}
   };
   const groups =
     defaults.data === undefined || orbProviders.data === undefined
       ? undefined
-      : orbSizeGroups(
+      : setUpOrbSizeGroups(
           defaults.data.catalog,
           orbProviders.data.resolved,
           baseline.configuration.runnerProfileId,
+          (_shown, name) => `${name} sizes`,
         );
   const unavailable = new Set(
     groups?.flatMap((group) =>
@@ -1560,6 +1468,7 @@ function ResolvedOrbProjectSettings({
             <OrbSizePicker
               groups={groups}
               selectedId={runnerProfileId}
+              selectedConnectionId={orbConnectionId}
               isDisabled={(profile) =>
                 readOnly ||
                 saving ||
@@ -1568,7 +1477,12 @@ function ResolvedOrbProjectSettings({
                 (allowedRunnerProfileIds !== undefined &&
                   !allowedRunnerProfileIds.has(profile.id))
               }
-              onSelect={setRunnerProfileId}
+              onSelect={(id, connectionId) => {
+                setDraft({
+                  runnerProfileId: id,
+                  orbConnectionId: connectionId ?? null,
+                });
+              }}
             />
           </div>
         )}
@@ -1598,9 +1512,7 @@ function ResolvedOrbProjectSettings({
       </SettingsCard>
       <UnsavedChangesGuard
         dirty={dirty}
-        onDiscard={() =>
-          setRunnerProfileId(baseline.configuration.runnerProfileId)
-        }
+        onDiscard={() => setDraft(undefined)}
       />
       <ProjectOrbScriptsCard
         projectId={project.id}

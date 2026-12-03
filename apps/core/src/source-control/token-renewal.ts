@@ -49,7 +49,7 @@ export interface TokenRenewer {
 
 /**
  * What a provider with rotating tokens supplies, built once with the
- * provider's handles (its D1, configuration, and token objects).
+ * provider's handles (its D1, configuration, token objects, and fetch).
  */
 export interface ProviderTokenRenewal {
   /** Whether this deployment configures the provider, so its cron sweep runs. */
@@ -61,10 +61,12 @@ export interface ProviderTokenRenewal {
   ) => Promise<
     ReadonlyArray<{ readonly subjectId: string; readonly userId: string }>
   >;
-  /** The renewal itself, in this isolate. */
+  /**
+   * The renewal itself, in this isolate, calling the provider with the fetch
+   * the adapter was built with.
+   */
   readonly renewal: (input: {
     readonly journalFor: (subjectId: string) => RenewalJournal;
-    readonly fetcher?: typeof fetch;
   }) => Promise<TokenRenewer>;
   /**
    * Hands over and retires a subject's journal from the provider's former

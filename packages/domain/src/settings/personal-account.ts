@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import { ProjectId } from "../projects/project-id.js";
 import { UserId } from "../users/user-id.js";
 import { ModeId, ModelId } from "./model-routing.js";
+import { OrbConnectionRef } from "./project-defaults.js";
 import { RunnerProfileId } from "./runner-profile.js";
 import { AvatarKey } from "./workspace.js";
 
@@ -247,6 +248,8 @@ export const PersonalComposerDefaults = Schema.Struct({
   mode: Schema.NullOr(ModeId),
   model: Schema.NullOr(ModelId),
   runnerProfileId: Schema.NullOr(RunnerProfileId),
+  /** The named Orb connection the remembered size ran on. */
+  orbConnectionId: Schema.optional(Schema.NullOr(OrbConnectionRef)),
   /** File tabs write edits to disk 5 seconds after typing stops. */
   autosaveFiles: Schema.Boolean,
 });
@@ -259,6 +262,11 @@ export const UpdatePersonalComposerDefaultsInput = Schema.Struct({
   mode: Schema.optional(ModeId),
   model: Schema.optional(Schema.NullOr(ModelId)),
   runnerProfileId: Schema.optional(RunnerProfileId),
+  /**
+   * The connection the size runs on; null for the first. A size sent
+   * without it clears the remembered connection.
+   */
+  orbConnectionId: Schema.optional(Schema.NullOr(OrbConnectionRef)),
   autosaveFiles: Schema.optional(Schema.Boolean),
 });
 

@@ -6,6 +6,7 @@ import {
   MessageReactionSchema,
   type MessageReactions,
   type MessageReactionsResponse,
+  MAX_REACTIONS_PER_PERSON,
   REACTED_MESSAGE_ID_PATTERN,
 } from "@dx/api";
 import type { ThreadId } from "@dx/domain";
@@ -22,6 +23,9 @@ import type { ThreadSelection } from "../thread-deletion/thread-selection.js";
  * with, View members too (`viewerMayRequest`), react with the five a Space's
  * posts take. A Thread that is private, or a Space (whose posts carry their
  * own), shows none and takes none; its rows stay for when it is shared again.
+ * Each person keeps at most `MAX_REACTIONS_PER_PERSON` in a Thread, so one
+ * member reacting to made-up message ids cannot push the others' reactions
+ * past the list's limit.
  */
 
 /** The most reactions one Thread's list reads. */
@@ -31,6 +35,8 @@ const MESSAGES: Record<MessageReactionErrorCode, string> = {
   INVALID_REQUEST: "Request validation failed.",
   THREAD_NOT_SHARED: "Only a shared Thread's messages take reactions.",
   THREAD_ARCHIVED: "This Thread is archived.",
+  REACTION_LIMIT_REACHED:
+    "You have given as many reactions in this Thread as one person may.",
   MESSAGE_REACTIONS_UNAVAILABLE: "Reactions are temporarily unavailable.",
 };
 
@@ -38,6 +44,7 @@ const STATUS = {
   INVALID_REQUEST: 400,
   THREAD_NOT_SHARED: 409,
   THREAD_ARCHIVED: 409,
+  REACTION_LIMIT_REACHED: 409,
   MESSAGE_REACTIONS_UNAVAILABLE: 503,
 } as const satisfies Record<MessageReactionErrorCode, number>;
 
@@ -174,9 +181,18 @@ const createMessageReactionRoutes = () => {
             .prepare(
               `INSERT OR IGNORE INTO thread_reaction
                  (thread_id, message_id, user_id, reaction, created_at)
-               VALUES (?1, ?2, ?3, ?4, ?5)`,
+               SELECT ?1, ?2, ?3, ?4, ?5
+                WHERE (SELECT count(*) FROM thread_reaction
+                        WHERE thread_id = ?1 AND user_id = ?3) < ?6`,
             )
-            .bind(threadId, messageId, userId, reaction, Date.now())
+            .bind(
+              threadId,
+              messageId,
+              userId,
+              reaction,
+              Date.now(),
+              MAX_REACTIONS_PER_PERSON,
+            )
             .run()
         : await db
             .prepare(
@@ -186,6 +202,20 @@ const createMessageReactionRoutes = () => {
             )
             .bind(threadId, messageId, userId, reaction)
             .run();
+      // At the cap, a new reaction is refused; one already given is not.
+      if (
+        on &&
+        changed.meta.changes === 0 &&
+        (await db
+          .prepare(
+            `SELECT 1 FROM thread_reaction
+              WHERE thread_id = ?1 AND message_id = ?2 AND user_id = ?3
+                AND reaction = ?4`,
+          )
+          .bind(threadId, messageId, userId, reaction)
+          .first()) === null
+      )
+        return refuse(context, "REACTION_LIMIT_REACHED");
       if (changed.meta.changes > 0)
         await scheduleRealtimeInvalidation(
           () => context.executionCtx,

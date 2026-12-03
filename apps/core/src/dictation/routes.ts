@@ -32,7 +32,7 @@ import {
   effectiveSpeechProviderId,
   recordTranscription,
   speechProviderFor,
-} from "../plugins/speech/transcription.js";
+} from "../plugins/speech/speech.js";
 import { loadDictationVocabulary } from "./vocabulary.js";
 import { InvalidDictationAudio, readCanonicalWav } from "./wav.js";
 

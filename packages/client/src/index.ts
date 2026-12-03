@@ -3,6 +3,7 @@ export * from "@dx/transcript";
 export * from "./api-error.js";
 export * from "./dx-client.js";
 export * from "./event-stream.js";
+export * from "./notifications/account-link-screen.js";
 export * from "./realtime/presence-scope.js";
 export * from "./realtime/realtime-connection.js";
 export * from "./send/attachment-requests.js";

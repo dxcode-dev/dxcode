@@ -354,15 +354,39 @@ const runnerProfileGroups = (
     if (first === undefined) return [];
     const orb = orbAccountForProfile(first, orbs);
     if (orb === undefined) return [];
+    const provider = providers.find(
+      (candidate) => candidate.adapter === first.adapter,
+    );
+    // Several named connections of one provider ("E2B Cloud", "Self-hosted
+    // Mumbai") are a group each, side by side, with the sizes each offers.
+    const connections = orbs.filter(
+      (account) =>
+        account.connectionId !== undefined &&
+        orbAccountForProfile(first, [account]) === account,
+    );
+    if (connections.length > 1)
+      return connections.map((account) => ({
+        key: `${key}:${account.connectionId}`,
+        adapter: first.adapter,
+        named: false,
+        orb: account,
+        connectionId: account.connectionId,
+        connectionName: account.connectionName,
+        provider,
+        profiles: members.filter(
+          (profile) =>
+            !account.unavailableSizes.some(({ id }) => id === profile.id),
+        ),
+      }));
     return [
       {
         key,
         adapter: first.adapter,
         named: first.runsAs !== undefined,
         orb,
-        provider: providers.find(
-          (provider) => provider.adapter === first.adapter,
-        ),
+        connectionId: undefined as string | undefined,
+        connectionName: undefined as string | undefined,
+        provider,
         // The deployment's named sizes may run on several providers; each
         // size is offered while its own account can run it.
         profiles: members.filter((profile) => {
@@ -375,6 +399,22 @@ const runnerProfileGroups = (
       },
     ];
   });
+
+/**
+ * The account a size runs on: the named connection when one is chosen and
+ * it serves the size, else the first account for the size.
+ */
+const orbAccountForChoice = (
+  profile: RunnerProfile,
+  orbs: ReadonlyArray<OrbResolvedProvider>,
+  connectionId: string | undefined,
+) =>
+  orbs.find(
+    (account) =>
+      connectionId !== undefined &&
+      account.connectionId === connectionId &&
+      orbAccountForProfile(profile, [account]) === account,
+  ) ?? orbAccountForProfile(profile, orbs);
 
 /** A person's or workspace's own account; the deployment's needs no words. */
 const orbKeyOwner = (scope: OrbResolvedProvider["scope"]) =>
@@ -490,6 +530,7 @@ const NO_THREAD_TYPES: ReadonlyArray<PluginThreadTypeOption> = [];
 function OrbPicker({
   groups,
   selectedProfile,
+  selectedConnectionId,
   selectedName,
   disabled,
   isProfileAllowed,
@@ -500,13 +541,30 @@ function OrbPicker({
   readonly finalFocus?: FinalFocus;
   readonly groups: ReturnType<typeof runnerProfileGroups> | undefined;
   readonly selectedProfile: RunnerProfile;
+  /** The connection the selected size runs on, when it names one. */
+  readonly selectedConnectionId: string | undefined;
   readonly selectedName: string;
   readonly disabled: boolean;
   readonly isProfileAllowed: (profile: RunnerProfile) => boolean;
-  readonly onSelect: (runnerProfileId: RunnerProfileId) => void;
+  readonly onSelect: (
+    runnerProfileId: RunnerProfileId,
+    orbConnectionId?: string,
+  ) => void;
   readonly machines?: RunnerMachinePicker;
 }) {
   const runnerSelected = selectedProfile.adapter === RUNNER_PROVIDER_ID;
+  // The group whose radio holds the selected size: its connection's, else
+  // the first group offering it.
+  const selectedGroup =
+    groups?.find(
+      (group) =>
+        group.connectionId !== undefined &&
+        group.connectionId === selectedConnectionId &&
+        group.profiles.some(({ id }) => id === selectedProfile.id),
+    ) ??
+    groups?.find((group) =>
+      group.profiles.some(({ id }) => id === selectedProfile.id),
+    );
   // A runner Thread's pill names its machine; other Orbs name their size.
   const selectedMachine = runnerSelected
     ? machines?.runners?.find(({ id }) => id === machines.selectedId)
@@ -543,7 +601,12 @@ function OrbPicker({
         <span>
           {groups === undefined
             ? "Loading Orbs…"
-            : (selectedMachine?.name ?? selectedProfile.label)}
+            : (selectedMachine?.name ??
+              // Beside another connection of its provider, the pill names
+              // its connection ("Self-hosted Mumbai · a1.medium").
+              (selectedGroup?.connectionName === undefined
+                ? selectedProfile.label
+                : `${selectedGroup.connectionName} · ${selectedProfile.label}`))}
         </span>
       </MenuTrigger>
       <MenuPopup
@@ -571,11 +634,13 @@ function OrbPicker({
                   className="orb-provider-logo"
                 />
                 <span className="orb-picker-provider-name">
-                  {group.orb?.displayName ??
+                  {group.connectionName ??
+                    group.orb?.displayName ??
                     (group.provider === undefined
                       ? group.adapter
                       : orbProviderName(group.provider))}
-                  {group.orb?.displayName !== undefined ||
+                  {group.connectionName !== undefined ||
+                  group.orb?.displayName !== undefined ||
                   orbProviderBetaFeature(group.adapter) === undefined ? null : (
                     <span className="orb-provider-beta">Beta</span>
                   )}
@@ -601,8 +666,13 @@ function OrbPicker({
                   />
                 ) : (
                   <MenuRadioGroup
-                    value={selectedProfile.id}
-                    onValueChange={(value: RunnerProfileId) => onSelect(value)}
+                    // Only the selected size's group marks it.
+                    value={
+                      selectedGroup?.key === group.key ? selectedProfile.id : ""
+                    }
+                    onValueChange={(value: RunnerProfileId) =>
+                      onSelect(value, group.connectionId)
+                    }
                   >
                     {group.profiles.map((runnerProfile) => (
                       <MenuRadioItem
@@ -621,6 +691,10 @@ function OrbPicker({
                           title={runnerProfile.label}
                           description={formatOrbResources(runnerProfile)}
                         />
+                        {group.orb.fullSizes?.includes(runnerProfile.id) ===
+                        true ? (
+                          <MenuItemHint>Full</MenuItemHint>
+                        ) : null}
                       </MenuRadioItem>
                     ))}
                   </MenuRadioGroup>
@@ -652,6 +726,7 @@ function NewThreadOrbSlot({
   runnerOrbsFailed,
   onRunnerOrbsRetry,
   runnerProfileId,
+  orbConnectionId,
   runnerProfileLoading,
   allowedRunnerProfileIds,
   onRunnerProfileChange,
@@ -668,13 +743,14 @@ function NewThreadOrbSlot({
   readonly runnerOrbsFailed: boolean;
   readonly onRunnerOrbsRetry: (() => void) | undefined;
   readonly runnerProfileId: RunnerProfileId | undefined;
+  readonly orbConnectionId: string | undefined;
   readonly runnerProfileLoading: boolean;
   readonly allowedRunnerProfileIds:
     | ReadonlyArray<RunnerProfileId>
     | null
     | undefined;
   readonly onRunnerProfileChange:
-    | ((runnerProfileId: RunnerProfileId) => void)
+    | ((runnerProfileId: RunnerProfileId, orbConnectionId?: string) => void)
     | undefined;
   readonly onRunnerProfileRetry: (() => void) | undefined;
   readonly onConnectOrbProvider: (() => void) | undefined;
@@ -693,12 +769,13 @@ function NewThreadOrbSlot({
   const selectedOrb =
     selectedRunnerProfile === undefined || runnerOrbs === undefined
       ? undefined
-      : orbAccountForProfile(selectedRunnerProfile, runnerOrbs);
+      : orbAccountForChoice(selectedRunnerProfile, runnerOrbs, orbConnectionId);
   const selectedOrbOwner =
     selectedOrb === undefined ? undefined : orbKeyOwner(selectedOrb.scope);
   // The deployment's own name for its account wins, as in the menu, over
   // the name of the provider underneath it.
   const selectedProviderName =
+    selectedOrb?.connectionName ??
     selectedOrb?.displayName ??
     (selectedRunnerProvider === undefined
       ? undefined
@@ -775,13 +852,18 @@ function NewThreadOrbSlot({
       <OrbPicker
         groups={runnerGroups}
         selectedProfile={selectedRunnerProfile}
+        selectedConnectionId={selectedOrb?.connectionId}
         selectedName={selectedOrbName}
         disabled={locked || onRunnerProfileChange === undefined}
         isProfileAllowed={(runnerProfile) =>
           allowedRunnerProfileIdSet === undefined ||
           allowedRunnerProfileIdSet.has(runnerProfile.id)
         }
-        onSelect={(value) => onRunnerProfileChange?.(value)}
+        onSelect={(value, connectionId) =>
+          connectionId === undefined
+            ? onRunnerProfileChange?.(value)
+            : onRunnerProfileChange?.(value, connectionId)
+        }
         finalFocus={finalFocus}
         {...(runnerMachines === undefined ? {} : { machines: runnerMachines })}
       />
@@ -812,6 +894,7 @@ export function NewThreadConfigurationStrip({
   runnerOrbsFailed = false,
   onRunnerOrbsRetry,
   runnerProfileId,
+  orbConnectionId,
   runnerProfileLoading = false,
   allowedRunnerProfileIds,
   onRunnerProfileChange,
@@ -860,7 +943,12 @@ export function NewThreadConfigurationStrip({
   readonly runnerProfileId?: RunnerProfileId;
   readonly runnerProfileLoading?: boolean;
   readonly allowedRunnerProfileIds?: ReadonlyArray<RunnerProfileId> | null;
-  readonly onRunnerProfileChange?: (runnerProfileId: RunnerProfileId) => void;
+  readonly onRunnerProfileChange?: (
+    runnerProfileId: RunnerProfileId,
+    orbConnectionId?: string,
+  ) => void;
+  /** The named Orb connection the chosen size runs on. */
+  readonly orbConnectionId?: string;
   readonly onRunnerProfileRetry?: () => void;
   /** Opens Orb Providers settings, for a person with no provider. */
   readonly onConnectOrbProvider?: () => void;
@@ -932,6 +1020,7 @@ export function NewThreadConfigurationStrip({
         runnerOrbsFailed={runnerOrbsFailed}
         onRunnerOrbsRetry={onRunnerOrbsRetry}
         runnerProfileId={runnerProfileId}
+        orbConnectionId={orbConnectionId}
         runnerProfileLoading={runnerProfileLoading}
         allowedRunnerProfileIds={allowedRunnerProfileIds}
         onRunnerProfileChange={onRunnerProfileChange}

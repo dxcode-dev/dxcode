@@ -2,6 +2,7 @@ import { type ChoicesData, ChoicesResponseSchema } from "@dx/api";
 import {
   CLAUDE_CODE_PROVIDER_ID,
   ClaudePlanRefused,
+  CUSTOM_MODEL_PROVIDER,
   isClaudeCodeModel,
   type ModelConnectionTarget,
   ModelNotServed,
@@ -83,12 +84,17 @@ export interface ClaudePlan {
   readonly name: string;
 }
 
-/** The model catalog's display name for `canonical`, or `canonical`. */
+/**
+ * The model catalog's display name for `canonical`, else the model's own
+ * name, as a Custom URL's unlisted `custom/subq-savant-1.4` shows
+ * `subq-savant-1.4`.
+ */
 export const modelName = (canonical: string): string => {
   const slash = canonical.indexOf("/");
+  const model = canonical.slice(slash + 1);
   return (
-    findCatalogModel(canonical.slice(0, slash), canonical.slice(slash + 1))
-      ?.name ?? canonical
+    findCatalogModel(canonical.slice(0, slash), model)?.name ??
+    (canonical.startsWith(`${CUSTOM_MODEL_PROVIDER}/`) ? model : canonical)
   );
 };
 

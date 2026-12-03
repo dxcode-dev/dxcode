@@ -24,7 +24,11 @@ import { TEST_CONFIG_ENCRYPTION_KEYS } from "../../src/testing/bindings.js";
  * - a reply runs script on dx's origin: HTML or XHTML without the sandbox
  *   headers, or a plugin's own security header or cookie getting through;
  * - a request leaves no history, or the history holds the capability;
- * - a queued trigger behaves differently: GET and sub-paths still 404.
+ * - a queued trigger behaves differently: GET and sub-paths still 404;
+ * - a reply redirects anywhere but dx's own account-link confirm page
+ *   (another origin, another dx path, a relative or protocol-relative URL,
+ *   a query or fragment, a malformed token), or with a status other than
+ *   302 or 303, or carries a Location on any other reply.
  */
 
 const origin = "http://dx.test";
@@ -104,6 +108,22 @@ const handler = `export default (dx) => {
         body: '<html xmlns="http://www.w3.org/1999/xhtml"><script>alert(1)</script></html>',
       };
     if (event.path === "/nothing") return undefined;
+    if (event.path === "/redirect-cached") {
+      const query = new URLSearchParams(event.query);
+      return {
+        status: 302,
+        headers: { location: query.get("to"), "cache-control": "public, max-age=3600" },
+      };
+    }
+    if (event.path === "/redirect-number")
+      return { status: 302, headers: { location: 302 } };
+    if (event.path === "/redirect") {
+      const query = new URLSearchParams(event.query);
+      return {
+        status: Number(query.get("status")),
+        headers: { location: query.get("to") },
+      };
+    }
     if (event.path === "/205") return { status: 205, body: "reset" };
     if (event.path === "/crlf")
       return { headers: { "content-type": "text/plain\\r\\nx-injected: 1" }, body: "x" };
@@ -659,6 +679,73 @@ describe("direct triggers", () => {
     expect(injected.status).toBe(502);
     expectSandboxed(injected);
     expect(injected.headers.get("x-injected")).toBeNull();
+  });
+
+  it("redirects only to dx's own account-link confirm page, with 302 or 303", async () => {
+    const { base } = await setup();
+    const redirect = (status: number, to: string) =>
+      app.request(
+        `${base}/redirect?status=${status}&to=${encodeURIComponent(to)}`,
+        { method: "GET", redirect: "manual" },
+        bindings,
+      );
+    const token = "a".repeat(64);
+    const confirmUrl = `${origin}/link-account/${token}`;
+    for (const status of [302, 303]) {
+      const sent = await redirect(status, confirmUrl);
+      expect(sent.status).toBe(status);
+      expect(sent.headers.get("location")).toBe(confirmUrl);
+      // Never cached, whatever the plugin says (its handler sets none here;
+      // the one below sets public caching).
+      expect(sent.headers.get("cache-control")).toBe("no-store");
+      expectSandboxed(sent);
+    }
+    const cached = await app.request(
+      `${base}/redirect-cached?to=${encodeURIComponent(confirmUrl)}`,
+      { method: "GET", redirect: "manual" },
+      bindings,
+    );
+    expect(cached.status).toBe(302);
+    expect(cached.headers.get("cache-control")).toBe("no-store");
+    // A location that is not a string.
+    const notText = await app.request(
+      `${base}/redirect-number`,
+      { method: "GET", redirect: "manual" },
+      bindings,
+    );
+    expect(notText.status).toBe(502);
+    expect(notText.headers.get("location")).toBeNull();
+    for (const [status, to] of [
+      [302, "https://elsewhere.test/link-account/" + token],
+      [302, `${origin}/settings/notifications`],
+      [302, `/link-account/${token}`],
+      [302, `//elsewhere.test/link-account/${token}`],
+      [302, `${confirmUrl}?next=https://elsewhere.test`],
+      [302, `${confirmUrl}#x`],
+      [302, `${origin}/link-account/${"A".repeat(64)}`],
+      [302, `${origin}/link-account/${token.slice(1)}`],
+      [302, `${origin}/link-account/${token}/../../settings`],
+      [302, `${origin.replace("http:", "https:")}/link-account/${token}`],
+      [302, `http://user:pass@dx.test/link-account/${token}`],
+      [302, `http://DX.TEST/link-account/${token}`],
+      [302, `http://dx.test:80/link-account/${token}`],
+      [302, `http://dx.test:8080/link-account/${token}`],
+      [302, `${origin}/link-account/${token.slice(2)}\r\nx`],
+      [302, `${origin}/link-account/\n${token}`],
+      [302, `${origin}\\link-account\\${token}`],
+      [302, ` ${confirmUrl}`],
+      [301, confirmUrl],
+      [307, confirmUrl],
+      [200, confirmUrl],
+    ] as const) {
+      const refused = await redirect(status, to);
+      expect(refused.status, `${status} ${to}`).toBe(502);
+      expect(refused.headers.get("location")).toBeNull();
+      expectSandboxed(refused);
+      expect(
+        ((await refused.json()) as { error: { code: string } }).error.code,
+      ).toBe("bad-reply");
+    }
   });
 
   it("keeps the capability out of Core's logs, whatever the plugin logs or throws", async () => {

@@ -27,7 +27,7 @@ import {
 } from "../model-routing/deployment-models.js";
 import { registeredDeploymentModelBilling } from "../model-routing/deployment-models-registration.js";
 import { loadLiveCatalog } from "../model-routing/live-catalog.js";
-import { usagePrice } from "./pricing.js";
+import { isConnectionUsagePrice, usagePrice } from "./pricing.js";
 import { UsageRepositoryD1 } from "./repository-d1.js";
 
 const USAGE_ROUTE_URL = "https://dx-byok.invalid/usage-route";
@@ -168,17 +168,21 @@ const record = (
       event.kind === "model"
         ? (event.routeAttribution?.providerId ?? event.observedProviderId)
         : undefined;
+    // A price a person entered for their Custom URL model wins over the
+    // catalog's: it is what their endpoint charges.
     const price =
-      event.kind === "model" && providerId !== undefined
-        ? (usagePrice(
-            providerId,
-            event.routeAttribution?.modelId ?? event.observedModelId,
-          ) ??
-          (providerId === DX_PROVIDER_ID &&
-          pinnedPrice?.providerId === DX_PROVIDER_ID
-            ? pinnedPrice
-            : undefined))
-        : undefined;
+      event.kind === "model" && isConnectionUsagePrice(pinnedPrice)
+        ? pinnedPrice
+        : event.kind === "model" && providerId !== undefined
+          ? (usagePrice(
+              providerId,
+              event.routeAttribution?.modelId ?? event.observedModelId,
+            ) ??
+            (providerId === DX_PROVIDER_ID &&
+            pinnedPrice?.providerId === DX_PROVIDER_ID
+              ? pinnedPrice
+              : undefined))
+          : undefined;
     yield* Effect.gen(function* () {
       const repository = yield* UsageRepository;
       yield* repository.record(event, price);

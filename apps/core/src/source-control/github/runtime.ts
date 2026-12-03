@@ -18,6 +18,8 @@ import { threadToken } from "./thread-token-cache.js";
 export interface GitHubHandles {
   readonly db: D1Database;
   readonly env: GitHubEnv;
+  /** Every call to GitHub goes through it; the global `fetch` when absent. */
+  readonly fetcher?: typeof fetch;
 }
 
 /**

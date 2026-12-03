@@ -116,6 +116,54 @@ export const deploymentUsagePrice = (
   );
 };
 
+/** Marks a price a person entered for a Custom URL model. */
+const CONNECTION_PRICE_VERSION = "custom:";
+
+/**
+ * The price a person entered for a Custom URL model (its route's model
+ * cost, USD per 1M tokens), recorded as an estimate. The version names the
+ * rates, so a price change is a new usage_price row. It is never charged.
+ */
+export const connectionUsagePrice = (
+  rawProviderId: string,
+  rawModelId: string,
+  cost: {
+    readonly input: number;
+    readonly output: number;
+    readonly cacheRead: number;
+    readonly cacheWrite: number;
+  },
+): UsagePriceMetadataType | undefined => {
+  const rates = [cost.input, cost.output, cost.cacheRead, cost.cacheWrite].map(
+    microsPerMillion,
+  );
+  if (rates.some((rate) => rate === undefined)) return undefined;
+  const [input, output, cacheRead, cacheWrite] = rates as Array<number>;
+  return Option.getOrUndefined(
+    Schema.decodeOption(UsagePriceMetadata)({
+      providerId: rawProviderId,
+      modelId: rawModelId,
+      currency: "USD",
+      source: "catalog",
+      sourceVersion: `${CONNECTION_PRICE_VERSION}${input}/${output}/${cacheRead}/${cacheWrite}`,
+      inputMicrosPerMillion: input,
+      outputMicrosPerMillion: output,
+      cacheReadMicrosPerMillion: cacheRead,
+      cacheWriteMicrosPerMillion: cacheWrite,
+      effectiveFrom: DEPLOYMENT_PRICE_FROM,
+      effectiveTo: null,
+      freshUntil: DEPLOYMENT_PRICE_FRESH_UNTIL,
+      estimated: true,
+    }),
+  );
+};
+
+/** Whether `price` is one a person entered for a Custom URL model. */
+export const isConnectionUsagePrice = (
+  price: UsagePriceMetadataType | undefined,
+): price is UsagePriceMetadataType =>
+  price?.sourceVersion.startsWith(CONNECTION_PRICE_VERSION) === true;
+
 /** The price a model request is recorded at: the operator's, else the catalog's. */
 export const usagePrice = (
   providerId: string,

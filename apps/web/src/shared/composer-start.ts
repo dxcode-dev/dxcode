@@ -124,15 +124,28 @@ export const runnableRunnerProfileId = (
         readonly providerId: string;
         readonly status: string;
         readonly unavailableSizes?: ReadonlyArray<{ readonly id: string }>;
+        readonly namedSizes?: true;
       }>
     | undefined,
 ): RunnerProfileId | undefined => {
   if (catalog === undefined || resolved === undefined) return runnerProfileId;
-  // A size the account cannot run (its plan refused it) is never offered.
+  // A size no account of its provider can run (a plan refused it, or no
+  // named connection offers it) is never offered.
   const refused = new Set(
-    resolved.flatMap(({ unavailableSizes }) =>
-      (unavailableSizes ?? []).map(({ id }) => id),
-    ),
+    catalog.flatMap(({ id, adapter, runsAs }) => {
+      // A named size counts only the deployment account that runs it.
+      const accounts = resolved.filter(
+        ({ providerId, namedSizes }) =>
+          providerId === adapter &&
+          (namedSizes === true) === (runsAs !== undefined),
+      );
+      return accounts.length > 0 &&
+        accounts.every(({ unavailableSizes }) =>
+          (unavailableSizes ?? []).some((size) => size.id === id),
+        )
+        ? [id]
+        : [];
+    }),
   );
   const runnable = (profile: RunnerProfile) =>
     profile.availability === "available" && !refused.has(profile.id);

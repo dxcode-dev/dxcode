@@ -1,6 +1,7 @@
 import {
   ClaudePlanUsage,
   type ConnectionKind,
+  ConnectionModelSpec,
   CustomApiFormat,
   type ModeConfig,
   ModeId,
@@ -32,6 +33,12 @@ export const ConnectionKindSchema = Schema.Literals([
 export const ConnectionModelDataSchema = Schema.Struct({
   canonical: CanonicalModelIdSchema,
   upstream: Schema.optional(Schema.String),
+  /**
+   * A Custom URL model's limits, abilities, and USD price per 1M tokens.
+   * Omitted, dx uses the catalog's entry, or assumed limits and no price for
+   * a model no catalog lists.
+   */
+  spec: Schema.optional(ConnectionModelSpec),
 });
 
 export const ConnectionHeaderDataSchema = Schema.Struct({
@@ -91,6 +98,13 @@ export const ListConnectionsResponseSchema = successResponse(
   Schema.Struct({ connections: Schema.Array(ConnectionDataSchema) }),
 );
 
+/** A dx secret, by the reference its environment variable listing gives. */
+export const ModelKeySecretSchema = Schema.Struct({
+  version: Schema.Literal(1),
+  kind: Schema.Literal("environment-variable"),
+  id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+});
+
 export const CreateConnectionRequestSchema = Schema.Struct({
   /** Validated by the service, which names the field when it is invalid. */
   name: Schema.String,
@@ -104,6 +118,8 @@ export const CreateConnectionRequestSchema = Schema.Struct({
   apiKey: Schema.optional(
     Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(32_768)),
   ),
+  /** A dx secret of the same scope whose value is the key, instead of `apiKey`. */
+  apiKeySecret: Schema.optional(ModelKeySecretSchema),
   enabled: Schema.optional(Schema.Boolean),
 });
 
@@ -122,6 +138,8 @@ export const UpdateConnectionRequestSchema = Schema.Struct({
   apiKey: Schema.optional(
     Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(32_768)),
   ),
+  /** A dx secret of the same scope whose value replaces the stored key. */
+  apiKeySecret: Schema.optional(ModelKeySecretSchema),
 });
 
 export const SetConnectionEnabledRequestSchema = Schema.Struct({

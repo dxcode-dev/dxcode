@@ -18,6 +18,7 @@ const PersonalDefaultsRow = Schema.Struct({
   commit_author_preference: Schema.NullOr(Schema.String),
   signing_preference: Schema.NullOr(Schema.String),
   runner_profile_id: Schema.NullOr(Schema.String),
+  orb_connection_id: Schema.optional(Schema.NullOr(Schema.String)),
   dx_co_author: Schema.NullOr(Schema.Number),
   revision: Schema.Number,
   updated_at: Schema.String,
@@ -29,6 +30,7 @@ const WorkspaceDefaultsRow = Schema.Struct({
   commit_author_preference: Schema.NullOr(Schema.String),
   signing_preference: Schema.NullOr(Schema.String),
   runner_profile_id: Schema.NullOr(Schema.String),
+  orb_connection_id: Schema.optional(Schema.NullOr(Schema.String)),
   dx_co_author: Schema.NullOr(Schema.Number),
   allow_member_project_creation: Schema.Number,
   allow_public_code_access: Schema.Number,
@@ -42,6 +44,7 @@ const emptyOverrides = {
   commitAuthor: null,
   signingPreference: null,
   runnerProfileId: null,
+  orbConnectionId: null,
   dxCoAuthor: null,
 } as const;
 
@@ -59,6 +62,7 @@ const decodePersonal = (row: typeof PersonalDefaultsRow.Type) =>
       commitAuthor: row.commit_author_preference,
       signingPreference: row.signing_preference,
       runnerProfileId: row.runner_profile_id,
+      orbConnectionId: row.orb_connection_id ?? null,
       dxCoAuthor: booleanColumn(row.dx_co_author),
     },
     revision: row.revision,
@@ -82,6 +86,7 @@ const decodeWorkspace = Effect.fn("decodeWorkspaceProjectDefaults")(function* (
       commitAuthor: row.commit_author_preference,
       signingPreference: row.signing_preference,
       runnerProfileId: row.runner_profile_id,
+      orbConnectionId: row.orb_connection_id ?? null,
       dxCoAuthor: booleanColumn(row.dx_co_author),
     },
     policy: {
@@ -107,7 +112,7 @@ export const ProjectDefaultsRepositoryD1 = Layer.effect(
       function* (userId: UserId) {
         const rows = yield* sql`
           SELECT user_id, ship_behavior, commit_author_preference,
-            signing_preference, runner_profile_id, dx_co_author, revision,
+            signing_preference, runner_profile_id, orb_connection_id, dx_co_author, revision,
             updated_at
           FROM personal_project_defaults
           WHERE user_id = ${userId}
@@ -135,7 +140,7 @@ export const ProjectDefaultsRepositoryD1 = Layer.effect(
       function* (workspaceId: WorkspaceId) {
         const rows = yield* sql`
           SELECT workspace_id, ship_behavior, commit_author_preference,
-            signing_preference, runner_profile_id, dx_co_author,
+            signing_preference, runner_profile_id, orb_connection_id, dx_co_author,
             allow_member_project_creation, allow_public_code_access,
             allowed_runner_profile_ids, revision, updated_at
           FROM workspace_project_defaults
@@ -175,12 +180,13 @@ export const ProjectDefaultsRepositoryD1 = Layer.effect(
           const rows = yield* sql`
             INSERT INTO personal_project_defaults (
               user_id, ship_behavior, commit_author_preference,
-              signing_preference, runner_profile_id, dx_co_author, revision,
+              signing_preference, runner_profile_id, orb_connection_id, dx_co_author, revision,
             updated_at
             )
             SELECT ${userId}, ${overrides.shipAction},
               ${overrides.commitAuthor}, ${overrides.signingPreference},
               ${overrides.runnerProfileId},
+              ${overrides.runnerProfileId === null ? null : (overrides.orbConnectionId ?? null)},
               ${integerColumn(overrides.dxCoAuthor)}, 1, ${updatedAt}
             WHERE ${expectedRevision} = 0
               OR EXISTS (
@@ -192,12 +198,13 @@ export const ProjectDefaultsRepositoryD1 = Layer.effect(
               commit_author_preference = excluded.commit_author_preference,
               signing_preference = excluded.signing_preference,
               runner_profile_id = excluded.runner_profile_id,
+              orb_connection_id = excluded.orb_connection_id,
               dx_co_author = excluded.dx_co_author,
               revision = personal_project_defaults.revision + 1,
               updated_at = excluded.updated_at
             WHERE personal_project_defaults.revision = ${expectedRevision}
             RETURNING user_id, ship_behavior, commit_author_preference,
-              signing_preference, runner_profile_id, dx_co_author, revision,
+              signing_preference, runner_profile_id, orb_connection_id, dx_co_author, revision,
             updated_at
           `.pipe(
             Effect.catchTag("SqlError", (cause) =>
@@ -228,13 +235,14 @@ export const ProjectDefaultsRepositoryD1 = Layer.effect(
           const rows = yield* sql`
             INSERT INTO workspace_project_defaults (
               workspace_id, ship_behavior, commit_author_preference,
-              signing_preference, runner_profile_id, dx_co_author,
+              signing_preference, runner_profile_id, orb_connection_id, dx_co_author,
               allow_member_project_creation, allow_public_code_access,
               allowed_runner_profile_ids, revision, updated_at
             )
             SELECT ${workspaceId}, ${overrides.shipAction},
               ${overrides.commitAuthor}, ${overrides.signingPreference},
               ${overrides.runnerProfileId},
+              ${overrides.runnerProfileId === null ? null : (overrides.orbConnectionId ?? null)},
               ${integerColumn(overrides.dxCoAuthor)},
               ${policy.allowMemberProjectCreation ? 1 : 0},
               ${policy.allowPublicCodeAccess ? 1 : 0},
@@ -250,6 +258,7 @@ export const ProjectDefaultsRepositoryD1 = Layer.effect(
               commit_author_preference = excluded.commit_author_preference,
               signing_preference = excluded.signing_preference,
               runner_profile_id = excluded.runner_profile_id,
+              orb_connection_id = excluded.orb_connection_id,
               dx_co_author = excluded.dx_co_author,
               allow_member_project_creation = excluded.allow_member_project_creation,
               allow_public_code_access = excluded.allow_public_code_access,
@@ -258,7 +267,7 @@ export const ProjectDefaultsRepositoryD1 = Layer.effect(
               updated_at = excluded.updated_at
             WHERE workspace_project_defaults.revision = ${expectedRevision}
             RETURNING workspace_id, ship_behavior, commit_author_preference,
-              signing_preference, runner_profile_id, dx_co_author,
+              signing_preference, runner_profile_id, orb_connection_id, dx_co_author,
               allow_member_project_creation, allow_public_code_access,
               allowed_runner_profile_ids, revision, updated_at
           `.pipe(

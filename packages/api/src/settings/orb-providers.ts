@@ -1,6 +1,7 @@
 import {
   ExecutionPauseResumePreserves,
   OrbProviderConnectionStatus,
+  OrbProviderCredentialChanges,
   OrbProviderCredentials,
   OrbProviderField,
   OrbProviderId,
@@ -26,10 +27,46 @@ export const OrbUnavailableSizeSchema = Schema.Struct({
 export type OrbUnavailableSize = typeof OrbUnavailableSizeSchema.Type;
 
 /**
+ * Which of a scope's connections of a provider: the provider's own ID for
+ * its first connection, generated for each one added beside it.
+ */
+export const OrbConnectionId = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(64),
+  Schema.isPattern(/^[a-z0-9][a-z0-9_-]*$/),
+);
+
+export type OrbConnectionId = typeof OrbConnectionId.Type;
+
+/** The name a person gives a connection, such as "E2B Cloud". */
+export const OrbConnectionName = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(64),
+  Schema.makeFilter((name) =>
+    name.trim() === name ? undefined : "Trim the name.",
+  ),
+);
+
+/**
  * A person's or workspace's own provider account. The credentials are
  * never returned.
  */
 export const OrbProviderConnectionDataSchema = Schema.Struct({
+  id: OrbConnectionId,
+  /** Its name, or the provider's for a connection never named. */
+  name: Schema.String,
+  /** The sizes it offers, in catalog order. */
+  sizes: Schema.Array(RunnerProfileId),
+  /**
+   * Its credentials' non-secret fields, such as a self-hosted server's API
+   * URL, so an edit form can show them. Secret fields are never returned.
+   */
+  values: Schema.Record(Schema.String, Schema.String),
+  /**
+   * Sizes its server refused an Orb of for capacity in the last few
+   * minutes. The connection still works; room frees up as Orbs pause.
+   */
+  fullSizes: Schema.Array(RunnerProfileId),
   configuredAt: Schema.String,
   /** The provider account (E2B team, Cloudflare account), once known. */
   account: Schema.NullOr(Schema.String),
@@ -74,10 +111,22 @@ export const OrbProviderDataSchema = Schema.Struct({
   pauseResume: Schema.NullOr(ExecutionPauseResumePreserves),
   /** The deployment provides this provider with its own account. */
   deployment: Schema.Boolean,
-  /** This scope's own connection. */
+  /** This scope's first connection; `connections` lists every one. */
   connection: Schema.NullOr(OrbProviderConnectionDataSchema),
-  /** The workspace's connection, shown to a member on the personal page. */
+  /** The workspace's first connection, shown to a member on the personal page. */
   workspaceConnection: Schema.NullOr(OrbProviderConnectionDataSchema),
+  /**
+   * The scope can connect the provider more than once, each connection
+   * named and offering its own sizes (E2B Cloud beside a self-hosted
+   * server). Absent from a Core that predates named connections.
+   */
+  multipleConnections: Schema.optional(Schema.Boolean),
+  /** Every connection of this scope, first one first. */
+  connections: Schema.optional(Schema.Array(OrbProviderConnectionDataSchema)),
+  /** Every connection of the workspace, on a member's personal page. */
+  workspaceConnections: Schema.optional(
+    Schema.Array(OrbProviderConnectionDataSchema),
+  ),
 });
 
 export type OrbProviderData = typeof OrbProviderDataSchema.Type;
@@ -88,6 +137,18 @@ export const OrbResolvedProviderSchema = Schema.Struct({
   scope: PluginScope,
   account: Schema.NullOr(Schema.String),
   status: OrbProviderConnectionStatus,
+  /**
+   * The connection a Thread on this account names (`orbConnectionId`);
+   * only on scope `personal` or `workspace`.
+   */
+  connectionId: Schema.optional(OrbConnectionId),
+  /**
+   * The connection's name, which the Orb picker shows beside its sizes
+   * ("Self-hosted Mumbai · a1.medium"); only on scope `personal` or `workspace`.
+   */
+  connectionName: Schema.optional(Schema.String),
+  /** Sizes its server refused for capacity in the last few minutes. */
+  fullSizes: Schema.optional(Schema.Array(RunnerProfileId)),
   /**
    * The deployment's own name for its account of this provider, which the
    * Orb picker shows instead of the provider's. Only on scope `deployment`.
@@ -135,8 +196,10 @@ export const OrbProviderListDataSchema = Schema.Struct({
   ),
   /**
    * Providers a new Thread can start on, for the requested project (or a
-   * projectless Thread). One per provider; precedence picks its account.
-   * Empty when the person has no provider: they connect one first.
+   * projectless Thread), with whose account pays: one per provider, or one
+   * per named connection of it. The person's own connections of a provider
+   * come ahead of the workspace's. Empty when the person has no provider:
+   * they connect one first.
    */
   resolved: Schema.Array(OrbResolvedProviderSchema),
 });
@@ -162,6 +225,51 @@ export const OrbProviderParamsSchema = Schema.Struct({
 export const SetOrbProviderConnectionRequestSchema = Schema.Struct({
   credentials: OrbProviderCredentials,
 });
+
+export const OrbProviderConnectionParamsSchema = Schema.Struct({
+  providerId: OrbProviderId,
+  connectionId: OrbConnectionId,
+});
+
+/** The sizes a connection offers: at least one, each once. */
+const OfferedSizes = Schema.Array(RunnerProfileId).check(
+  Schema.makeFilter((sizes) =>
+    sizes.length >= 1 &&
+    sizes.length <= 32 &&
+    new Set(sizes).size === sizes.length
+      ? undefined
+      : "Offer at least one size, each once.",
+  ),
+);
+
+/**
+ * Adds a connection of a provider that takes several
+ * (`multipleConnections`). Without a name it takes the provider's, or a
+ * self-hosted server's host; without sizes it offers every size.
+ */
+export const CreateOrbProviderConnectionRequestSchema = Schema.Struct({
+  name: Schema.optional(OrbConnectionName),
+  credentials: OrbProviderCredentials,
+  sizes: Schema.optional(OfferedSizes),
+});
+
+export type CreateOrbProviderConnectionRequest =
+  typeof CreateOrbProviderConnectionRequestSchema.Type;
+
+/**
+ * Changes a connection. New credentials, or new sizes, prepare it again
+ * while its Threads keep running; a new name alone does not. In
+ * `credentials`, a secret field left out keeps its saved value, and a
+ * non-secret one left out is cleared.
+ */
+export const UpdateOrbProviderConnectionRequestSchema = Schema.Struct({
+  name: Schema.optional(OrbConnectionName),
+  credentials: Schema.optional(OrbProviderCredentialChanges),
+  sizes: Schema.optional(OfferedSizes),
+});
+
+export type UpdateOrbProviderConnectionRequest =
+  typeof UpdateOrbProviderConnectionRequestSchema.Type;
 
 export type SetOrbProviderConnectionRequest =
   typeof SetOrbProviderConnectionRequestSchema.Type;

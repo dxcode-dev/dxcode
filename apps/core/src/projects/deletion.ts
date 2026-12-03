@@ -1,6 +1,8 @@
 import type { DeleteProjectData, DeleteProjectRequest } from "@dx/api";
 import { PROJECTLESS_PROJECT_NAME, type ThreadId } from "@dx/domain";
 import { deleteSchedulesOfThreads } from "../automations/schedules.js";
+import { deleteProjectSubscriptions } from "../automations/subscriptions.js";
+import { deleteConversationsOfThreads } from "../conversations/receive.js";
 import { projectPersistenceLogger } from "../logging.js";
 import { deleteProjectVariables } from "../settings/environment-variables/repository-d1.js";
 import { activeMemberSql } from "../settings/members/membership-sql.js";
@@ -160,11 +162,12 @@ export const deleteProject = async (
     ),
     // Nothing wakes a kept Thread or starts one in the deleted project.
     deleteSchedulesOfThreads(db, threadsOfDeletedProject(projectId, now)),
-    statement(
-      `DELETE FROM github_subscription
-        WHERE (thread_id IN (${projectThreads}) OR project_id = ?1)
-          AND ${deletedNow}`,
+    // Their conversations end: an archived-for-good Thread takes no message.
+    ...deleteConversationsOfThreads(
+      db,
+      threadsOfDeletedProject(projectId, now),
     ),
+    deleteProjectSubscriptions(db, projectId, now),
     deleteProjectVariables(db, projectId, now),
     // Storage of the plugins the project's repository carried.
     statement(

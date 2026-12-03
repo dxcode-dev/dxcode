@@ -41,6 +41,7 @@ const ExecutionRunnerRow = Schema.Struct({
   provider_account: NullableString,
   provider_template: NullableString,
   connection_provider_id: NullableString,
+  connection_id: Schema.optional(NullableString),
   key_version: NullableNumber,
   value_nonce: NullableString,
   ciphertext: NullableString,
@@ -88,6 +89,8 @@ export type ExecutionTargetCredential =
       readonly scope: "personal" | "workspace" | "deployment-account";
       readonly ownerId: string;
       readonly account: string;
+      /** Which of the owner's connections of the provider. */
+      readonly connectionId?: string;
       readonly credentials: Redacted.Redacted<OrbProviderCredentials>;
     }
   | {
@@ -175,6 +178,7 @@ export const pinnedCredential = (
       scope,
       target_id: ownerId,
       provider_id: row.connection_provider_id,
+      connection_id: row.connection_id ?? row.connection_provider_id,
       key_version: row.key_version,
       value_nonce: row.value_nonce,
       ciphertext: row.ciphertext,
@@ -200,6 +204,7 @@ const targetQuery = `SELECT threads.runner_profile_id AS thread_runner_profile_i
         pin.provider_account,
         pin.provider_template,
         connection.provider_id AS connection_provider_id,
+        connection.connection_id AS connection_id,
         connection.key_version,
         connection.value_nonce,
         connection.ciphertext,
@@ -224,6 +229,8 @@ const targetQuery = `SELECT threads.runner_profile_id AS thread_runner_profile_i
      ON connection.scope = pin.account_scope
     AND connection.target_id = pin.account_owner_id
     AND connection.provider_id = pin.provider
+    AND connection.connection_id =
+      COALESCE(pin.account_connection_id, pin.provider)
    LEFT JOIN workspace_policy AS policy
      ON policy.workspace_id = projects.workspace_id
   WHERE threads.id = ?
@@ -252,6 +259,7 @@ const pluginOrbTargetQuery = `SELECT orb.runner_profile_id AS thread_runner_prof
         pin.provider_account,
         pin.provider_template,
         connection.provider_id AS connection_provider_id,
+        connection.connection_id AS connection_id,
         connection.key_version,
         connection.value_nonce,
         connection.ciphertext,
@@ -272,6 +280,8 @@ const pluginOrbTargetQuery = `SELECT orb.runner_profile_id AS thread_runner_prof
      ON connection.scope = pin.account_scope
     AND connection.target_id = pin.account_owner_id
     AND connection.provider_id = pin.provider
+    AND connection.connection_id =
+      COALESCE(pin.account_connection_id, pin.provider)
    LEFT JOIN workspace_policy AS policy
      ON policy.workspace_id = CASE WHEN orb.scope = 'workspace' THEN orb.target_id ELSE NULL END
   WHERE orb.id = ?
@@ -394,6 +404,9 @@ export const resolveExecutionTarget = Effect.fn("resolveExecutionTarget")(
               scope: resolved.scope,
               ownerId: resolved.ownerId,
               account: resolved.account,
+              ...(resolved.stored.connectionId === undefined
+                ? {}
+                : { connectionId: resolved.stored.connectionId }),
               credentials: Redacted.make(credentials),
             } as const;
           }).pipe(

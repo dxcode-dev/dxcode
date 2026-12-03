@@ -15,6 +15,7 @@ import {
 import { enforceThreadActive } from "./auth/enforce-thread-active.js";
 import { authRoutes } from "./auth/routes.js";
 import { threadAutomationRoutes } from "./automations/routes.js";
+import { hearProviderWebhook } from "./automations/source-events.js";
 import { avatarRoutes } from "./avatars/routes.js";
 import { bugReportIntakeRoutes } from "./bug-reports/intake.js";
 import {
@@ -37,7 +38,9 @@ import {
   mailboxRoutes,
   projectMailRoutes,
 } from "./mail/routes.js";
+import { provideLinkedAccounts } from "./notifications/notifications.js";
 import {
+  accountLinkSignedOutRoutes,
   notificationRoutes,
   notificationUnsubscribeRoutes,
 } from "./notifications/routes.js";
@@ -88,12 +91,7 @@ import { pluginTriggerIngressRoutes } from "./settings/triggers/routes.js";
 import { shellRoutes } from "./shell/routes.js";
 import { sidebarLayoutRoutes } from "./sidebar-layout/routes.js";
 import { pageNotFound } from "./site/page-not-found.js";
-import { bitbucketGitGatewayRoutes } from "./source-control/bitbucket/git-gateway.js";
-import { bitbucketControlPlaneRoutes } from "./source-control/bitbucket/routes.js";
-import {
-  githubControlPlaneRoutes,
-  githubWebhookRoutes,
-} from "./source-control/github/routes.js";
+import { sourceControlRoutes } from "./source-control/routes.js";
 import { hideSpaceThreads, requireSpaces } from "./spaces/availability.js";
 import { messageCommentRoutes } from "./spaces/message-comments/routes.js";
 import { spaceRoutes } from "./spaces/routes.js";
@@ -149,10 +147,24 @@ const app = new Hono<AppEnv>();
 
 app.use("*", portalHostRouting);
 app.use("*", requestId);
-// The Threads service, built once per request (threads/threads.ts).
-app.use("*", provideThreads);
 app.use("*", requestLogging);
 app.use("*", d1Session);
+// The Threads service, built once per request (threads/threads.ts), after
+// the request's D1 session replaced `env.DB`, so it and the source control
+// it carries read and write through the session's bookmark.
+app.use("*", provideThreads);
+// Linked accounts, built once per request the same way.
+app.use("*", provideLinkedAccounts);
+// A provider's verified webhooks, as it translated them, reach the feature
+// that follows outside events (subscriptions, issue links, and shipping).
+// Set before any route, so it names no route and adds none to a provider's
+// paths: a middleware mounted after a route would rename what that route's
+// requests report (plugin-trigger-direct.test.ts), and one on a provider's
+// path would add to its routes (source-control-routes.test.ts).
+app.use("*", async (context, next) => {
+  context.set("providerWebhooks", hearProviderWebhook);
+  await next();
+});
 app.use("*", contentSecurityPolicy);
 // Off Cloudflare only: static assets with the package's _headers rules.
 app.use("*", offCloudflareStaticAssets);
@@ -178,8 +190,10 @@ app.route("/api/notifications/unsubscribe", notificationUnsubscribeRoutes);
 app.route("/api/asks/answer", askAnswerRoutes);
 // Websites embed the Feedback Widget; its panel signs in with its own grant.
 app.route("/api/feedback-widget", feedbackWidgetPublicRoutes);
-app.route("/api/source/bitbucket/git", bitbucketGitGatewayRoutes);
-app.route("/v1/integrations/github", githubWebhookRoutes);
+// Each source-control provider's routes that authenticate each request
+// themselves: webhooks, the Git gateway.
+for (const group of sourceControlRoutes("public"))
+  app.route(group.path, group.routes);
 // A deployment's own hooks that outside services call, signing each request
 // themselves, so no session. Other /v1/deployment paths fall through to the
 // signed-in routes below.
@@ -192,6 +206,9 @@ app.route("/v1/runner", runnerPublicRoutes);
 app.route("/v1/plugins/icons", pluginIconRoutes);
 // Navigated to, not fetched: it redirects to sign-in instead of answering 401.
 app.route("/v1/portal-auth", portalAuthRoutes);
+// An account link's confirm URL in a signed-out browser: its own cookie,
+// no session. Other account-link paths fall through to the signed-in routes.
+app.route("/v1/notifications/account-links", accountLinkSignedOutRoutes);
 // Models learned after the release (live-catalog.ts). An isolate's first
 // request reads them before any route lists, validates, or resolves a model;
 // later requests use what the isolate holds and refresh it in the background
@@ -234,8 +251,10 @@ app.route("/v1/huddle-links", huddleLinkRoutes);
 app.route("/v1/invites", inviteAcceptRoutes);
 app.route("/v1/notifications", notificationRoutes);
 app.route("/v1/asks", askRoutes);
-app.route("/v1/integrations/bitbucket", bitbucketControlPlaneRoutes);
-app.route("/v1/integrations/github", githubControlPlaneRoutes);
+// Each source-control provider's signed-in routes: OAuth callbacks,
+// connections, and grants.
+for (const group of sourceControlRoutes("signed-in"))
+  app.route(group.path, group.routes);
 app.route("/v1/plugin-agents", pluginAgentRoutes);
 // Plugin pages and the caller's views catalog.
 app.route("/v1/plugins/views", pluginAppRoutes);

@@ -1,6 +1,7 @@
 import type { DictationProviderData } from "@dx/api";
 import type { PluginProviderId, SpeechProvider } from "@dx/domain";
 import { settingsPersistenceLogger } from "../../logging.js";
+import { registeredDeploymentSpeech } from "../deployment-speech-registration.js";
 import {
   type AdmittedConfiguration,
   admitUserPluginCall,
@@ -9,7 +10,6 @@ import {
 import { userMeteredCallStatement } from "../metering.js";
 import { findPlugin, isLocalRuntime } from "../registry.js";
 import type { ResolvedCapabilities } from "../resolution.js";
-import { registeredDeploymentSpeech } from "./deployment-speech-registration.js";
 import { createFixtureSpeechProvider } from "./providers/fixture.js";
 import { createSarvamSpeechProvider } from "./providers/sarvam.js";
 

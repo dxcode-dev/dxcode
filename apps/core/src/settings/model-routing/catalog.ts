@@ -1,4 +1,8 @@
-import { CLAUDE_CODE_MODELS, CLAUDE_CODE_PROVIDER_ID } from "@dx/domain";
+import {
+  CLAUDE_CODE_MODELS,
+  CLAUDE_CODE_PROVIDER_ID,
+  CUSTOM_MODEL_PROVIDER,
+} from "@dx/domain";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import {
   getBuiltinModelDataGeneratedAt,
@@ -105,6 +109,24 @@ export const catalogProviderModels = (providerId: string) => {
 
 export const catalogProviderIds = (): ReadonlyArray<string> =>
   getBuiltinProviders();
+
+/**
+ * Provider ids the agent runtime routes through dx's connections; the Worker
+ * registers one model-routing provider for each (cloudflare.ts). `custom`
+ * holds the Custom URL models whose own prefix is none of these.
+ */
+export const routedProviderIds = (): ReadonlyArray<string> => [
+  // dx's canonical ids for these pi providers are `cloudflare` and
+  // `azure-openai-responses`.
+  ...getBuiltinProviders().filter(
+    (id) => id !== "cloudflare-workers-ai" && id !== "azure",
+  ),
+  "cloudflare",
+  "github-copilot",
+  "azure-openai-responses",
+  DX_PROVIDER_ID,
+  CUSTOM_MODEL_PROVIDER,
+];
 
 export const modelCatalogGeneratedAt = (() => {
   const timestamp = getBuiltinModelDataGeneratedAt();

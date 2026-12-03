@@ -4,6 +4,7 @@ import {
   PluginQuickAction,
   type PluginQuickActionKind,
 } from "@dx/api";
+import { PluginOperationRefusal } from "@dx/domain";
 import { PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
 import { Option, Schema } from "effect";
 import type { PromptKind, PromptSpec } from "./store.js";
@@ -14,7 +15,7 @@ const OPERATION_LIMITS = {
 };
 
 /** Input a plugin's UI call cannot use: the operation's `bad_input`. */
-export class PluginUiInputError extends Error {
+export class PluginUiInputError extends PluginOperationRefusal {
   readonly refusal = "bad_input";
 }
 

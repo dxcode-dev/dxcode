@@ -98,7 +98,8 @@ describe("model routing settings", () => {
     expect(errors).toEqual([
       {
         line: 4,
-        message: "Expected a canonical model id like `openai/gpt-6-astra`.",
+        message:
+          "Expected a model id like `subq-savant-1.4` or `openai/gpt-6-astra`.",
       },
       { line: 6, message: "Duplicate of line 3." },
       { line: 7, message: "Expected at most one `->` separator." },

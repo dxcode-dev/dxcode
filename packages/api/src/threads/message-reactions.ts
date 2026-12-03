@@ -13,6 +13,13 @@ import { ReactionCountSchema, ReactionSchema } from "./reactions.js";
  * nor gives them: they are people's signals to each other.
  */
 
+/**
+ * The most reactions one person keeps in one Thread. Past it, a new one is
+ * refused (`REACTION_LIMIT_REACHED`) until they take one back, so nobody can
+ * push everyone else's reactions out of the Thread's list.
+ */
+export const MAX_REACTIONS_PER_PERSON = 200;
+
 /** The messages a reaction can sit on: Flue's history ids. */
 export const REACTED_MESSAGE_ID_PATTERN = /^entry_[A-Za-z0-9_-]{1,400}$/;
 
@@ -57,6 +64,7 @@ export const MessageReactionErrorCode = Schema.Literals([
   "INVALID_REQUEST",
   "THREAD_NOT_SHARED",
   "THREAD_ARCHIVED",
+  "REACTION_LIMIT_REACHED",
   "MESSAGE_REACTIONS_UNAVAILABLE",
 ]);
 export type MessageReactionErrorCode = typeof MessageReactionErrorCode.Type;
@@ -69,6 +77,10 @@ export const MessageReactionErrorResponseSchema = Schema.Union([
     "Only a shared Thread's messages take reactions.",
   ),
   errorResponse("THREAD_ARCHIVED", "This Thread is archived."),
+  errorResponse(
+    "REACTION_LIMIT_REACHED",
+    "You have given as many reactions in this Thread as one person may.",
+  ),
   errorResponse(
     "MESSAGE_REACTIONS_UNAVAILABLE",
     "Reactions are temporarily unavailable.",

@@ -8,6 +8,7 @@ import {
   GitRemoteAliasInput,
   MAX_PROJECT_ADDITIONAL_REPOSITORIES,
   MAX_PROJECT_REMOTE_ALIASES,
+  OrbConnectionRef,
   ProjectDescription,
   ProjectId,
   ProjectNameInput,
@@ -26,6 +27,11 @@ export const UpdateProjectRequestSchema = Schema.Struct({
   name: Schema.optional(ProjectNameInput),
   description: Schema.optional(ProjectDescription),
   runnerProfileId: Schema.optional(RunnerProfileId),
+  /**
+   * The named Orb connection the size runs on; null for the first. A size
+   * sent without it clears the project's connection.
+   */
+  orbConnectionId: Schema.optional(Schema.NullOr(OrbConnectionRef)),
   /** Custom Ship needs a prompt, sent with it or already saved. */
   shipAction: Schema.optional(ProjectShipAction),
   shipPrompt: Schema.optional(ShipPrompt),

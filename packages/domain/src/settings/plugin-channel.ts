@@ -98,6 +98,12 @@ export const PluginChannel = Schema.Struct({
    * "receive": true }`.
    */
   receive: Schema.optional(Schema.Literal(true)),
+  /**
+   * What dx sends back to a conversation the kind brings in: `reply`, the
+   * agent's answer when its turn settles (`conversation.reply`). Only with
+   * `receive`.
+   */
+  updates: Schema.optional(Schema.Array(Schema.Literal("reply"))),
 });
 
 export type PluginChannel = typeof PluginChannel.Type;
@@ -117,6 +123,18 @@ export const channelTitle = (
 export const channelReceives = (
   channel: Pick<PluginChannel, "address" | "receive">,
 ): boolean => channel.receive === true && channelAddress(channel) === "account";
+
+/**
+ * A bound Thread's settled turn reaches the plugin: the agent's reply, a
+ * failure, or a stop.
+ */
+export const CONVERSATION_REPLY_EVENT = "conversation.reply";
+
+/** Whether a declared kind takes the agent's replies (`updates: ["reply"]`). */
+export const channelTakesReplies = (
+  channel: Pick<PluginChannel, "address" | "receive" | "updates">,
+): boolean =>
+  channelReceives(channel) && (channel.updates ?? []).includes("reply");
 
 /** At most this many kinds per plugin, each once. */
 export const MAX_PLUGIN_CHANNELS = 4;

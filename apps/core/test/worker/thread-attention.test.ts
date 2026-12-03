@@ -257,4 +257,85 @@ describe("Thread attention: unread, failed, and child activity", () => {
         .join("\n"),
     ).toMatchFileSnapshot("../../../../artifacts/thread-attention/sidebar.txt");
   });
+
+  it("marks unread parent and subthread seen when presence joins after a hidden turn settles", async () => {
+    const project = await createProjectViaApi("presence-seen");
+    const parent = (await createThreadViaApi(project.data.id)).data.id;
+    const child = (await createChild(project.data.id, parent)).data.id;
+
+    // Connect a realtime socket for the owner on the thread's audience.
+    const ownerIdRow = await env.DB.prepare(
+      "SELECT owner_user_id FROM threads WHERE id = ?",
+    )
+      .bind(parent)
+      .first<{ owner_user_id: string }>();
+    const ownerId = ownerIdRow?.owner_user_id ?? "";
+    expect(ownerId).not.toBe("");
+    const userAudience = `user:${ownerId}`;
+    const subscribe = await env.REALTIME_HUB.getByName(userAudience).fetch(
+      "https://realtime.internal/subscribe",
+      {
+        headers: {
+          upgrade: "websocket",
+          "x-dx-realtime-audience": userAudience,
+          "x-dx-realtime-participant": ownerId,
+          "x-dx-realtime-client": "00000000-0000-4000-8000-000000000701",
+        },
+      },
+    );
+    expect(subscribe.status).toBe(101);
+    const socket = subscribe.webSocket;
+    if (socket === null) throw new Error("Expected realtime WebSocket.");
+    const nextMsg = () =>
+      new Promise<Record<string, unknown>>((resolve) => {
+        socket.addEventListener(
+          "message",
+          (event) => resolve(JSON.parse(event.data as string)),
+          { once: true },
+        );
+      });
+    const ready = nextMsg();
+    socket.accept();
+    await ready;
+
+    // Both parent and subthread finish while the viewer is away / tab hidden.
+    await start(parent, "p-hidden-1");
+    await settle(parent, "p-hidden-1", "completed");
+    await start(child, "c-hidden-1");
+    await settle(child, "c-hidden-1", "completed");
+
+    expect(await listItem(parent)).toMatchObject({
+      unread: true,
+      childActivity: { working: 0, unread: 1, failed: 0 },
+    });
+    expect(await listItem(child)).toMatchObject({ unread: true });
+
+    // Returning to the tab re-joins presence on the parent: marks parent seen.
+    const parentSnapshot = nextMsg();
+    socket.send(
+      JSON.stringify({ type: "presence.join", topic: `thread:${parent}` }),
+    );
+    await parentSnapshot;
+    // Wait briefly for the markThreadOpened DB write inside presence.join.
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(await listItem(parent)).not.toHaveProperty("unread");
+    // Unseen subthread stays unread and parent still counts 1 unread child.
+    expect(await listItem(child)).toMatchObject({ unread: true });
+    expect(await listItem(parent)).toMatchObject({
+      childActivity: { working: 0, unread: 1, failed: 0 },
+    });
+
+    // Returning to / focusing the subthread joins its presence: marks child
+    // seen and clears parent's unread child count.
+    const childSnapshot = nextMsg();
+    socket.send(
+      JSON.stringify({ type: "presence.join", topic: `thread:${child}` }),
+    );
+    await childSnapshot;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(await listItem(child)).not.toHaveProperty("unread");
+    expect(await listItem(parent)).not.toHaveProperty("childActivity");
+
+    socket.close();
+  });
 });

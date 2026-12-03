@@ -1,8 +1,9 @@
 import type { ProjectViewerAccess } from "@dx/api";
-import type { Bindings } from "../http/types.js";
 import { activeMemberSql } from "../settings/members/membership-sql.js";
-import { syncGitHubCollaboratorGrants } from "../source-control/github/control-plane.js";
-import { grantReachesRepositorySql } from "../source-control/github/grants.js";
+import {
+  type SourceControlShape,
+  viewerAccessColumns,
+} from "../source-control/source-control.js";
 
 interface AccessRow {
   readonly id: string;
@@ -10,19 +11,24 @@ interface AccessRow {
   readonly authority_provider: string | null;
   readonly authority_owner_scope: string | null;
   readonly authority_owner_id: string | null;
-  readonly github_entitled: number;
-  readonly github_connected: number;
-  readonly bitbucket_connected: number;
+  /** The viewer's own connection, as `viewerAccessColumns` reads it. */
+  readonly [column: string]: unknown;
 }
+
+/** The viewer's own connection to a Project's provider, as columns. */
+const viewerSource = viewerAccessColumns(
+  "?1",
+  "authority.provider_repository_id",
+);
 
 const BATCH = 50;
 
 /**
  * Computes whether the user can manage each Project and start Threads in it,
  * from local D1 state only (no provider calls). A Project bound through
- * another member's grant needs the user's own connection: a GitHub grant whose
- * installation is entitled to the repository, or a live Bitbucket connection
- * (Bitbucket itself decides repository access at admission).
+ * another member's grant needs the user's own connection that reaches the
+ * repository, as the provider's own tables say (`viewerAccessColumns`).
+ * Example: a GitHub grant whose installation is entitled to the repository.
  */
 export const projectViewerAccess = async (
   db: D1Database,
@@ -45,27 +51,7 @@ export const projectViewerAccess = async (
                      THEN 1 ELSE 0 END AS can_manage,
                 authority.provider AS authority_provider,
                 authority.owner_scope AS authority_owner_scope,
-                authority.owner_id AS authority_owner_id,
-                EXISTS (
-                  SELECT 1 FROM github_owner_grant AS grant_row
-                    JOIN github_installation AS installation
-                      ON installation.installation_id = grant_row.installation_id
-                    JOIN github_installation_repository AS entitlement
-                      ON entitlement.installation_id = grant_row.installation_id
-                     AND entitlement.provider_repository_id = authority.provider_repository_id
-                   WHERE grant_row.owner_scope = 'personal' AND grant_row.owner_id = ?1
-                     AND grant_row.status = 'active' AND installation.status = 'active'
-                     AND entitlement.entitled = 1
-                     AND ${grantReachesRepositorySql()}
-                ) AS github_entitled,
-                EXISTS (
-                  SELECT 1 FROM github_owner_grant
-                   WHERE owner_scope = 'personal' AND owner_id = ?1 AND status = 'active'
-                ) AS github_connected,
-                EXISTS (
-                  SELECT 1 FROM bitbucket_connection
-                   WHERE user_id = ?1 AND status = 'active'
-                ) AS bitbucket_connected
+                authority.owner_id AS authority_owner_id${viewerSource.sql}
            FROM projects AS project
            LEFT JOIN project_repository AS repository
              ON repository.project_id = project.id
@@ -79,18 +65,24 @@ export const projectViewerAccess = async (
       .all<AccessRow>();
     for (const row of result.results) {
       const provider = row.authority_provider;
-      const threads: ProjectViewerAccess["threads"] =
+      const source =
         provider === null ||
         // A workspace-owned grant serves every active member.
         row.authority_owner_scope === "workspace" ||
-        row.authority_owner_id === userId ||
-        (provider === "github" && row.github_entitled === 1) ||
-        (provider === "bitbucket" && row.bitbucket_connected === 1) ||
-        (provider !== "github" && provider !== "bitbucket")
+        row.authority_owner_id === userId
+          ? "available"
+          : viewerSource.access(row, provider);
+      const threads: ProjectViewerAccess["threads"] =
+        provider === null || source === "available"
           ? { status: "available" }
-          : provider === "github" && row.github_connected === 1
-            ? { status: "no-repository-access", provider }
-            : { status: "connect", provider };
+          : {
+              status: source,
+              // Only a provider that registers its SQL reaches here.
+              provider: provider as Extract<
+                ProjectViewerAccess["threads"],
+                { readonly provider: unknown }
+              >["provider"],
+            };
       access.set(row.id, { canManage: row.can_manage === 1, threads });
     }
   }
@@ -98,23 +90,31 @@ export const projectViewerAccess = async (
 };
 
 /**
- * `projectViewerAccess`, after matching the user's collaborator grants to
- * GitHub (at most once a minute) when a GitHub Project shows no access: a
- * collaborator on a teammate's repository then sees it as available.
+ * `projectViewerAccess`, after refreshing the user's grants from others'
+ * connections (`SourceControl.refreshMemberGrants`) for each provider whose
+ * Project shows no repository access: a GitHub collaborator on a teammate's
+ * repository then sees it as available.
  */
 export const projectViewerAccessWithCollaborators = async (
-  bindings: Bindings,
+  sourceControl: Pick<SourceControlShape, "refreshMemberGrants">,
   db: D1Database,
   userId: string,
   projectIds: ReadonlyArray<string>,
 ) => {
   const access = await projectViewerAccess(db, userId, projectIds);
-  const missing = [...access.values()].some(
-    (entry) =>
-      entry.threads.status === "no-repository-access" &&
-      entry.threads.provider === "github",
+  const providers = new Set(
+    [...access.values()].flatMap((entry) =>
+      entry.threads.status === "no-repository-access"
+        ? [entry.threads.provider]
+        : [],
+    ),
   );
-  if (!missing) return access;
-  await syncGitHubCollaboratorGrants(bindings, db, userId, false);
+  if (providers.size === 0) return access;
+  for (const provider of providers)
+    await sourceControl.refreshMemberGrants({
+      provider,
+      userId,
+      missing: false,
+    });
   return projectViewerAccess(db, userId, projectIds);
 };

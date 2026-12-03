@@ -348,6 +348,8 @@ describe("Orb provider connections in workerd with real D1", () => {
         scope: "personal",
         account: "team-a",
         status: "ready",
+        connectionId: "e2b",
+        connectionName: "E2B",
         unavailableSizes: [],
       },
     ]);
@@ -705,9 +707,33 @@ describe("Orb provider connections in workerd with real D1", () => {
       query.trimStart().startsWith("INSERT INTO orb_connection"),
     );
     if (copy === undefined) throw new Error("migration copy not found");
-    await env.DB.prepare(copy).run();
+    // Into 0084's table, as it ran then; migration 0264 then copies it
+    // into named connections, as it runs on a deployment's D1.
+    const table = migration?.queries.find((query) =>
+      query.trimStart().startsWith("CREATE TABLE orb_connection"),
+    );
+    const named = env.TEST_MIGRATIONS.find(
+      ({ name }) => name === "0264_named_orb_connections.sql",
+    );
+    const rename = named?.queries.find((query) =>
+      query.trimStart().startsWith("INSERT INTO orb_connection"),
+    );
+    if (table === undefined || rename === undefined)
+      throw new Error("migration copies not found");
+    const aside = (query: string) =>
+      query.replace(/orb_connection \(/, "orb_connection_0264 (");
+    await env.DB.prepare(aside(table)).run();
+    await env.DB.prepare(aside(copy)).run();
+    await env.DB.prepare(rename).run();
+    await env.DB.prepare("DROP TABLE orb_connection_0264").run();
 
+    // It is the scope's first connection: the provider's ID and name, every size.
     expect(e2bOf((await call(solo, personal)).body.data).connection).toEqual({
+      id: "e2b",
+      name: "E2B",
+      sizes: ["a1.tiny", "a1.small", "a1.medium"],
+      values: {},
+      fullSizes: [],
       configuredAt: timestamp,
       account: "team-a",
       status: "ready",

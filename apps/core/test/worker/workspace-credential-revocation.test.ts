@@ -17,6 +17,7 @@ import {
   putMcpOAuthGrant,
 } from "../../src/settings/mcp-servers/secrets.js";
 import { settingsRoutes } from "../../src/settings/routes.js";
+import { requestSourceControl } from "../../src/source-control/source-control.js";
 import {
   TEST_CONFIG_ENCRYPTION_KEYS,
   TEST_GITHUB_APP_CONFIGURATION,
@@ -56,6 +57,11 @@ const executionContext = {
 const deleteWorkspace = () => {
   const app = new Hono<AppEnv>();
   app.use("*", requestId);
+  // The app builds the request's source control where it enters.
+  app.use("*", async (context, next) => {
+    requestSourceControl(context);
+    await next();
+  });
   app.use("*", async (context, next) => {
     context.set(
       "principal",

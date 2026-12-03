@@ -9,7 +9,7 @@ import { Schema } from "effect";
 import { type Context, Hono } from "hono";
 import { errorHandler, notFoundHandler } from "../http/http-errors.js";
 import type { AppEnv } from "../http/types.js";
-import { notificationRoutes } from "../notifications/routes.js";
+import { notificationRoutes } from "../notifications/notifications.js";
 import { projectRoutes } from "../projects/routes.js";
 import { settingsRoutes } from "../settings/routes.js";
 import { sharedThreadRoutes } from "../thread-sharing/routes.js";

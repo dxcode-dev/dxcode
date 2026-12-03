@@ -50,6 +50,12 @@ export interface MessageAuthorTag {
    */
   readonly automation?: MessageAutomation;
   /**
+   * The outside conversation's kind the message came from, such as
+   * `slack`, when a plugin brought it in (`conversations.receive`): the
+   * agent's reply goes back there. Only the server sets it.
+   */
+  readonly channel?: string;
+  /**
    * The Flue message a person commented on, when this message is their
    * comment that mentions dx (a Space's message comments). Only the server
    * sets it; clients show the message compactly, since the comment stays in
@@ -136,6 +142,7 @@ export const formatMessageAuthor = ({
   sourceThreadId,
   messageId,
   automation,
+  channel,
   commentOn,
   edited,
   rewound,
@@ -156,6 +163,8 @@ export const formatMessageAuthor = ({
   }${
     messageId === undefined ? "" : ` message_id="${escapeAttribute(messageId)}"`
   }${automation === undefined ? "" : ` automation="${automation}"`}${
+    channel === undefined ? "" : ` channel="${escapeAttribute(channel)}"`
+  }${
     commentOn === undefined ? "" : ` comment_on="${escapeAttribute(commentOn)}"`
   }${edited === true ? ' edited="true"' : ""}${
     rewound === true ? ' rewound="true"' : ""
@@ -221,6 +230,7 @@ export const parseMessageAuthor = (
   readonly sourceThreadId?: string;
   readonly messageId?: string;
   readonly automation?: MessageAutomation;
+  readonly channel?: string;
   readonly commentOn?: string;
   readonly edited?: true;
   readonly rewound?: true;
@@ -271,6 +281,7 @@ export const parseMessageAuthor = (
     fields.get("automation") === "email"
       ? { automation: fields.get("automation") as MessageAutomation }
       : {}),
+    ...(fields.get("channel") ? { channel: fields.get("channel") } : {}),
     ...(fields.get("comment_on")
       ? { commentOn: fields.get("comment_on") }
       : {}),

@@ -13,10 +13,17 @@ import { Context, Effect, Layer, Result, Schema } from "effect";
 import type { Context as HonoContext, MiddlewareHandler } from "hono";
 import type { AppEnv, Bindings } from "../http/types.js";
 import { threadPersistenceLogger } from "../logging.js";
+import {
+  requestSourceControl,
+  SourceControl,
+  type SourceControlShape,
+  sourceControlOf,
+} from "../source-control/source-control.js";
 import type { MessageAttribution } from "../thread-sharing/admission.js";
 import { threadOpenRefusalReply } from "./open-reply.js";
 import { ThreadOpenRequest } from "./open-request.js";
 
+export { markThreadOpened } from "./attention-d1.js";
 export { ownerPrincipal } from "./owner-principal.js";
 
 import type {
@@ -90,6 +97,8 @@ export interface ThreadOpenOptions {
   readonly runnerProfileId?: string;
   /** The person's paired machine a runner Thread runs on. */
   readonly runnerMachineId?: string;
+  /** The named Orb connection the Thread runs on. */
+  readonly orbConnectionId?: string;
   readonly visibility?: ThreadVisibility;
   /** An installed plugin's agent mode, `plugin:<plugin>/<key>`. */
   readonly pluginAgentMode?: string;
@@ -98,7 +107,7 @@ export interface ThreadOpenOptions {
   /** Who besides the actor the first message comes from. */
   readonly attribution?: Pick<
     MessageAttribution,
-    "sourceThreadId" | "automation"
+    "sourceThreadId" | "automation" | "channel"
   >;
   /** A Space's child: the person whose message made the Space start it. */
   readonly requestedBy?: UserId;
@@ -180,6 +189,13 @@ export interface ThreadsShape {
     threadId: string,
     options: AgentConversationObserveOptions,
   ) => Effect.Effect<AgentConversationObservation>;
+  /**
+   * The source-control service this layer's opens authorize through, built
+   * where the layer was (the entry's, else on first use). Work that a
+   * Threads service carries in, such as a webhook's delivery or an agent
+   * tool, reads providers through it instead of building its own.
+   */
+  readonly sourceControl?: () => SourceControlShape;
 }
 
 /** Keeps follow-up work running, as an ExecutionContext does. */
@@ -193,6 +209,11 @@ export interface ThreadsRun {
    * Orb: tests stand in for Flue's dispatch here.
    */
   readonly openRuntime?: Partial<ThreadOpenRuntime>;
+  /**
+   * The entry's source-control service, which every open authorizes a
+   * Project's source through. Unset, `fromEnv` builds one for this layer.
+   */
+  readonly sourceControl?: SourceControlShape;
 }
 
 /** What `openThread` opens, from the options, before it is decoded. */
@@ -204,6 +225,9 @@ const openRequest = (input: ThreadOpenOptions) => ({
   ...(input.runnerMachineId === undefined
     ? {}
     : { runnerMachineId: input.runnerMachineId }),
+  ...(input.orbConnectionId === undefined
+    ? {}
+    : { orbConnectionId: input.orbConnectionId }),
   ...(input.title === undefined ? {} : { title: input.title }),
   ...(input.keepTitle === true ? { keepTitle: true } : {}),
   ...(input.selection === undefined ? {} : { selection: input.selection }),
@@ -246,7 +270,12 @@ const logOpenWork = (cause: unknown) => {
 };
 
 const open =
-  (bindings: Bindings, run: ThreadsRun) => (input: ThreadOpenOptions) =>
+  (
+    bindings: Bindings,
+    run: ThreadsRun,
+    sourceControl: () => SourceControlShape,
+  ) =>
+  (input: ThreadOpenOptions) =>
     Effect.promise(async () => {
       const { InvalidThreadRequest, openThread } = await startModule();
       const decoded = Schema.decodeUnknownResult(ThreadOpenRequest)(
@@ -277,6 +306,7 @@ const open =
         },
         {
           env: bindings,
+          sourceControl: sourceControl(),
           executionCtx: () => ({
             waitUntil: (promise) => waitUntil(promise.catch(logOpenWork)),
           }),
@@ -337,10 +367,19 @@ export class Threads extends Context.Service<Threads, ThreadsShape>()(
       ...(run.waitUntil === undefined ? {} : { waitUntil: run.waitUntil }),
       ...(run.origin === undefined ? {} : { origin: run.origin }),
     };
+    // One source-control service for every open this layer makes and every
+    // caller that asks for it, built at first use: a layer that only posts
+    // never needs one.
+    let sourceControl = run.sourceControl;
+    const sourceControlForOpens = () => {
+      sourceControl ??= sourceControlOf(SourceControl.fromEnv(bindings));
+      return sourceControl;
+    };
     return Layer.succeed(
       Threads,
       Threads.of({
-        open: open(bindings, run),
+        open: open(bindings, run, sourceControlForOpens),
+        sourceControl: sourceControlForOpens,
         post: (input) =>
           posted(async () => (await postModule()).postThread(input, postRun)),
         resume: (input) =>
@@ -379,6 +418,7 @@ const requestWaitUntil = (context: HonoContext<AppEnv>) => {
 const requestThreads = (context: HonoContext<AppEnv>) => {
   const waitUntil = requestWaitUntil(context);
   return Threads.fromEnv(context.env, {
+    sourceControl: requestSourceControl(context),
     ...(waitUntil === undefined ? {} : { waitUntil }),
     origin: new URL(context.req.url).origin,
   });
@@ -417,6 +457,20 @@ export const withThreads = <A, E>(
       return yield* question(yield* Threads);
     }).pipe(Effect.provide(threads)),
   );
+
+/**
+ * The source-control service the Threads service carries (`sourceControl`),
+ * for code a Threads service was handed instead of a source-control one.
+ * Undefined for a stand-in service without it.
+ */
+export const threadsSourceControl = (
+  threads: ThreadsLayer,
+): SourceControlShape | undefined =>
+  Effect.runSync(
+    Effect.gen(function* () {
+      return yield* Threads;
+    }).pipe(Effect.provide(threads)),
+  ).sourceControl?.();
 
 /**
  * An open as `POST /v1/threads` answers it, status and body: for callers

@@ -856,3 +856,72 @@ a.model-routing-scope-content:focus-visible {
 .dx-button.claude-plan-refresh {
   margin: -4px -6px -4px 0;
 }
+
+/* A Custom URL's models with their limits and price (custom-model-details.tsx). */
+.routing-model-details {
+  display: grid;
+  gap: var(--space-1-5);
+}
+
+.routing-model-details-label {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.routing-model-details ul {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.routing-model-details li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+}
+
+.routing-model-details li + li {
+  border-top: 1px solid var(--border);
+}
+
+.routing-model-details-copy {
+  display: grid;
+  min-width: 0;
+}
+
+.routing-model-details-name {
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.routing-model-details-summary {
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+}
+
+.routing-model-spec-dialog {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.routing-model-details-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.routing-model-fill {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}

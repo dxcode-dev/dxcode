@@ -38,6 +38,8 @@ export interface InitialThreadCreationAttempt {
   readonly pluginThreadType?: string;
   readonly runnerProfileId?: RunnerProfileId;
   readonly runnerMachineId?: string;
+  /** The named Orb connection the Thread runs on. */
+  readonly orbConnectionId?: string;
   readonly visibility?: ThreadVisibility;
   readonly body: string;
   readonly attachmentIds: ReadonlyArray<string>;
@@ -79,6 +81,8 @@ export interface NewThreadCreationRequest {
   readonly selection?: ThreadModelSelection;
   readonly runnerProfileId?: RunnerProfileId;
   readonly runnerMachineId?: string;
+  /** The named Orb connection the Thread runs on. */
+  readonly orbConnectionId?: string;
   readonly claudeConnectionId?: string;
   readonly visibility?: ThreadVisibility;
   readonly initialMessage: InitialThreadMessage;
@@ -107,6 +111,7 @@ const sameRequest = (
   previous.pluginThreadType === next.pluginThreadType &&
   previous.runnerProfileId === next.runnerProfileId &&
   previous.runnerMachineId === next.runnerMachineId &&
+  previous.orbConnectionId === next.orbConnectionId &&
   previous.visibility === next.visibility &&
   previous.body === next.body &&
   previous.attachmentIds.length === next.attachmentIds.length &&
@@ -132,6 +137,7 @@ export async function submitNewThread({
   pluginThreadType,
   runnerProfileId,
   runnerMachineId,
+  orbConnectionId,
   visibility,
   projects,
   imageCollection,
@@ -161,6 +167,8 @@ export async function submitNewThread({
   readonly runnerProfileId?: RunnerProfileId;
   /** The person's machine a runner Thread starts on. */
   readonly runnerMachineId?: string;
+  /** The named Orb connection the Thread runs on. */
+  readonly orbConnectionId?: string;
   /** `workspace` shares the Thread with the workspace from its start. */
   readonly visibility?: ThreadVisibility;
   readonly projects: ReadonlyArray<ProjectData>;
@@ -233,6 +241,7 @@ export async function submitNewThread({
       ...(pluginThreadType === undefined ? {} : { pluginThreadType }),
       runnerProfileId,
       ...(runnerMachineId === undefined ? {} : { runnerMachineId }),
+      ...(orbConnectionId === undefined ? {} : { orbConnectionId }),
       ...(visibility === "workspace" ? { visibility } : {}),
       body,
       attachmentIds,
@@ -275,6 +284,7 @@ export async function submitNewThread({
             },
       ...(runnerProfileId === undefined ? {} : { runnerProfileId }),
       ...(runnerMachineId === undefined ? {} : { runnerMachineId }),
+      ...(orbConnectionId === undefined ? {} : { orbConnectionId }),
       ...(claudeConnectionId === undefined ? {} : { claudeConnectionId }),
       ...(pluginAgentMode === undefined ? {} : { pluginAgentMode }),
       ...(pluginThreadType === undefined ? {} : { pluginThreadType }),

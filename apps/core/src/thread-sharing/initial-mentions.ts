@@ -3,7 +3,7 @@ import { stripMessageAuthorTags } from "@dx/api";
 import type { ThreadId, UserId } from "@dx/domain";
 import type { Bindings } from "../http/types.js";
 import { threadSharingLogger } from "../logging.js";
-import { scheduleNotification } from "../notifications/publish.js";
+import { scheduleNotification } from "../notifications/notifications.js";
 import { scheduleRealtimeInvalidation } from "../realtime/publication.js";
 import { INITIAL_IDEMPOTENCY_KEY } from "../threads/initial-dispatch.js";
 import { classifyMessage, followThread, messageIdFor } from "./members.js";

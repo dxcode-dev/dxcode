@@ -17,6 +17,21 @@ import { DateTime, Effect, Layer, Match, Schema } from "effect";
 import { SqlClient } from "effect/sql/SqlClient";
 import { projectPersistenceLogger } from "../logging.js";
 import { violatesUniqueConstraint } from "../persistence/unique-constraint.js";
+import { projectGrantLive } from "../source-control/source-control.js";
+
+/** The grant an encoded authority names, as source control reads it. */
+const sourceGrant = (authority: typeof ProjectSourceAuthority.Encoded) => ({
+  provider: authority.provider,
+  grantId: authority.grantId ?? null,
+  ownerScope: authority.ownerScope,
+  ownerId: authority.ownerId,
+  installationId: authority.installationId ?? null,
+  providerWorkspaceId: authority.providerWorkspaceId ?? null,
+  providerRepositoryId: authority.providerRepositoryId,
+  authorizationEpoch: authority.authorizationEpoch,
+  installationEpoch: authority.installationEpoch,
+  policyRevision: authority.policyRevision,
+});
 
 const ProjectRow = Schema.Struct({
   id: Schema.String,
@@ -38,6 +53,7 @@ const ProjectRow = Schema.Struct({
   commit_author_email: Schema.String,
   signing_preference: Schema.String,
   runner_profile_id: Schema.String,
+  orb_connection_id: Schema.optional(Schema.NullOr(Schema.String)),
   public_code_enabled: Schema.Number,
   dx_co_author: Schema.Number,
   created_at: Schema.String,
@@ -105,6 +121,9 @@ const decodeProjectRows = (rows: ReadonlyArray<unknown>) =>
               },
               signingPreference: row.signing_preference,
               runnerProfileId: row.runner_profile_id,
+              ...(row.orb_connection_id == null
+                ? {}
+                : { orbConnectionId: row.orb_connection_id }),
               publicCodeEnabled: row.public_code_enabled === 1,
               dxCoAuthor: row.dx_co_author === 1,
             },
@@ -233,8 +252,8 @@ export const ProjectRepositoryD1 = Layer.effect(
                 id, owner_user_id, workspace_id, name,
                 ship_behavior, ship_prompt, commit_author_preference,
                 commit_author_name, commit_author_email,
-                signing_preference, runner_profile_id, public_code_enabled,
-                dx_co_author, created_at, updated_at
+                signing_preference, runner_profile_id, orb_connection_id,
+                public_code_enabled, dx_co_author, created_at, updated_at
               ) VALUES (
                 ${id}, ${ownerUserId}, ${snapshot.workspaceId ?? null},
                 ${PROJECTLESS_PROJECT_NAME},
@@ -245,6 +264,7 @@ export const ProjectRepositoryD1 = Layer.effect(
                 ${configuration.commitAuthor.email},
                 ${configuration.signingPreference},
                 ${configuration.runnerProfileId},
+                ${configuration.orbConnectionId ?? null},
                 ${configuration.publicCodeEnabled ? 1 : 0},
                 ${configuration.dxCoAuthor ? 1 : 0},
                 ${now}, ${now}
@@ -292,8 +312,8 @@ export const ProjectRepositoryD1 = Layer.effect(
                   id, owner_user_id, workspace_id, name, description, icon_key, revision,
                   ship_behavior, ship_prompt, commit_author_preference,
                   commit_author_name, commit_author_email,
-                  signing_preference, runner_profile_id, public_code_enabled,
-                  dx_co_author, created_at, updated_at
+                  signing_preference, runner_profile_id, orb_connection_id,
+                  public_code_enabled, dx_co_author, created_at, updated_at
                 )
                 VALUES (
                   ${encoded.id}, ${encoded.ownerUserId},
@@ -306,6 +326,7 @@ export const ProjectRepositoryD1 = Layer.effect(
                   ${encoded.configuration.commitAuthor.email},
                   ${encoded.configuration.signingPreference},
                   ${encoded.configuration.runnerProfileId},
+                  ${encoded.configuration.orbConnectionId ?? null},
                   ${encoded.configuration.publicCodeEnabled ? 1 : 0},
                   ${encoded.configuration.dxCoAuthor ? 1 : 0},
                   ${encoded.createdAt}, ${encoded.updatedAt}
@@ -373,50 +394,7 @@ export const ProjectRepositoryD1 = Layer.effect(
                       ${authority.installationEpoch}, ${authority.policyRevision},
                       ${encoded.createdAt}, ${encoded.updatedAt}
                     WHERE ${authority.provenance} = 'legacy'
-                       OR (${authority.provider} = 'github' AND EXISTS (
-                         SELECT 1 FROM github_owner_grant AS grant_row
-                         JOIN github_installation AS installation
-                           ON installation.installation_id = grant_row.installation_id
-                         JOIN github_installation_repository AS entitlement
-                           ON entitlement.installation_id = grant_row.installation_id
-                          AND entitlement.provider_repository_id = ${authority.providerRepositoryId}
-                         WHERE grant_row.id = ${authority.grantId ?? null}
-                           AND grant_row.owner_scope = ${authority.ownerScope}
-                           AND grant_row.owner_id = ${authority.ownerId}
-                           AND grant_row.status = 'active' AND installation.status = 'active'
-                           AND entitlement.entitled = 1
-                                 AND (grant_row.repository_scope = 'installation' OR EXISTS (
-                                   SELECT 1 FROM github_owner_repository_selection AS selection
-                                    WHERE selection.owner_grant_id = grant_row.id
-                                      AND selection.provider_repository_id = entitlement.provider_repository_id))
-                           AND COALESCE((SELECT epoch FROM github_authorization_epoch
-                             WHERE subject_kind = 'owner-grant' AND subject_id = grant_row.id), 1)
-                             = ${authority.authorizationEpoch}
-                           AND COALESCE((SELECT epoch FROM github_authorization_epoch
-                             WHERE subject_kind = 'installation'
-                               AND subject_id = grant_row.installation_id), 1)
-                             = ${authority.installationEpoch}
-                           AND CASE WHEN grant_row.owner_scope = 'workspace'
-                             THEN COALESCE((SELECT revision FROM workspace_policy
-                               WHERE workspace_id = grant_row.owner_id), 0) ELSE 0 END
-                             = ${authority.policyRevision}
-                       ))
-                       OR (${authority.provider} = 'bitbucket'
-                         AND ${authority.ownerScope} = 'personal'
-                         AND ${authority.installationId ?? null} IS NULL
-                         AND ${authority.installationEpoch} = 0
-                         AND ${authority.policyRevision} = 0
-                         AND EXISTS (
-                           SELECT 1 FROM bitbucket_connection AS connection
-                           JOIN bitbucket_repository AS entitlement
-                             ON entitlement.connection_id = connection.id
-                            AND entitlement.repository_id = ${authority.providerRepositoryId}
-                            AND entitlement.workspace_id = ${authority.providerWorkspaceId ?? null}
-                          WHERE connection.id = ${authority.grantId ?? null}
-                            AND connection.user_id = ${authority.ownerId}
-                            AND connection.status = 'active'
-                            AND connection.authorization_epoch = ${authority.authorizationEpoch}
-                         ))
+                       OR ${projectGrantLive(sql, sourceGrant(authority))}
                   `,
                     sql`
                     INSERT INTO source_admission_assertion (project_id)
@@ -627,6 +605,7 @@ export const ProjectRepositoryD1 = Layer.effect(
                 commit_author_email = ${encoded.configuration.commitAuthor.email},
                 signing_preference = ${encoded.configuration.signingPreference},
                 runner_profile_id = ${encoded.configuration.runnerProfileId},
+                orb_connection_id = ${encoded.configuration.orbConnectionId ?? null},
                 public_code_enabled = ${encoded.configuration.publicCodeEnabled ? 1 : 0},
                 dx_co_author = ${encoded.configuration.dxCoAuthor ? 1 : 0},
                 updated_at = ${encoded.updatedAt}
@@ -843,49 +822,7 @@ export const ProjectRepositoryD1 = Layer.effect(
                     ${authority.health.reason ?? null}, ${authority.authorizationEpoch},
                     ${authority.installationEpoch}, ${authority.policyRevision},
                     ${updatedAt}, ${updatedAt}
-                  WHERE (${authority.provider} = 'github' AND EXISTS (
-                    SELECT 1 FROM github_owner_grant AS grant_row
-                    JOIN github_installation AS installation
-                      ON installation.installation_id = grant_row.installation_id
-                    JOIN github_installation_repository AS entitlement
-                      ON entitlement.installation_id = grant_row.installation_id
-                     AND entitlement.provider_repository_id = ${authority.providerRepositoryId}
-                    WHERE grant_row.id = ${authority.grantId ?? null}
-                      AND grant_row.owner_scope = ${authority.ownerScope}
-                      AND grant_row.owner_id = ${authority.ownerId}
-                      AND grant_row.status = 'active' AND installation.status = 'active'
-                      AND entitlement.entitled = 1
-                                 AND (grant_row.repository_scope = 'installation' OR EXISTS (
-                                   SELECT 1 FROM github_owner_repository_selection AS selection
-                                    WHERE selection.owner_grant_id = grant_row.id
-                                      AND selection.provider_repository_id = entitlement.provider_repository_id))
-                      AND COALESCE((SELECT epoch FROM github_authorization_epoch
-                        WHERE subject_kind = 'owner-grant' AND subject_id = grant_row.id), 1)
-                        = ${authority.authorizationEpoch}
-                      AND COALESCE((SELECT epoch FROM github_authorization_epoch
-                        WHERE subject_kind = 'installation'
-                          AND subject_id = grant_row.installation_id), 1)
-                        = ${authority.installationEpoch}
-                      AND CASE WHEN grant_row.owner_scope = 'workspace'
-                        THEN COALESCE((SELECT revision FROM workspace_policy
-                          WHERE workspace_id = grant_row.owner_id), 0) ELSE 0 END
-                        = ${authority.policyRevision}
-                  )) OR (${authority.provider} = 'bitbucket'
-                    AND ${authority.ownerScope} = 'personal'
-                    AND ${authority.installationId ?? null} IS NULL
-                    AND ${authority.installationEpoch} = 0
-                    AND ${authority.policyRevision} = 0
-                    AND EXISTS (
-                      SELECT 1 FROM bitbucket_connection AS connection
-                      JOIN bitbucket_repository AS entitlement
-                        ON entitlement.connection_id = connection.id
-                       AND entitlement.repository_id = ${authority.providerRepositoryId}
-                       AND entitlement.workspace_id = ${authority.providerWorkspaceId ?? null}
-                     WHERE connection.id = ${authority.grantId ?? null}
-                       AND connection.user_id = ${authority.ownerId}
-                       AND connection.status = 'active'
-                       AND connection.authorization_epoch = ${authority.authorizationEpoch}
-                    ))
+                  WHERE ${projectGrantLive(sql, sourceGrant(authority))}
                   ON CONFLICT(project_id) DO UPDATE SET
                     provider = excluded.provider, owner_scope = excluded.owner_scope,
                     owner_id = excluded.owner_id, owner_grant_id = excluded.owner_grant_id,

@@ -27,7 +27,6 @@ import {
 } from "@flue/runtime";
 import { getLogger } from "@logtape/logtape";
 import { createAutomationTools } from "../automations/agent-tools.js";
-import { githubToken } from "../automations/github.js";
 import { createBugReportTools } from "../bug-reports/agent-tools.js";
 import {
   claudeCodeDxSandboxTool,
@@ -106,7 +105,7 @@ import {
 import {
   agentKeepsTool,
   agentPromptSection,
-} from "../plugins/agents/definition.js";
+} from "../plugins/agents/agents.js";
 import { bundledPluginTools } from "../plugins/bundled.js";
 import {
   refreshThreadDrafts,
@@ -118,7 +117,7 @@ import {
 import { createPluginToolTool } from "../plugins/drafts/plugin-tool.js";
 import { analyzeOnThreadRoute } from "../plugins/execution/media/analysis.js";
 import { createViewMediaTool } from "../plugins/execution/media/view-media.js";
-import type { RepositoryPluginSkill } from "../plugins/repository/repository-plugins.js";
+import type { RepositoryPluginSkill } from "../plugins/repository/repository.js";
 import { firstPartyPluginTools } from "../plugins/tools.js";
 import {
   type CodePluginRuntime,
@@ -147,6 +146,7 @@ import {
 import { createManageDxTool } from "../settings/manage-dx/tool.js";
 import type { McpAgentConnectionData } from "../settings/mcp-servers/execution.js";
 import { createSkillFileTool } from "../settings/skills/skill-file-tool.js";
+import { githubToken } from "../source-control/source-control.js";
 import {
   SPACE_CLAUDE_CODE_PREFACE,
   SPACE_KEPT_DX_TOOLS,

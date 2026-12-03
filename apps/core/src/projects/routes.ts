@@ -55,8 +55,6 @@ import {
 } from "@dx/api";
 import {
   type CanonicalGitRemoteAlias,
-  canonicalBitbucketRepositoryLocator,
-  canonicalGitHubRepositoryLocator,
   canonicalGitRemoteAlias,
   canonicalPublicGitRepositoryLocator,
   PersistenceUnavailable,
@@ -100,7 +98,12 @@ import { SettingsService } from "../settings/service.js";
 import { WorkspaceRepositoryD1 } from "../settings/workspace/repository-d1.js";
 import { WorkspacePolicyRepositoryD1 } from "../settings/workspace-policy/repository-d1.js";
 import { WorkspacePolicyService } from "../settings/workspace-policy/service.js";
-import { requestSourceControl } from "../source-control/source-control.js";
+import {
+  builtSourceControl,
+  defaultSourceControlProvider,
+  repositoryUrlProvider,
+  requestSourceControl,
+} from "../source-control/source-control.js";
 import { purgeDeletedThread } from "../thread-deletion/cleanup.js";
 import { deployedThreadCleanup } from "../thread-deletion/routes.js";
 import {
@@ -237,6 +240,14 @@ const remoteAliasesFrom = (
 
 export const projectRoutes = new Hono<AppEnv>();
 
+// The request's source-control service: the one `provideThreads` built where
+// the request entered the Worker, or, when a test mounts these routes alone,
+// built here once for the request.
+projectRoutes.use("*", async (context, next) => {
+  requestSourceControl(context);
+  await next();
+});
+
 const workspacePolicyLayerFor = (db: D1Database) => {
   const d1 = D1Client.layer({ db });
   const workspace = WorkspaceRepositoryD1(db).pipe(Layer.provide(d1));
@@ -326,6 +337,11 @@ projectRoutes.post("/", async (context) => {
       );
     }).pipe(Effect.provide(projectDefaultsLayersFor(db)));
     const source = input.source;
+    // The provider whose repository URLs a URL source kind names.
+    const urlProvider =
+      source !== undefined && "url" in source
+        ? repositoryUrlProvider(source.kind)
+        : undefined;
     const sourceBinding =
       source?.kind === "public-git-url"
         ? (() => {
@@ -339,20 +355,13 @@ projectRoutes.post("/", async (context) => {
               },
             };
           })()
-        : source?.kind === "github-url" || source?.kind === "bitbucket-url"
+        : source !== undefined && "url" in source && urlProvider !== undefined
           ? (() => {
-              const provider =
-                source.kind === "github-url"
-                  ? ("github" as const)
-                  : ("bitbucket" as const);
-              const locator =
-                provider === "github"
-                  ? canonicalGitHubRepositoryLocator(source.url)
-                  : canonicalBitbucketRepositoryLocator(source.url);
+              const locator = urlProvider.locator(source.url);
               if (locator === undefined) throw new InvalidProjectRequest();
               return {
                 repository: {
-                  provider,
+                  provider: urlProvider.provider,
                   bindingRevision: 1,
                   ...locator,
                 },
@@ -362,7 +371,7 @@ projectRoutes.post("/", async (context) => {
             ? undefined
             : yield* Effect.tryPromise({
                 try: () =>
-                  requestSourceControl(context).authorizeSource({
+                  builtSourceControl(context).authorizeSource({
                     // Workspace and private Projects bind a repository the
                     // creator reaches through their own personal grant.
                     owner: {
@@ -371,7 +380,7 @@ projectRoutes.post("/", async (context) => {
                     },
                     grantId: source.grantId,
                     repositoryId: source.providerRepositoryId,
-                    provider: source.provider ?? "github",
+                    provider: source.provider ?? defaultSourceControlProvider,
                     ...(source.workspaceId === undefined
                       ? {}
                       : { workspaceId: source.workspaceId }),
@@ -381,7 +390,7 @@ projectRoutes.post("/", async (context) => {
                   cause instanceof SourceControlProviderFailure
                     ? cause
                     : new SourceControlProviderFailure({
-                        provider: "github",
+                        provider: defaultSourceControlProvider,
                         retryable: true,
                       }),
               }).pipe(
@@ -616,7 +625,7 @@ projectRoutes.get("/", async (context) => {
     );
     const access = yield* Effect.promise(() =>
       projectViewerAccessWithCollaborators(
-        context.env,
+        builtSourceControl(context),
         db,
         context.get("principal").userId,
         page.items.map((project) => project.id),
@@ -710,7 +719,7 @@ projectRoutes.get("/:projectId", async (context) => {
     );
     const access = yield* Effect.promise(() =>
       projectViewerAccessWithCollaborators(
-        context.env,
+        builtSourceControl(context),
         db,
         context.get("principal").userId,
         [project.id],
@@ -858,11 +867,11 @@ projectRoutes.put("/:projectId/source", async (context) => {
     }
     const authorized = yield* Effect.tryPromise({
       try: () =>
-        requestSourceControl(context).authorizeSource({
+        builtSourceControl(context).authorizeSource({
           owner,
           grantId: input.grantId,
           repositoryId: input.providerRepositoryId,
-          provider: input.provider ?? "github",
+          provider: input.provider ?? defaultSourceControlProvider,
           ...(input.workspaceId === undefined
             ? {}
             : { workspaceId: input.workspaceId }),
@@ -872,7 +881,7 @@ projectRoutes.put("/:projectId/source", async (context) => {
         cause instanceof SourceControlProviderFailure
           ? cause
           : new SourceControlProviderFailure({
-              provider: "github",
+              provider: defaultSourceControlProvider,
               retryable: true,
             }),
     });
@@ -1070,9 +1079,22 @@ projectRoutes.patch("/:projectId", async (context) => {
             });
           }).pipe(Effect.provide(workspacePolicyLayerFor(db)));
         }
+        // A size sent without a connection runs on the first one.
+        const { orbConnectionId: _previous, ...rest } = configuration;
         configuration = {
-          ...configuration,
+          ...rest,
           runnerProfileId: input.runnerProfileId,
+          ...(input.orbConnectionId == null
+            ? {}
+            : { orbConnectionId: input.orbConnectionId }),
+        };
+      } else if (input.orbConnectionId !== undefined) {
+        const { orbConnectionId: _previous, ...rest } = configuration;
+        configuration = {
+          ...rest,
+          ...(input.orbConnectionId === null
+            ? {}
+            : { orbConnectionId: input.orbConnectionId }),
         };
       }
       // Custom Ship sends the prompt sent with it or the one already saved;

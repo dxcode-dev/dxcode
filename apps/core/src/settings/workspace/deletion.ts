@@ -1,9 +1,15 @@
 import type { DeleteWorkspaceData, DeleteWorkspaceRequest } from "@dx/api";
 import type { ThreadId } from "@dx/domain";
 import { deleteSchedulesOfThreads } from "../../automations/schedules.js";
+import { deleteWorkspaceSubscriptions } from "../../automations/subscriptions.js";
+import {
+  deleteConversationsOfRemovedInstalls,
+  deleteConversationsOfThreads,
+} from "../../conversations/receive.js";
 import { deleteWorkspaceVocabulary } from "../../dictation/vocabulary.js";
 import { settingsAuditLogger } from "../../logging.js";
 import { deleteWorkspaceProjects } from "../../projects/deletion.js";
+import { workspaceDeletionStatements } from "../../source-control/source-control.js";
 import { threadsOfWorkspace } from "../../thread-deletion/thread-selection.js";
 import { tombstoneStatements } from "../../thread-deletion/tombstone.js";
 import { pruneUnreadableDrafts } from "../../threads/thread-draft-store.js";
@@ -139,11 +145,9 @@ export const deleteWorkspace = async (
     ),
     // Nothing wakes a kept Thread or starts one in a deleted Project.
     deleteSchedulesOfThreads(db, threadsOfWorkspace(workspaceId)),
-    statement(
-      `DELETE FROM github_subscription
-        WHERE thread_id IN (${workspaceThreads})
-           OR project_id IN (${workspaceProjects})`,
-    ),
+    deleteWorkspaceSubscriptions(db, workspaceId),
+    // Their conversations end: an archived-for-good Thread takes no message.
+    ...deleteConversationsOfThreads(db, threadsOfWorkspace(workspaceId)),
     deleteWorkspaceProjects(db, workspaceId, now),
     // Secrets and keys.
     deleteWorkspaceVariables(db, workspaceId),
@@ -175,32 +179,18 @@ export const deleteWorkspace = async (
               revoked_at = ?2, updated_at = ?2
         WHERE owner_scope = 'workspace' AND owner_id = ?1`,
     ),
-    ...[
-      "integration_oauth_transaction",
-      "github_setup_transaction",
-      "github_oauth_transaction",
-    ].map((table) =>
-      statement(
-        `DELETE FROM ${table}
-          WHERE verifier_reference_id IN (
-            SELECT id FROM integration_credential
-             WHERE owner_scope = 'workspace' AND owner_id = ?1)`,
-      ),
+    statement(
+      `DELETE FROM integration_oauth_transaction
+        WHERE verifier_reference_id IN (
+          SELECT id FROM integration_credential
+           WHERE owner_scope = 'workspace' AND owner_id = ?1)`,
     ),
+    // Each source-control provider's own rows. Its ceremony deletes read
+    // the credentials, so these run before those are deleted.
+    ...workspaceDeletionStatements(db, workspaceId, now),
     statement(
       `DELETE FROM integration_credential
         WHERE owner_scope = 'workspace' AND owner_id = ?1`,
-    ),
-    statement(
-      `DELETE FROM github_owner_repository_selection
-        WHERE owner_grant_id IN (
-          SELECT id FROM github_owner_grant
-           WHERE owner_scope = 'workspace' AND owner_id = ?1)`,
-    ),
-    statement(
-      `UPDATE github_owner_grant SET status = 'disconnected', updated_at = ?2
-        WHERE owner_scope = 'workspace' AND owner_id = ?1
-          AND status != 'disconnected'`,
     ),
     statement(
       `UPDATE external_api_application_credential SET revoked_at = ?2
@@ -228,6 +218,8 @@ export const deleteWorkspace = async (
       `UPDATE trusted_plugin SET enabled = 0, removed_at = ?2, updated_at = ?2
         WHERE scope = 'workspace' AND target_id = ?1 AND removed_at IS NULL`,
     ),
+    // Its installs' conversations go with them.
+    ...deleteConversationsOfRemovedInstalls(db, { workspaceId }, now),
     statement(
       `DELETE FROM plugin_catalog WHERE scope = 'workspace' AND target_id = ?1`,
     ),

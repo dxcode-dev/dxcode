@@ -54,6 +54,9 @@ export const moveProject = async (
         .prepare(
           `UPDATE projects
               SET workspace_id = ?2, updated_at = ?3,
+                  -- A size that changes drops the connection it ran on.
+                  orb_connection_id = CASE WHEN runner_profile_id = ?6
+                    THEN orb_connection_id END,
                   runner_profile_id = ?6, public_code_enabled = ?7,
                   revision = revision + 1
             WHERE id = ?1 AND owner_user_id = ?4 AND revision = ?5

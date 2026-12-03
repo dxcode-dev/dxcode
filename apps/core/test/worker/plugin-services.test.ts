@@ -848,6 +848,22 @@ describe("plugin services", () => {
     expect(
       await request("POST", "/threads", { prompt: "Look.", key: 5 }),
     ).toMatchObject({ status: 400, body: { error: { code: "bad-key" } } });
+    // A field over its length, which the schema refuses `too_large`, keeps
+    // the path's own code too.
+    for (const [input, code] of [
+      [{ prompt: "x".repeat(32_001) }, "too-long"],
+      [{ prompt: "Look.", key: "k".repeat(201) }, "bad-key"],
+      [{ prompt: "Look.", title: "t".repeat(201) }, "bad-title"],
+    ] as const)
+      expect(await request("POST", "/threads", input)).toMatchObject({
+        status: 400,
+        body: { error: { code } },
+      });
+    expect(
+      await request("POST", "/threads/thr_any/messages", {
+        text: "x".repeat(30_001),
+      }),
+    ).toMatchObject({ status: 400, body: { error: { code: "too-long" } } });
     // The path takes a null ttlSeconds as absent, as it always did.
     expect(
       (

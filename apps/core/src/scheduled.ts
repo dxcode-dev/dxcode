@@ -18,9 +18,11 @@ import {
   threadPersistenceLogger,
   threadStorageLogger,
 } from "./logging.js";
-import { THREAD_SWEEP_CRON } from "./notifications/snooze-cron.js";
-import { sweepSnoozeWakes } from "./notifications/snooze-wake.js";
-import { pruneRateAdmissions } from "./plugins/rates/admission.js";
+import {
+  sweepSnoozeWakes,
+  THREAD_SWEEP_CRON,
+} from "./notifications/notifications.js";
+import { pruneRateAdmissions } from "./plugins/rates/rates.js";
 import { sweepPluginServices } from "./plugins/services/lifecycle.js";
 import { pluginServiceLogger } from "./plugins/services/log.js";
 import { sweepServiceSchedules } from "./plugins/services/schedules.js";
@@ -175,17 +177,37 @@ export const scheduled = (
       Promise.all([
         import("./conversations/receive.js"),
         import("./thread-sharing/service.js"),
+        import("./notifications/notifications.js"),
       ])
         .then(
-          ([
-            { sweepConversationMessages },
+          async ([
+            { sweepConversationMessages, sweepConversationReplies },
             { ownerWorkspaceId, shareChannelThread },
-          ]) =>
-            sweepConversationMessages(
+            {
+              conversationReplyRunner,
+              conversationTurnResolver,
+              runProviderEvent,
+            },
+          ]) => {
+            const runReply = conversationReplyRunner({
+              db,
+              runEvent: (provider, event, payload, timeoutMs) =>
+                runProviderEvent(
+                  bindings,
+                  db,
+                  provider,
+                  event,
+                  payload,
+                  timeoutMs,
+                ),
+            });
+            await sweepConversationMessages(
               {
                 db,
+                runReply,
                 threads: (question) => withThreads(threads, question),
                 actorOf: ownerPrincipal,
+                origin: bindings.DX_AUTH_URL?.trim().replace(/\/+$/, "") ?? "",
                 ownerWorkspace: (userId) =>
                   ownerWorkspaceId(db, userId as UserId),
                 shareWithWorkspace: (share) =>
@@ -196,7 +218,17 @@ export const scheduled = (
                   }),
               },
               controller.scheduledTime,
-            ),
+            );
+            // Then the replies, those for messages it gave up on included.
+            await sweepConversationReplies(
+              {
+                db,
+                runReply,
+                resolveTurn: conversationTurnResolver(threads),
+              },
+              controller.scheduledTime,
+            );
+          },
         )
         .catch((cause) =>
           conversationLogger.error("Conversation message sweep failed.", {

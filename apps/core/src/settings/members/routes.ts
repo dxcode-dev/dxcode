@@ -22,6 +22,7 @@ import { readBoundedJson } from "../../http/bounded-body.js";
 import type { AppEnv } from "../../http/types.js";
 import { httpErrorLogger } from "../../logging.js";
 import { closeDepartedRealtimeMembers } from "../../realtime/publication.js";
+import { builtSourceControl } from "../../source-control/source-control.js";
 import { purgeDeletedThread } from "../../thread-deletion/cleanup.js";
 import { deployedThreadCleanup } from "../../thread-deletion/routes.js";
 import { workspaceCredentialRevoker } from "../workspace/credential-revocation.js";
@@ -234,7 +235,7 @@ workspaceMemberRoutes.post("/delete", (c) =>
       database(c),
       viewer,
       input,
-      await workspaceCredentialRevoker(c.env),
+      await workspaceCredentialRevoker(c.env, builtSourceControl(c)),
     );
     releaseThreads(c, deletion.runningKeptThreadIds);
     const pending = [...deletion.deletedThreads];

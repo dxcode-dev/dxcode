@@ -55,7 +55,7 @@ export interface ProviderDefinition {
   readonly connectionOnly?: true;
   /**
    * Served by the deployment's own upstreams through a registered source
-   * (`speech/deployment-speech.ts`), never by a binding: it is the
+   * (`deployment-speech.ts`), never by a binding: it is the
    * deployment provider exactly when that source serves an upstream, and
    * takes precedence over a `deploymentSecret` provider then.
    */

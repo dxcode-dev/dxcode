@@ -204,7 +204,8 @@ const filterClauses = (
     clauses.push(`EXISTS (SELECT 1 FROM thread_github_link AS link
       WHERE link.thread_id = thread.id
         AND link.repository_key = ${parameters.add(filters.issue.repository)}
-        AND link.number = ${parameters.add(filters.issue.number)})`);
+        AND link.number = ${parameters.add(filters.issue.number)}
+        AND link.provider = 'github')`);
   if (filters.pinned !== undefined)
     clauses.push(
       filters.pinned

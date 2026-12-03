@@ -15,6 +15,7 @@ export const APP_ROUTE_PATHS = [
   "/signin",
   "/signup",
   "/join/$token",
+  "/link-account/$token",
   "/welcome",
   "/welcome/tour",
   "/native-sign-in",

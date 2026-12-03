@@ -1,4 +1,9 @@
-import type { OrbProviderConnectionData, OrbProviderData } from "@dx/api";
+import type {
+  OrbProviderConnectionData,
+  OrbProviderData,
+  OrbProviderListData,
+} from "@dx/api";
+import type { OrbProviderAction } from "./orb-providers-mutations.js";
 
 type Scope = "personal" | "workspace";
 
@@ -8,7 +13,8 @@ export const preparationStep = (connection: OrbProviderConnectionData) =>
     ? "Preparing…"
     : `${connection.progress.step} (${connection.progress.done} of ${connection.progress.total})`;
 
-const connectionState = (
+/** Whose account a connection is and where it stands, in a few words. */
+export const orbConnectionState = (
   connection: OrbProviderConnectionData,
   owner: string,
   sizes: number,
@@ -25,9 +31,13 @@ const connectionState = (
   if (connection.status === "failed") return "Setup failed";
   const refused = connection.unavailableSizes.length;
   // The account's plan refused some sizes; the dialog says which and why.
-  return refused === 0 || sizes === 0
-    ? named
-    : `${named} · ${sizes - refused} of ${sizes} sizes`;
+  const state =
+    refused === 0 || sizes === 0
+      ? named
+      : `${named} · ${sizes - refused} of ${sizes} sizes`;
+  // A server with no room now still works: its sizes show as full.
+  const full = connection.fullSizes ?? [];
+  return full.length === 0 ? state : `${state} · Full: ${full.join(", ")}`;
 };
 
 /**
@@ -39,13 +49,13 @@ export const orbProviderSource = (
   scope: Scope,
 ): string => {
   if (provider.connection !== null)
-    return connectionState(
+    return orbConnectionState(
       provider.connection,
       scope === "personal" ? "Your account" : "Workspace account",
       provider.sizes.length,
     );
   if (provider.workspaceConnection !== null)
-    return connectionState(
+    return orbConnectionState(
       provider.workspaceConnection,
       "Workspace account",
       provider.sizes.length,
@@ -65,4 +75,24 @@ export const orbFieldPlaceholder = (
     return "Using the workspace's account";
   if (provider.deployment) return "Using the deployment's account";
   return field.placeholder ?? "";
+};
+
+/** Resolves to the error message, or undefined when the action succeeded. */
+export type OrbConnectionRun = (
+  action: OrbProviderAction,
+  success: string,
+) => Promise<string | undefined>;
+
+/** A provider's connections: the scope's own, else the workspace's. */
+export const shownConnections = (
+  data: Pick<OrbProviderListData, "scope">,
+  provider: OrbProviderData,
+): {
+  readonly own: boolean;
+  readonly connections: ReadonlyArray<OrbProviderConnectionData>;
+} => {
+  const own = provider.connections ?? [];
+  if (own.length > 0 || data.scope === "workspace")
+    return { own: true, connections: own };
+  return { own: false, connections: provider.workspaceConnections ?? [] };
 };

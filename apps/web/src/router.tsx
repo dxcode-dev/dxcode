@@ -138,6 +138,11 @@ const page = {
     () => import("./features/settings/members/join-workspace-page.js"),
     "JoinWorkspacePage",
   ),
+  // Where a plugin sends the browser after an outside sign-in.
+  accountLink: lazyRouteComponent(
+    () => import("./features/settings/notifications/account-link-confirm.js"),
+    "AccountLinkPage",
+  ),
   // A new account's setup, and the thread tour.
   welcome: lazyRouteComponent(
     () => import("./welcome-route.js"),
@@ -879,6 +884,14 @@ const joinWorkspaceRoute = createRoute({
   component: page.joinWorkspace,
 });
 
+// Confirm an account a plugin's sign-in proved, such as Slack: shown once,
+// in the browser that pressed Connect.
+const accountLinkRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/link-account/$token",
+  component: page.accountLink,
+});
+
 const welcomeRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/welcome",
@@ -967,6 +980,7 @@ const routeTree = rootRoute.addChildren([
   workspaceSettingsRoute,
   workspaceSettingsSectionRoute,
   joinWorkspaceRoute,
+  accountLinkRoute,
   welcomeRoute,
   threadTourRoute,
   nativeSignInRoute,

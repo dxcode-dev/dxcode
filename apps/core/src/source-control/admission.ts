@@ -59,7 +59,6 @@ export const authorizeSource = async (
     readonly provider: string;
     readonly workspaceId?: string;
     readonly readFiles?: ReadFilesRequest;
-    readonly fetcher?: typeof fetch;
     readonly waitUntil?: (promise: Promise<unknown>) => void;
   },
 ): Promise<AuthorizedSource> => {
@@ -71,7 +70,6 @@ export interface ProjectSourceInput {
   readonly projectId: string;
   readonly ownerUserId: string;
   readonly preferredGrantId?: string;
-  readonly fetcher?: typeof fetch;
   readonly waitUntil?: (promise: Promise<unknown>) => void;
 }
 
@@ -209,7 +207,6 @@ const checkProjectSource = async (
       ? {}
       : { workspaceId: target.workspaceId }),
     ...(input.readFiles === undefined ? {} : { readFiles: input.readFiles }),
-    fetcher: input.fetcher,
     waitUntil: input.waitUntil,
   });
   return {
@@ -224,7 +221,6 @@ export const authorizeThreadSource = async (
   input: {
     readonly threadId: string;
     readonly ownerUserId: string;
-    readonly fetcher?: typeof fetch;
     readonly waitUntil?: (promise: Promise<unknown>) => void;
   },
 ) => {
@@ -257,7 +253,6 @@ export const authorizeThreadSource = async (
     await recheck({
       threadId: input.threadId,
       ownerUserId: input.ownerUserId,
-      ...(input.fetcher === undefined ? {} : { fetcher: input.fetcher }),
     });
     return;
   }
@@ -265,7 +260,6 @@ export const authorizeThreadSource = async (
     projectId: String(row.project_id),
     ownerUserId: input.ownerUserId,
     preferredGrantId: String(row.owner_grant_id),
-    fetcher: input.fetcher,
     waitUntil: input.waitUntil,
   });
   if (
@@ -395,7 +389,6 @@ export const readProjectRepository = <A>(
             ...(target.workspaceId === undefined
               ? {}
               : { workspaceId: target.workspaceId }),
-            ...(input.fetcher === undefined ? {} : { fetcher: input.fetcher }),
             ...(input.waitUntil === undefined
               ? {}
               : { waitUntil: input.waitUntil }),

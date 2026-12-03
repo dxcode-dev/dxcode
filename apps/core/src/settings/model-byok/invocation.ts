@@ -2,7 +2,9 @@ import { DurableObject } from "cloudflare:workers";
 import {
   CLAUDE_CODE_PROVIDER_ID,
   ClaudePlanReading,
+  type CustomApiFormat,
   claudePlanLimitText,
+  normalizeCustomModelBaseUrl,
   type StoredModelConnection,
   ThreadModelSelection,
   UsagePriceMetadata,
@@ -64,6 +66,8 @@ import {
 import {
   bedrockProbeModel,
   keyCheckRequest,
+  modelListRequest,
+  parseDiscoveredModels,
   probeBedrock,
   probeHealth,
 } from "../model-routing/connection-probe.js";
@@ -96,6 +100,7 @@ import {
   loadLiveCatalog,
   recordDiscoveredModels,
 } from "../model-routing/live-catalog.js";
+import { connectionModelSpec } from "../model-routing/resolver.js";
 import {
   ClaudePlanUnavailable,
   connectionModel,
@@ -111,7 +116,10 @@ import {
 } from "../model-subscriptions/github-copilot/provider.js";
 import { PersonalModelSubscriptionRepositoryD1 } from "../model-subscriptions/repository-d1.js";
 import { PersonalModelSubscriptionService } from "../model-subscriptions/service.js";
-import { deploymentUsagePrice } from "../usage/pricing.js";
+import {
+  connectionUsagePrice,
+  deploymentUsagePrice,
+} from "../usage/pricing.js";
 import {
   recordDxCompletionUsage,
   recordPluginModelUsage,
@@ -205,17 +213,27 @@ const runFailure = (
 
 /** A classified failure that `#fetch` answers as `failureResponse`. */
 /**
- * A dx route's deployment price when it is pinned. Its turns are charged at
- * it when the live configuration no longer prices the model, such as one
- * the admin disabled while the turn ran.
+ * The price a route is pinned at: a dx route's deployment price, charged
+ * when the live configuration no longer prices the model (such as one the
+ * admin disabled while the turn ran); or the price a person entered for a
+ * Custom URL model, recorded but never charged.
  */
-const pinnedDxPrice = (route: {
+const pinnedRoutePrice = (route: {
   readonly connection: StoredModelConnection;
-  readonly model: { readonly id: string };
+  readonly model: Pick<Model<Api>, "id" | "provider" | "cost">;
 }) =>
   isDxConnection(route.connection)
     ? deploymentUsagePrice(DX_PROVIDER_ID, route.model.id)
-    : undefined;
+    : connectionModelSpec(
+          route.connection,
+          `${route.model.provider}/${route.model.id}`,
+        ) === undefined
+      ? undefined
+      : connectionUsagePrice(
+          route.model.provider,
+          route.model.id,
+          route.model.cost,
+        );
 
 /** A dx model call's hold on its owner's balance (#2372). */
 interface CallHold {
@@ -510,6 +528,17 @@ interface StreamEnvelope {
 interface CheckEnvelope {
   readonly target: { scope: string; id: string };
   readonly connectionId: string;
+}
+
+/** `/list-models`: a saved Custom URL, or one being added with its key. */
+interface ListModelsEnvelope {
+  readonly target: { scope: string; id: string };
+  readonly connectionId?: string;
+  readonly draft?: {
+    readonly baseUrl: string;
+    readonly format: CustomApiFormat;
+    readonly apiKey: string;
+  };
 }
 
 /**
@@ -972,7 +1001,7 @@ export class ByokCredentialCoordinatorObject extends DurableObject<Bindings> {
   }
 
   #storeUsageAttribution(pin: SubmissionRoute) {
-    const price = pinnedDxPrice(pin);
+    const price = pinnedRoutePrice(pin);
     return storeSubmissionUsageAttribution(
       this.ctx.storage,
       pin.threadId,
@@ -2079,7 +2108,7 @@ export class ByokCredentialCoordinatorObject extends DurableObject<Bindings> {
     // a turn, so it starts only while the owner's balance is above the floor.
     const hold = await this.#refuseUnpaidDxModel(route, true);
     try {
-      const pinnedPrice = pinnedDxPrice(route);
+      const pinnedPrice = pinnedRoutePrice(route);
       const credential = await loadConnectionCredential(
         this.#db(),
         route.connection,
@@ -2505,6 +2534,94 @@ export class ByokCredentialCoordinatorObject extends DurableObject<Bindings> {
     return jsonResponse({ health }, 200);
   }
 
+  /**
+   * The models a Custom URL's endpoint lists, with the limits and prices
+   * its list reports, read with its stored key or the key being added. The
+   * endpoint policy, public DNS, and no redirects apply as in an access
+   * check; the answer never carries the key.
+   */
+  async #handleListModels(envelope: ListModelsEnvelope) {
+    let endpoint: { providerId: string; api: string; baseUrl: string };
+    let apiKey: string | undefined;
+    let headers: ReadonlyArray<{ name: string; value: string }> = [];
+    if (envelope.connectionId !== undefined) {
+      const connection = await loadConnectionForTarget(
+        this.#db(),
+        envelope.target as StoredModelConnection["target"],
+        envelope.connectionId,
+      );
+      if (
+        connection?.kind !== "custom" ||
+        connection.baseUrl === undefined ||
+        connection.format === undefined
+      )
+        return jsonResponse({ code: "CONNECTION_NOT_FOUND" }, 404);
+      try {
+        this.#validateEndpoint(connection);
+      } catch {
+        return jsonResponse({ code: "ENDPOINT_NOT_ALLOWED" }, 400);
+      }
+      apiKey = await connectionApiKey(
+        this.#db(),
+        await this.#loadKeyring(),
+        connection,
+      );
+      if (apiKey === undefined)
+        return jsonResponse({ code: "CREDENTIAL_UNAVAILABLE" }, 409);
+      endpoint = {
+        providerId: connection.providerId,
+        api: connection.format,
+        baseUrl: normalizeCustomModelBaseUrl(
+          connection.format,
+          connection.baseUrl,
+        ),
+      };
+      headers = connection.headers;
+    } else if (envelope.draft !== undefined) {
+      const allowed = validateAllowedModelEndpoint(
+        envelope.draft.baseUrl,
+        this.env.DX_MODEL_ENDPOINT_ALLOWLIST,
+      );
+      if ("error" in allowed)
+        return jsonResponse({ code: "ENDPOINT_NOT_ALLOWED" }, 400);
+      apiKey = envelope.draft.apiKey;
+      endpoint = {
+        providerId: "dx-custom",
+        api: envelope.draft.format,
+        baseUrl: normalizeCustomModelBaseUrl(
+          envelope.draft.format,
+          envelope.draft.baseUrl,
+        ),
+      };
+    } else {
+      return jsonResponse({ code: "CONNECTION_NOT_FOUND" }, 404);
+    }
+    const request = modelListRequest(endpoint, apiKey, headers);
+    if (request === undefined)
+      return jsonResponse({ code: "MODEL_LIST_UNREADABLE" }, 502);
+    const response = await upstreamFetchCall(request.url, {
+      method: "GET",
+      headers: { ...request.headers },
+      redirect: "manual",
+      signal: AbortSignal.timeout(15_000),
+    }).catch((error: unknown) =>
+      error instanceof Error && error.message === "ENDPOINT_NOT_ALLOWED"
+        ? ("ENDPOINT_NOT_ALLOWED" as const)
+        : undefined,
+    );
+    if (!(response instanceof Response) || !response.ok) {
+      if (response instanceof Response)
+        void response.body?.cancel().catch(() => undefined);
+      return jsonResponse({ code: probeHealth(response).code }, 502);
+    }
+    const models = parseDiscoveredModels(
+      await response.json().catch(() => undefined),
+    );
+    return models === undefined
+      ? jsonResponse({ code: "MODEL_LIST_UNREADABLE" }, 502)
+      : jsonResponse({ models }, 200);
+  }
+
   async #probeJsonGet(
     url: string,
     headers: Record<string, string>,
@@ -2625,6 +2742,8 @@ export class ByokCredentialCoordinatorObject extends DurableObject<Bindings> {
           );
         case "/check":
           return await this.#handleCheck(envelope as CheckEnvelope);
+        case "/list-models":
+          return await this.#handleListModels(envelope as ListModelsEnvelope);
         case "/claude-code-credential":
           return await this.#handleClaudeCodeCredential(
             envelope as ModelEnvelope,

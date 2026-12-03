@@ -3,7 +3,7 @@ import type {
   QuickJSDeferredPromise,
   QuickJSHandle,
 } from "quickjs-emscripten-core";
-import { getCodeWasm } from "../code/providers/wasm.js";
+import { getCodeWasm } from "../code/code.js";
 import type { PluginCallInfo, PluginCalls } from "./host.js";
 import { RUNTIME_MODULE } from "./runtime.js";
 

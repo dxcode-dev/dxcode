@@ -24,6 +24,14 @@ export const ThreadOpenRequest = Schema.Struct({
   runnerProfileId: Schema.optional(RunnerProfileId),
   /** The person's paired machine a runner Thread runs on. */
   runnerMachineId: Schema.optional(RunnerMachineId),
+  /** The named Orb connection the Thread runs on. */
+  orbConnectionId: Schema.optional(
+    Schema.String.check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(64),
+      Schema.isPattern(/^[a-z0-9][a-z0-9_-]*$/),
+    ),
+  ),
   title: Schema.optional(ThreadTitle),
   /** The title is final: no title is generated. */
   keepTitle: Schema.optional(Schema.Boolean),

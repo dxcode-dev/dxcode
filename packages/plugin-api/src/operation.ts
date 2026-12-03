@@ -1,4 +1,5 @@
 import type { Schema } from "effect";
+import type { LimitRefusal, PluginLimit } from "./limits.js";
 import type { PluginOperationReview } from "./sentences.js";
 
 /**
@@ -111,6 +112,14 @@ export const PLUGIN_REFUSALS = {
 export type PluginRefusal = keyof typeof PLUGIN_REFUSALS;
 
 /**
+ * A refusal that is not for a limit. `limit_reached` and `too_large` are
+ * built only by `limitRefusal` (`limits.ts`), which writes the limit's
+ * number into the sentence: code that refuses for a limit carries that
+ * `LimitRefusal`, never the bare code with a sentence of its own.
+ */
+export type PlainRefusal = Exclude<PluginRefusal, LimitRefusal["refusal"]>;
+
+/**
  * What Core's dispatcher itself may answer for any operation, besides the
  * operation's own `refusals`: no such operation where the code runs
  * (`not_found`), and a call that already returned (`call_ended`).
@@ -212,7 +221,7 @@ export interface PluginOperationRate {
    * The most calls admitted: a `perMinute` or `perHour` limit from
    * `limits.ts` over `windowMs`, or a `perCall` limit with `by: "call"`.
    */
-  readonly max: number;
+  readonly max: PluginLimit;
   /** The window; absent for a budget of one call. */
   readonly windowMs?: number;
   /**
@@ -250,8 +259,13 @@ export interface PluginOperationRate {
    * that was never admitted.
    */
   readonly admittedBy?: "binding";
-  /** What a refused plugin reads. */
-  readonly refusal: string;
+  /**
+   * What a refused plugin reads, with `max` written in: the dispatcher
+   * builds the refusal from the limit (`limitRefusal`), so the sentence
+   * states the table's number. Example:
+   * `(most) => \`A plugin call posts at most ${most} times.\``.
+   */
+  readonly refusal: (most: string) => string;
 }
 
 export interface PluginOperationSpec<

@@ -1,17 +1,31 @@
 import { env } from "cloudflare:test";
-import type { ThreadId, UserId } from "@dx/domain";
+import {
+  type ProjectId,
+  ProjectRepository,
+  type ThreadId,
+  ThreadRepository,
+  type UserId,
+} from "@dx/domain";
+import { Effect } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import app from "../../src/app.js";
 import {
   conversationThreadId,
+  deleteConversationsOfThreads,
+  recordConversationReply,
   sweepConversationMessages,
 } from "../../src/conversations/receive.js";
 import type { Bindings } from "../../src/http/types.js";
+import {
+  conversationReplyRunner,
+  runProviderEvent,
+} from "../../src/notifications/notifications.js";
 import { buildZip } from "../../src/settings/plugins/bundles/zip-fixture.js";
 import {
   TEST_CONFIG_ENCRYPTION_KEYS,
   TEST_RUNNER_PROFILE_CATALOG,
 } from "../../src/testing/bindings.js";
+import { tombstonedThreads } from "../../src/thread-deletion/thread-selection.js";
 import { CONTRIBUTE_WITHOUT_END } from "../../src/thread-sharing/access.js";
 import {
   ownerWorkspaceId,
@@ -19,6 +33,10 @@ import {
 } from "../../src/thread-sharing/service.js";
 import { ownerPrincipal } from "../../src/threads/owner-principal.js";
 import { Threads, withThreads } from "../../src/threads/threads.js";
+import { countD1Calls } from "./d1-call-counter.js";
+import { project, thread } from "./fixtures.js";
+import { growingTableScans } from "./query-plans.js";
+import { runRepositories } from "./runtime.js";
 
 /**
  * `ctx.conversations.receive` (wiki/plugin-api-design.md, "Channels: notify
@@ -230,6 +248,7 @@ const chatZip = (name: string) =>
                 title: "Chat",
                 address: "account",
                 receive: true,
+                updates: ["reply"],
               },
             ],
             triggers: [{ name: "events", delivery: "direct", headers: [] }],
@@ -242,6 +261,7 @@ const chatZip = (name: string) =>
       name: "dev.dxcode/index.js",
       content: `export default (dx) => {
   dx.on("notification.deliver", async () => ({ accepted: true }));
+  dx.on("conversation.reply", async () => ({ accepted: true }));
   dx.on("trigger.request", async (event, ctx) => {
     try {
       return {
@@ -284,8 +304,10 @@ const installAt = async (person: Person, base: string, zip: Uint8Array) => {
 /** Links an outside identity to a person through one install. */
 const link = (person: Person, pluginId: string, externalId: string) =>
   env.DB.prepare(
-    `INSERT INTO linked_account (user_id, plugin_id, kind, external_id, label, linked_at)
-     VALUES (?1, ?2, 'chat', ?3, NULL, ?4)`,
+    // A link the person confirmed on dx's screen: only such a link names a
+    // sender.
+    `INSERT INTO linked_account (user_id, plugin_id, kind, external_id, label, linked_at, confirmed_at)
+     VALUES (?1, ?2, 'chat', ?3, NULL, ?4, ?4)`,
   )
     .bind(person.userId, pluginId, externalId, new Date().toISOString())
     .run();
@@ -341,6 +363,7 @@ const handles = {
     ) => import("effect").Effect.Effect<A, E>,
   ) => withThreads(Threads.fromEnv(bindings), question),
   actorOf: ownerPrincipal,
+  origin,
   ownerWorkspace: (userId: string) =>
     ownerWorkspaceId(env.DB, userId as UserId),
   shareWithWorkspace: (share: {
@@ -353,6 +376,11 @@ const handles = {
       ownerUserId: share.ownerUserId as UserId,
       workspaceId: share.workspaceId,
     }),
+  runReply: conversationReplyRunner({
+    db: env.DB,
+    runEvent: (provider, event, payload, timeoutMs) =>
+      runProviderEvent(bindings, env.DB, provider, event, payload, timeoutMs),
+  }),
 };
 
 const minuteAgo = () => new Date(Date.now() - 60_000).toISOString();
@@ -584,6 +612,29 @@ describe("conversations.receive", () => {
       { rate: "conversation-messages", n: 2 },
       { rate: "conversation-starts", n: 1 },
     ]);
+  });
+
+  it("takes null in an optional field as left out", async () => {
+    const { pluginId } = await acme();
+    // Plugin code writes `projectId: null` for "no Project".
+    const opened = await deliver(pluginId, {
+      conversation: "T1:C9:250.1",
+      from: "T1:U42",
+      key: "T1:C9:250.1",
+      text: "@dx no Project",
+      start: true,
+      projectId: null,
+    });
+    expect(opened).toMatchObject({ status: 200, body: { created: true } });
+    // A text over the table's limit is refused before the binding runs.
+    expect(
+      await deliver(pluginId, {
+        conversation: "T1:C9:250.1",
+        from: "T1:U42",
+        key: "T1:C9:250.2",
+        text: "x".repeat(30_001),
+      }),
+    ).toMatchObject({ status: 400, body: { refused: "too_large" } });
   });
 
   it("declines an unlinked sender with a link to connect and stores nothing", async () => {
@@ -1007,10 +1058,16 @@ describe("conversations.receive", () => {
       )
         .bind(pluginId, key)
         .first();
-    expect(await state("T1:C9:960.1")).toEqual({
-      state: "failed",
-      attempts: 1,
-    });
+    // An opening message that can never open its Thread ends the binding:
+    // its row and the binding go, and the next mention starts anew.
+    expect(await state("T1:C9:960.1")).toBeNull();
+    expect(
+      await env.DB.prepare(
+        "SELECT count(*) AS n FROM channel_thread WHERE thread_id = ?",
+      )
+        .bind(lostThread)
+        .first(),
+    ).toEqual({ n: 0 });
     expect(await state("T1:C9:950.2")).toEqual({
       state: "accepted",
       attempts: 1,
@@ -1090,6 +1147,9 @@ describe("channel Threads", () => {
         "s",
       ),
     );
+    // The agent sees where each message came from: its reply goes there.
+    expect(admittedIn(threadId)[0]).toContain(' channel="chat"');
+    expect(admittedIn(threadId)[1]).toContain(' channel="chat"');
     expect(await rows(pluginId)).toContainEqual({
       key: "T1:C9:1000.1:2",
       thread_id: threadId,
@@ -1297,9 +1357,10 @@ describe("channel Threads", () => {
       key: "T1:C9:1500.1:2",
       text: "it is, since 9",
     });
-    expect(reply).toMatchObject({
+    // Accepted, but the Thread it waits for is not named to Ben yet.
+    expect(reply).toEqual({
       status: 200,
-      body: { threadId, created: false, repeated: false },
+      body: { accepted: "pending", repeated: false },
     });
     // Delivering Ben's reply opened and shared the Thread first.
     expect(await sharingOf(threadId)).toMatchObject({
@@ -1314,6 +1375,15 @@ describe("channel Threads", () => {
       ),
     );
     expect(await inboxState(pluginId, "T1:C9:1500.1:2")).toBe("delivered");
+    // Now that he may post into it, the same message again names it.
+    expect(
+      await deliver(pluginId, {
+        conversation: "T1:C9:1500.1",
+        from: "T1:U43",
+        key: "T1:C9:1500.1:2",
+        text: "it is, since 9",
+      }),
+    ).toMatchObject({ status: 200, body: { threadId, repeated: true } });
   });
 
   it("open a Thread its owner's alone when their workspace is no longer the install's", async () => {
@@ -1354,6 +1424,144 @@ describe("channel Threads", () => {
     ).toEqual({ status: 200, body: { declined: "sender_not_allowed" } });
   });
 
+  it("let a second linked member write into a direct message's Thread once its owner shares it for Contribute, as in dx", async () => {
+    const { ada, ben, pluginId } = await acme();
+    const direct = await deliver(pluginId, {
+      place: "direct",
+      conversation: "D1:U42:share",
+      from: "T1:U42",
+      key: "D1:U42:share:1",
+      text: "@dx just me, for now",
+      start: true,
+    });
+    const threadId = String(direct.body.threadId);
+    const ask = () =>
+      deliver(pluginId, {
+        place: "direct",
+        conversation: "D1:U42:share",
+        from: "T1:U43",
+        key: "D1:U42:share:2",
+        text: "may I?",
+      });
+    expect(await ask()).toEqual({
+      status: 200,
+      body: { declined: "sender_not_allowed" },
+    });
+    const shared = await app.request(
+      `/v1/threads/${threadId}/sharing`,
+      {
+        method: "PUT",
+        headers: {
+          cookie: ada.cookie,
+          origin,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          workspaceAccess: "contribute",
+          contributeFor: "permanent",
+        }),
+      },
+      bindings,
+    );
+    expect(shared.status, await shared.clone().text()).toBe(200);
+    expect(await ask()).toMatchObject({
+      status: 200,
+      body: { threadId, repeated: false },
+    });
+    await vi.waitFor(() => expect(admittedIn(threadId)).toHaveLength(2));
+    expect(admittedIn(threadId)[1]).toMatch(
+      new RegExp(
+        ` user: <dx_message_author role="contributor" user_id="${ben.userId}"[^>]*/>\\s*may I\\?$`,
+        "s",
+      ),
+    );
+  });
+
+  it("count a waiting message sent twice against the install's rates once", async () => {
+    const { ada, team, pluginId } = await acme();
+    await pendingChannel(pluginId, ada, "T1:C9:1850.1", team.id);
+    // The open stays pending: no delivery runs while the Thread opens.
+    await env.DB.prepare(
+      "UPDATE channel_inbox SET text = NULL WHERE plugin_id = ? AND key = 'T1:C9:1850.1:1'",
+    )
+      .bind(pluginId)
+      .run();
+    const waiting = {
+      conversation: "T1:C9:1850.1",
+      from: "T1:U43",
+      key: "T1:C9:1850.1:2",
+      text: "me too",
+    };
+    expect(await deliver(pluginId, waiting)).toEqual({
+      status: 200,
+      body: { accepted: "pending", repeated: false },
+    });
+    expect(await deliver(pluginId, waiting)).toEqual({
+      status: 200,
+      body: { accepted: "pending", repeated: true },
+    });
+    expect(await rateCounts(pluginId)).toEqual({
+      "conversation-install": 1,
+      "conversation-messages": 1,
+    });
+  });
+
+  it("tell a member waiting for a Thread nothing of it, even when it closed meanwhile", async () => {
+    const { ada, team, pluginId } = await acme();
+    const threadId = await pendingChannel(
+      pluginId,
+      ada,
+      "T1:C9:1800.1",
+      team.id,
+    );
+    // The open landed, the share did not yet, and Ada archived it.
+    await withThreads(Threads.fromEnv(bindings), (threads) =>
+      threads.open({
+        actor: ownerPrincipal(ada.userId),
+        threadId,
+        message: { text: "@dx is it down?" },
+      }),
+    );
+    await env.DB.prepare(
+      "UPDATE threads SET lifecycle_state = 'archived' WHERE id = ?",
+    )
+      .bind(threadId)
+      .run();
+    expect(
+      await deliver(pluginId, {
+        conversation: "T1:C9:1800.1",
+        from: "T1:U43",
+        key: "T1:C9:1800.1:2",
+        text: "hello?",
+      }),
+    ).toEqual({ status: 200, body: { accepted: "pending", repeated: false } });
+  });
+
+  it("name no Thread for a repeated message whose binding is gone", async () => {
+    const { pluginId } = await acme();
+    const opened = await deliver(pluginId, {
+      conversation: "T1:C9:1900.1",
+      from: "T1:U42",
+      key: "T1:C9:1900.1:1",
+      text: "@dx start",
+      start: true,
+    });
+    expect(opened).toMatchObject({ body: { created: true } });
+    // A message kept while its Thread was being deleted outlived the binding.
+    await env.DB.prepare("DELETE FROM channel_thread WHERE plugin_id = ?")
+      .bind(pluginId)
+      .run();
+    expect(
+      await deliver(pluginId, {
+        conversation: "T1:C9:1900.1",
+        from: "T1:U42",
+        key: "T1:C9:1900.1:1",
+        text: "@dx start",
+        start: true,
+      }),
+    ).toEqual({ status: 200, body: { declined: "sender_not_allowed" } });
+  });
+
   it("settle a channel's Thread its owner's when sharing refuses it, so members are refused, not retried", async () => {
     const { ada, team, pluginId } = await acme();
     const threadId = await pendingChannel(
@@ -1390,12 +1598,21 @@ describe("channel Threads", () => {
         key: "T1:C9:1700.1:2",
         text: "me too",
       }),
-    ).toMatchObject({ status: 200, body: { threadId } });
+    ).toEqual({ status: 200, body: { accepted: "pending", repeated: false } });
     expect(await sharingOf(threadId)).toMatchObject({
       workspace_access: "none",
     });
     expect(await inboxState(pluginId, "T1:C9:1700.1:1")).toBe("delivered");
     expect(await inboxState(pluginId, "T1:C9:1700.1:2")).toBe("failed");
+    // The plugin retrying the refused message learns no Thread from it.
+    expect(
+      await deliver(pluginId, {
+        conversation: "T1:C9:1700.1",
+        from: "T1:U43",
+        key: "T1:C9:1700.1:2",
+        text: "me too",
+      }),
+    ).toEqual({ status: 200, body: { declined: "sender_not_allowed" } });
     expect(
       await deliver(pluginId, {
         conversation: "T1:C9:1700.1",
@@ -1404,5 +1621,490 @@ describe("channel Threads", () => {
         text: "me too, again",
       }),
     ).toEqual({ status: 200, body: { declined: "sender_not_allowed" } });
+  });
+});
+
+/**
+ * Deleting a Thread deletes its conversation's binding and messages
+ * (decided 2026-12-02); archiving keeps them.
+ *
+ * Ways it could fail: the binding outlives the deleted Thread, so the
+ * conversation answers `thread_closed` for a Thread nobody can open, or a
+ * mention tries to open the tombstone's id again and fails for good; the
+ * kept messages of a deleted Thread linger; archiving drops the binding,
+ * so a mention in an archived Thread's conversation opens a second Thread
+ * instead of pointing at the archived one.
+ */
+describe("a conversation's Thread deleted or archived", () => {
+  const asAda = (ada: Person, path: string, method: string, body?: unknown) =>
+    app.request(
+      path,
+      {
+        method,
+        headers: {
+          cookie: ada.cookie,
+          origin,
+          "content-type": "application/json",
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      },
+      bindings,
+    );
+
+  it("deleting it lets the next mention open a new Thread", async () => {
+    const { ada, pluginId } = await acme();
+    const first = await deliver(pluginId, {
+      conversation: "T1:C9:2000.1",
+      from: "T1:U42",
+      key: "T1:C9:2000.1:1",
+      text: "@dx first",
+      start: true,
+    });
+    const deletedId = String(first.body.threadId);
+    const deleted = await asAda(ada, `/v1/threads/${deletedId}`, "DELETE");
+    expect(deleted.status, await deleted.clone().text()).toBeLessThan(300);
+    expect(await bindingsOf(pluginId)).toEqual([]);
+    expect(await rows(pluginId)).toEqual([]);
+    // A reply without a mention is ignored, as in a conversation never bound.
+    expect(
+      await deliver(pluginId, {
+        conversation: "T1:C9:2000.1",
+        from: "T1:U42",
+        key: "T1:C9:2000.1:2",
+        text: "still there?",
+      }),
+    ).toEqual({ status: 200, body: { ignored: "not_bound" } });
+    const again = await deliver(pluginId, {
+      conversation: "T1:C9:2000.1",
+      from: "T1:U42",
+      key: "T1:C9:2000.1:3",
+      text: "@dx once more",
+      start: true,
+    });
+    expect(again).toMatchObject({
+      status: 200,
+      body: { created: true, repeated: false },
+    });
+    expect(again.body.threadId).not.toBe(deletedId);
+    expect(again.body.threadId).toBe(
+      await conversationThreadId(pluginId, "chat", "T1:C9:2000.1", deletedId),
+    );
+    expect(
+      await env.DB.prepare(
+        "SELECT owner_user_id, lifecycle_state FROM threads WHERE id = ?",
+      )
+        .bind(again.body.threadId)
+        .first(),
+    ).toEqual({ owner_user_id: ada.userId, lifecycle_state: "active" });
+  });
+
+  it("refuses a mention once 64 of the conversation's Threads were deleted, with limit_reached", async () => {
+    const { ada, pluginId } = await acme();
+    // 64 deleted Threads, each the next id of the conversation's chain.
+    const projectId = `prj_${crypto.randomUUID()}` as ProjectId;
+    const ids: Array<string> = [];
+    for (let index = 0; index < 64; index += 1)
+      ids.push(
+        await conversationThreadId(
+          pluginId,
+          "chat",
+          "T1:C9:2200.1",
+          ids.at(-1),
+        ),
+      );
+    await runRepositories(
+      Effect.gen(function* () {
+        yield* (yield* ProjectRepository).insert(
+          project(projectId, ada.userId, `p-${projectId.slice(4, 12)}`),
+        );
+        for (const id of ids)
+          yield* (yield* ThreadRepository).insert(
+            thread(id, projectId, ada.userId),
+          );
+      }),
+    );
+    await env.DB.prepare(
+      "UPDATE threads SET lifecycle_state = 'deleted' WHERE id IN (SELECT value FROM json_each(?))",
+    )
+      .bind(JSON.stringify(ids))
+      .run();
+    expect(
+      await deliver(pluginId, {
+        conversation: "T1:C9:2200.1",
+        from: "T1:U42",
+        key: "T1:C9:2200.1:1",
+        text: "@dx again",
+        start: true,
+      }),
+    ).toMatchObject({ status: 400, body: { refused: "limit_reached" } });
+  });
+
+  it("deletes a Thread's conversation rows through indexes, reading no whole table", async () => {
+    // Each deletion of a Thread, a Project, or a workspace runs these: a
+    // scan of channel_inbox would read seven days of every install's
+    // messages each time.
+    const counter = countD1Calls(env.DB);
+    await counter.db.batch([
+      ...deleteConversationsOfThreads(
+        counter.db,
+        tombstonedThreads([`thr_${crypto.randomUUID()}` as ThreadId], null),
+      ),
+    ]);
+    expect(
+      await growingTableScans(
+        env.DB,
+        counter.calls.flatMap(({ source }) => source),
+      ),
+    ).toEqual([]);
+  });
+
+  it("archiving it keeps the binding, and the conversation answers thread_closed with its link", async () => {
+    const { ada, pluginId } = await acme();
+    const first = await deliver(pluginId, {
+      conversation: "T1:C9:2100.1",
+      from: "T1:U42",
+      key: "T1:C9:2100.1:1",
+      text: "@dx first",
+      start: true,
+    });
+    const threadId = String(first.body.threadId);
+    const archived = await asAda(
+      ada,
+      `/v1/threads/${threadId}/archive`,
+      "PATCH",
+      { archived: true },
+    );
+    expect(archived.status, await archived.clone().text()).toBeLessThan(300);
+    for (const start of [false, true])
+      expect(
+        await deliver(pluginId, {
+          conversation: "T1:C9:2100.1",
+          from: "T1:U42",
+          key: `T1:C9:2100.1:${start ? "m" : "r"}`,
+          text: "hello?",
+          ...(start ? { start: true } : {}),
+        }),
+      ).toEqual({
+        status: 200,
+        body: {
+          declined: "thread_closed",
+          url: `${origin}/threads/${threadId}`,
+        },
+      });
+    expect(await bindingsOf(pluginId)).toHaveLength(1);
+  });
+});
+
+/**
+ * A binding lives as long as its install and its Thread (decided
+ * 2026-12-03): an opening message that opened nothing, a Thread a Project's
+ * or a workspace's deletion archives for good, and an install's removal
+ * each delete the conversation's rows.
+ *
+ * Ways it could fail: such a conversation answers `thread_closed` for good
+ * with a link to nothing, or to a Thread nobody may open; a removed
+ * install's rows, which name people, stay with no call able to reach
+ * them; a removal that changed nothing deletes another install's rows.
+ */
+describe("a binding's lifetime", () => {
+  const conversationRows = async (pluginId: string) => ({
+    bindings: (
+      await env.DB.prepare(
+        "SELECT count(*) AS n FROM channel_thread WHERE plugin_id = ?",
+      )
+        .bind(pluginId)
+        .first<{ n: number }>()
+    )?.n,
+    messages: (
+      await env.DB.prepare(
+        "SELECT count(*) AS n FROM channel_inbox WHERE plugin_id = ?",
+      )
+        .bind(pluginId)
+        .first<{ n: number }>()
+    )?.n,
+    replies: (
+      await env.DB.prepare(
+        "SELECT count(*) AS n FROM channel_reply WHERE plugin_id = ?",
+      )
+        .bind(pluginId)
+        .first<{ n: number }>()
+    )?.n,
+  });
+
+  /** A reply the agent wrote for the conversation, not yet sent. */
+  const unsentReply = async (response: { readonly body: unknown }) => {
+    const threadId = String((response.body as { threadId?: unknown }).threadId);
+    expect(
+      await recordConversationReply(env.DB, {
+        threadId,
+        replyId: `msg_${crypto.randomUUID()}`,
+        outcome: "completed",
+        text: "On it.",
+        excerpt: "On it.",
+        link: `${origin}/threads/${threadId}`,
+      }),
+    ).toBeDefined();
+  };
+
+  const mention = (pluginId: string, conversation: string, key: string) =>
+    deliver(pluginId, {
+      conversation,
+      from: "T1:U42",
+      key,
+      text: "@dx look",
+      start: true,
+    });
+
+  it("ends with a failed opening message: the next mention opens a Thread", async () => {
+    const { ada, team, pluginId } = await acme();
+    const at = new Date(Date.now() - 120_000).toISOString();
+    const threadId = await conversationThreadId(
+      pluginId,
+      "chat",
+      "T1:C9:3000.1",
+    );
+    // Its Project is gone, so the open fails for good.
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO channel_thread
+           (plugin_id, kind, conversation, thread_id, place, owner_user_id, first_key, project_id, shared_workspace_id, created_at)
+         VALUES (?, 'chat', 'T1:C9:3000.1', ?, 'channel', ?, 'T1:C9:3000.1:1', 'prj_gone', ?, ?)`,
+      ).bind(pluginId, threadId, ada.userId, team.id, at),
+      env.DB.prepare(
+        `INSERT INTO channel_inbox
+           (plugin_id, key, thread_id, sender_user_id, text, state, received_at, next_attempt_at)
+         VALUES (?, 'T1:C9:3000.1:1', ?, ?, '@dx look', 'accepted', ?, ?)`,
+      ).bind(pluginId, threadId, ada.userId, at, at),
+    ]);
+    await sweepConversationMessages(handles);
+    // Forgotten; the mention's report stays, delivered, as a repeat guard.
+    expect(await conversationRows(pluginId)).toEqual({
+      bindings: 0,
+      messages: 0,
+      replies: 1,
+    });
+    expect(
+      await mention(pluginId, "T1:C9:3000.1", "T1:C9:3000.1:2"),
+    ).toMatchObject({ status: 200, body: { created: true, threadId } });
+  });
+
+  it("ends when the cron gives up on its opening message, reading no whole table", async () => {
+    const { ada, team, pluginId } = await acme();
+    const twoHoursAgo = new Date(Date.now() - 7_200_000).toISOString();
+    const threadId = await conversationThreadId(
+      pluginId,
+      "chat",
+      "T1:C9:3050.1",
+    );
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO channel_thread
+           (plugin_id, kind, conversation, thread_id, place, owner_user_id, first_key, project_id, shared_workspace_id, created_at)
+         VALUES (?, 'chat', 'T1:C9:3050.1', ?, 'channel', ?, 'T1:C9:3050.1:1', NULL, ?, ?)`,
+      ).bind(pluginId, threadId, ada.userId, team.id, twoHoursAgo),
+      env.DB.prepare(
+        `INSERT INTO channel_inbox
+           (plugin_id, key, thread_id, sender_user_id, text, state, received_at, next_attempt_at)
+         VALUES (?, 'T1:C9:3050.1:1', ?, ?, '@dx look', 'accepted', ?, ?)`,
+      ).bind(
+        pluginId,
+        threadId,
+        ada.userId,
+        twoHoursAgo,
+        new Date(Date.now() + 600_000).toISOString(),
+      ),
+    ]);
+    // A busy week: 40 messages of other conversations that failed, each
+    // with its binding. The sweep reads none of them.
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString();
+    await env.DB.batch(
+      Array.from({ length: 40 }, (_, index) => [
+        env.DB.prepare(
+          `INSERT INTO channel_thread
+             (plugin_id, kind, conversation, thread_id, place, owner_user_id, first_key, project_id, shared_workspace_id, created_at)
+           VALUES (?, 'chat', ?, ?, 'direct', ?, ?, NULL, NULL, ?)`,
+        ).bind(
+          pluginId,
+          `T1:C9:3051.${index}`,
+          `thr_busy-${crypto.randomUUID()}`,
+          ada.userId,
+          `T1:C9:3051.${index}:1`,
+          yesterday,
+        ),
+        env.DB.prepare(
+          `INSERT INTO channel_inbox
+             (plugin_id, key, thread_id, sender_user_id, text, state, received_at, next_attempt_at)
+           VALUES (?, ?, 'thr_busy', ?, NULL, 'failed', ?, ?)`,
+        ).bind(
+          pluginId,
+          `T1:C9:3051.${index}:1`,
+          ada.userId,
+          yesterday,
+          yesterday,
+        ),
+      ]).flat(),
+    );
+    const counter = countD1Calls(env.DB);
+    await sweepConversationMessages({ ...handles, db: counter.db });
+    const conversation = (
+      await env.DB.prepare(
+        "SELECT count(*) AS n FROM channel_thread WHERE thread_id = ?",
+      )
+        .bind(threadId)
+        .first<{ n: number }>()
+    )?.n;
+    expect(conversation).toBe(0);
+    const rowsRead = counter.calls.reduce(
+      (sum, { rowsRead }) => sum + (rowsRead ?? 0),
+      0,
+    );
+    expect(rowsRead, `${rowsRead} rows read`).toBeLessThan(40);
+    // The sweep's statements read through indexes: none scans a whole
+    // growing table, however many messages failed this week.
+    expect(
+      await growingTableScans(
+        env.DB,
+        counter.calls.flatMap(({ source }) => source),
+      ),
+    ).toEqual([]);
+    expect(
+      await mention(pluginId, "T1:C9:3050.1", "T1:C9:3050.1:2"),
+    ).toMatchObject({ status: 200, body: { created: true, threadId } });
+  });
+
+  it("keeps a binding a newer mention made when an older opening message is forgotten", async () => {
+    const { ada, pluginId } = await acme();
+    const threadId = await conversationThreadId(
+      pluginId,
+      "chat",
+      "T1:C9:3060.1",
+    );
+    const at = new Date().toISOString();
+    // A new mention bound the same Thread id, with its own first message,
+    // after the old one failed.
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO channel_thread
+           (plugin_id, kind, conversation, thread_id, place, owner_user_id, first_key, project_id, shared_workspace_id, created_at)
+         VALUES (?, 'chat', 'T1:C9:3060.1', ?, 'direct', ?, 'T1:C9:3060.1:2', NULL, NULL, ?)`,
+      ).bind(pluginId, threadId, ada.userId, at),
+      env.DB.prepare(
+        `INSERT INTO channel_inbox
+           (plugin_id, key, thread_id, sender_user_id, text, state, received_at, next_attempt_at)
+         VALUES (?, 'T1:C9:3060.1:2', ?, ?, '@dx again', 'accepted', ?, ?)`,
+      ).bind(pluginId, threadId, ada.userId, at, at),
+    ]);
+    const { forgetUnopenedConversation } = await import(
+      "../../src/conversations/deletion.js"
+    );
+    await env.DB.batch([
+      ...forgetUnopenedConversation(
+        env.DB,
+        pluginId,
+        threadId,
+        "T1:C9:3060.1:1",
+      ),
+    ]);
+    expect(await conversationRows(pluginId)).toEqual({
+      bindings: 1,
+      messages: 1,
+      replies: 0,
+    });
+  });
+
+  it("ends when a Project's deletion archives its Thread for good", async () => {
+    const { ada, team, pluginId } = await acme();
+    const projectId = `prj_${crypto.randomUUID()}`;
+    const at = new Date().toISOString();
+    await env.DB.prepare(
+      `INSERT INTO projects (id, owner_user_id, workspace_id, name, runner_profile_id, created_at, updated_at)
+       VALUES (?, ?, ?, 'Gone', 'a1.medium', ?, ?)`,
+    )
+      .bind(projectId, ada.userId, team.id, at, at)
+      .run();
+    const first = await deliver(pluginId, {
+      conversation: "T1:C9:3100.1",
+      from: "T1:U42",
+      key: "T1:C9:3100.1:1",
+      text: "@dx look",
+      start: true,
+      projectId,
+    });
+    expect(first).toMatchObject({ body: { created: true } });
+    const { deleteProject } = await import("../../src/projects/deletion.js");
+    await deleteProject(env.DB, ada.userId, projectId, {
+      confirmName: "Gone",
+      threads: "keep",
+    });
+    expect(await conversationRows(pluginId)).toEqual({
+      bindings: 0,
+      messages: 0,
+      replies: 0,
+    });
+    // The kept Thread is archived for good; the conversation opens anew.
+    const again = await mention(pluginId, "T1:C9:3100.1", "T1:C9:3100.1:2");
+    expect(again).toMatchObject({ status: 200, body: { created: true } });
+    expect(again.body.threadId).not.toBe(first.body.threadId);
+  });
+
+  it("ends with its install, uninstalled or removed by its workspace's deletion, its unsent replies too", async () => {
+    const uninstalled = await acme();
+    await unsentReply(
+      await mention(uninstalled.pluginId, "T1:C9:3200.1", "T1:C9:3200.1:1"),
+    );
+    const removed = await app.request(
+      `/v1/settings/workspaces/${uninstalled.team.slug}/plugin-bundles/${uninstalled.pluginId}`,
+      {
+        method: "DELETE",
+        headers: { cookie: uninstalled.ada.cookie, origin },
+      },
+      bindings,
+    );
+    expect(removed.status, await removed.clone().text()).toBeLessThan(300);
+    expect(await conversationRows(uninstalled.pluginId)).toEqual({
+      bindings: 0,
+      messages: 0,
+      replies: 0,
+    });
+
+    // Another workspace, deleted with its Threads kept.
+    const deleted = await acme();
+    await unsentReply(
+      await mention(deleted.pluginId, "T1:C9:3300.1", "T1:C9:3300.1:1"),
+    );
+    const { deleteWorkspace } = await import(
+      "../../src/settings/workspace/deletion.js"
+    );
+    const shortName = (
+      await env.DB.prepare("SELECT slug FROM organization WHERE id = ?")
+        .bind(deleted.team.id)
+        .first<{ slug: string }>()
+    )?.slug as string;
+    await deleteWorkspace(
+      env.DB,
+      {
+        workspaceId: deleted.team.id,
+        displayName: "Acme",
+        shortName,
+        role: "owner",
+        userId: deleted.ada.userId,
+      },
+      { confirmShortName: shortName, threads: "keep" },
+    );
+    expect(await conversationRows(deleted.pluginId)).toEqual({
+      bindings: 0,
+      messages: 0,
+      replies: 0,
+    });
+    // An install that still runs keeps its conversations.
+    const kept = await acme();
+    await unsentReply(
+      await mention(kept.pluginId, "T1:C9:3400.1", "T1:C9:3400.1:1"),
+    );
+    expect(await conversationRows(kept.pluginId)).toEqual({
+      bindings: 1,
+      messages: 1,
+      replies: 1,
+    });
   });
 });

@@ -1,0 +1,44 @@
+/* A model's limits, abilities and list price (model-spec-fields.tsx). */
+.model-spec-fields {
+  display: grid;
+  gap: var(--space-4);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.model-spec-fields legend {
+  margin-bottom: var(--space-1-5);
+  padding: 0;
+  color: var(--foreground);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.model-spec-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: var(--space-3);
+}
+
+.model-spec-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  color: var(--foreground);
+  font-size: var(--text-sm);
+}
+
+.model-spec-checks label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+@media (max-width: 600px) {
+  .model-spec-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

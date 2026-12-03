@@ -760,6 +760,61 @@ describe("new thread Orb picker", () => {
     }
   });
 
+  it("offers each named connection of a provider as its own row, with the sizes it offers", async () => {
+    const picker = await mountPicker([
+      {
+        providerId: "e2b",
+        scope: "personal",
+        account: "team-a",
+        status: "ready",
+        connectionId: "e2b",
+        connectionName: "E2B Cloud",
+        unavailableSizes: [],
+      },
+      {
+        providerId: "e2b",
+        scope: "personal",
+        account: "orbs.example.com",
+        status: "ready",
+        connectionId: "oc_server",
+        connectionName: "Self-hosted",
+        fullSizes: ["a1.small" as RunnerProfileId],
+        unavailableSizes: [
+          {
+            id: "a1.tiny" as RunnerProfileId,
+            reason: "Not offered on this connection.",
+          },
+        ],
+      },
+    ]);
+    try {
+      await React.act(() => picker.trigger?.click());
+      const rows = document.querySelectorAll(
+        '[role="menuitem"][aria-haspopup="menu"]',
+      );
+      expect(Array.from(rows, (row) => row.textContent)).toEqual([
+        "E2B CloudYour account",
+        "Self-hostedYour account",
+      ]);
+      await React.act(() => picker.providerRow("Self-hosted")?.click());
+      const sizes = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+      );
+      // The server offers no a1.tiny, and says a1.small is full right now.
+      expect(sizes.map((size) => size.textContent)).toEqual([
+        "a1.small2 CPU · 4 GiBFull",
+        expect.stringMatching(/^a1\.medium/),
+      ]);
+      await React.act(() => sizes[0]?.click());
+      expect(picker.onRunnerProfileChange).toHaveBeenCalledWith(
+        "a1.small",
+        "oc_server",
+      );
+    } finally {
+      await picker.unmount();
+    }
+  });
+
   it("offers only providers in the resolved set", async () => {
     const picker = await mountPicker([
       {

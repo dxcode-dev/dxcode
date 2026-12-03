@@ -22,7 +22,7 @@ import { draftViewOptions, threadDrafts } from "../drafts/views.js";
 import {
   readRepositoryPlugins,
   resolveRepositoryPlugins,
-} from "../repository/repository-plugins.js";
+} from "../repository/repository.js";
 import { dataViewOptions } from "../views/data-routes.js";
 import { threadTypeEntry } from "../views/thread-views.js";
 import {

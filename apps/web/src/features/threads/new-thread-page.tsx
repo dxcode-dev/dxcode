@@ -1,4 +1,5 @@
 import type {
+  OrbResolvedProvider,
   PersonalComposerDefaultsData,
   PluginThreadTypeOption,
   ProjectData,
@@ -9,6 +10,7 @@ import { attachmentsUploading } from "@dx/client";
 import {
   ModelId,
   type ProjectId,
+  type RunnerProfile,
   type RunnerProfileId,
   type ThinkingLevel,
   type ThreadId,
@@ -414,13 +416,37 @@ function useComposerModeSelection(
  * (bring-your-own keys; polls while a key's template builds), and the size a
  * new Thread starts with.
  */
+/** `connectionId` when the resolved set has it and it offers the size. */
+const offeredOrbConnection = (
+  connectionId: string | undefined,
+  runnerProfileId: RunnerProfileId | undefined,
+  resolved: ReadonlyArray<OrbResolvedProvider> | undefined,
+  catalog: ReadonlyArray<RunnerProfile> | undefined,
+) => {
+  // A connection runs only its own provider's sizes: a default size that
+  // moved to another provider names none.
+  const adapter = catalog?.find(({ id }) => id === runnerProfileId)?.adapter;
+  return connectionId !== undefined &&
+    adapter !== undefined &&
+    resolved?.some(
+      (account) =>
+        account.connectionId === connectionId &&
+        account.providerId === adapter &&
+        !account.unavailableSizes.some(({ id }) => id === runnerProfileId),
+    ) === true
+    ? connectionId
+    : undefined;
+};
+
 function useComposerOrb({
   userId,
   project,
   projectId,
   workspace,
   remembered,
+  rememberedConnection,
   override,
+  connectionOverride,
   chooseRunnerProfile,
 }: {
   readonly userId: UserId;
@@ -428,7 +454,11 @@ function useComposerOrb({
   readonly projectId: ProjectId | "";
   readonly workspace: SettingsWorkspaceData | undefined;
   readonly remembered: PersonalComposerDefaultsData["runnerProfileId"];
+  /** The connection the remembered size ran on. */
+  readonly rememberedConnection?: string | null | undefined;
   readonly override: RunnerProfileId | undefined;
+  /** The connection picked with `override`. */
+  readonly connectionOverride?: string | undefined;
   /** Picks a size, as the Orb picker does; Add runner's new machine uses it. */
   readonly chooseRunnerProfile: (runnerProfileId: RunnerProfileId) => void;
 }) {
@@ -484,6 +514,19 @@ function useComposerOrb({
           defaultsQuery.data?.catalog.profiles,
           orbProvidersQuery.data?.resolved,
         );
+  // The named connection the size runs on: the composer's pick, else the
+  // project's, else the remembered one, while it still offers the size.
+  // Without one, Core starts the Thread on the first that does.
+  const effectiveOrbConnectionId = offeredOrbConnection(
+    override !== undefined
+      ? connectionOverride
+      : projectId !== ""
+        ? (project?.configuration.orbConnectionId ?? undefined)
+        : (rememberedConnection ?? undefined),
+    effectiveRunnerProfileId,
+    orbProvidersQuery.data?.resolved,
+    defaultsQuery.data?.catalog.profiles,
+  );
   // The person's own machines in the Orb picker, while runners are on.
   const runner = useNewThreadRunner(userId, effectiveRunnerProfileId, {
     providers: orbProvidersQuery.data?.resolved,
@@ -494,7 +537,15 @@ function useComposerOrb({
     defaultsQuery,
     orbProvidersQuery,
     effectiveRunnerProfileId,
+    effectiveOrbConnectionId,
     runner,
+    // What Thread creation names: the runner machine and the connection.
+    createProps: {
+      ...runner.createProps,
+      ...(effectiveOrbConnectionId === undefined
+        ? {}
+        : { orbConnectionId: effectiveOrbConnectionId }),
+    },
   };
 }
 
@@ -545,6 +596,11 @@ function useComposerProjectChoice(
   remembered: PersonalComposerDefaultsData,
   projects: ReadonlyArray<ProjectData>,
 ) {
+  const queryClient = useQueryClient();
+  const { identity } = useAuthenticatedIdentity();
+  const rememberComposer = useMutation(
+    updateComposerDefaultsMutationOptions(queryClient, identity.id),
+  ).mutate;
   const [selectedProjectId, setSelectedProjectId] = React.useState<
     ProjectId | ""
   >(() =>
@@ -559,15 +615,35 @@ function useComposerProjectChoice(
   const [runnerProfileOverride, setRunnerProfileOverride] = React.useState<
     RunnerProfileId | undefined
   >();
+  // The named connection picked with the size ("Self-hosted Mumbai · a1.medium").
+  const [orbConnectionOverride, setOrbConnectionOverride] = React.useState<
+    string | undefined
+  >();
   const chooseProject = (projectId: ProjectId | "") => {
     setSelectedProjectId(projectId);
     setRunnerProfileOverride(undefined);
+    setOrbConnectionOverride(undefined);
   };
   return {
+    rememberComposer,
     selectedProjectId,
     chooseProject,
-    runnerProfileOverride,
-    setRunnerProfileOverride,
+    // What the composer's Orb starts from: the picked size and connection.
+    orb: {
+      override: runnerProfileOverride,
+      connectionOverride: orbConnectionOverride,
+      chooseRunnerProfile: setRunnerProfileOverride,
+    },
+    // The Orb picker's choice: a size, on a named connection when it names
+    // one, remembered for the next composer.
+    chooseOrb: (runnerProfileId: RunnerProfileId, orbConnectionId?: string) => {
+      setRunnerProfileOverride(runnerProfileId);
+      setOrbConnectionOverride(orbConnectionId);
+      rememberComposer({
+        runnerProfileId,
+        ...(orbConnectionId === undefined ? {} : { orbConnectionId }),
+      });
+    },
   };
 }
 
@@ -616,15 +692,8 @@ function ScopedNewThreadModal({
   const createThreadMutation = useMutation(
     createThreadMutationOptions(queryClient, identity.id),
   );
-  const rememberComposer = useMutation(
-    updateComposerDefaultsMutationOptions(queryClient, identity.id),
-  ).mutate;
-  const {
-    selectedProjectId,
-    chooseProject,
-    runnerProfileOverride,
-    setRunnerProfileOverride,
-  } = useComposerProjectChoice(initialProjectId, remembered, projects);
+  const { rememberComposer, selectedProjectId, chooseProject, orb, chooseOrb } =
+    useComposerProjectChoice(initialProjectId, remembered, projects);
   const {
     choicesQuery,
     profile,
@@ -666,15 +735,17 @@ function ScopedNewThreadModal({
     defaultsQuery,
     orbProvidersQuery,
     effectiveRunnerProfileId,
+    effectiveOrbConnectionId,
     runner,
+    createProps,
   } = useComposerOrb({
     userId: identity.id,
     project: projects.find(({ id }) => id === effectiveProjectId),
     projectId: effectiveProjectId,
     workspace,
     remembered: remembered.runnerProfileId,
-    override: runnerProfileOverride,
-    chooseRunnerProfile: setRunnerProfileOverride,
+    rememberedConnection: remembered.orbConnectionId,
+    ...orb,
   });
   // The draft store owns the send, so a composer reopened mid-send shows it.
   const submitting = creation.sending;
@@ -713,7 +784,7 @@ function ScopedNewThreadModal({
         ...(pluginAgentMode === undefined ? {} : { pluginAgentMode }),
         ...(pluginThreadType === undefined ? {} : { pluginThreadType }),
         runnerProfileId: effectiveRunnerProfileId,
-        ...runner.createProps,
+        ...createProps,
         visibility,
         projects,
         imageCollection,
@@ -794,16 +865,14 @@ function ScopedNewThreadModal({
         runnerProviders={defaultsQuery.data?.catalog.providers}
         runnerOrbs={orbProvidersQuery.data?.resolved}
         runnerProfileId={effectiveRunnerProfileId}
+        orbConnectionId={effectiveOrbConnectionId}
         runnerProfileLoading={
           defaultsQuery.isFetching && defaultsQuery.data === undefined
         }
         allowedRunnerProfileIds={
           defaultsQuery.data?.restrictions.allowedRunnerProfileIds
         }
-        onRunnerProfileChange={(runnerProfileId) => {
-          setRunnerProfileOverride(runnerProfileId);
-          rememberComposer({ runnerProfileId });
-        }}
+        onRunnerProfileChange={chooseOrb}
         onRunnerProfileRetry={
           defaultsTarget === undefined
             ? undefined

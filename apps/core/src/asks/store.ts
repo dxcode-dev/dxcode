@@ -1,6 +1,6 @@
 import type { AskAnswerChannel, AskChoice, AskState } from "@dx/api";
-import type { ThreadId, UserId } from "@dx/domain";
-import { reachableSql } from "../notifications/repository.js";
+import { PluginOperationRefusal, type ThreadId, type UserId } from "@dx/domain";
+import { reachableSql } from "../notifications/notifications.js";
 
 /**
  * The ask tables (migration 0254): one row per ask, its people, and the
@@ -88,7 +88,7 @@ export const readSenderAsk = (
  * Why an ask could not be opened, as a plugin operation's refusal code
  * (`refusal`), so the plugin dispatcher can answer it without this module.
  */
-export class AskError extends Error {
+export class AskError extends PluginOperationRefusal {
   constructor(
     message: string,
     readonly refusal: "conflict" | "failed" = "failed",

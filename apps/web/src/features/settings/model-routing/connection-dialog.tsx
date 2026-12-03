@@ -4,8 +4,9 @@ import type {
   CustomApiFormatData,
 } from "@dx/api";
 import { customModelEndpoint } from "@dx/domain";
-import type { FormEvent } from "react";
+import type { ComponentProps, FormEvent } from "react";
 import { useState } from "react";
+import type { ModelSpecValue } from "../../../shared/model-spec.js";
 import { Button } from "../../../shared/ui/button.js";
 import { Radio } from "../../../shared/ui/checkbox.js";
 import {
@@ -17,8 +18,14 @@ import {
 import { Input } from "../../../shared/ui/input.js";
 import { Select } from "../../../shared/ui/select.js";
 import { Textarea } from "../../../shared/ui/textarea.js";
-
-import { parseCustomModelsText } from "./custom-models.js";
+import { CustomModelDetails } from "./custom-model-details.js";
+import {
+  customModelSpecs,
+  customModelsText,
+  discoverRequest,
+  parseCustomModelsText,
+  withModelSpecs,
+} from "./custom-models.js";
 
 type CustomApiFormat = CustomApiFormatData;
 
@@ -59,7 +66,11 @@ export interface ConnectionDialogSubmit {
   readonly fields: Readonly<Record<string, string>>;
   /** Omitted while editing to preserve stored values; an empty array clears. */
   readonly headers?: ReadonlyArray<{ name: string; value: string }>;
-  readonly models?: ReadonlyArray<{ canonical: string; upstream?: string }>;
+  readonly models?: ReadonlyArray<{
+    canonical: string;
+    upstream?: string;
+    spec?: ModelSpecValue;
+  }>;
   readonly enabled: boolean;
 }
 
@@ -164,7 +175,7 @@ const previewableUrl = (input: string) => {
   }
 };
 
-/** A custom connection's models, one canonical model per line. */
+/** A custom connection's models, one per line. */
 const CustomModelsField = ({
   value,
   onChange,
@@ -183,14 +194,14 @@ const CustomModelsField = ({
       {...invalidProps("mr-models-error", error)}
       rows={3}
       placeholder={
-        "openai/gpt-6-astra -> astra-litellm\nanthropic/claude-fable-5-1"
+        "subq-savant-1.4\nopenai/gpt-6-astra -> astra-litellm\nanthropic/claude-fable-5-1"
       }
       value={value}
       onChange={(event) => onChange(event.target.value)}
     />
     <span className="routing-model-hint">
-      One canonical model per line. Add -&gt; upstream-id to map a different
-      provider name.
+      One model per line, any model the endpoint serves. Add -&gt; upstream-id
+      when the endpoint names it differently.
     </span>
     {lineErrors.map((lineError) => (
       <span key={lineError.line} className="model-routing-field-error">
@@ -271,6 +282,7 @@ export const ConnectionDialog = ({
   submitError,
   onClose,
   onSubmit,
+  discover,
 }: {
   readonly open: boolean;
   readonly provider?: CatalogProviderData;
@@ -280,6 +292,7 @@ export const ConnectionDialog = ({
   readonly submitError?: string;
   readonly onClose: () => void;
   readonly onSubmit: (input: ConnectionDialogSubmit) => void;
+  readonly discover?: ComponentProps<typeof CustomModelDetails>["discover"];
 }) => {
   const custom = provider === undefined;
   const [name, setName] = useState(
@@ -299,13 +312,9 @@ export const ConnectionDialog = ({
     () => existing?.format ?? "openai-completions",
   );
   const [modelsText, setModelsText] = useState(() =>
-    (existing?.models ?? [])
-      .map(
-        (model) =>
-          `${model.canonical}${model.upstream === undefined ? "" : ` -> ${model.upstream}`}`,
-      )
-      .join("\n"),
+    customModelsText(existing?.models),
   );
+  const [specs, setSpecs] = useState(() => customModelSpecs(existing?.models));
   const [headersText, setHeadersText] = useState("");
   const hasStoredHeaders = (existing?.headers.length ?? 0) > 0;
   const [headerAction, setHeaderAction] = useState<HeaderAction>(() =>
@@ -364,7 +373,9 @@ export const ConnectionDialog = ({
       ...(headerAction === "keep"
         ? {}
         : { headers: headerAction === "clear" ? [] : headers }),
-      ...(parsed !== undefined ? { models: parsed.models } : {}),
+      ...(parsed !== undefined
+        ? { models: withModelSpecs(parsed.models, specs) }
+        : {}),
       enabled: true,
     });
   };
@@ -482,12 +493,27 @@ export const ConnectionDialog = ({
             </label>
           ))}
           {custom ? (
-            <CustomModelsField
-              value={modelsText}
-              onChange={setModelsText}
-              lineErrors={modelErrors}
-              error={fieldErrors.models}
-            />
+            <>
+              <CustomModelsField
+                value={modelsText}
+                onChange={setModelsText}
+                lineErrors={modelErrors}
+                error={fieldErrors.models}
+              />
+              <CustomModelDetails
+                modelsText={modelsText}
+                specs={specs}
+                onSpecs={setSpecs}
+                onModelsText={setModelsText}
+                {...(discover === undefined ? {} : { discover })}
+                discoverFrom={discoverRequest({
+                  baseUrl,
+                  format,
+                  apiKey,
+                  existing,
+                })}
+              />
+            </>
           ) : null}
           <Button
             variant="ghost"

@@ -49,6 +49,7 @@ const ComposerDefaultsRow = Schema.Struct({
   composer_mode: Schema.NullOr(Schema.String),
   composer_model: Schema.NullOr(Schema.String),
   composer_runner_profile_id: Schema.NullOr(Schema.String),
+  composer_orb_connection_id: Schema.optional(Schema.NullOr(Schema.String)),
   files_autosave: Schema.Literals([0, 1]),
 });
 
@@ -165,6 +166,10 @@ export const PersonalAccountRepositoryD1 = Layer.effect(
         mode: row.composer_mode,
         model: row.composer_model,
         runnerProfileId: row.composer_runner_profile_id,
+        // Only once a connection was remembered.
+        ...(row.composer_orb_connection_id == null
+          ? {}
+          : { orbConnectionId: row.composer_orb_connection_id }),
         autosaveFiles: row.files_autosave === 1,
       });
     });
@@ -198,6 +203,7 @@ export const PersonalAccountRepositoryD1 = Layer.effect(
             composer_mode,
             composer_model,
             composer_runner_profile_id,
+            composer_orb_connection_id,
             files_autosave
           FROM personal_account
           WHERE user_id = ${userId}
@@ -216,6 +222,12 @@ export const PersonalAccountRepositoryD1 = Layer.effect(
         "PersonalAccountRepository.updateComposerDefaultsOwnedByUser",
       )(function* (userId, input) {
         const setsModel = input.model === undefined ? 0 : 1;
+        // A size names its connection; sent alone it clears the remembered one.
+        const setsConnection =
+          input.runnerProfileId !== undefined ||
+          input.orbConnectionId !== undefined
+            ? 1
+            : 0;
         const rows = yield* sql`
           UPDATE personal_account
           SET
@@ -229,6 +241,10 @@ export const PersonalAccountRepositoryD1 = Layer.effect(
               ${input.runnerProfileId ?? null},
               composer_runner_profile_id
             ),
+            composer_orb_connection_id = CASE
+              WHEN ${setsConnection} = 1 THEN ${input.orbConnectionId ?? null}
+              ELSE composer_orb_connection_id
+            END,
             files_autosave = COALESCE(
               ${input.autosaveFiles === undefined ? null : input.autosaveFiles ? 1 : 0},
               files_autosave
@@ -240,6 +256,7 @@ export const PersonalAccountRepositoryD1 = Layer.effect(
             composer_mode,
             composer_model,
             composer_runner_profile_id,
+            composer_orb_connection_id,
             files_autosave
         `.pipe(
           Effect.catchTag("SqlError", (cause) =>

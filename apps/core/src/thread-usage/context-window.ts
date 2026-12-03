@@ -1,7 +1,6 @@
 import type { FlueObservation } from "@flue/runtime";
 import { modelContextWindow } from "../models/models.js";
-import { moduleListLines } from "../plugins/code/catalog.js";
-import { TOOL_SEARCH_TOOL } from "../plugins/code/definitions.js";
+import { moduleListLines, TOOL_SEARCH_TOOL } from "../plugins/code/code.js";
 
 /**
  * A Thread's current context window: what its last agent request sent, by

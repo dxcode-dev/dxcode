@@ -6,6 +6,10 @@ import {
 } from "@dx/domain";
 import { Effect, Schema } from "effect";
 import {
+  createOAuthProof,
+  hashOAuthState,
+} from "../../encoding/oauth-proof.js";
+import {
   type ConfigEncryptionKeyring,
   loadConfigEncryptionKeyring,
 } from "../../settings/config-encryption.js";
@@ -14,10 +18,6 @@ import {
   IntegrationCredentialVaultD1,
   type IntegrationCredentialVaultShape,
 } from "../../settings/integrations/credential-vault.js";
-import {
-  createOAuthProof,
-  hashOAuthState,
-} from "../../settings/integrations/provider-registry.js";
 import { type SourceOwner, sourceAccessDenied } from "../authority.js";
 import type {
   AuthorizedSource,
@@ -635,6 +635,7 @@ export const recheckBitbucketThreadSource = async (input: {
   bindings: BitbucketEnv;
   threadId: string;
   ownerUserId: string;
+  fetcher?: typeof fetch;
 }) => {
   const row = await readBitbucketThreadAuthority(
     input.db,

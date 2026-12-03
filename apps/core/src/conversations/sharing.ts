@@ -4,7 +4,8 @@
  * the conversation"): a channel's Thread, through a workspace install, with
  * that workspace for Contribute without end; a direct message's Thread, or
  * a personal install's, with no one. People are told once, when they
- * connect their account (`CHANNEL_THREAD_NOTICE`), and never asked again.
+ * connect their account (`CHANNEL_THREAD_NOTICE` in `@dx/api`), and never
+ * asked again.
  */
 
 /** The workspace a new Thread from this conversation is shared with. */
@@ -18,9 +19,3 @@ export const channelThreadWorkspace = (
   place === "channel" && install.scope === "workspace"
     ? install.targetId
     : null;
-
-/**
- * What Connect says, once, for a workspace install whose kind brings
- * conversations in; its words live with the response that carries them.
- */
-export { CHANNEL_THREAD_NOTICE } from "@dx/api";

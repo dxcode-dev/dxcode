@@ -328,7 +328,7 @@ const browseAnonymous = async (input: {
   // A read with someone's credential is theirs alone: it is never cached.
   if (token !== undefined && viewerReader !== undefined)
     return browse(
-      viewerReader.reader({ fullName, token, fetcher: input.fetcher }),
+      viewerReader.reader({ fullName, token }),
       input.host,
       input.path,
       input.sourceControl,
@@ -416,7 +416,6 @@ export const readProjectRepositoryBrowse = async (input: {
     const read = await input.sourceControl.readProjectRepository({
       projectId: input.project.id,
       ownerUserId: input.userId,
-      fetcher,
       ...(input.waitUntil === undefined ? {} : { waitUntil: input.waitUntil }),
       read: (reader) => browse(reader, host, input.path, input.sourceControl),
     });

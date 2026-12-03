@@ -4,14 +4,25 @@ import type {
   Principal,
   ThreadLifecycleState,
 } from "@dx/domain";
+import type { Context } from "hono";
 import type { DxAuth } from "../auth/better-auth.js";
 import type { BrowserSessionLookup } from "../auth/request-auth.js";
 import type { BrowserSessionBinding } from "../auth/session-sockets.js";
 import type { OrbContainerObject } from "../execution/cloudflare/orb-container-object.js";
-import type { SourceControlShape } from "../source-control/source-control.js";
+import type { LinkedAccountsLayer } from "../notifications/notifications.js";
+import type {
+  ProviderWebhookChanges,
+  SourceControlBindings,
+  SourceControlShape,
+} from "../source-control/source-control.js";
 import type { ThreadsLayer } from "../threads/threads.js";
 
-export interface Bindings {
+/**
+ * A deployment's bindings. Each source-control provider's own (its secret,
+ * its retired token object) come from its folder (`SourceControlBindings`),
+ * so none is named here.
+ */
+export interface Bindings extends SourceControlBindings {
   readonly DX_ENV?: string;
   readonly DX_DEPLOYMENT_TARGET?: string;
   /**
@@ -101,7 +112,6 @@ export interface Bindings {
   readonly DX_EXPERIMENTAL_FEATURE_FIXTURE?: string;
   readonly DX_MANAGED_SSH_SIGNING_ENABLED?: string;
   readonly DX_SIGNUP_ENABLED?: string;
-  readonly DX_INTEGRATION_GITHUB_APP?: string;
   /**
    * Comma-separated emails of the deployment's report readers: people who
    * may list and open every bug report, in the app and through their
@@ -131,7 +141,6 @@ export interface Bindings {
    * Huddle. Absent marks huddles unavailable.
    */
   readonly DX_REALTIMEKIT?: string;
-  readonly DX_INTEGRATION_BITBUCKET_OAUTH?: string;
   readonly DX_GITHUB_COPILOT_CLIENT_ID?: string;
   readonly DX_INTEGRATION_GITLAB_OAUTH?: string;
   readonly DX_INTEGRATION_FORGEJO_OAUTH?: string;
@@ -176,24 +185,10 @@ export interface Bindings {
   /** One object per Orb provider connection, which prepares its account. */
   readonly ORB_PROVIDER_PREPARATION?: DurableObjectNamespace;
   /**
-   * One object per Bitbucket connection, which renews its single-use OAuth
-   * tokens one at a time and keeps going when the request that asked ends.
-   */
-  readonly BITBUCKET_TOKEN_COORDINATOR?: DurableObjectNamespace<
-    import("../source-control/bitbucket/token-coordinator.js").BitbucketTokenCoordinatorObject
-  >;
-  /**
-   * One object per GitHub user authorization, which renews its rotating user
-   * token one at a time and keeps going when the request that asked ends.
-   */
-  readonly GITHUB_TOKEN_COORDINATOR?: DurableObjectNamespace<
-    import("../source-control/github/token-coordinator.js").GitHubTokenCoordinatorObject
-  >;
-  /**
    * One object per source-control provider and subject
-   * (`github:<authorization>`, `bitbucket:<connection>`), which renews its
-   * rotating tokens one at a time and keeps going when the request that
-   * asked ends. It replaces the two per-provider coordinators above.
+   * (`<provider>:<subject>`), which renews its rotating tokens one at a
+   * time and keeps going when the request that asked ends. It replaces each
+   * provider's retired coordinator, which its folder declares.
    */
   readonly SOURCE_CONTROL_TOKEN_COORDINATOR?: DurableObjectNamespace<
     import("../source-control/token-coordinator.js").SourceControlTokenCoordinatorObject
@@ -252,6 +247,16 @@ export interface Bindings {
   readonly ASSETS?: Fetcher;
 }
 
+/**
+ * Hears one provider's translated webhook in the request that brought it;
+ * `waitUntil` keeps work it starts running past the answer.
+ */
+export type ProviderWebhookListener = (
+  context: Context<AppEnv>,
+  changes: ProviderWebhookChanges,
+  waitUntil: (promise: Promise<unknown>) => void,
+) => Promise<unknown>;
+
 export interface Variables {
   readonly requestId: string;
   /**
@@ -260,10 +265,21 @@ export interface Variables {
    */
   readonly threads: ThreadsLayer;
   /**
+   * Linked accounts for this request, built once from `env` where the
+   * request enters the Worker (`provideLinkedAccounts`).
+   */
+  readonly linkedAccounts: LinkedAccountsLayer;
+  /**
    * The source-control service for this request, built from `env` on its
    * first use, after the request's D1 session (`requestSourceControl`).
    */
   readonly sourceControl?: SourceControlShape;
+  /**
+   * What hears each provider's verified webhook, as the provider translated
+   * it: the features that follow outside events, which `app.ts` sets. A
+   * provider's route hands its webhooks here and imports no feature.
+   */
+  readonly providerWebhooks?: ProviderWebhookListener;
   /**
    * The response answers a caller outside dx on dx's origin (a direct
    * trigger): no cookie is set on it, a D1 bookmark included.

@@ -1,4 +1,5 @@
 import {
+  type ConnectionModelSpec,
   connectionDisplayName,
   isClaudeCodeModel,
   MODE_IDS,
@@ -14,6 +15,7 @@ import {
   type StoredModelConnection,
   type ThinkingLevel,
   type ThreadModelSelection,
+  UNLISTED_MODEL_CAPABILITIES,
   type UserId,
 } from "@dx/domain";
 import { Context, Effect, Layer, type Schema } from "effect";
@@ -37,9 +39,22 @@ const canonicalParts = (canonical: string) => {
   };
 };
 
-/** Canonical id known to either the pi-ai catalog or the Copilot mapping. */
-export const canonicalModelKnown = (canonical: string): boolean =>
-  catalogModelExists(canonical) || copilotServedModels().has(canonical);
+/**
+ * Canonical id known to the pi-ai catalog, the Copilot mapping, or one of
+ * `connections`' Custom URLs, which may serve any model, such as a
+ * self-hosted one no catalog lists.
+ */
+export const canonicalModelKnown = (
+  canonical: string,
+  connections: ReadonlyArray<StoredModelConnection> = [],
+): boolean =>
+  catalogModelExists(canonical) ||
+  copilotServedModels().has(canonical) ||
+  connections.some(
+    (connection) =>
+      connection.kind === "custom" &&
+      connection.models.some((model) => model.canonical === canonical),
+  );
 
 /**
  * A canonical model's display name: the model catalog's name, else the Copilot
@@ -56,7 +71,10 @@ export const canonicalModelName = (canonical: string): string => {
   );
 };
 
-/** Capabilities for a canonical id from the owning catalog. */
+/**
+ * Capabilities for a canonical id from the owning catalog; undefined for a
+ * model no catalog lists (callers fall back to UNLISTED_MODEL_CAPABILITIES).
+ */
 export const canonicalCapabilities = (
   canonical: string,
   subscription = false,
@@ -84,6 +102,36 @@ export const canonicalCapabilities = (
           canonical,
           capabilities.contextWindow,
         ),
+      };
+};
+
+/** A Custom URL model's details, when the person entered them. */
+export const connectionModelSpec = (
+  connection: StoredModelConnection,
+  canonical: string,
+): ConnectionModelSpec | undefined =>
+  connection.kind === "custom"
+    ? connection.models.find((model) => model.canonical === canonical)?.spec
+    : undefined;
+
+/**
+ * What a model can do on the connection serving it: the details a person
+ * entered for a Custom URL model, else the catalog's, else dx's assumed
+ * limits for a model no catalog lists.
+ */
+export const servedCapabilities = (
+  connection: StoredModelConnection,
+  canonical: string,
+) => {
+  const spec = connectionModelSpec(connection, canonical);
+  return spec === undefined
+    ? (canonicalCapabilities(canonical, connection.kind === "subscription") ??
+        UNLISTED_MODEL_CAPABILITIES)
+    : {
+        contextWindow: effectiveContextWindow(canonical, spec.contextWindow),
+        maxOutputTokens: spec.maxTokens,
+        reasoning: spec.reasoning,
+        vision: spec.vision,
       };
 };
 
@@ -181,7 +229,7 @@ const notServedReason = (
   canonical: string,
   copilotEntitlements: CopilotEntitlements = () => undefined,
 ): "no-connection" | "disabled" | "unknown-model" => {
-  if (!canonicalModelKnown(canonical)) return "unknown-model";
+  if (!canonicalModelKnown(canonical, connections)) return "unknown-model";
   const declared = connections.some(
     (connection) =>
       connectionUpstreamFor(
@@ -240,15 +288,7 @@ export const resolveSubmissionModel = (
       reason: notServedReason(input.connections, model, entitlements),
     });
   }
-  const capabilities = canonicalCapabilities(
-    model,
-    match.connection.kind === "subscription",
-  ) ?? {
-    contextWindow: 0,
-    maxOutputTokens: 0,
-    reasoning: false,
-    vision: false,
-  };
+  const capabilities = servedCapabilities(match.connection, model);
   return {
     model,
     upstreamModel: match.upstreamModel,

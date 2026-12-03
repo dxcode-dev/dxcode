@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { PLUGIN_LIMITS } from "./limits.js";
+import { limitRefusal, PLUGIN_LIMITS, type PluginLimit } from "./limits.js";
 
 /**
  * The data shapes operations share, as Effect schemas. A schema with an
@@ -27,16 +27,26 @@ export const optional = <S extends Schema.Top>(
 
 /**
  * Text of at most `max` characters: Core's dispatcher refuses a longer one
- * before dx acts on it, and the doc comment says so.
+ * before dx acts on it, and the doc comment says so. `max` is a limit from
+ * `PLUGIN_LIMITS`, so its refusal (`too_large`) states the table's number.
  */
-export const textOfAtMost = (max: number, description?: string) =>
+export const textOfAtMost = (max: PluginLimit, description?: string) =>
   // Described before the check: a description given after it would land on
   // the check, where the SDK's generator does not read it. Core's
-  // dispatcher answers a longer text `too_large` (`dx/refusal`).
+  // dispatcher answers a longer text with the limit's refusal the check
+  // carries (`dx/refusal`), built from the table.
   described(
     Schema.String,
     `${description === undefined ? "" : `${description} `}At most ${max.toLocaleString("en-US")} characters.`,
-  ).check(Schema.isMaxLength(max, { "dx/refusal": "too_large" } as never));
+  ).check(
+    Schema.isMaxLength(max, {
+      "dx/refusal": limitRefusal(
+        "too_large",
+        max,
+        (most) => `At most ${most} characters.`,
+      ),
+    } as never),
+  );
 
 /**
  * Text that matches `pattern`, a whole-string regular expression whose
@@ -252,7 +262,7 @@ export const PluginExecOptions = named(
   Schema.Struct({
     cwd: optional(
       textOfAtMost(
-        512,
+        PLUGIN_LIMITS.exec.cwdChars,
         "A folder in the Thread's checkout, relative to it; the checkout by default.",
       ),
     ),

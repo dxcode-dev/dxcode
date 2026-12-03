@@ -5,7 +5,7 @@ import {
   type RealtimeSocket,
   type ViewSocketMessage,
 } from "@dx/client";
-import type { UserId } from "@dx/domain";
+import type { ThreadId, UserId } from "@dx/domain";
 import type { QueryClient } from "@tanstack/react-query";
 import { reportSessionEnded } from "../../../shared/auth/session-ended.js";
 import { recordConnectionEvent } from "../../../shared/diagnostics/client-diagnostics.js";
@@ -52,6 +52,7 @@ import {
   invalidateReadinessQuery,
 } from "../thread-queries.js";
 import { ThreadListRows } from "../thread-row-queries.js";
+import { openThreadSeen } from "../thread-seen-mutations.js";
 
 const invalidateAllRealtimeState = (
   queryClient: QueryClient,
@@ -159,6 +160,8 @@ const queryHints = (
  */
 export class RealtimeClient extends RealtimeConnection {
   readonly #rows: ThreadListRows;
+  readonly #queryClient: QueryClient;
+  readonly #userId: UserId;
 
   constructor(
     queryClient: QueryClient,
@@ -166,7 +169,13 @@ export class RealtimeClient extends RealtimeConnection {
     socketFactory: (url: string) => RealtimeSocket = (url) =>
       new WebSocket(url),
   ) {
-    const rows = new ThreadListRows(queryClient, userId);
+    let isViewing: ((threadId: ThreadId) => boolean) | undefined;
+    const rows = new ThreadListRows(
+      queryClient,
+      userId,
+      undefined,
+      (threadId) => isViewing?.(threadId) === true,
+    );
     super({
       userId,
       clientId: crypto.randomUUID(),
@@ -179,6 +188,9 @@ export class RealtimeClient extends RealtimeConnection {
       onConnectionEvent: recordConnectionEvent,
     });
     this.#rows = rows;
+    this.#queryClient = queryClient;
+    this.#userId = userId;
+    isViewing = (threadId) => this.visibleThread() === threadId;
   }
 
   override start() {
@@ -214,6 +226,14 @@ export class RealtimeClient extends RealtimeConnection {
     this.sendViewMessage(message);
   }
 
-  readonly #onVisibility = () => this.visibilityChanged();
+  readonly #onVisibility = () => {
+    this.visibilityChanged();
+    // Returning to a tab that already has an unread Thread open sees it at
+    // once, clearing the cached row and notifying the server even if the
+    // socket is still reconnecting.
+    const threadId = this.visibleThread();
+    if (threadId !== undefined)
+      openThreadSeen(this.#queryClient, this.#userId, threadId);
+  };
   readonly #onPageHide = () => this.leaving();
 }

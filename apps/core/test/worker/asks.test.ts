@@ -10,7 +10,7 @@ import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import app from "../../src/app.js";
 import { sweepAsks } from "../../src/asks/asks.js";
-import { signAnswerToken } from "../../src/asks/tokens.js";
+import { signAnswerToken, verifyAnswerToken } from "../../src/asks/tokens.js";
 import type { Bindings } from "../../src/http/types.js";
 import type { ChannelDelivery } from "../../src/notifications/channels/channel.js";
 import { notificationEmail } from "../../src/notifications/channels/email.js";
@@ -919,5 +919,108 @@ describe("asks", () => {
     const refused = await page(pluginId, elsewhere, [ben], { id: "inc-6" });
     expect(refused.status).toBe(400);
     expect(refused.body.error).toContain("another Thread");
+  });
+  it("tell someone removed from the Thread nothing more of it, and answer nothing for them", async () => {
+    const { ada, ben, pluginId, threadId } = await team();
+    await page(pluginId, threadId, [ada, ben], { id: "inc-7" });
+    const askId = (await call(ben, `/v1/asks?threadId=${threadId}`)).body.data
+      .items[0].id as string;
+    const benEmail = await signAnswerToken(SECRET, {
+      askId,
+      userId: ben.userId,
+      choice: "acknowledge",
+      channel: "email",
+      expiresAt: Date.now() + 60 * 60_000,
+    });
+    // Ada stops sharing the Thread: Ben can no longer open it.
+    expect(
+      (
+        await call(ada, `/v1/threads/${threadId}/sharing`, {
+          method: "PUT",
+          body: { workspaceAccess: "none" },
+        })
+      ).status,
+    ).toBe(200);
+
+    // His web answer is refused as for an ask that names someone else,
+    // and carries no Thread title, subject, or answerer.
+    const web = await call(ben, `/v1/asks/${askId}/answer`, {
+      method: "POST",
+      body: { choice: "acknowledge" },
+    });
+    expect(web.status).toBe(404);
+    expect(web.body.data).toMatchObject({ code: "ASK_NOT_FOUND" });
+    expect(JSON.stringify(web.body)).not.toContain("Database timeouts");
+
+    // His email link no longer shows the ask's subject or answers.
+    const opened = await app.request(
+      `/api/asks/answer?token=${encodeURIComponent(benEmail)}`,
+      {},
+      bindings,
+    );
+    expect(opened.status).toBe(400);
+    expect(await opened.text()).not.toContain("Database timeouts");
+    const posted = await app.request(
+      "/api/asks/answer",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ token: benEmail }),
+      },
+      bindings,
+    );
+    expect(await posted.json()).toMatchObject({ answered: false });
+
+    // Ada, who owns the Thread, still answers.
+    const answered = await call(ada, `/v1/asks/${askId}/answer`, {
+      method: "POST",
+      body: { choice: "acknowledge" },
+    });
+    expect(answered.status).toBe(200);
+    expect(answered.body.data.answered).toBe(true);
+  });
+
+  it("refuse an oversized answer body, and a long token before splitting it", async () => {
+    const { ada, pluginId, threadId } = await team();
+    await page(pluginId, threadId, [ada], { id: "inc-8" });
+    const askId = (await call(ada, `/v1/asks?threadId=${threadId}`)).body.data
+      .items[0].id as string;
+    const token = await signAnswerToken(SECRET, {
+      askId,
+      userId: ada.userId,
+      choice: "acknowledge",
+      channel: "push",
+      expiresAt: Date.now() + 60 * 60_000,
+    });
+    // A genuine token in a body past the 4 KB cap is not read.
+    const huge = await app.request(
+      "/api/asks/answer",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ token, padding: "x".repeat(8 * 1024) }),
+      },
+      bindings,
+    );
+    expect(huge.status).toBe(400);
+    expect(await huge.json()).toMatchObject({ answered: false });
+    // A token longer than any signed one is refused before it is split.
+    const split = vi.spyOn(String.prototype, "split");
+    expect(await verifyAnswerToken(SECRET, ".".repeat(100_000))).toBe(
+      undefined,
+    );
+    expect(split).not.toHaveBeenCalled();
+    split.mockRestore();
+    // The same token in a small body answers.
+    const small = await app.request(
+      "/api/asks/answer",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ token }),
+      },
+      bindings,
+    );
+    expect(await small.json()).toMatchObject({ answered: true });
   });
 });

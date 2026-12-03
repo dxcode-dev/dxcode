@@ -1,5 +1,7 @@
+import { CustomApiFormat } from "@dx/domain";
 import { Schema } from "effect";
 import { defineEndpoint } from "../http/endpoint.js";
+import { successResponse } from "../http/response.js";
 import {
   CatalogResponseSchema,
   ConnectionParamsSchema,
@@ -7,6 +9,7 @@ import {
   CreateConnectionRequestSchema,
   DeleteConnectionResponseSchema,
   ListConnectionsResponseSchema,
+  ModelKeySecretSchema,
   ModelRoutingPersonalPath,
   ModelRoutingRateLimitedResponseSchema,
   ModelRoutingWorkspacePath,
@@ -34,6 +37,53 @@ const connectionCheckRefusals = [
   ...modelRoutingRefusals,
   { status: 429, schema: ModelRoutingRateLimitedResponseSchema },
 ];
+
+// Model discovery ---------------------------------------------------------
+
+/**
+ * The endpoint to list models from: a saved connection (its stored key), or
+ * a Custom URL being added, with its key typed (`apiKey`) or held in a dx
+ * secret of the same scope (`apiKeySecret`).
+ */
+export const DiscoverModelsRequestSchema = Schema.Struct({
+  connectionId: Schema.optional(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+  ),
+  baseUrl: Schema.optional(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2_048)),
+  ),
+  format: Schema.optional(CustomApiFormat),
+  apiKey: Schema.optional(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(32_768)),
+  ),
+  apiKeySecret: Schema.optional(ModelKeySecretSchema),
+});
+
+/**
+ * A model an endpoint lists, with what its list says about it: OpenRouter
+ * and vLLM report a context window, OpenRouter an output limit and USD
+ * prices (per 1M tokens here). Absent where the list says nothing.
+ */
+export const DiscoveredModelDataSchema = Schema.Struct({
+  id: Schema.String,
+  name: Schema.optional(Schema.String),
+  contextWindow: Schema.optional(Schema.Int),
+  maxTokens: Schema.optional(Schema.Int),
+  price: Schema.optional(
+    Schema.Struct({
+      input: Schema.Number,
+      output: Schema.Number,
+      cacheRead: Schema.optional(Schema.Number),
+      cacheWrite: Schema.optional(Schema.Number),
+    }),
+  ),
+});
+
+export type DiscoveredModelData = typeof DiscoveredModelDataSchema.Type;
+
+export const DiscoverModelsResponseSchema = successResponse(
+  Schema.Struct({ models: Schema.Array(DiscoveredModelDataSchema) }),
+);
 
 // Endpoints ---------------------------------------------------------------
 
@@ -157,6 +207,25 @@ export const SetWorkspaceClaudePlanExtraUsageEndpoint = defineEndpoint({
   body: SetClaudePlanRequestSchema,
   success: ConnectionResponseSchema,
   refusals: modelRoutingRefusals,
+});
+
+export const DiscoverPersonalModelsEndpoint = defineEndpoint({
+  id: "modelRouting.personal.discoverModels",
+  method: "POST",
+  path: `${ModelRoutingPersonalPath}/discover-models`,
+  body: DiscoverModelsRequestSchema,
+  success: DiscoverModelsResponseSchema,
+  refusals: connectionCheckRefusals,
+});
+
+export const DiscoverWorkspaceModelsEndpoint = defineEndpoint({
+  id: "modelRouting.workspace.discoverModels",
+  method: "POST",
+  path: `${ModelRoutingWorkspacePath}/discover-models`,
+  params: WorkspaceModelRoutingParamsSchema,
+  body: DiscoverModelsRequestSchema,
+  success: DiscoverModelsResponseSchema,
+  refusals: connectionCheckRefusals,
 });
 
 export const CheckPersonalModelConnectionAccessEndpoint = defineEndpoint({

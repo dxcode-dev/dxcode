@@ -1,5 +1,6 @@
 import {
   channelReceives,
+  channelTakesReplies,
   isStdioMcpServer,
   PLUGIN_PERMISSIONS,
   type PluginBundleCode,
@@ -187,6 +188,10 @@ const lists = (manifest: Grants) => {
       // A kind that brings messages in posts into Threads as people.
       ...(code?.channels ?? []).flatMap((channel) =>
         channelReceives(channel) ? [`receive:${channel.kind}`] : [],
+      ),
+      // A kind that takes replies posts the agent's answers there.
+      ...(code?.channels ?? []).flatMap((channel) =>
+        channelTakesReplies(channel) ? [`reply:${channel.kind}`] : [],
       ),
       ...(permissions?.notifications === true ? ["send"] : []),
     ],

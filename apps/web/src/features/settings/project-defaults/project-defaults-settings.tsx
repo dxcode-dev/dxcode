@@ -11,10 +11,10 @@ import { Link } from "@tanstack/react-router";
 import { AlertTriangle } from "lucide-react";
 import * as React from "react";
 import { useAuthenticatedIdentity } from "../../../shared/auth/auth-context.js";
+import { setUpOrbSizeGroups } from "../../../shared/orb-size-groups.js";
 import { Button } from "../../../shared/ui/button.js";
 import { OrbSizePicker } from "../../../shared/ui/orb-size-grid.js";
 import { orbProvidersQueryOptions } from "../orb-providers/orb-providers-queries.js";
-import { setUpOrbSizeGroups } from "../orb-providers/orb-size-groups.js";
 import {
   SettingsBackgroundError,
   SettingsCard,
@@ -70,6 +70,7 @@ function OrbSizeDefault({
   catalog,
   savedId,
   selectedId,
+  selectedConnectionId,
   allowedRunnerProfileIds,
   disabled,
   onChange,
@@ -78,12 +79,17 @@ function OrbSizeDefault({
   readonly catalog: RunnerProfileCatalog;
   readonly savedId: RunnerProfileId;
   readonly selectedId: RunnerProfileId;
+  /** The connection the selected size runs on; null: the first. */
+  readonly selectedConnectionId: string | null;
   readonly allowedRunnerProfileIds:
     | ReadonlyArray<RunnerProfileId>
     | null
     | undefined;
   readonly disabled: boolean;
-  readonly onChange: (runnerProfileId: RunnerProfileId) => void;
+  readonly onChange: (
+    runnerProfileId: RunnerProfileId,
+    orbConnectionId: string | undefined,
+  ) => void;
 }) {
   const { identity } = useAuthenticatedIdentity();
   const orbProviders = useQuery(orbProvidersQueryOptions(identity.id, target));
@@ -146,6 +152,7 @@ function OrbSizeDefault({
         <OrbSizePicker
           groups={groups}
           selectedId={selectedId}
+          selectedConnectionId={selectedConnectionId}
           isDisabled={(profile) => disabled || !choosable(profile)}
           onSelect={onChange}
         />
@@ -189,7 +196,9 @@ function ProjectDefaultsForm({
   const isDirty = (next: ProjectDefaultOverrides) =>
     next.commitAuthor !== baseline.overrides.commitAuthor ||
     next.dxCoAuthor !== baseline.overrides.dxCoAuthor ||
-    next.runnerProfileId !== baseline.overrides.runnerProfileId;
+    next.runnerProfileId !== baseline.overrides.runnerProfileId ||
+    (next.orbConnectionId ?? null) !==
+      (baseline.overrides.orbConnectionId ?? null);
 
   const dirty = isDirty(overrides);
   if (baseline.revision < initial.revision && !dirty && !mutation.isPending) {
@@ -294,10 +303,19 @@ function ProjectDefaultsForm({
           selectedId={
             overrides.runnerProfileId ?? initial.resolved.runnerProfileId.value
           }
+          selectedConnectionId={
+            overrides.runnerProfileId === null
+              ? (initial.resolved.orbConnectionId ?? null)
+              : (overrides.orbConnectionId ?? null)
+          }
           allowedRunnerProfileIds={initial.restrictions.allowedRunnerProfileIds}
           disabled={disabled}
-          onChange={(runnerProfileId) =>
-            update({ ...overrides, runnerProfileId })
+          onChange={(runnerProfileId, orbConnectionId) =>
+            update({
+              ...overrides,
+              runnerProfileId,
+              orbConnectionId: orbConnectionId ?? null,
+            })
           }
         />
         {initial.canUpdate ? (

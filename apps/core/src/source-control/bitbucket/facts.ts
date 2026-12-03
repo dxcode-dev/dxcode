@@ -1,4 +1,7 @@
-import { SOURCE_CONTROL_CONTRACT_VERSION } from "@dx/domain";
+import {
+  canonicalBitbucketRepositoryLocator,
+  SOURCE_CONTROL_CONTRACT_VERSION,
+} from "@dx/domain";
 import type { SourceControlProviderFacts } from "../provider.js";
 
 /** What Bitbucket is and declares, read without building its adapter. */
@@ -37,4 +40,8 @@ export const bitbucketFacts = {
       runnerCredentialFallback: false,
     },
   ],
+  repositoryUrl: {
+    sourceKind: "bitbucket-url",
+    locator: canonicalBitbucketRepositoryLocator,
+  },
 } satisfies SourceControlProviderFacts;

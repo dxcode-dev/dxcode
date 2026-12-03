@@ -3,7 +3,7 @@ import { DIRECT_TRIGGER_EVENT, type PluginTarget } from "@dx/domain";
 import { Context, Effect, Layer, Option } from "effect";
 import type { Bindings } from "../../http/types.js";
 import { pluginRunsForOwnerSql } from "../../settings/plugins/bundles/overlap.js";
-import { storedIconSet } from "../icons/store.js";
+import { storedIconSet } from "../icons/icons.js";
 import type { PluginInstallRecord } from "./host.js";
 import { decodePluginCode, dispatchPluginEvent } from "./worker.js";
 

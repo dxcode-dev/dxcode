@@ -11,9 +11,10 @@ import type { Context } from "hono";
 import { readBoundedBody } from "../../http/bounded-body.js";
 import type { AppEnv } from "../../http/types.js";
 import {
+  isAccountLinkConfirmUrl,
   receivesAddresses,
   withoutNumbers,
-} from "../../notifications/redact-numbers.js";
+} from "../../notifications/notifications.js";
 import { isDynamicWorkerConcurrencyLimit } from "../../plugins/worker-host/concurrency.js";
 import { dispatchPluginEvent } from "../../plugins/worker-host/worker.js";
 import { authorizeTrigger } from "./authorization.js";
@@ -31,6 +32,12 @@ import { redactTriggerCapabilities } from "./direct.js";
  * or set, and the code never sees `authorization`, cookies, or dx's own
  * headers: only dx's short built-in list and the headers its manifest names,
  * which the manifest reader already refused for credentials.
+ *
+ * One redirect is allowed: 302 or 303 to dx's own account-link confirm
+ * page, exactly as `accounts.complete` answered it, so the browser that
+ * finished an outside sign-in reaches the confirm screen with no link left
+ * on a page to copy (wiki/plugin-api-design.md, "`people` and `accounts`").
+ * Any other `location`, or that one with another status, is a bad reply.
  */
 
 const logger = getLogger(["dx", "settings", "triggers"]);
@@ -112,8 +119,14 @@ const refusal = (status: number, code: string, message: string) =>
     ...(status === 429 ? { "retry-after": "1" } : {}),
   });
 
-/** The code's `{ status, headers, body }` as a response, or undefined. */
-const replyOf = (value: unknown) => {
+/** Statuses a reply may redirect with. */
+const REDIRECTS = new Set([302, 303]);
+
+/**
+ * The code's `{ status, headers, body }` as a response, or undefined.
+ * `origin` is the deployment's, which a redirect must stay on.
+ */
+const replyOf = (value: unknown, origin: string | undefined) => {
   const reply = value as {
     status?: unknown;
     headers?: unknown;
@@ -132,6 +145,24 @@ const replyOf = (value: unknown) => {
     for (const [name, header] of Object.entries(reply.headers))
       if (REPLY_HEADERS.has(name.toLowerCase()) && typeof header === "string")
         headers[name.toLowerCase()] = header;
+  const location =
+    reply?.headers !== null && typeof reply?.headers === "object"
+      ? Object.entries(reply.headers).find(
+          ([name]) => name.toLowerCase() === "location",
+        )?.[1]
+      : undefined;
+  if (location !== undefined) {
+    if (
+      typeof location !== "string" ||
+      !REDIRECTS.has(status) ||
+      !isAccountLinkConfirmUrl(location, origin)
+    )
+      return undefined;
+    headers.location = location;
+    // A redirect carrying a one-time URL is never cached, whatever the
+    // plugin said.
+    headers["cache-control"] = "no-store";
+  }
   const body =
     reply?.body === undefined || reply.body === null
       ? null
@@ -301,11 +332,11 @@ export const answerDirectTrigger = async (
   if (reply === undefined || reply === null)
     return finish(refusal(404, "not-found", "Nothing answers here."));
   return finish(
-    replyOf(reply) ??
+    replyOf(reply, context.env.DX_AUTH_URL) ??
       refusal(
         502,
         "bad-reply",
-        `${install.displayName} did not answer with { status, headers, body }.`,
+        `${install.displayName} did not answer with { status, headers, body }, or redirected somewhere other than dx's account-link confirm page.`,
       ),
   );
 };

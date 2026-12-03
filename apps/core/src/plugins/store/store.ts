@@ -1,5 +1,9 @@
 import type { PluginCodeSetting } from "@dx/domain";
-import { PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
+import {
+  type LimitRefusal,
+  limitRefusal,
+  PLUGIN_OPERATIONS,
+} from "@dxcode/plugin-api";
 import { Context, Effect, Layer, Schema } from "effect";
 
 /**
@@ -21,14 +25,38 @@ export interface SettingsOwner {
   readonly settings: ReadonlyArray<PluginCodeSetting>;
 }
 
-/** A refused write: its operation refusal and the message a person reads. */
+/**
+ * A refused write: its operation refusal and the message a person reads.
+ * Built by hand only as `bad_input`; a limit's refusal only from
+ * `limitRefusal` (`PluginStoreRefused.limit`), so its sentence states the
+ * table's number.
+ */
 export class PluginStoreRefused extends Schema.TaggedError<PluginStoreRefused>()(
   "PluginStoreRefused",
   {
     refusal: Schema.Literals(["bad_input", "too_large", "limit_reached"]),
     message: Schema.String,
   },
-) {}
+) {
+  /** What it was built from: a `bad_input`, or a limit's refusal. */
+  readonly refused:
+    | { readonly refusal: "bad_input"; readonly message: string }
+    | LimitRefusal;
+
+  constructor(
+    refused:
+      | { readonly refusal: "bad_input"; readonly message: string }
+      | LimitRefusal,
+  ) {
+    super({ refusal: refused.refusal, message: refused.message });
+    this.refused = refused;
+  }
+
+  /** A limit's refusal, built from the table with `limitRefusal`. */
+  static limit(limit: LimitRefusal) {
+    return new PluginStoreRefused(limit);
+  }
+}
 
 export interface PluginStoreShape {
   /** The value at `key`, or undefined when none is stored. */
@@ -54,7 +82,6 @@ const limits = PLUGIN_OPERATIONS["storage.set"].limits;
 const listLimits = PLUGIN_OPERATIONS["storage.list"].limits;
 const tableOf = (owner: StoreOwner) =>
   owner.repository ? "repository_plugin_storage" : "plugin_install_storage";
-const number = (value: number) => value.toLocaleString("en-US");
 
 export class PluginStore extends Context.Service<
   PluginStore,
@@ -85,10 +112,13 @@ export class PluginStore extends Context.Service<
               });
             const json = JSON.stringify(value ?? null);
             if (new TextEncoder().encode(json).byteLength > limits.valueBytes)
-              return yield* new PluginStoreRefused({
-                refusal: "too_large",
-                message: `A stored value is at most ${number(limits.valueBytes)} bytes of JSON.`,
-              });
+              return yield* PluginStoreRefused.limit(
+                limitRefusal(
+                  "too_large",
+                  limits.valueBytes,
+                  (most) => `A stored value is at most ${most} bytes of JSON.`,
+                ),
+              );
             const table = tableOf(owner);
             // The key limit is checked in the write itself, so concurrent
             // writes cannot pass it together.
@@ -112,10 +142,13 @@ export class PluginStore extends Context.Service<
                 .run(),
             );
             if (written.meta.changes === 0)
-              return yield* new PluginStoreRefused({
-                refusal: "limit_reached",
-                message: `A plugin stores at most ${number(limits.keys)} keys.`,
-              });
+              return yield* PluginStoreRefused.limit(
+                limitRefusal(
+                  "limit_reached",
+                  limits.keys,
+                  (most) => `A plugin stores at most ${most} keys.`,
+                ),
+              );
           }),
         delete: (owner, key) =>
           Effect.promise(() =>

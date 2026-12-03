@@ -650,6 +650,7 @@ export const ModelRoutingSettings = ({
           submitError={submitError}
           onClose={closeDialog}
           onSubmit={submit}
+          discover={options.discover}
         />
       ) : null}
       {dialog.kind === "claude" ? (

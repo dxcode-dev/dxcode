@@ -18,6 +18,7 @@ import {
   truncate,
 } from "./bundle-reader.js";
 import {
+  channelsRefusal,
   codeNeedsPluginFiles,
   DX_EXTENSION_NAMESPACE,
   readDxExtension,
@@ -219,6 +220,8 @@ export const readAgentPluginsFolder = Effect.fn("readAgentPluginsFolder")(
     }
 
     // §8: dx's namespace. Other clients' namespaces are never read.
+    const refusedChannels = channelsRefusal(extensions[DX_EXTENSION_NAMESPACE]);
+    if (refusedChannels !== undefined) return yield* reject(refusedChannels);
     const code = yield* readDxExtension(
       folder,
       extensions[DX_EXTENSION_NAMESPACE],

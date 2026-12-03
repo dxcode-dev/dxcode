@@ -13,20 +13,33 @@ import {
   type UserId,
 } from "@dx/domain";
 import { Context, Effect, Layer, Result, Schema } from "effect";
+import {
+  createOAuthProof,
+  hashOAuthState,
+  oauthTransactionExpiresAt,
+} from "../../encoding/oauth-proof.js";
+import {
+  type GitProviderClient,
+  IntegrationProviderRequestFailed,
+  type ProviderRepository,
+  type ProviderTokenSet,
+} from "../../source-control/source-control.js";
 import { SettingsAudit } from "../audit.js";
 import type { ConfigEncryptionKeyring } from "../environment-variables/encryption.js";
 import { WorkspacePolicyService } from "../workspace-policy/service.js";
 import { IntegrationCredentialVault } from "./credential-vault.js";
-import {
-  createOAuthProof,
-  type GitProviderClient,
-  hashOAuthState,
-  IntegrationProviderRequestFailed,
-  IntegrationRepositoryForbidden,
-  oauthTransactionExpiresAt,
-  type ProviderRepository,
-  type ProviderTokenSet,
-} from "./provider-registry.js";
+
+/** The provider has no connection this deployment can make. */
+export class IntegrationProviderUnavailable extends Schema.TaggedError<IntegrationProviderUnavailable>()(
+  "IntegrationProviderUnavailable",
+  {},
+) {}
+
+/** The provider does not authorize a repository the person chose. */
+export class IntegrationRepositoryForbidden extends Schema.TaggedError<IntegrationRepositoryForbidden>()(
+  "IntegrationRepositoryForbidden",
+  {},
+) {}
 
 interface ConnectionView {
   readonly connection: typeof IntegrationConnection.Type;

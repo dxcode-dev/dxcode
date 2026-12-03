@@ -19,8 +19,10 @@ import { threadProjectReachableSql } from "../../settings/members/membership-sql
 import { findPlugin, isLocalRuntime } from "../registry.js";
 import {
   CONNECTION_COLUMNS,
+  CONNECTION_ORDER,
   connectionFromRow,
   findConnection,
+  fullSizes,
   type OrbConnection,
   type OrbConnectionRow,
 } from "./connections-d1.js";
@@ -59,6 +61,21 @@ export interface OrbProviderMember {
   readonly scope: PluginScope;
   /** The person or workspace whose account pays; null for the deployment. */
   readonly ownerId: string | null;
+  /**
+   * Which of the owner's connections of the provider; only for a person's
+   * or workspace's connection.
+   */
+  readonly connectionId?: string;
+  /** The connection's name; null shows the provider's. */
+  readonly name?: string | null;
+  /**
+   * Sizes its server refused an Orb of for capacity in the last few
+   * minutes. They stay offered: the connection works, and room frees up as
+   * Orbs pause.
+   */
+  readonly full?: ReadonlySet<string>;
+  /** The sizes the connection offers; absent: every size. */
+  readonly offered?: ReadonlyArray<string>;
   /** The provider account a connection belongs to. */
   readonly account: string | null;
   readonly status: OrbConnection["status"];
@@ -141,6 +158,27 @@ export const personalOrbKeysAllowed = (
   (input.policy?.allowPersonalPluginOverrides === true &&
     input.policy.allowPersonalExecutionOverrides === true);
 
+/** Why a size a connection does not offer is left out of the picker. */
+export const NOT_OFFERED = "Not offered on this connection.";
+
+/**
+ * Only the sizes the connection offers: a size its owner left out has no
+ * target, even in a version prepared before they did.
+ */
+const offeredOnly = (
+  connection: Pick<OrbConnection, "sizes">,
+  targets: ReadonlyMap<string, string>,
+  unavailable: ReadonlyMap<string, string> | undefined,
+) => {
+  const sizes = connection.sizes;
+  return sizes === null
+    ? { targets, unavailable }
+    : {
+        targets: new Map([...targets].filter(([size]) => sizes.includes(size))),
+        unavailable,
+      };
+};
+
 export const connectionMember = (
   connection: OrbConnection,
   input: Pick<OrbProviderSetInput, "recipes" | "connectors">,
@@ -153,29 +191,42 @@ export const connectionMember = (
     status === "ready" || connector === undefined
       ? null
       : servedVersion(connection, connector);
-  if (served !== null)
-    return {
-      providerId: connection.providerId,
-      scope: connection.scope,
-      ownerId: connection.targetId,
-      account: served.account,
-      status: "ready",
-      targets: new Map(Object.entries(served.targets)),
-      unavailable: new Map(Object.entries(served.unavailable ?? {})),
-      updating: true,
-    };
-  const targets =
-    status === "ready" ? connector?.targets(connection) : undefined;
-  const unavailable =
-    targets === undefined ? undefined : connector?.unavailable?.(connection);
-  return {
+  const full = fullSizes(connection);
+  const identity = {
     providerId: connection.providerId,
     scope: connection.scope,
     ownerId: connection.targetId,
+    connectionId: connection.connectionId,
+    name: connection.name,
+    ...(connection.sizes === null ? {} : { offered: connection.sizes }),
+    ...(full.size === 0 ? {} : { full }),
+  };
+  if (served !== null)
+    return {
+      ...identity,
+      account: served.account,
+      status: "ready",
+      ...offeredOnly(
+        connection,
+        new Map(Object.entries(served.targets)),
+        new Map(Object.entries(served.unavailable ?? {})),
+      ),
+      updating: true,
+    };
+  const prepared =
+    status === "ready" ? connector?.targets(connection) : undefined;
+  const offered =
+    prepared === undefined
+      ? undefined
+      : offeredOnly(connection, prepared, connector?.unavailable?.(connection));
+  return {
+    ...identity,
     account: connection.account,
     status,
-    ...(targets === undefined ? {} : { targets }),
-    ...(unavailable === undefined ? {} : { unavailable }),
+    ...(offered === undefined ? {} : { targets: offered.targets }),
+    ...(offered?.unavailable === undefined
+      ? {}
+      : { unavailable: offered.unavailable }),
   };
 };
 
@@ -186,7 +237,7 @@ const NO_REASON = "This account cannot run this size.";
  * with the provider's reason. A deployment provider runs every size.
  */
 export const unavailableSizes = <Id extends string>(
-  member: Pick<OrbProviderMember, "targets" | "unavailable">,
+  member: Pick<OrbProviderMember, "targets" | "unavailable" | "offered">,
   sizeIds: ReadonlyArray<Id>,
 ): ReadonlyArray<{ readonly id: Id; readonly reason: string }> => {
   const targets = member.targets;
@@ -194,7 +245,15 @@ export const unavailableSizes = <Id extends string>(
   return sizeIds.flatMap((id) =>
     targets.has(id)
       ? []
-      : [{ id, reason: member.unavailable?.get(id) ?? NO_REASON }],
+      : [
+          {
+            id,
+            reason:
+              member.offered !== undefined && !member.offered.includes(id)
+                ? NOT_OFFERED
+                : (member.unavailable?.get(id) ?? NO_REASON),
+          },
+        ],
   );
 };
 
@@ -252,23 +311,26 @@ export const orbProviderSet = (
     // Local runtime ignores personal and workspace connections: `pnpm dev`
     // never reaches a provider account.
     if (input.connectors[providerId] !== undefined && !input.localRuntime) {
-      const own =
-        (personalAllowed
-          ? input.personal.find(
-              (connection) => connection.providerId === providerId,
-            )
-          : undefined) ??
-        input.workspace.find(
+      // Every connection of the provider in one scope: the person's own
+      // ahead of the workspace's, as one account was before connections
+      // had names.
+      const ofProvider = (connections: ReadonlyArray<OrbConnection>) =>
+        connections.filter(
           (connection) => connection.providerId === providerId,
         );
+      const personal = personalAllowed ? ofProvider(input.personal) : [];
+      const own = personal.length > 0 ? personal : ofProvider(input.workspace);
       // A hidden beta provider's own key is not offered, and its Threads
       // never fall back to the deployment's account: that would bill
       // someone else's account for a Thread meant for their own.
-      if (own !== undefined) {
+      if (own.length > 0) {
         if (hidden) return [];
         // The deployment's named sizes stay offered beside the person's
         // own key: they are a different choice, on a different account.
-        return [connectionMember(own, input), ...named];
+        return [
+          ...own.map((connection) => connectionMember(connection, input)),
+          ...named,
+        ];
       }
     }
     return [
@@ -298,6 +360,8 @@ export interface OrbScopeContext {
   readonly projectWorkspaceId: string | null;
   /** The project's own runner profile, when a project was named. */
   readonly projectRunnerProfileId: string | null;
+  /** The connection the project's Orb size runs on, when it names one. */
+  readonly projectOrbConnectionId: string | null;
   readonly policy: OrbProviderSetInput["policy"];
   readonly personal: ReadonlyArray<OrbConnection>;
   readonly workspace: ReadonlyArray<OrbConnection>;
@@ -329,12 +393,17 @@ export const loadOrbScope = async (
              (SELECT runner_profile_id FROM projects
                WHERE id = ?2
                  AND ${threadProjectReachableSql("projects", "?1")})
-               AS project_runner_profile_id
+               AS project_runner_profile_id,
+             (SELECT orb_connection_id FROM projects
+               WHERE id = ?2
+                 AND ${threadProjectReachableSql("projects", "?1")})
+               AS project_orb_connection_id
          )
          SELECT scope.member_workspace_id,
                 CASE WHEN ?2 IS NULL THEN scope.member_workspace_id
                      ELSE scope.named_workspace_id END AS project_workspace_id,
                 scope.project_runner_profile_id,
+                scope.project_orb_connection_id,
                 policy.allow_personal_plugin_overrides,
                 policy.allow_personal_execution_overrides
            FROM scope
@@ -349,7 +418,8 @@ export const loadOrbScope = async (
            FROM orb_connection
           WHERE (scope = 'personal' AND target_id = ?1)
              OR (scope = 'workspace' AND target_id =
-               (SELECT organizationId FROM member WHERE userId = ?1 LIMIT 1))`,
+               (SELECT organizationId FROM member WHERE userId = ?1 LIMIT 1))
+          ORDER BY ${CONNECTION_ORDER}`,
       )
       .bind(userId),
   ]);
@@ -357,6 +427,7 @@ export const loadOrbScope = async (
     readonly member_workspace_id?: string | null;
     readonly project_workspace_id?: string | null;
     readonly project_runner_profile_id?: string | null;
+    readonly project_orb_connection_id?: string | null;
     readonly allow_personal_plugin_overrides?: number | null;
     readonly allow_personal_execution_overrides?: number | null;
   };
@@ -367,6 +438,7 @@ export const loadOrbScope = async (
     memberWorkspaceId: scope.member_workspace_id ?? null,
     projectWorkspaceId: scope.project_workspace_id ?? null,
     projectRunnerProfileId: scope.project_runner_profile_id ?? null,
+    projectOrbConnectionId: scope.project_orb_connection_id ?? null,
     policy:
       scope.allow_personal_plugin_overrides == null
         ? null
@@ -426,6 +498,14 @@ export const resolveThreadExecutionPin = async (input: {
   readonly userId: string;
   readonly projectId: string | null;
   readonly runnerProfileId: string | undefined;
+  /**
+   * The connection the Thread runs on, as the Orb picker named it ("Self-hosted
+   * Mumbai · a1.medium"). A connection the person cannot use refuses the
+   * Thread rather than starting it on another account. Absent: the
+   * project's connection when it names one the person can use, else the
+   * first connection that offers the size.
+   */
+  readonly orbConnectionId?: string;
   /**
    * A runner Thread's machine (`rn.machine`); the person's most recently
    * seen machine when absent.
@@ -538,7 +618,7 @@ export const resolveThreadExecutionPin = async (input: {
       providerSize,
     });
   }
-  const member = orbProviderSet({
+  const members = orbProviderSet({
     ...(closedProviders === undefined ? {} : { closedProviders }),
     deploymentProviders,
     profileAdapters: new Set(
@@ -567,10 +647,16 @@ export const resolveThreadExecutionPin = async (input: {
     accountProviders: accountDeploymentProviders(deploymentOrbs),
     // A named size runs only on the deployment's account that names it;
     // a provider's own size never does.
-  }).find(
+  }).filter(
     (candidate) =>
       candidate.providerId === profile.adapter &&
       (candidate.namedSizes === true) === (profile.runsAs !== undefined),
+  );
+  const member = chooseConnection(
+    members,
+    profile.id,
+    input.orbConnectionId,
+    input.projectId === null ? null : scope.projectOrbConnectionId,
   );
   if (member === undefined)
     throw new OrbUnavailable({
@@ -627,7 +713,38 @@ export const resolveThreadExecutionPin = async (input: {
     credentialOwnerId: member.ownerId,
     credentialAccount: member.account,
     providerTemplate: target,
+    // A scope's first connection pins as every pin before named
+    // connections did.
+    ...(member.connectionId === undefined ||
+    member.connectionId === member.providerId
+      ? {}
+      : { credentialConnectionId: member.connectionId }),
   };
+};
+
+/**
+ * The member a new Thread of `size` runs on. A named connection must be
+ * one of `members`: a Thread asked for on a connection the person cannot
+ * use is refused (undefined), never moved to another account. Otherwise
+ * the preferred connection (the project's) when it offers the size, else
+ * the first ready one that does, else the first, whose state says why
+ * nothing can start.
+ */
+export const chooseConnection = (
+  members: ReadonlyArray<OrbProviderMember>,
+  size: string,
+  named: string | undefined,
+  preferred: string | null,
+): OrbProviderMember | undefined => {
+  if (named !== undefined)
+    return members.find(({ connectionId }) => connectionId === named);
+  const serves = (member: OrbProviderMember) =>
+    member.status === "ready" && member.targets?.has(size) === true;
+  const preference = members.find(
+    ({ connectionId }) => preferred !== null && connectionId === preferred,
+  );
+  if (preference !== undefined && serves(preference)) return preference;
+  return members.find(serves) ?? members[0];
 };
 
 /**

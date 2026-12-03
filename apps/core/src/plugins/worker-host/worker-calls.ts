@@ -12,9 +12,9 @@ import {
 import { getLogger } from "@logtape/logtape";
 import { Option, Schema } from "effect";
 import type { Bindings } from "../../http/types.js";
-import { LinkedAccounts } from "../../notifications/accounts.js";
+import { LinkedAccounts } from "../../notifications/notifications.js";
 import { resolveItemIcon } from "../../settings/plugins/bundles/plugin-icon.js";
-import { pluginAgentDefinitionOf } from "../agents/definition.js";
+import { pluginAgentDefinitionOf } from "../agents/agents.js";
 import { retryOnDynamicWorkerLimit } from "./concurrency.js";
 import {
   type PluginCallInfo,
@@ -58,7 +58,7 @@ import {
 import {
   receivesAddresses,
   withoutNumbersIn,
-} from "../../notifications/redact-numbers.js";
+} from "../../notifications/notifications.js";
 import { callPluginService, isServiceTool } from "../services/call.js";
 import { PluginStore } from "../store/store.js";
 

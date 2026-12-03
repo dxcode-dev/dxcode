@@ -262,7 +262,7 @@ export const PhoneNumberSchema = Schema.String.check(
  * every UI shows that text.
  */
 export const CHANNEL_THREAD_NOTICE =
-  "A Thread you start from a channel is shared with your whole workspace, and members can contribute to it, including its Orb.";
+  "A Thread you start from a channel or a group message is shared with your whole workspace, and members can contribute to it, including its Orb.";
 
 export const PhoneProviderDataSchema = Schema.Struct({
   pluginId: Schema.String,
@@ -374,7 +374,9 @@ export type NotificationChannelsData =
  * linking through that install. Open
  * `redirect` to sign in to the service, which returns to Settings; or send
  * `code` as `instructions` say, such as a message to the service's bot.
- * Either way the link must finish before `expiresAt`.
+ * Either way the link must finish before `expiresAt`. The response also
+ * sets a one-time HttpOnly cookie for this link in this browser: a link
+ * through a sign-in page is confirmed in dx only where it is present.
  */
 export const StartAccountLinkResponseSchema = successResponse(
   Schema.Union([

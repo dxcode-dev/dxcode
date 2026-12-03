@@ -26,7 +26,10 @@ import {
 import { recheckStoredClaudePlan } from "../claude-code/plan.js";
 import type { Bindings } from "../http/types.js";
 import { threadSharingLogger } from "../logging.js";
-import { mentionFrom, scheduleNotification } from "../notifications/publish.js";
+import {
+  mentionFrom,
+  scheduleNotification,
+} from "../notifications/notifications.js";
 import {
   publishRealtimeInvalidation,
   scheduleRealtimeInvalidation,
@@ -404,6 +407,8 @@ export const admitThreadMessage = async (
         // Set only by the in-process Thread tools, never from a request.
         ...(sourceThreadId === undefined ? {} : { sourceThreadId }),
         ...(automation === undefined ? {} : { automation }),
+        // Set only by conversations/: the reply goes back to that channel.
+        ...(channel === undefined ? {} : { channel: channel.kind }),
         ...(messageId === undefined ? {} : { messageId }),
         ...(commentOn === undefined ? {} : { commentOn }),
         ...(edit ? { edited: true } : {}),

@@ -130,6 +130,7 @@ export * from "./plugins/limits.js";
 export {
   MAX_ORB_PROVIDER_CREDENTIAL_LENGTH,
   OrbProviderConnectionStatus,
+  OrbProviderCredentialChanges,
   OrbProviderCredentials,
   OrbProviderField,
   OrbProviderFieldId,
@@ -151,6 +152,7 @@ export {
   PluginToolSet,
   ResolvedPluginProvider,
 } from "./plugins/plugin.js";
+export * from "./plugins/refusal.js";
 export {
   DICTATION_VOCABULARY_MAX_TERM_LENGTH,
   DICTATION_VOCABULARY_MAX_TERMS,
@@ -264,6 +266,10 @@ export {
   type ClaudePlanCandidate,
   pickClaudePlan,
 } from "./settings/claude-plan-pick.js";
+export {
+  type CustomModelLineError,
+  parseCustomModelLines,
+} from "./settings/custom-model-lines.js";
 export {
   ConfigReference,
   configReferenceFor,
@@ -467,6 +473,8 @@ export {
   ClaudePlanRefused,
   ConnectionKind,
   ConnectionModel,
+  ConnectionModelSpec,
+  CUSTOM_MODEL_PROVIDER,
   CustomApiFormat,
   customModelBaseUrlForFormatChange,
   customModelEndpoint,
@@ -501,6 +509,7 @@ export {
   ThreadModelPin,
   ThreadModelSelection,
   ThreadModeSelection,
+  UNLISTED_MODEL_CAPABILITIES,
   untestedModelConnectionHealth,
   WorkspaceModelConnectionTarget,
 } from "./settings/model-routing.js";
@@ -616,6 +625,7 @@ export {
   normalizePluginName,
   PersonalPluginTarget,
   PLUGIN_CALL_ID_MAX_CHARS,
+  PLUGIN_ID_COLUMNS_HELD_SHORTER,
   PluginAgentCapability,
   PluginBrowserFileSource,
   PluginCallId,
@@ -769,8 +779,10 @@ export {
   ASK_SENDER_EVENTS,
   CHANNEL_DELIVER_EVENT,
   CHANNEL_WITHDRAW_EVENT,
+  CONVERSATION_REPLY_EVENT,
   channelAddress,
   channelReceives,
+  channelTakesReplies,
   channelTitle,
   MAX_PLUGIN_CHANNELS,
   PluginChannel,
@@ -871,6 +883,7 @@ export {
   GitAuthorEmail,
   GitAuthorName,
   MAX_SHIP_PROMPT_LENGTH,
+  OrbConnectionRef,
   PersonalProjectDefaults,
   ProjectCommitAuthor,
   ProjectConfiguration,

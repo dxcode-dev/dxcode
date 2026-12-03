@@ -7,6 +7,8 @@ import type { ThreadId } from "@dx/domain";
 import { DateTime } from "effect";
 import { zoneFormatterCache } from "../../automations/recurrence.js";
 
+export { markMergedPullRequestShipped } from "./shipped.js";
+
 const DAY_MS = 86_400_000;
 /** A Space's chart reads at most this many pull requests and pushes. */
 const MAX_CHANGES = 2_000;
@@ -65,7 +67,9 @@ const readChanges = async (
                        ) AS rank
                   FROM thread_github_link AS link
                   JOIN child ON child.id = link.thread_id
+                 -- The changes link to github.com, so GitHub's pull requests.
                  WHERE link.kind = 'pull' AND link.verified = 1
+                   AND link.provider = 'github'
               )
          SELECT repository, number, title, state, changed_at, linked_at,
                 thread_id, thread_title

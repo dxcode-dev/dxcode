@@ -1,4 +1,8 @@
-import { PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
+import {
+  limitRefusal,
+  PLUGIN_OPERATIONS,
+  type PluginLimit,
+} from "@dxcode/plugin-api";
 import type { SandboxFactory } from "@flue/runtime";
 import { Schema } from "effect";
 import { environmentMaskerOf } from "../../settings/environment-variables/sandbox.js";
@@ -38,13 +42,13 @@ export const SHELL_OUTPUT_BYTES: number =
  */
 export const SHELL_CUT_MARGIN_BYTES = 16_384;
 /** A command line is at most this long. */
-export const SHELL_COMMAND_BYTES: number =
+export const SHELL_COMMAND_BYTES: PluginLimit =
   PLUGIN_OPERATIONS.exec.limits.commandBytes;
 /** One plugin call runs at most this many commands. */
-export const SHELL_RUNS_PER_CALL: number =
+export const SHELL_RUNS_PER_CALL: PluginLimit =
   PLUGIN_OPERATIONS.exec.limits.runsPerCall;
 /** One plugin call runs at most this many commands at once. */
-export const SHELL_CONCURRENT_PER_CALL: number =
+export const SHELL_CONCURRENT_PER_CALL: PluginLimit =
   PLUGIN_OPERATIONS.exec.limits.concurrentPerCall;
 /** What the guest gets beyond the command's own limit to start and report. */
 const GUEST_SLACK_MS = 15_000;
@@ -92,6 +96,14 @@ export class PluginShellRefused extends PluginRefused {
   override readonly name = "PluginShellRefused";
 }
 
+/** The refusal of a command past the call's `runsPerCall`. */
+export const shellRunsRefusal = () =>
+  limitRefusal(
+    "limit_reached",
+    SHELL_RUNS_PER_CALL,
+    (most) => `A plugin call runs at most ${most} commands.`,
+  );
+
 /**
  * `cwd` as a clean path inside the checkout, or "." for the checkout. Its
  * length is the operation table's: Core's dispatcher checked a plugin's own
@@ -138,8 +150,11 @@ export const shellCommandOf = (value: unknown): string => {
     throw new PluginShellRefused("bad_input", "A command is non-empty text.");
   if (new TextEncoder().encode(value).byteLength > SHELL_COMMAND_BYTES)
     throw new PluginShellRefused(
-      "too_large",
-      `A command is at most ${SHELL_COMMAND_BYTES.toLocaleString("en-US")} bytes.`,
+      limitRefusal(
+        "too_large",
+        SHELL_COMMAND_BYTES,
+        (most) => `A command is at most ${most} bytes.`,
+      ),
     );
   if (value.includes("\0"))
     throw new PluginShellRefused(
@@ -434,14 +449,15 @@ export const pluginShellRunner = (input: {
         workdir = shellWorkdirOf(request.cwd);
         timeoutMs = shellTimeoutOf(request.timeoutMs);
         if (started > SHELL_RUNS_PER_CALL)
-          throw new PluginShellRefused(
-            "limit_reached",
-            `A plugin call runs at most ${SHELL_RUNS_PER_CALL} commands.`,
-          );
+          throw new PluginShellRefused(shellRunsRefusal());
         if (running >= SHELL_CONCURRENT_PER_CALL)
           throw new PluginShellRefused(
-            "limit_reached",
-            `A plugin call runs at most ${SHELL_CONCURRENT_PER_CALL} commands at once; await one before starting another.`,
+            limitRefusal(
+              "limit_reached",
+              SHELL_CONCURRENT_PER_CALL,
+              (most) =>
+                `A plugin call runs at most ${most} commands at once; await one before starting another.`,
+            ),
           );
         running += 1;
         counted = true;

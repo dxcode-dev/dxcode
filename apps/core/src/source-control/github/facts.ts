@@ -1,9 +1,13 @@
-import { SOURCE_CONTROL_CONTRACT_VERSION } from "@dx/domain";
+import {
+  canonicalGitHubRepositoryLocator,
+  SOURCE_CONTROL_CONTRACT_VERSION,
+} from "@dx/domain";
 import type { SourceControlProviderFacts } from "../provider.js";
 import {
   GITHUB_CLI_WRAPPER_INSTALL_COMMAND,
   githubCliWrapper,
 } from "./cli-wrapper.js";
+import { githubIssueTools } from "./issue-tools.js";
 import { GITHUB_CONFIG_DIRECTORY } from "./runtime-adapter.js";
 
 /** What GitHub is and declares, read without building its adapter. */
@@ -61,4 +65,15 @@ export const githubFacts = {
     pattern: String.raw`https:\/\/[^/@\s]+@github\.com`,
   },
   privateSubmodulesSupported: true,
+  issueTools: githubIssueTools,
+  repositoryUrl: {
+    sourceKind: "github-url",
+    locator: canonicalGitHubRepositoryLocator,
+  },
+  publicFiles: {
+    host: "github.com",
+    accepts: (fullName) => /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(fullName),
+    url: (fullName, path) =>
+      `https://raw.githubusercontent.com/${fullName}/HEAD/${path}`,
+  },
 } satisfies SourceControlProviderFacts;

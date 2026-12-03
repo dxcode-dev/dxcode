@@ -244,6 +244,15 @@ export class RealtimeConnection {
     );
   }
 
+  /**
+   * The Thread currently held in front of a visible viewer, or undefined when
+   * hidden or viewing something other than a Thread.
+   */
+  visibleThread(): ThreadId | undefined {
+    if (!this.#visible() || this.#topic === undefined) return undefined;
+    return scopeThread(presenceScope(this.#topic));
+  }
+
   /** The viewer is leaving the page or closing the UI. */
   leaving() {
     if (this.#topic !== undefined) this.#send("presence.leave", this.#topic);

@@ -171,6 +171,8 @@ export const pauseConnectionOrbs = async (
     readonly scope: "personal" | "workspace";
     readonly targetId: string;
     readonly providerId: string;
+    /** Absent: the scope's first connection, whose ID is the provider's. */
+    readonly connectionId?: string;
   },
   pause: (sandboxId: string) => Promise<void>,
 ): Promise<number> => {
@@ -182,9 +184,15 @@ export const pauseConnectionOrbs = async (
            ON pin.thread_id = deadline.thread_id
           AND pin.provider_sandbox_id = deadline.sandbox_id
         WHERE deadline.provider_id = ?1 AND pin.provider = ?1
-          AND pin.account_scope = ?2 AND pin.account_owner_id = ?3`,
+          AND pin.account_scope = ?2 AND pin.account_owner_id = ?3
+          AND COALESCE(pin.account_connection_id, pin.provider) = ?4`,
     )
-    .bind(connection.providerId, connection.scope, connection.targetId)
+    .bind(
+      connection.providerId,
+      connection.scope,
+      connection.targetId,
+      connection.connectionId ?? connection.providerId,
+    )
     .all<{ sandbox_id: string; thread_id: string }>();
   let paused = 0;
   for (const row of running.results) {

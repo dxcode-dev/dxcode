@@ -1,4 +1,4 @@
-import { PLUGIN_LIMITS } from "@dx/domain";
+import { PLUGIN_LIMITS, type PluginLimit } from "@dx/domain";
 import { Schema } from "effect";
 import { errorResponse, successResponse } from "../http/response.js";
 import { PluginDataViewOption } from "../settings/plugin-data-views.js";
@@ -23,10 +23,10 @@ export const PLUGIN_PROMPT_DEFAULT_SECONDS: number =
 export const PLUGIN_PROMPT_MAX_SECONDS: number =
   PLUGIN_LIMITS["ui.prompt"].maxSeconds;
 /** At most this many prompts wait in one Thread at once. */
-export const PLUGIN_PROMPT_PENDING_LIMIT: number =
+export const PLUGIN_PROMPT_PENDING_LIMIT: PluginLimit =
   PLUGIN_LIMITS["ui.prompt"].waiting;
 /** At most this many plugin quick actions show in one Thread. */
-export const PLUGIN_QUICK_ACTION_LIMIT: number =
+export const PLUGIN_QUICK_ACTION_LIMIT: PluginLimit =
   PLUGIN_LIMITS["thread.createQuickAction"].perThread;
 /** A notice shows to people who load the Thread this soon after it. */
 export const PLUGIN_NOTICE_SECONDS = 60;

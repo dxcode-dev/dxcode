@@ -1,5 +1,7 @@
 import { Schema } from "effect";
 import type { PluginHookName } from "./hook-names.js";
+import { PLUGIN_HOOK_REVIEWS } from "./hook-reviews.js";
+import { PLUGIN_LIMITS } from "./limits.js";
 import {
   AskAnswerChannel,
   AskChoice,
@@ -230,7 +232,7 @@ export const TriggerRequestResult = named(
       body: optional(Json),
     }),
   ),
-  "The answer to a direct trigger's caller. dx keeps `allow`, `cache-control`, `content-type`, and `retry-after` from `headers`, and adds its own sandbox, `nosniff`, and `no-referrer` headers to every reply. A `body` that is not a string is sent as JSON. `status` defaults to 200.",
+  "The answer to a direct trigger's caller. dx keeps `allow`, `cache-control`, `content-type`, and `retry-after` from `headers`, and adds its own sandbox, `nosniff`, and `no-referrer` headers to every reply. One redirect is allowed: `status` 302 or 303 with `location` exactly a `confirmUrl` from `ctx.accounts.complete` (dx's own account-link confirm page), sent with `cache-control: no-store`; any other `location`, or that one with another status, makes the reply a bad one (a 502 to the caller, no redirect). A `body` that is not a string is sent as JSON. `status` defaults to 200.",
 );
 export const NotificationDeliverEvent = named(
   "NotificationDeliverEvent",
@@ -289,15 +291,15 @@ export const AccountLinkEvent = named(
     kind: Str,
     person: described(
       Struct({ name: Str }),
-      "Who pressed Connect, as dx shows them.",
+      "Who pressed Connect, as dx shows them. A bot that takes a code names them to the sender before it completes.",
     ),
     returnUrl: described(
       Str,
-      "Where to send the person when they are done: Settings.",
+      "Settings: where to send the person when the sign-in fails or they cancel it. After a sign-in that succeeded, send them to `confirmUrl` from `ctx.accounts.complete` instead.",
     ),
     expiresAt: Str,
   }),
-  "`account.link`: a person asked to link their account on a kind this plugin provides on `account`, such as Slack. dx made `linkId` in their signed-in session for this install; complete it with `ctx.accounts.complete({ linkId, externalId, label })` before `expiresAt`, from the trigger the service calls back or when the bot gets the code. Never put the person's dx id anywhere: the plugin does not learn it.",
+  "`account.link`: a person asked to link their account on a kind this plugin provides on `account`, such as Slack. dx made `linkId` in their signed-in session for this install; complete it with `ctx.accounts.complete({ linkId, externalId, label })` before `expiresAt`, from the trigger the service calls back (then send the browser to the `confirmUrl` it answers) or when the bot gets the code (then name `person.name` to the sender first). Never put the person's dx id anywhere: the plugin does not learn it.",
 );
 export const AccountLinkResult = named(
   "AccountLinkResult",
@@ -311,6 +313,65 @@ export const AccountUnlinkedEvent = named(
   "AccountUnlinkedEvent",
   Struct({ kind: Str, externalId: Str }),
   "`account.unlinked`: the identity the person linked, now removed.",
+);
+const REPLY_LIMITS = PLUGIN_LIMITS["conversation.reply"];
+
+/**
+ * Why a `failed` reply failed, a closed list, so a plugin may word it
+ * itself; `text` says it in a fixed sentence and never quotes the run's
+ * error, which is written for the Thread's owner.
+ */
+export const CONVERSATION_REPLY_REASONS = [
+  /** The agent's turn failed. */
+  "turn_failed",
+  /** The message would start a Thread, and the Thread could not open. */
+  "thread_not_opened",
+  /** The Thread refused the message: its sender may not write, or it is closed. */
+  "message_not_posted",
+  /** dx could not deliver the message within the time it keeps trying. */
+  "message_expired",
+] as const;
+
+export type ConversationReplyReason =
+  (typeof CONVERSATION_REPLY_REASONS)[number];
+
+export const ConversationReplyEvent = named(
+  "ConversationReplyEvent",
+  Struct({
+    kind: described(Str, "The kind the conversation came in on."),
+    conversation: described(
+      Str,
+      "The outside conversation, as `conversations.receive` named it.",
+    ),
+    threadId: Str,
+    replyId: described(
+      Str,
+      "Names this reply, starting with its Thread: `<threadId>:<message id>` for the agent's reply message, `<threadId>:turn:<id>` for a turn that ended with none, or `<threadId>:message:<key>` for a message dx could not deliver. The same id again is the same reply: post it once. Messages that joined a running turn share its reply.",
+    ),
+    outcome: described(
+      Schema.Literals(["completed", "failed", "aborted"]),
+      "`completed`: the agent answered. `failed`: the turn failed, or dx could not deliver a message it accepted from the conversation. `aborted`: someone stopped the turn.",
+    ),
+    reason: optional(
+      Schema.Literals(CONVERSATION_REPLY_REASONS),
+      "Why it failed, for `failed` only: `turn_failed`, the agent's turn failed; `thread_not_opened`, the message would start a Thread that could not open; `message_not_posted`, the Thread refused the message (its sender may not write in it, or it is closed); `message_expired`, dx could not deliver the message in time.",
+    ),
+    text: described(
+      Str,
+      `The agent's final answer as Markdown (the text after its last tool call, nothing before it), at most ${REPLY_LIMITS.textChars.toLocaleString("en-US")} characters, or for \`failed\` a fixed sentence for its \`reason\`.`,
+    ),
+    excerpt: described(
+      Str,
+      `The reply's short plain form, as dx's notifications show it: at most ${REPLY_LIMITS.excerptChars} characters.`,
+    ),
+    link: described(Str, "The Thread in dx."),
+  }),
+  `\`conversation.reply\`: a turn that a message from one of this install's conversations woke or joined settled in its bound Thread (a turn woken only in dx, by a schedule, or by another Thread sends nothing), or a message from the conversation could not be delivered. One post per turn, its final answer only: never a tool call, its output, a file, reasoning, or text the agent wrote between tool calls. dx sends it at least once, until the handler accepts it or ${REPLY_LIMITS.giveUpMinutes} minutes passed.`,
+);
+export const ConversationReplyResult = named(
+  "ConversationReplyResult",
+  Struct({ accepted: Bool }),
+  "Whether the plugin posted the reply. `accepted: false` asks dx to send it again later.",
 );
 export const AskAnsweredEvent = named(
   "AskAnsweredEvent",
@@ -407,7 +468,7 @@ export const PLUGIN_HOOKS = {
     result: Nothing,
     context: "thread",
     timeout: "handler",
-    review: "Runs when a Thread starts",
+    ...PLUGIN_HOOK_REVIEWS["session.start"],
   }),
   "agent.start": defineHook({
     ...experimental,
@@ -416,7 +477,7 @@ export const PLUGIN_HOOKS = {
     result: AgentStartResult,
     context: "thread",
     timeout: "handler",
-    review: "Runs before each agent turn",
+    ...PLUGIN_HOOK_REVIEWS["agent.start"],
   }),
   "agent.end": defineHook({
     ...experimental,
@@ -426,7 +487,7 @@ export const PLUGIN_HOOKS = {
     result: AgentEndResult,
     context: "thread",
     timeout: "handler",
-    review: "Runs after each agent turn",
+    ...PLUGIN_HOOK_REVIEWS["agent.end"],
   }),
   "tool.call": defineHook({
     ...experimental,
@@ -435,7 +496,7 @@ export const PLUGIN_HOOKS = {
     result: ToolCallResult,
     context: "thread",
     timeout: "handler",
-    review: "Sees each tool call before it runs, and can stop it",
+    ...PLUGIN_HOOK_REVIEWS["tool.call"],
   }),
   "tool.result": defineHook({
     ...experimental,
@@ -444,7 +505,7 @@ export const PLUGIN_HOOKS = {
     result: ToolResultResult,
     context: "thread",
     timeout: "handler",
-    review: "Sees what each tool call returns",
+    ...PLUGIN_HOOK_REVIEWS["tool.result"],
   }),
   "trigger.received": defineHook({
     ...experimental,
@@ -453,7 +514,7 @@ export const PLUGIN_HOOKS = {
     result: Nothing,
     context: "trigger",
     timeout: "trigger",
-    review: "Runs when one of its web addresses receives a request",
+    ...PLUGIN_HOOK_REVIEWS["trigger.received"],
   }),
   "changes.prompt": defineHook({
     ...experimental,
@@ -462,7 +523,7 @@ export const PLUGIN_HOOKS = {
     result: ChangesPromptResult,
     context: "thread",
     timeout: "handler",
-    review: "Can change the prompt Changes sends to the agent",
+    ...PLUGIN_HOOK_REVIEWS["changes.prompt"],
   }),
   "thread.archived": defineHook({
     ...experimental,
@@ -472,7 +533,7 @@ export const PLUGIN_HOOKS = {
     result: Nothing,
     context: "thread",
     timeout: "handler",
-    review: "Runs when a Thread is archived",
+    ...PLUGIN_HOOK_REVIEWS["thread.archived"],
   }),
   "thread.unarchived": defineHook({
     ...experimental,
@@ -481,7 +542,7 @@ export const PLUGIN_HOOKS = {
     result: Nothing,
     context: "thread",
     timeout: "handler",
-    review: "Runs when a Thread is restored",
+    ...PLUGIN_HOOK_REVIEWS["thread.unarchived"],
   }),
   "job.run": defineHook({
     ...experimental,
@@ -491,7 +552,7 @@ export const PLUGIN_HOOKS = {
     result: Nothing,
     context: "background",
     timeout: "call",
-    review: "Runs on its schedules",
+    ...PLUGIN_HOOK_REVIEWS["job.run"],
   }),
   "listener.event": defineHook({
     ...experimental,
@@ -501,7 +562,7 @@ export const PLUGIN_HOOKS = {
     result: Nothing,
     context: "background",
     timeout: "call",
-    review: "Hears each message its listeners receive",
+    ...PLUGIN_HOOK_REVIEWS["listener.event"],
   }),
   "trigger.request": defineHook({
     ...experimental,
@@ -511,7 +572,7 @@ export const PLUGIN_HOOKS = {
     context: "trigger",
     timeout: "trigger",
     firstAnswers: true,
-    review: "Answers requests to its URLs on the internet",
+    ...PLUGIN_HOOK_REVIEWS["trigger.request"],
   }),
   "notification.deliver": defineHook({
     ...experimental,
@@ -522,7 +583,7 @@ export const PLUGIN_HOOKS = {
     context: "trigger",
     timeout: "trigger",
     firstAnswers: true,
-    review: "Delivers dx's notifications on the channels it provides",
+    ...PLUGIN_HOOK_REVIEWS["notification.deliver"],
   }),
   "notification.withdraw": defineHook({
     ...experimental,
@@ -531,21 +592,18 @@ export const PLUGIN_HOOKS = {
     result: Nothing,
     context: "trigger",
     timeout: "trigger",
-    review:
-      "Stops a delivery on its channel once nobody needs an answer from it",
-    reviewedWith: "channel",
+    ...PLUGIN_HOOK_REVIEWS["notification.withdraw"],
   }),
   "account.link": defineHook({
     ...experimental,
     summary:
-      "For a kind it provides on `account`: a person pressed Connect in Settings. Answer within 20 seconds where to send them to sign in, or a code to send the plugin's bot. Then call `ctx.accounts.complete` once the service says who they are.",
+      "For a kind it provides on `account`: a person pressed Connect in Settings. Answer within 20 seconds where to send them to sign in, or, for a kind without `receive: true`, a code to send the plugin's bot. Then call `ctx.accounts.complete` once the service says who they are; after a sign-in, send the browser to the `confirmUrl` it answers, where the person confirms in dx.",
     payload: AccountLinkEvent,
     result: AccountLinkResult,
     context: "trigger",
     timeout: "trigger",
     firstAnswers: true,
-    review: "Signs people in to link their account on its channel",
-    reviewedWith: "channel",
+    ...PLUGIN_HOOK_REVIEWS["account.link"],
   }),
   "account.unlinked": defineHook({
     ...experimental,
@@ -554,8 +612,18 @@ export const PLUGIN_HOOKS = {
     result: Nothing,
     context: "trigger",
     timeout: "trigger",
-    review: "Hears when someone removes the account they linked",
-    reviewedWith: "channel",
+    ...PLUGIN_HOOK_REVIEWS["account.unlinked"],
+  }),
+  "conversation.reply": defineHook({
+    ...experimental,
+    since: 2,
+    summary: `For a kind that takes replies (\`receive: true\`, \`updates: ["reply"]\`): the agent settled a turn that a message from one of this install's conversations woke or joined, or dx could not deliver a message from one. It carries the turn's final answer only, one post per turn: never a tool call, its output, a file, reasoning, or text between tool calls. Post \`text\` or \`excerpt\` and \`link\` where the people are, and answer \`accepted: true\`; dx tries again later until it does, for up to ${REPLY_LIMITS.giveUpMinutes} minutes. The same reply can arrive more than once (a handler that answered late is tried again): post each \`replyId\` once and drop a repeat.`,
+    payload: ConversationReplyEvent,
+    result: ConversationReplyResult,
+    context: "trigger",
+    timeout: "trigger",
+    firstAnswers: true,
+    ...PLUGIN_HOOK_REVIEWS["conversation.reply"],
   }),
   "ask.answered": defineHook({
     ...experimental,
@@ -565,8 +633,7 @@ export const PLUGIN_HOOKS = {
     result: Nothing,
     context: "background",
     timeout: "call",
-    review: "Hears when someone acknowledges one of its alerts",
-    reviewedWith: "notifications",
+    ...PLUGIN_HOOK_REVIEWS["ask.answered"],
   }),
   "ask.deadline": defineHook({
     ...experimental,
@@ -575,8 +642,7 @@ export const PLUGIN_HOOKS = {
     result: Nothing,
     context: "background",
     timeout: "call",
-    review: "Hears when nobody acknowledged one of its alerts in time",
-    reviewedWith: "notifications",
+    ...PLUGIN_HOOK_REVIEWS["ask.deadline"],
   }),
   "ask.expired": defineHook({
     ...experimental,
@@ -585,8 +651,7 @@ export const PLUGIN_HOOKS = {
     result: Nothing,
     context: "background",
     timeout: "call",
-    review: "Hears when one of its alerts was never acknowledged",
-    reviewedWith: "notifications",
+    ...PLUGIN_HOOK_REVIEWS["ask.expired"],
   }),
   "notification.outcome": defineHook({
     ...experimental,
@@ -595,8 +660,7 @@ export const PLUGIN_HOOKS = {
     result: Nothing,
     context: "background",
     timeout: "call",
-    review: "Hears how each call or message about its alerts ended",
-    reviewedWith: "notifications",
+    ...PLUGIN_HOOK_REVIEWS["notification.outcome"],
   }),
 } as const satisfies { readonly [Name in PluginHookName]: PluginHookSpec };
 

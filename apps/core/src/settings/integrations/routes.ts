@@ -47,7 +47,11 @@ import {
 import type { AppEnv } from "../../http/types.js";
 import { authorizationLogger } from "../../logging.js";
 import { decodeD1Binding } from "../../persistence/d1-binding.js";
-import { sourceControlDescriptors } from "../../source-control/descriptors.js";
+import {
+  builtSourceControl,
+  IntegrationProviderRequestFailed,
+  type SettingsConnection,
+} from "../../source-control/source-control.js";
 import { SettingsAudit } from "../audit.js";
 import {
   ConfigEncryptionUnavailable,
@@ -61,16 +65,12 @@ import {
   type IntegrationCredentialVault,
   IntegrationCredentialVaultD1,
 } from "./credential-vault.js";
+import { IntegrationRepositoryD1 } from "./repository-d1.js";
 import {
-  configuredGitProvider,
-  type IntegrationProviderRegistration,
-  IntegrationProviderRequestFailed,
   IntegrationProviderUnavailable,
   IntegrationRepositoryForbidden,
-  loadIntegrationProviderRegistry,
-} from "./provider-registry.js";
-import { IntegrationRepositoryD1 } from "./repository-d1.js";
-import { IntegrationService } from "./service.js";
+  IntegrationService,
+} from "./service.js";
 
 class InvalidIntegrationsRequest extends Schema.TaggedError<InvalidIntegrationsRequest>()(
   "InvalidIntegrationsRequest",
@@ -157,29 +157,17 @@ const browser = Effect.fn("integrationBrowserSession")(function* (
 const decode = <S extends Schema.Constraint>(schema: S, input: unknown) =>
   decodeRequestInput(schema, input, () => new InvalidIntegrationsRequest());
 
-const providerData = (registration: IntegrationProviderRegistration) => {
-  const descriptor =
-    registration.kind === "git"
-      ? sourceControlDescriptors.descriptorFor(
-          registration.provider as GitIntegrationProvider,
-        )
-      : undefined;
-  if (descriptor === undefined || descriptor.provider !== "github") {
-    throw new IntegrationProviderUnavailable();
-  }
-  return {
-    provider: descriptor.provider,
-    kind: "source-control" as const,
-    displayName: descriptor.displayName,
-    availability: registration.available
-      ? ("available" as const)
-      : ("unavailable" as const),
-    ...(!registration.available
-      ? { unavailableReason: "deployment-not-configured" as const }
-      : {}),
-    capabilities: descriptor.capabilities,
-  };
-};
+const providerData = ({ descriptor, client }: SettingsConnection) => ({
+  provider: descriptor.provider,
+  kind: "source-control" as const,
+  displayName: descriptor.displayName,
+  availability:
+    client === undefined ? ("unavailable" as const) : ("available" as const),
+  ...(client === undefined
+    ? { unavailableReason: "deployment-not-configured" as const }
+    : {}),
+  capabilities: descriptor.capabilities,
+});
 
 const repositoryData = (repository: {
   readonly providerRepositoryId: string;
@@ -381,23 +369,31 @@ const auditFor = (context: Context<AppEnv>) => ({
   requestId: context.get("requestId"),
 });
 
-const registryFor = (context: Context<AppEnv>) =>
-  loadIntegrationProviderRegistry(context.env);
+const connectionsFor = (context: Context<AppEnv>) =>
+  builtSourceControl(context).connections();
+
+const clientFor = (
+  connections: ReadonlyArray<SettingsConnection>,
+  provider: string,
+) =>
+  connections.find((connection) => connection.descriptor.provider === provider)
+    ?.client;
 
 const clientForProvider = (
-  registry: ReadonlyArray<IntegrationProviderRegistration>,
+  connections: ReadonlyArray<SettingsConnection>,
   provider: GitIntegrationProvider,
-) =>
-  Effect.try({
-    try: () => configuredGitProvider(registry, provider),
-    catch: () => new IntegrationProviderUnavailable(),
-  });
+) => {
+  const client = clientFor(connections, provider);
+  return client === undefined
+    ? Effect.fail(new IntegrationProviderUnavailable())
+    : Effect.succeed(client);
+};
 
 const clientForConnection = Effect.fn("clientForConnection")(function* (
   db: D1Database,
   owner: IntegrationOwner,
   connectionId: IntegrationConnectionData["id"],
-  registry: ReadonlyArray<IntegrationProviderRegistration>,
+  connections: ReadonlyArray<SettingsConnection>,
   required = true,
 ) {
   const connection = yield* withServices(
@@ -407,12 +403,8 @@ const clientForConnection = Effect.fn("clientForConnection")(function* (
       return yield* repository.findConnection(owner, connectionId);
     }),
   );
-  const registration = registry.find(
-    (item) => item.provider === connection.provider,
-  );
-  if (registration?.available === true && registration.client !== undefined) {
-    return registration.client;
-  }
+  const client = clientFor(connections, connection.provider);
+  if (client !== undefined) return client;
   if (required) return yield* new IntegrationProviderUnavailable();
   return undefined;
 });
@@ -434,7 +426,7 @@ personalIntegrationRoutes.get("/", async (context) => {
     )({
       status: "success",
       data: {
-        providers: registryFor(context).map(providerData),
+        providers: connectionsFor(context).map(providerData),
         connections: views.map(connectionData),
       },
     });
@@ -449,7 +441,7 @@ personalIntegrationRoutes.post("/:provider/authorize", async (context) => {
     });
     const { db, browserSessionId } = yield* dependencies(context);
     const keyring = yield* loadConfigEncryptionKeyring(context.env);
-    const client = yield* clientForProvider(registryFor(context), provider);
+    const client = yield* clientForProvider(connectionsFor(context), provider);
     const authorization = yield* withServices(
       db,
       Effect.gen(function* () {
@@ -491,7 +483,7 @@ personalIntegrationRoutes.get("/oauth/callback/:provider", async (context) => {
     }
     const { db, browserSessionId } = yield* dependencies(context);
     const keyring = yield* loadConfigEncryptionKeyring(context.env);
-    const client = yield* clientForProvider(registryFor(context), provider);
+    const client = yield* clientForProvider(connectionsFor(context), provider);
     yield* withServices(
       db,
       Effect.gen(function* () {
@@ -543,7 +535,7 @@ personalIntegrationRoutes.put(
         db,
         ownerFor(context),
         id,
-        registryFor(context),
+        connectionsFor(context),
       );
       if (client === undefined) {
         return yield* new IntegrationProviderUnavailable();
@@ -610,7 +602,7 @@ const connectionMutation =
         db,
         ownerFor(context),
         id,
-        registryFor(context),
+        connectionsFor(context),
       );
       if (client === undefined) {
         return yield* new IntegrationProviderUnavailable();
@@ -656,7 +648,7 @@ personalIntegrationRoutes.delete(
         db,
         ownerFor(context),
         id,
-        registryFor(context),
+        connectionsFor(context),
         false,
       );
       const result = yield* withServices(

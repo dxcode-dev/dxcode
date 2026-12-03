@@ -261,3 +261,113 @@ export const bedrockProbeModel = (
     ({ id }) =>
       !id.startsWith("eu.") && !id.startsWith("au.") && !id.startsWith("jp."),
   );
+
+/** A model an endpoint lists, with what its list says about it. */
+export interface DiscoveredModel {
+  readonly id: string;
+  readonly name?: string;
+  readonly contextWindow?: number;
+  readonly maxTokens?: number;
+  /** USD per 1M tokens. */
+  readonly price?: {
+    readonly input: number;
+    readonly output: number;
+    readonly cacheRead?: number;
+    readonly cacheWrite?: number;
+  };
+}
+
+const tokenCount = (value: unknown): number | undefined =>
+  typeof value === "number" &&
+  Number.isInteger(value) &&
+  value >= 1 &&
+  value <= 100_000_000
+    ? value
+    : undefined;
+
+/** OpenRouter's USD price per token (a decimal string) as USD per 1M. */
+const perMillion = (value: unknown): number | undefined => {
+  const perToken =
+    typeof value === "string" || typeof value === "number"
+      ? Number(value)
+      : Number.NaN;
+  if (!Number.isFinite(perToken) || perToken < 0) return undefined;
+  const price = Math.round(perToken * 1_000_000 * 1_000_000) / 1_000_000;
+  return price <= 1_000_000 ? price : undefined;
+};
+
+/**
+ * The models a list response names, with any limits and prices it reports:
+ * OpenAI-style `{ data: [{ id }] }` with OpenRouter's `context_length`,
+ * `top_provider.max_completion_tokens` and per-token `pricing`, vLLM's
+ * `max_model_len`, Anthropic's `display_name`, or Gemini's
+ * `{ models: [{ name, inputTokenLimit, outputTokenLimit }] }`. Undefined
+ * when the body is none of these.
+ */
+export const parseDiscoveredModels = (
+  body: unknown,
+): ReadonlyArray<DiscoveredModel> | undefined => {
+  const value = body as
+    | {
+        readonly data?: ReadonlyArray<Record<string, unknown>>;
+        readonly models?: ReadonlyArray<Record<string, unknown>>;
+      }
+    | undefined;
+  const entries = Array.isArray(value?.data)
+    ? value.data
+    : Array.isArray(value?.models)
+      ? value.models
+      : undefined;
+  if (entries === undefined) return undefined;
+  const seen = new Set<string>();
+  const models: DiscoveredModel[] = [];
+  for (const entry of entries) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const rawId = entry.id ?? entry.name;
+    const id =
+      typeof rawId === "string" ? rawId.replace(/^models\//, "") : undefined;
+    if (id === undefined || id.length === 0 || id.length > 256 || seen.has(id))
+      continue;
+    seen.add(id);
+    const top = (entry.top_provider ?? {}) as Record<string, unknown>;
+    const pricing = (entry.pricing ?? {}) as Record<string, unknown>;
+    const name = [entry.display_name, entry.displayName, entry.name].find(
+      (candidate): candidate is string =>
+        typeof candidate === "string" &&
+        candidate !== "" &&
+        candidate !== rawId &&
+        candidate.length <= 200,
+    );
+    const contextWindow =
+      tokenCount(entry.context_length) ??
+      tokenCount(top.context_length) ??
+      tokenCount(entry.max_model_len) ??
+      tokenCount(entry.inputTokenLimit);
+    const maxTokens =
+      tokenCount(top.max_completion_tokens) ??
+      tokenCount(entry.max_completion_tokens) ??
+      tokenCount(entry.outputTokenLimit);
+    const input = perMillion(pricing.prompt);
+    const output = perMillion(pricing.completion);
+    const cacheRead = perMillion(pricing.input_cache_read);
+    const cacheWrite = perMillion(pricing.input_cache_write);
+    models.push({
+      id,
+      ...(name === undefined ? {} : { name }),
+      ...(contextWindow === undefined ? {} : { contextWindow }),
+      ...(maxTokens === undefined ? {} : { maxTokens }),
+      ...(input === undefined || output === undefined
+        ? {}
+        : {
+            price: {
+              input,
+              output,
+              ...(cacheRead === undefined ? {} : { cacheRead }),
+              ...(cacheWrite === undefined ? {} : { cacheWrite }),
+            },
+          }),
+    });
+    if (models.length >= MODEL_LIST_MAX) break;
+  }
+  return models.toSorted((a, b) => a.id.localeCompare(b.id));
+};

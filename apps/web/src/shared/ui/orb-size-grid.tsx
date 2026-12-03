@@ -53,20 +53,58 @@ type OrbSizeGroup = {
   /** Show a provision note only when this deployment actually supplies it. */
   readonly deploymentProvided?: boolean;
   readonly profiles: ReadonlyArray<RunnerProfile>;
+  /**
+   * The named connection these sizes run on, when a provider has several
+   * (one group each): a size is chosen with its connection.
+   */
+  readonly connectionId?: string;
 };
 
-/** Orb sizes grouped by provider, one grid per provider, wherever a size is chosen. */
+/**
+ * The group the selected size shows in: the one on the selected connection,
+ * else the first that holds the size (the connection a Thread gets when it
+ * names none).
+ */
+const selectedGroupKey = (
+  groups: ReadonlyArray<OrbSizeGroup>,
+  selectedId: RunnerProfileId | undefined,
+  selectedConnectionId: string | null | undefined,
+) => {
+  const holding = groups.filter(({ profiles }) =>
+    profiles.some(({ id }) => id === selectedId),
+  );
+  return (
+    holding.find(
+      ({ connectionId }) =>
+        connectionId !== undefined && connectionId === selectedConnectionId,
+    ) ?? holding[0]
+  )?.key;
+};
+
+/**
+ * Orb sizes grouped by provider, one grid per provider (or per named
+ * connection of one), wherever a size is chosen.
+ */
 export function OrbSizePicker({
   groups,
   selectedId,
+  selectedConnectionId,
   isDisabled,
   onSelect,
 }: {
   readonly groups: ReadonlyArray<OrbSizeGroup>;
   readonly selectedId: RunnerProfileId | undefined;
+  /** The selected size's connection; null or absent: the first. */
+  readonly selectedConnectionId?: string | null;
   readonly isDisabled: (profile: RunnerProfile) => boolean;
-  readonly onSelect: (id: RunnerProfileId) => void;
+  /** `connectionId` is the chosen group's, when it names one. */
+  readonly onSelect: (id: RunnerProfileId, connectionId?: string) => void;
 }) {
+  const selectedKey = selectedGroupKey(
+    groups,
+    selectedId,
+    selectedConnectionId,
+  );
   return groups.map((group) => (
     <div className="orb-size-picker-group" key={group.key}>
       {group.name === undefined ? null : (
@@ -83,9 +121,9 @@ export function OrbSizePicker({
         billing={group.billing}
         deploymentProvided={group.deploymentProvided ?? false}
         profiles={group.profiles}
-        selectedId={selectedId}
+        selectedId={group.key === selectedKey ? selectedId : undefined}
         isDisabled={isDisabled}
-        onSelect={onSelect}
+        onSelect={(id) => onSelect(id, group.connectionId)}
       />
     </div>
   ));

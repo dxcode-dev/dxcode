@@ -19,8 +19,10 @@ import type { AppEnv } from "../http/types.js";
 import { realtimeKitAccess } from "../huddles/realtimekit.js";
 import { authorizationLogger, dictationLogger } from "../logging.js";
 import { mailboxFor } from "../mail/config.js";
-import { workspaceNotificationLimitsRoutes } from "../notifications/limits-routes.js";
-import { notificationPreferenceRoutes } from "../notifications/routes.js";
+import {
+  notificationPreferenceRoutes,
+  workspaceNotificationLimitsRoutes,
+} from "../notifications/notifications.js";
 import { personalOrbUsageRoutes } from "../orb-usage/routes.js";
 import { decodeD1Binding } from "../persistence/d1-binding.js";
 import {
@@ -40,7 +42,7 @@ import {
   pluginPluginOrbRoutes,
   workspacePluginOrbRoutes,
 } from "../plugins/services/orb-choice.js";
-import { dictationFrom } from "../plugins/speech/transcription.js";
+import { dictationFrom } from "../plugins/speech/speech.js";
 import { portalConfiguration } from "../portals/host.js";
 import { personalRunnerRoutes } from "../runners/routes.js";
 import { spaceAgentModelRoutes } from "../spaces/agent-model.js";
@@ -296,6 +298,14 @@ settingsRoutes.put(
   "/personal/orb-providers/:providerId/connection",
   limitOrbProviderConnectionSaves,
 );
+settingsRoutes.post(
+  "/personal/orb-providers/:providerId/connections",
+  limitOrbProviderConnectionSaves,
+);
+settingsRoutes.put(
+  "/personal/orb-providers/:providerId/connections/:connectionId",
+  limitOrbProviderConnectionSaves,
+);
 settingsRoutes.route("/personal/orb-providers", personalOrbProviderRoutes);
 settingsRoutes.route("/personal/runners", personalRunnerRoutes);
 settingsRoutes.route("/personal/plugin-bundles", personalPluginBundleRoutes);
@@ -352,6 +362,14 @@ settingsRoutes.route(
 );
 settingsRoutes.put(
   "/workspaces/:workspaceSlug/orb-providers/:providerId/connection",
+  limitOrbProviderConnectionSaves,
+);
+settingsRoutes.post(
+  "/workspaces/:workspaceSlug/orb-providers/:providerId/connections",
+  limitOrbProviderConnectionSaves,
+);
+settingsRoutes.put(
+  "/workspaces/:workspaceSlug/orb-providers/:providerId/connections/:connectionId",
   limitOrbProviderConnectionSaves,
 );
 settingsRoutes.route(

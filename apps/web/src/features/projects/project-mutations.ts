@@ -36,6 +36,8 @@ export interface UpdateProjectInput {
   readonly name?: string;
   readonly description?: string;
   readonly runnerProfileId?: RunnerProfileId;
+  /** The named Orb connection the size runs on; null: the first. */
+  readonly orbConnectionId?: string | null;
   readonly additionalRepositories?: ReadonlyArray<string>;
   /** Replaces the whole list. */
   readonly remoteAliases?: ReadonlyArray<string>;

@@ -16,6 +16,11 @@ const e2b: OrbProviderData = {
 const connection = (
   status: "preparing" | "ready" | "failed" | null,
 ): OrbProviderData["connection"] => ({
+  id: "e2b",
+  name: "E2B",
+  sizes: [],
+  values: {},
+  fullSizes: [],
   configuredAt: "2026-10-04T00:00:00.000Z",
   account: "team-a",
   status,

@@ -21,6 +21,8 @@ const VERSION = "a1";
 const encoder = new TextEncoder();
 const ASK_ID = /^ask_[0-9a-f]{32}$/;
 const CHOICE = /^[a-z][a-z0-9_]{0,31}$/;
+/** Longer than any token `signAnswerToken` makes. */
+export const MAX_TOKEN_CHARS = 512;
 
 const signingKey = (secret: string) =>
   crypto.subtle.importKey(
@@ -57,13 +59,14 @@ export const verifyAnswerToken = async (
   token: string,
   now = Date.now(),
 ): Promise<AnswerGrant | undefined> => {
+  // Length first: splitting a huge string costs before any check.
+  if (token.length > MAX_TOKEN_CHARS) return undefined;
   const [version, payload, signature, ...rest] = token.split(".");
   if (
     version !== VERSION ||
     payload === undefined ||
     signature === undefined ||
-    rest.length > 0 ||
-    token.length > 512
+    rest.length > 0
   )
     return undefined;
   try {

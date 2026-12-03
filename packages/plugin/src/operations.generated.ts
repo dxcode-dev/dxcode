@@ -440,17 +440,25 @@ export interface ThreadUserMessage {
  * provides on `account`, such as Slack. dx made `linkId` in their signed-in
  * session for this install; complete it with `ctx.accounts.complete({ linkId,
  * externalId, label })` before `expiresAt`, from the trigger the service calls
- * back or when the bot gets the code. Never put the person's dx id anywhere:
- * the plugin does not learn it.
+ * back (then send the browser to the `confirmUrl` it answers) or when the bot
+ * gets the code (then name `person.name` to the sender first). Never put the
+ * person's dx id anywhere: the plugin does not learn it.
  */
 export interface AccountLinkEvent {
   readonly linkId: string;
   readonly kind: string;
-  /** Who pressed Connect, as dx shows them. */
+  /**
+   * Who pressed Connect, as dx shows them. A bot that takes a code names them
+   * to the sender before it completes.
+   */
   readonly person: {
     readonly name: string;
   };
-  /** Where to send the person when they are done: Settings. */
+  /**
+   * Settings: where to send the person when the sign-in fails or they cancel
+   * it. After a sign-in that succeeded, send them to `confirmUrl` from
+   * `ctx.accounts.complete` instead.
+   */
   readonly returnUrl: string;
   readonly expiresAt: string;
 }
@@ -574,6 +582,70 @@ export type ChangesPromptResult =
       readonly prompt: string;
     }
   | undefined;
+
+/**
+ * `conversation.reply`: a turn that a message from one of this install's
+ * conversations woke or joined settled in its bound Thread (a turn woken only
+ * in dx, by a schedule, or by another Thread sends nothing), or a message from
+ * the conversation could not be delivered. One post per turn, its final answer
+ * only: never a tool call, its output, a file, reasoning, or text the agent
+ * wrote between tool calls. dx sends it at least once, until the handler
+ * accepts it or 60 minutes passed.
+ */
+export interface ConversationReplyEvent {
+  /** The kind the conversation came in on. */
+  readonly kind: string;
+  /** The outside conversation, as `conversations.receive` named it. */
+  readonly conversation: string;
+  readonly threadId: string;
+  /**
+   * Names this reply, starting with its Thread: `<threadId>:<message id>` for
+   * the agent's reply message, `<threadId>:turn:<id>` for a turn that ended
+   * with none, or `<threadId>:message:<key>` for a message dx could not
+   * deliver. The same id again is the same reply: post it once. Messages that
+   * joined a running turn share its reply.
+   */
+  readonly replyId: string;
+  /**
+   * `completed`: the agent answered. `failed`: the turn failed, or dx could
+   * not deliver a message it accepted from the conversation. `aborted`:
+   * someone stopped the turn.
+   */
+  readonly outcome: "completed" | "failed" | "aborted";
+  /**
+   * Why it failed, for `failed` only: `turn_failed`, the agent's turn failed;
+   * `thread_not_opened`, the message would start a Thread that could not open;
+   * `message_not_posted`, the Thread refused the message (its sender may not
+   * write in it, or it is closed); `message_expired`, dx could not deliver the
+   * message in time.
+   */
+  readonly reason?:
+    | "turn_failed"
+    | "thread_not_opened"
+    | "message_not_posted"
+    | "message_expired";
+  /**
+   * The agent's final answer as Markdown (the text after its last tool call,
+   * nothing before it), at most 100,000 characters, or for `failed` a fixed
+   * sentence for its `reason`.
+   */
+  readonly text: string;
+  /**
+   * The reply's short plain form, as dx's notifications show it: at most 280
+   * characters.
+   */
+  readonly excerpt: string;
+  /** The Thread in dx. */
+  readonly link: string;
+}
+
+/**
+ * Whether the plugin posted the reply. `accepted: false` asks dx to send it
+ * again later.
+ */
+export interface ConversationReplyResult {
+  readonly accepted: boolean;
+}
 
 /** `job.run`: one occurrence of a manifest schedule. */
 export interface JobRunEvent {
@@ -806,8 +878,12 @@ export interface TriggerRequestEvent {
 /**
  * The answer to a direct trigger's caller. dx keeps `allow`, `cache-control`,
  * `content-type`, and `retry-after` from `headers`, and adds its own sandbox,
- * `nosniff`, and `no-referrer` headers to every reply. A `body` that is not a
- * string is sent as JSON. `status` defaults to 200.
+ * `nosniff`, and `no-referrer` headers to every reply. One redirect is
+ * allowed: `status` 302 or 303 with `location` exactly a `confirmUrl` from
+ * `ctx.accounts.complete` (dx's own account-link confirm page), sent with
+ * `cache-control: no-store`; any other `location`, or that one with another
+ * status, makes the reply a bad one (a 502 to the caller, no redirect). A
+ * `body` that is not a string is sent as JSON. `status` defaults to 200.
  */
 export type TriggerRequestResult =
   | {
@@ -944,9 +1020,11 @@ export type ThreadsCreateOutput = {
 
 /** What `threads.open` takes. */
 export interface ThreadsOpenInput {
+  /** At most 32,000 characters. */
   readonly prompt: string;
-  /** 1 to 200 characters. */
+  /** Not empty. At most 200 characters. */
   readonly key?: string;
+  /** At most 200 characters. */
   readonly title?: string;
   readonly projectId?: string;
 }
@@ -960,6 +1038,7 @@ export type ThreadsOpenOutput = {
 /** What `threads.post` takes. */
 export interface ThreadsPostInput {
   readonly threadId: string;
+  /** At most 30,000 characters. */
   readonly text: string;
   /** Starts the agent; needs the `post` grant. */
   readonly wake?: boolean;
@@ -1196,8 +1275,8 @@ export interface AccountsCompleteInput {
   /** 1 to 256 characters. */
   readonly externalId: string;
   /**
-   * What Settings shows for the account, up to 128 characters: `@arjun in
-   * Acme`.
+   * What Settings and the confirm screen show for the account, up to 128
+   * characters: `@arjun in Acme`.
    */
   readonly label?: string;
 }
@@ -1210,12 +1289,28 @@ export type AccountsCompleteOutput =
   | {
       readonly linked: false;
       /**
-       * `link_not_found`: no open link by that id for this install.
-       * `link_expired`: the person took longer than 15 minutes; they press Connect
-       * again. `account_taken`: another person already linked that identity for
-       * the kind.
+       * After a sign-in page: the dx page to send the browser to, where the person
+       * confirms. Shown once; called again with the same identity before it is
+       * shown, a new URL replaces it.
        */
-      readonly refused: "link_not_found" | "link_expired" | "account_taken";
+      readonly confirmUrl: string;
+    }
+  | {
+      readonly linked: false;
+      /**
+       * `link_not_found`: no open link by that id for this install, or its confirm
+       * page was already shown. `link_expired`: the person took longer than 15
+       * minutes; they press Connect again. `account_taken`: another person already
+       * linked that identity for the kind. `code_not_allowed`: the link was made
+       * by a code for a kind this install receives messages on (`receive: true`);
+       * dx takes a code only for a kind that only sends, because the bot can name
+       * the dx account only by a display name its owner edits.
+       */
+      readonly refused:
+        | "link_not_found"
+        | "link_expired"
+        | "account_taken"
+        | "code_not_allowed";
     };
 
 /** What `conversations.receive` takes. */
@@ -1232,11 +1327,15 @@ export interface ConversationsReceiveInput {
    * `T1:U42`. At most 256 characters.
    */
   readonly from: string;
-  /** Markdown, up to 30,000 characters. */
+  /** Markdown. At most 30,000 characters. */
   readonly text: string;
   /**
-   * Names this outside message, not the event that carried it:
-   * `T1:C9:1733130000.000200`. At most 200 characters.
+   * Names this outside message, not the event that carried it, and is unique
+   * across everything this install receives, not only within one conversation:
+   * include the team and channel, such as `T1:C9:1733130000.000200`. dx keeps
+   * a key for 7 days after it received the message; the same key again within
+   * them is `repeated`, and after them it is a new message. At most 200
+   * characters.
    */
   readonly key: string;
   /**
@@ -1246,9 +1345,10 @@ export interface ConversationsReceiveInput {
   readonly start?: boolean;
   /**
    * Where the conversation is: `direct`, a message to the plugin's bot, whose
-   * Thread is its sender's alone; `channel`, a conversation several people
+   * Thread opens shared with no one; `channel`, a conversation several people
    * see, whose Thread a workspace install shares with its workspace for
-   * Contribute, so other members who linked post into it as themselves.
+   * Contribute. Either way, whoever holds Contribute on the Thread, as its
+   * owner may share it in dx, writes into it as themselves.
    */
   readonly place: "direct" | "channel";
   /** At most 128 characters. */
@@ -1262,6 +1362,18 @@ export type ConversationsReceiveOutput =
       /** This message opened the Thread. */
       readonly created: boolean;
       /** dx accepted a message with this key before; nothing new was posted. */
+      readonly repeated: boolean;
+    }
+  | {
+      /**
+       * dx kept the message for the conversation's Thread, which is still opening
+       * and shared with no one yet, so it does not name the Thread. When the
+       * Thread opens, the message is posted if its sender may post there
+       * (Contribute), and dropped if not: the plugin hears that only once dx
+       * reports outcomes of messages.
+       */
+      readonly accepted: "pending";
+      /** dx kept a message with this key before; nothing new was kept. */
       readonly repeated: boolean;
     }
   | {
@@ -1744,6 +1856,7 @@ export interface PluginOperationTypes {
       | "wrong_context"
       | "bad_input"
       | "too_large"
+      | "limit_reached"
       | "rate_limited"
       | "unavailable"
       | "failed"
@@ -1893,9 +2006,11 @@ export interface PluginHookTypes {
   };
   /**
    * For a kind it provides on `account`: a person pressed Connect in Settings.
-   * Answer within 20 seconds where to send them to sign in, or a code to send
-   * the plugin's bot. Then call `ctx.accounts.complete` once the service says
-   * who they are.
+   * Answer within 20 seconds where to send them to sign in, or, for a kind
+   * without `receive: true`, a code to send the plugin's bot. Then call
+   * `ctx.accounts.complete` once the service says who they are; after a
+   * sign-in, send the browser to the `confirmUrl` it answers, where the person
+   * confirms in dx.
    */
   readonly "account.link": {
     readonly event: AccountLinkEvent;
@@ -1906,6 +2021,22 @@ export interface PluginHookTypes {
   readonly "account.unlinked": {
     readonly event: AccountUnlinkedEvent;
     readonly result: undefined;
+    readonly context: "trigger";
+  };
+  /**
+   * For a kind that takes replies (`receive: true`, `updates: ["reply"]`): the
+   * agent settled a turn that a message from one of this install's
+   * conversations woke or joined, or dx could not deliver a message from one.
+   * It carries the turn's final answer only, one post per turn: never a tool
+   * call, its output, a file, reasoning, or text between tool calls. Post
+   * `text` or `excerpt` and `link` where the people are, and answer `accepted:
+   * true`; dx tries again later until it does, for up to 60 minutes. The same
+   * reply can arrive more than once (a handler that answered late is tried
+   * again): post each `replyId` once and drop a repeat.
+   */
+  readonly "conversation.reply": {
+    readonly event: ConversationReplyEvent;
+    readonly result: ConversationReplyResult;
     readonly context: "trigger";
   };
   /** One of its asks was answered. Runs as the install's person, no Thread. */
@@ -1972,6 +2103,7 @@ export const PLUGIN_OPERATION_LIMITS = {
     orbDefaultTimeoutMs: 60000,
     orbMaxTimeoutMs: 300000,
     orbOutputBytes: 1048576,
+    cwdChars: 512,
   },
   "plugins.call": { depth: 3 },
   "agents.run": {
@@ -1985,7 +2117,15 @@ export const PLUGIN_OPERATION_LIMITS = {
     subjectChars: 100,
     messageChars: 300,
     keyChars: 128,
+    threadIdChars: 128,
+    personChars: 128,
+    askIdChars: 128,
   },
+  "asks.get": { idChars: 128 },
+  "asks.update": { idChars: 128 },
+  "asks.answer": { idChars: 128 },
+  "asks.close": { idChars: 128 },
+  "accounts.complete": { linkMinutes: 15 },
   "conversations.receive": {
     startsPerHour: 20,
     messagesPerMinute: 30,
@@ -1994,6 +2134,9 @@ export const PLUGIN_OPERATION_LIMITS = {
     keyChars: 200,
     conversationChars: 256,
     fromChars: 256,
+    projectIdChars: 128,
+    threadsPerConversation: 64,
+    keyDays: 7,
   },
 } as const;
 
@@ -2171,9 +2314,11 @@ export interface PluginThreadOperations {
    * `not_found`.
    */
   open?(options: {
+    /** At most 32,000 characters. */
     readonly prompt: string;
-    /** 1 to 200 characters. */
+    /** Not empty. At most 200 characters. */
     readonly key?: string;
+    /** At most 200 characters. */
     readonly title?: string;
     readonly projectId?: string;
   }): Promise<{
@@ -2192,6 +2337,8 @@ export interface PluginThreadOperations {
    * Refusals: `not_granted`, `bad_input`, `too_large`, `thread_not_found`,
    * `read_only`, `thread_archived`, `unavailable`, `failed`, `call_ended`,
    * `not_found`.
+   *
+   * @param text At most 30,000 characters.
    */
   post?(
     threadId: string,
@@ -2225,7 +2372,8 @@ export interface PluginNotifications {
    * workspace's Threads, a personal install only its person. `urgent` may ring
    * a confirmed phone. The same `key` again notifies nobody twice.
    *
-   * Limits: people 20, subjectChars 100, messageChars 300, keyChars 128.
+   * Limits: people 20, subjectChars 100, messageChars 300, keyChars 128,
+   * threadIdChars 128, personChars 128, askIdChars 128.
    * Install review, when the manifest grants `notifications`: "Notifies people
    * about Threads, and may ask them to acknowledge an alert by phone, push,
    * email, or in dx: your workspace's members for a workspace install, you for
@@ -2308,6 +2456,8 @@ export interface PluginNotifications {
 export interface PluginAsks {
   /**
    * `asks.get`: The ask, or null when this install opened none by that id.
+   *
+   * Limits: idChars 128.
    * Install review, when the manifest grants `notifications`: "Notifies people
    * about Threads, and may ask them to acknowledge an alert by phone, push,
    * email, or in dx: your workspace's members for a workspace install, you for
@@ -2319,6 +2469,8 @@ export interface PluginAsks {
   get(id: string): Promise<AskInfo | null>;
   /**
    * `asks.update`: Moves an ask's deadline (ISO 8601), or clears it with null.
+   *
+   * Limits: idChars 128.
    * Install review, when the manifest grants `notifications`: "Notifies people
    * about Threads, and may ask them to acknowledge an alert by phone, push,
    * email, or in dx: your workspace's members for a workspace install, you for
@@ -2337,6 +2489,8 @@ export interface PluginAsks {
    * `asks.answer`: Answers for a person the ask names: `userId` defaults to
    * `ctx.caller`, the person who pressed the plugin's own button. `answered`
    * is false when it was no longer open or they may not answer.
+   *
+   * Limits: idChars 128.
    * Install review, when the manifest grants `notifications`: "Notifies people
    * about Threads, and may ask them to acknowledge an alert by phone, push,
    * email, or in dx: your workspace's members for a workspace install, you for
@@ -2357,6 +2511,8 @@ export interface PluginAsks {
   }>;
   /**
    * `asks.close`: Stops asking everywhere: the incident is resolved.
+   *
+   * Limits: idChars 128.
    * Install review, when the manifest grants `notifications`: "Notifies people
    * about Threads, and may ask them to acknowledge an alert by phone, push,
    * email, or in dx: your workspace's members for a workspace install, you for
@@ -2376,8 +2532,23 @@ export interface PluginAccounts {
    * confirmed who they are. dx made `linkId` in that person's signed-in
    * session for this install, so only they can be linked by it. `externalId`
    * is their identity on the service, unique per kind, such as `T1:U42` for a
-   * Slack user; it is the `to` of each delivery. The same link again does
-   * nothing new.
+   * Slack user; it is the `to` of each delivery. After a sign-in page
+   * (`account.link` answered `redirect`), dx does not link yet: it answers
+   * `confirmUrl`, and the plugin redirects the browser that finished the
+   * sign-in there: the trigger answers `{ status: 302, headers: { location:
+   * confirmUrl } }`, the one redirect a trigger's reply may carry. dx links
+   * only when that is the browser that pressed Connect, signed in to dx as the
+   * person who did, and they press Confirm on a screen naming both accounts;
+   * otherwise whoever forwards their sign-in URL would link whoever opens it.
+   * After a code (`account.link` answered `{ code, instructions }`), allowed
+   * only for a kind that only sends (not `receive: true`), there is no browser
+   * round trip and dx links at once, so the bot's message to the sender must
+   * name the dx account being linked (`person.name` from `account.link`), such
+   * as `This links your Slack to Cara Diaz in dx. Reply yes to link it.`, and
+   * complete only after they agree: the sender is the only one who can tell a
+   * code someone forwarded them. The same call again does nothing new.
+   *
+   * Limits: linkMinutes 15.
    * Every install may do this, so the install review does not list it: "Links
    * the accounts people connect on its channel".
    * Refusals: `not_granted`, `bad_input`, `call_ended`, `not_found`.
@@ -2388,8 +2559,8 @@ export interface PluginAccounts {
     /** 1 to 256 characters. */
     readonly externalId: string;
     /**
-     * What Settings shows for the account, up to 128 characters: `@arjun in
-     * Acme`.
+     * What Settings and the confirm screen show for the account, up to 128
+     * characters: `@arjun in Acme`.
      */
     readonly label?: string;
   }): Promise<
@@ -2400,12 +2571,29 @@ export interface PluginAccounts {
     | {
         readonly linked: false;
         /**
-         * `link_not_found`: no open link by that id for this install.
-         * `link_expired`: the person took longer than 15 minutes; they press
-         * Connect again. `account_taken`: another person already linked that
-         * identity for the kind.
+         * After a sign-in page: the dx page to send the browser to, where the
+         * person confirms. Shown once; called again with the same identity before
+         * it is shown, a new URL replaces it.
          */
-        readonly refused: "link_not_found" | "link_expired" | "account_taken";
+        readonly confirmUrl: string;
+      }
+    | {
+        readonly linked: false;
+        /**
+         * `link_not_found`: no open link by that id for this install, or its
+         * confirm page was already shown. `link_expired`: the person took longer
+         * than 15 minutes; they press Connect again. `account_taken`: another
+         * person already linked that identity for the kind. `code_not_allowed`:
+         * the link was made by a code for a kind this install receives messages on
+         * (`receive: true`); dx takes a code only for a kind that only sends,
+         * because the bot can name the dx account only by a display name its owner
+         * edits.
+         */
+        readonly refused:
+          | "link_not_found"
+          | "link_expired"
+          | "account_taken"
+          | "code_not_allowed";
       }
   >;
 }
@@ -2419,16 +2607,20 @@ export interface PluginConversations {
    * conversation yet, it opens a Thread that person owns; otherwise the
    * message goes into the bound Thread as its sender. dx records the message
    * before it answers and delivers it after, so the same `key` again is
-   * `repeated` and posts nothing new. A message without `start` in a
-   * conversation with no Thread is `ignored`, and its key is not recorded.
+   * `repeated` and posts nothing new. A key names one message for the whole
+   * install, and dx keeps it 7 days after receiving the message. A message
+   * without `start` in a conversation with no Thread is `ignored`, and its key
+   * is not recorded.
    *
    * Limits: startsPerHour 20, messagesPerMinute 30, installPerHour 600,
-   * textChars 30,000, keyChars 200, conversationChars 256, fromChars 256.
+   * textChars 30,000, keyChars 200, conversationChars 256, fromChars 256,
+   * projectIdChars 128, threadsPerConversation 64, keyDays 7.
    * Every install may do this, so the install review does not list it: "Starts
    * Threads for people who linked their account when they ask for dx there,
    * and posts their messages into those Threads as them".
    * Refusals: `not_granted`, `wrong_context`, `bad_input`, `too_large`,
-   * `rate_limited`, `unavailable`, `failed`, `call_ended`, `not_found`.
+   * `limit_reached`, `rate_limited`, `unavailable`, `failed`, `call_ended`,
+   * `not_found`.
    */
   receive(options: {
     /** A kind this install declares with `receive: true`, such as `slack`. */
@@ -2443,11 +2635,15 @@ export interface PluginConversations {
      * `T1:U42`. At most 256 characters.
      */
     readonly from: string;
-    /** Markdown, up to 30,000 characters. */
+    /** Markdown. At most 30,000 characters. */
     readonly text: string;
     /**
-     * Names this outside message, not the event that carried it:
-     * `T1:C9:1733130000.000200`. At most 200 characters.
+     * Names this outside message, not the event that carried it, and is unique
+     * across everything this install receives, not only within one
+     * conversation: include the team and channel, such as
+     * `T1:C9:1733130000.000200`. dx keeps a key for 7 days after it received
+     * the message; the same key again within them is `repeated`, and after
+     * them it is a new message. At most 200 characters.
      */
     readonly key: string;
     /**
@@ -2457,9 +2653,10 @@ export interface PluginConversations {
     readonly start?: boolean;
     /**
      * Where the conversation is: `direct`, a message to the plugin's bot,
-     * whose Thread is its sender's alone; `channel`, a conversation several
+     * whose Thread opens shared with no one; `channel`, a conversation several
      * people see, whose Thread a workspace install shares with its workspace
-     * for Contribute, so other members who linked post into it as themselves.
+     * for Contribute. Either way, whoever holds Contribute on the Thread, as
+     * its owner may share it in dx, writes into it as themselves.
      */
     readonly place: "direct" | "channel";
     /** At most 128 characters. */
@@ -2471,6 +2668,18 @@ export interface PluginConversations {
         /** This message opened the Thread. */
         readonly created: boolean;
         /** dx accepted a message with this key before; nothing new was posted. */
+        readonly repeated: boolean;
+      }
+    | {
+        /**
+         * dx kept the message for the conversation's Thread, which is still
+         * opening and shared with no one yet, so it does not name the Thread. When
+         * the Thread opens, the message is posted if its sender may post there
+         * (Contribute), and dropped if not: the plugin hears that only once dx
+         * reports outcomes of messages.
+         */
+        readonly accepted: "pending";
+        /** dx kept a message with this key before; nothing new was kept. */
         readonly repeated: boolean;
       }
     | {

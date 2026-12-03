@@ -12,6 +12,7 @@ import { settingsPersistenceLogger } from "../../logging.js";
 import { decodeD1Binding } from "../../persistence/d1-binding.js";
 import {
   PORTAL_HOST_SUFFIX_VARIABLE,
+  type PortalBindings,
   portalConfiguration,
   portalHostSuffix,
 } from "../../portals/host.js";
@@ -275,6 +276,16 @@ export const resolveExecutionEnvironmentRevision = Effect.fn(
 });
 
 /**
+ * What reading a Thread's execution environment needs: D1, the key that
+ * decrypts its variables, and the Portal domain it adds.
+ */
+export type ExecutionEnvironmentEnv = Pick<
+  Bindings,
+  "DB" | "DX_CONFIG_ENCRYPTION_KEYS"
+> &
+  PortalBindings;
+
+/**
  * Everything an execution of this Thread receives, read in one round trip.
  * The batch is one D1 transaction, so the values and the revisions they
  * carry are always the same snapshot: the revision check that used to bracket
@@ -282,7 +293,7 @@ export const resolveExecutionEnvironmentRevision = Effect.fn(
  */
 const readExecutionEnvironmentSnapshot = Effect.fn(
   "readExecutionEnvironmentSnapshot",
-)(function* (bindings: Bindings, rawThreadId: string) {
+)(function* (bindings: ExecutionEnvironmentEnv, rawThreadId: string) {
   const startedAt = Date.now();
   const threadId = yield* Schema.decodeUnknownEffect(ThreadId)(
     rawThreadId,
@@ -414,7 +425,7 @@ const prefetchedEnvironments = new Map<
  * the next resolution reads again.
  */
 export const prefetchExecutionEnvironment = (
-  bindings: Bindings,
+  bindings: ExecutionEnvironmentEnv,
   threadId: string,
 ) => {
   const now = Date.now();
@@ -445,7 +456,7 @@ const takePrefetchedEnvironment = (threadId: string) => {
  */
 export const resolveExecutionEnvironment = Effect.fn(
   "resolveExecutionEnvironment",
-)(function* (bindings: Bindings, rawThreadId: string) {
+)(function* (bindings: ExecutionEnvironmentEnv, rawThreadId: string) {
   const prefetched = takePrefetchedEnvironment(rawThreadId);
   const environment =
     prefetched === undefined

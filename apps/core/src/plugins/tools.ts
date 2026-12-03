@@ -1,10 +1,10 @@
 import type { FirstPartyPluginTools, PluginToolSet } from "@dx/domain";
 import type { ToolDefinition } from "@flue/runtime";
 import type { McpAgentConnectionData } from "../settings/mcp-servers/execution.js";
-import type { NamedDxTool } from "./code/catalog.js";
-import { createCodeTools } from "./code/tools.js";
+import type { NamedDxTool } from "./code/code.js";
+import { createCodeTools } from "./code/code.js";
 import type { PluginHostContext, PluginSubmission } from "./host.js";
-import { createWebTools, webCapabilityInvoker } from "./web/tools.js";
+import { createWebTools, webCapabilityInvoker } from "./web/web.js";
 
 /**
  * Agent tools contributed by first-party plugins for one submission's

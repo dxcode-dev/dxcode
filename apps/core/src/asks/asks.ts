@@ -2,9 +2,12 @@ import type { AskAnswerChannel, AskData } from "@dx/api";
 import type { ThreadId, UserId } from "@dx/domain";
 import type { Bindings } from "../http/types.js";
 import { notificationLogger } from "../logging.js";
-import { deploymentVapidKeys } from "../notifications/channels/index.js";
-import { deliverPush } from "../notifications/channels/push.js";
-import { reachableSql, threadTitle } from "../notifications/repository.js";
+import {
+  deliverPush,
+  deploymentVapidKeys,
+  reachableSql,
+  threadTitle,
+} from "../notifications/notifications.js";
 import { publishNotificationsInvalidation } from "../realtime/publication.js";
 import { userIdentity } from "../thread-sharing/service.js";
 import { tellSender, withdrawDeliveries } from "./sender-events.js";
@@ -57,10 +60,13 @@ const replacePushes = async (bindings: Bindings, ask: AskRow, body: string) => {
          FROM notification
          JOIN notification_delivery AS delivery
            ON delivery.notification_id = notification.id
+         JOIN threads AS thread ON thread.id = ?2
+         JOIN projects AS project ON project.id = thread.project_id
         WHERE notification.ask_id = ?1 AND delivery.channel = 'push'
-          AND delivery.status = 'sent'`,
+          AND delivery.status = 'sent'
+          AND ${reachableSql("notification.recipient_user_id")}`,
     )
-    .bind(ask.id)
+    .bind(ask.id, ask.thread_id)
     .all<{ user_id: UserId; topic: string }>();
   const title = await threadTitle(db, ask.thread_id);
   await Promise.all(
@@ -331,14 +337,24 @@ export const listOpenAsks = async (
       .all<AskRow>()
   ).results;
 
-/** Whether this person is one the ask names. */
+/**
+ * Whether this person is one the ask names and can still open its Thread.
+ * Someone removed from the Thread's share learns nothing more of it.
+ */
 export const asksPerson = async (
   db: D1Database,
   askId: string,
   userId: UserId,
 ) =>
   (await db
-    .prepare("SELECT 1 FROM ask_person WHERE ask_id = ?1 AND user_id = ?2")
+    .prepare(
+      `SELECT 1 FROM ask_person
+         JOIN ask ON ask.id = ask_person.ask_id
+         JOIN threads AS thread ON thread.id = ask.thread_id
+         JOIN projects AS project ON project.id = thread.project_id
+        WHERE ask_person.ask_id = ?1 AND ask_person.user_id = ?2
+          AND ${reachableSql("?2")}`,
+    )
     .bind(askId, userId)
     .first()) !== null;
 

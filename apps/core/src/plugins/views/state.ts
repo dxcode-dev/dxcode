@@ -16,6 +16,7 @@ import {
   workspaceAudienceKey,
 } from "../../realtime/publication.js";
 import type { PluginInstallRecord } from "../worker-host/host.js";
+import { stateTooLarge, type ViewStateTooLarge } from "./state-limit.js";
 import { viewStateKey } from "./watch-token.js";
 
 /**
@@ -51,9 +52,10 @@ export type SetViewStateResult =
   | { readonly ok: true; readonly version: number }
   | {
       readonly ok: false;
-      readonly code: ViewStateRefusal;
+      readonly code: Exclude<ViewStateRefusal, "too-large">;
       readonly message: string;
-    };
+    }
+  | ViewStateTooLarge;
 
 export interface StoredViewState {
   readonly state: unknown;
@@ -121,7 +123,7 @@ export const readPluginViewState = async (
 };
 
 const refused = (
-  code: ViewStateRefusal,
+  code: Exclude<ViewStateRefusal, "too-large">,
   message: string,
 ): SetViewStateResult => ({ ok: false, code, message });
 
@@ -191,11 +193,7 @@ export const setPluginViewState = async (
       return refused("bad-path", `Cannot set ${path}: ${written.reason}.`);
     const json = JSON.stringify(written.state ?? {});
     const bytes = encoder.encode(json).byteLength;
-    if (bytes > MAX_DATA_VIEW_STATE_BYTES)
-      return refused(
-        "too-large",
-        `The view ${viewId}'s state would be ${bytes.toLocaleString("en-US")} bytes; a view's state is at most ${MAX_DATA_VIEW_STATE_BYTES.toLocaleString("en-US")}. Keep fewer rows or shorter values.`,
-      );
+    if (bytes > MAX_DATA_VIEW_STATE_BYTES) return stateTooLarge(viewId, bytes);
     const now = new Date().toISOString();
     const result =
       current === undefined

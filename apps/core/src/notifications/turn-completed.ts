@@ -1,6 +1,15 @@
 import type { ThreadId, UserId } from "@dx/domain";
 import { Effect, Result } from "effect";
 import { claudePlanResetOf } from "../claude-code/plan-wait.js";
+import {
+  type ConversationReply,
+  deliverConversationReply,
+  REPLY_EXCERPT_CHARS,
+  REPLY_REASON_TEXT,
+  type ReplyHandles,
+  recordConversationReply,
+  recordUnresolvedTurn,
+} from "../conversations/receive.js";
 import type { Bindings } from "../http/types.js";
 import { notificationLogger } from "../logging.js";
 import { threadPresentUsers } from "../realtime/publication.js";
@@ -8,6 +17,9 @@ import { classifyRunFailure, runFailureText } from "../runtime/run-failure.js";
 import { sha256Hex } from "../threads/agent-tools.js";
 import { ownerPrincipal } from "../threads/owner-principal.js";
 import { type ThreadsLayer, withThreads } from "../threads/threads.js";
+import { runProviderEvent } from "./channels/plugin-channel.js";
+import { conversationReplyRunner } from "./conversation-replies.js";
+import { cutExcerpt, plainExcerptText } from "./excerpt.js";
 import { settledTurn } from "./latest-reply.js";
 import { publishNotification } from "./publish.js";
 
@@ -87,6 +99,128 @@ const tellParent = async (
   return Result.isSuccess(posted);
 };
 
+/** How long the reply's first try, at the turn's end, waits on the handler. */
+const TURN_END_REPLY_TIMEOUT_MS = 5_000;
+
+type SettledTurn = Awaited<ReturnType<typeof settledTurn>>;
+
+/**
+ * The reply a settled turn sends its conversation, from the turn as read:
+ * `none` when no message from the conversation woke or joined it, so a turn
+ * woken only in dx, by a schedule, or by another Thread stays in dx. A
+ * failed turn sends a fixed sentence and its reason, never the run's error,
+ * which is written for the owner and may name their plan or account.
+ */
+const conversationReplyOf = (
+  turn: SettledTurn,
+  settled: {
+    readonly threadId: string;
+    readonly outcome: TurnCompletion["outcome"];
+    readonly link: string;
+  },
+): ConversationReply | "none" => {
+  if (turn.fromConversation !== true) return "none";
+  const text =
+    settled.outcome === "completed"
+      ? (turn.replyText ?? FINISHED_WITHOUT_REPLY)
+      : settled.outcome === "failed"
+        ? REPLY_REASON_TEXT.turn_failed
+        : STOPPED;
+  return {
+    threadId: settled.threadId,
+    // A reply is named by its message, so messages that joined the turn
+    // share it; a turn that ended with none, by the turn.
+    replyId:
+      settled.outcome === "completed" && turn.replyId !== undefined
+        ? turn.replyId
+        : `turn:${turn.submissionId}`,
+    outcome: settled.outcome,
+    ...(settled.outcome === "failed" ? { reason: "turn_failed" as const } : {}),
+    text,
+    excerpt: cutExcerpt(plainExcerptText(text), REPLY_EXCERPT_CHARS),
+    link: settled.link,
+  };
+};
+
+/**
+ * Reads a settled turn's reply again, for one written while its history
+ * could not be read (the cron's handle, `ReplyHandles.resolveTurn`).
+ */
+export const conversationTurnResolver =
+  (
+    /** The Threads service where the work entered Core. */
+    threads: ThreadsLayer,
+  ): ReplyHandles["resolveTurn"] =>
+  async (turn) => {
+    const read = await settledTurn(
+      threads,
+      turn.ownerUserId as UserId,
+      turn.threadId,
+      turn.submissionId,
+      { whole: true },
+    ).catch(() => undefined);
+    return read?.read === true ? conversationReplyOf(read, turn) : undefined;
+  };
+
+/**
+ * The settled turn's reply to the outside conversation the Thread is bound
+ * to (`conversation.reply`), written to its outbox and handed to the
+ * install that brings the conversation in, when a message from that
+ * conversation woke the turn or joined it: someone there waits for it,
+ * whether or not the owner watched the turn in dx. A turn whose history
+ * cannot be read yet is written unresolved, and the cron reads it again.
+ * Example: Arjun's Slack mention woke the turn and he watches the Thread
+ * in dx; the agent's answer still reaches the Slack thread.
+ */
+const replyToConversation = async (
+  handles: {
+    readonly db: D1Database;
+    readonly origin: string;
+    readonly runReply: ReturnType<typeof conversationReplyRunner>;
+    readonly threads: ThreadsLayer;
+  },
+  completion: TurnCompletion,
+  ownerUserId: UserId,
+  turnOf: (ownerUserId: UserId) => Promise<SettledTurn>,
+) => {
+  const link = `${handles.origin}/threads/${encodeURIComponent(completion.threadId)}`;
+  const turn = await turnOf(ownerUserId);
+  if (turn.read !== true) {
+    // Unreadable, or a page that no longer holds the turn (the next
+    // message started another): which turn this submission joined, and so
+    // its reply, is read later, as a whole. The row keeps it until then.
+    notificationLogger.warn("A conversation's reply waits for its history.", {
+      event: "conversation_reply_turn_unknown",
+      threadId: completion.threadId,
+    });
+    await recordUnresolvedTurn(handles.db, {
+      threadId: completion.threadId,
+      submissionId: completion.submissionId,
+      outcome: completion.outcome,
+      link,
+    });
+    return;
+  }
+  const reply = conversationReplyOf(turn, {
+    threadId: completion.threadId,
+    outcome: completion.outcome,
+    link,
+  });
+  if (reply === "none") return;
+  const recorded = await recordConversationReply(handles.db, reply);
+  if (recorded !== undefined)
+    await deliverConversationReply(
+      {
+        db: handles.db,
+        runReply: handles.runReply,
+        resolveTurn: conversationTurnResolver(handles.threads),
+      },
+      recorded.pluginId,
+      recorded.replyId,
+      { first: true },
+    );
+};
+
 /**
  * Notifies a Thread's owner that its agent finished, with what the agent
  * said, or why the turn failed. Only root Threads notify the owner: a child
@@ -107,14 +241,37 @@ export const notifyTurnCompleted = async (
   completion: TurnCompletion,
 ): Promise<void> => {
   const db = bindings.DB;
-  if (db === undefined || completion.outcome === "aborted") return;
+  if (db === undefined) return;
+  // The settled turn, read once for the conversation's reply and the
+  // owner's notification.
+  let turnRead: Promise<SettledTurn> | undefined;
+  const turnOf = (ownerUserId: UserId) => {
+    turnRead ??= settledTurn(
+      threads,
+      ownerUserId,
+      completion.threadId,
+      completion.submissionId,
+    ).catch((cause): SettledTurn => {
+      notificationLogger.warn("The finished turn's reply was not read.", {
+        event: "turn_completion_reply_read_failed",
+        threadId: completion.threadId,
+        cause,
+      });
+      return { submissionId: completion.submissionId };
+    });
+    return turnRead;
+  };
   try {
+    // The Thread, and whether an outside conversation is bound to it, in
+    // the one read every settled turn already made.
     const thread = await db
       .prepare(
         `SELECT t.owner_user_id, t.parent_thread_id, t.title,
-                p.lifecycle_state AS parent_lifecycle_state
+                p.lifecycle_state AS parent_lifecycle_state,
+                b.thread_id IS NOT NULL AS bound
            FROM threads t
            LEFT JOIN threads p ON p.id = t.parent_thread_id
+           LEFT JOIN channel_thread b ON b.thread_id = t.id
           WHERE t.id = ?1 AND t.lifecycle_state != 'deleted'`,
       )
       .bind(completion.threadId)
@@ -123,8 +280,44 @@ export const notifyTurnCompleted = async (
         parent_thread_id: string | null;
         title: string | null;
         parent_lifecycle_state: string | null;
+        bound: number;
       }>();
     if (thread === null) return;
+    // An outside conversation hears every settled turn it woke or joined, before any rule
+    // below that keeps the owner from being notified.
+    if (thread.bound === 1)
+      await replyToConversation(
+        {
+          db,
+          threads,
+          origin: bindings.DX_AUTH_URL?.trim().replace(/\/+$/, "") ?? "",
+          runReply: conversationReplyRunner({
+            db,
+            // The owner's notification waits for this try; a slow handler
+            // gets its full time from the cron's next one.
+            timeoutMs: TURN_END_REPLY_TIMEOUT_MS,
+            runEvent: (provider, event, payload, timeoutMs) =>
+              runProviderEvent(
+                bindings,
+                db,
+                provider,
+                event,
+                payload,
+                timeoutMs,
+              ),
+          }),
+        },
+        completion,
+        thread.owner_user_id as UserId,
+        turnOf,
+      ).catch((cause) =>
+        notificationLogger.warn("A conversation's reply was not recorded.", {
+          event: "conversation_reply_record_failed",
+          threadId: completion.threadId,
+          cause,
+        }),
+      );
+    if (completion.outcome === "aborted") return;
     const failure =
       completion.outcome === "failed"
         ? failureText(completion.error)
@@ -148,19 +341,7 @@ export const notifyTurnCompleted = async (
     const ownerUserId = thread.owner_user_id as UserId;
     const watching = await threadPresentUsers(bindings, completion.threadId);
     if (watching.has(ownerUserId)) return;
-    const turn = await settledTurn(
-      threads,
-      ownerUserId,
-      completion.threadId,
-      completion.submissionId,
-    ).catch((cause): Awaited<ReturnType<typeof settledTurn>> => {
-      notificationLogger.warn("The finished turn's reply was not read.", {
-        event: "turn_completion_reply_read_failed",
-        threadId: completion.threadId,
-        cause,
-      });
-      return { submissionId: completion.submissionId };
-    });
+    const turn = await turnOf(ownerUserId);
     // Keyed by the turn, not the submission: messages that joined a running
     // turn settle with it, and the person is told about that turn once.
     await publishNotification(bindings, {

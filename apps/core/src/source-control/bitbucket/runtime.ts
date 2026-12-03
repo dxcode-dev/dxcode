@@ -1,6 +1,6 @@
 import { Effect } from "effect";
+import { hashOAuthState } from "../../encoding/oauth-proof.js";
 import { threadDaemonLogger } from "../../logging.js";
-import { hashOAuthState } from "../../settings/integrations/provider-registry.js";
 import { sourceAccessDenied } from "../authority.js";
 import { githubCommandEnvironment } from "../github/runtime-adapter.js";
 import { healThreadSourceAuthority, withHealedSource } from "../heal.js";

@@ -31,7 +31,7 @@ export type OrbProviderField = typeof OrbProviderField.Type;
 
 export const MAX_ORB_PROVIDER_CREDENTIAL_LENGTH = 4_096;
 
-const OrbProviderCredentialValue = Schema.String.check(
+export const OrbProviderCredentialValue = Schema.String.check(
   Schema.isMinLength(1),
   Schema.isMaxLength(MAX_ORB_PROVIDER_CREDENTIAL_LENGTH),
   Schema.isPattern(/^\S+$/),
@@ -50,6 +50,17 @@ export const OrbProviderCredentials = Schema.Record(
 );
 
 export type OrbProviderCredentials = typeof OrbProviderCredentials.Type;
+
+/**
+ * Credentials that change a saved connection: a secret field left out
+ * keeps its saved value, so they may name no field at all.
+ */
+export const OrbProviderCredentialChanges = Schema.Record(
+  OrbProviderFieldId,
+  OrbProviderCredentialValue,
+).check(
+  Schema.makeFilter((credentials) => Object.keys(credentials).length <= 16),
+);
 
 /**
  * `preparing` while dx sets up the account (and again after a new Orb

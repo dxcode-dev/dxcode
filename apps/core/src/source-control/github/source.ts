@@ -18,6 +18,7 @@ import {
   readLiveGrantAuthority,
   validateLiveGrantAuthority,
 } from "./grants.js";
+import { githubIssueEvents } from "./issue-events.js";
 import {
   createGitHubProvider,
   GitHubProviderError,
@@ -97,12 +98,11 @@ const cleanupSettledLease = async <T>(
  * Provider errors pass through unmapped.
  */
 const withGitHubLease = async (
-  { db, env }: GitHubHandles,
+  { db, env, fetcher }: GitHubHandles,
   input: {
     readonly owner: SourceOwner;
     readonly grantId: string;
     readonly repositoryId: string;
-    readonly fetcher?: typeof fetch;
     readonly waitUntil?: (promise: Promise<unknown>) => void;
   },
   use: (
@@ -119,7 +119,7 @@ const withGitHubLease = async (
     ),
   );
   const config = await Effect.runPromise(loadGitHubAppConfiguration(env));
-  const provider = createGitHubProvider(config, input.fetcher);
+  const provider = createGitHubProvider(config, fetcher);
   const appJwt = await createGitHubAppJwt({
     appId: config.appId,
     privateKeyPem: Redacted.value(config.privateKeyPem),
@@ -187,8 +187,8 @@ const withGitHubLease = async (
 };
 
 /**
- * GitHub's adapter, built once with its D1 and its part of the env
- * (`GitHubHandles`).
+ * GitHub's adapter, built once with its D1, its part of the env, and the
+ * fetch it calls GitHub with (`GitHubHandles`).
  */
 export const githubSourceControlProvider = (
   handles: GitHubHandles,
@@ -249,9 +249,9 @@ export const githubSourceControlProvider = (
             createGitHubRepositoryReader({
               target: { repositoryId: input.repositoryId },
               token,
-              ...(input.fetcher === undefined
+              ...(handles.fetcher === undefined
                 ? {}
-                : { fetcher: input.fetcher }),
+                : { fetcher: handles.fetcher }),
             }),
           ),
         );
@@ -293,15 +293,18 @@ export const githubSourceControlProvider = (
       accepts: (fullName) =>
         /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(fullName),
       token: (userId) => readGitHubUserAccessToken(env, db, userId),
-      reader: ({ fullName, token, fetcher }) =>
+      reader: ({ fullName, token }) =>
         createGitHubRepositoryReader({
           target: { fullName },
           token,
-          ...(fetcher === undefined ? {} : { fetcher }),
+          ...(handles.fetcher === undefined
+            ? {}
+            : { fetcher: handles.fetcher }),
         }),
     },
     connected: githubConnected(handles),
-    tokenRenewal: githubTokenRenewal(env, db),
+    tokenRenewal: githubTokenRenewal(env, db, handles.fetcher),
+    issueEvents: githubIssueEvents(env, db),
     privateSubmodules: {
       repositoryName: async ({ installationId, repositoryId }) =>
         (

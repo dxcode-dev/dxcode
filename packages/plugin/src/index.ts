@@ -157,6 +157,8 @@ export type {
   AskState,
   ChangesPromptEvent,
   ChangesPromptResult,
+  ConversationReplyEvent,
+  ConversationReplyResult,
   ConversationsReceiveInput,
   ConversationsReceiveOutput,
   DeliveryOutcome,

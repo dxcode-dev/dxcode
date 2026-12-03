@@ -22,6 +22,7 @@ import {
   WorkspacePolicyService,
   workspacePolicyDenial,
 } from "../settings/workspace-policy/service.js";
+import { registeredDeploymentSpeech } from "./deployment-speech-registration.js";
 import {
   type ConfigurableProviderId,
   deploymentProvider,
@@ -34,7 +35,6 @@ import {
   pluginSettingsStatement,
   type StoredPluginSetting,
 } from "./settings-store-d1.js";
-import { registeredDeploymentSpeech } from "./speech/deployment-speech-registration.js";
 
 export interface ScopeSettingView {
   readonly enablement: PluginEnablement | null;

@@ -2,6 +2,12 @@ import { WorkspaceSlug } from "@dx/domain";
 import { Schema } from "effect";
 import { defineEndpoint } from "../http/endpoint.js";
 import {
+  AccountLinkTokenParamsSchema,
+  ConfirmAccountLinkResponseSchema,
+  PresentAccountLinkResponseSchema,
+  SignedOutAccountLinkResponseSchema,
+} from "./account-links.js";
+import {
   AccountLinkParamsSchema,
   NotificationChannelsResponseSchema,
   NotificationErrorResponseSchema,
@@ -117,6 +123,46 @@ export const StartAccountLinkEndpoint = defineEndpoint({
   params: AccountLinkParamsSchema,
   success: StartAccountLinkResponseSchema,
   refusals: phoneRefusals,
+});
+
+/**
+ * The confirm screen a plugin sends the browser to after the outside
+ * sign-in. Shown once: it answers only the browser that pressed Connect,
+ * signed in as the person who did, before the link expires.
+ */
+export const PresentAccountLinkEndpoint = defineEndpoint({
+  id: "notifications.presentAccountLink",
+  summary: "Show the person the account link they are asked to confirm",
+  method: "GET",
+  path: "/v1/notifications/account-links/:token",
+  params: AccountLinkTokenParamsSchema,
+  success: PresentAccountLinkResponseSchema,
+  refusals: notificationRefusals,
+});
+
+/**
+ * The confirm URL in a browser signed out of dx. Core serves it before
+ * sign-in, under the cookie's path.
+ */
+export const CheckSignedOutAccountLinkEndpoint = defineEndpoint({
+  id: "notifications.checkSignedOutAccountLink",
+  summary: "Check an account link's confirm URL in a signed-out browser",
+  method: "GET",
+  path: "/v1/notifications/account-links/:token/signed-out",
+  params: AccountLinkTokenParamsSchema,
+  success: SignedOutAccountLinkResponseSchema,
+  refusals: notificationRefusals,
+});
+
+/** Confirm on that screen: dx stores the link only now. */
+export const ConfirmAccountLinkEndpoint = defineEndpoint({
+  id: "notifications.confirmAccountLink",
+  summary: "Confirm the account link the screen showed",
+  method: "POST",
+  path: "/v1/notifications/account-links/:token/confirm",
+  params: AccountLinkTokenParamsSchema,
+  success: ConfirmAccountLinkResponseSchema,
+  refusals: notificationRefusals,
 });
 
 export const RemoveAccountLinkEndpoint = defineEndpoint({

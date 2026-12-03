@@ -33,7 +33,6 @@
   "apps/core/src/execution/guest/daemon-release.test.ts": 0,
   "apps/core/src/execution/guest/orb-guest-client.test.ts": 0,
   "apps/core/src/execution/guest/source-command-admission.test.ts": 0.1,
-  "apps/core/src/execution/guest/source-tool-requirements.test.ts": 0,
   "apps/core/src/execution/local/adapter.test.ts": 0,
   "apps/core/src/execution/read-only-rescue.test.ts": 0.9,
   "apps/core/src/execution/runner-profiles/catalog.test.ts": 0,

@@ -11,6 +11,10 @@ import app from "../../src/app.js";
 import type { Bindings } from "../../src/http/types.js";
 import { homeAudienceForUser } from "../../src/realtime/publication.js";
 import { createManageDxTool } from "../../src/settings/manage-dx/tool.js";
+import {
+  SourceControl,
+  sourceControlOf,
+} from "../../src/source-control/source-control.js";
 import { TEST_CONFIG_ENCRYPTION_KEYS } from "../../src/testing/bindings.js";
 import { project, thread } from "./fixtures.js";
 import { runRepositories } from "./runtime.js";
@@ -225,6 +229,10 @@ const manageDx = (
         db: env.DB,
         bindings: { ...bindings, DB: env.DB },
         waitUntil: () => undefined,
+        // As the agent's Durable Object builds it where it starts (#2826).
+        sourceControl: sourceControlOf(
+          SourceControl.fromEnv({ ...bindings, DB: env.DB }),
+        ),
       }) as never,
     who.userId,
   );

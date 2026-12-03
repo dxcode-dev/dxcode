@@ -1,5 +1,6 @@
 import type {
   CreateConnectionRequestSchema,
+  DiscoverModelsRequestSchema,
   UpdateConnectionRequestSchema,
 } from "@dx/api";
 import {
@@ -9,6 +10,8 @@ import {
   DeletePersonalModelConnectionEndpoint,
   DeleteWorkspaceModelConnectionEndpoint,
   DisconnectPersonalModelSubscriptionEndpoint,
+  DiscoverPersonalModelsEndpoint,
+  DiscoverWorkspaceModelsEndpoint,
   PollPersonalModelSubscriptionAuthorizationEndpoint,
   ReorderPersonalModelConnectionsEndpoint,
   ReorderWorkspaceModelConnectionsEndpoint,
@@ -209,10 +212,34 @@ export const fieldErrorsOf = (error: unknown): Record<string, string> =>
       )
     : {};
 
+/** The models an endpoint lists, with the limits and prices it reports. */
+const discoverModels = async (
+  target: ModelRoutingTarget,
+  body: typeof DiscoverModelsRequestSchema.Encoded,
+) =>
+  (target.scope === "personal"
+    ? await dxClient.call(DiscoverPersonalModelsEndpoint, { body })
+    : await dxClient.call(DiscoverWorkspaceModelsEndpoint, {
+        params: { workspaceSlug: target.workspaceSlug },
+        body,
+      })
+  ).data.models;
+
+export type DiscoverModelsRequest = typeof DiscoverModelsRequestSchema.Encoded;
+
+/** The first reason a request failed, as the person reads it. */
+export const failureText = (error: unknown): string =>
+  error instanceof ApiError && (error.fieldErrors?.length ?? 0) > 0
+    ? (error.fieldErrors?.[0]?.message ?? apiMessage(error))
+    : apiMessage(error);
+
 export const connectionMutationOptions = (
   queryClient: QueryClient,
   target: ModelRoutingTarget,
 ) => ({
+  discover: {
+    mutationFn: (body: DiscoverModelsRequest) => discoverModels(target, body),
+  },
   create: {
     mutationFn: (input: typeof CreateConnectionRequestSchema.Encoded) =>
       createModelConnection(target, input),

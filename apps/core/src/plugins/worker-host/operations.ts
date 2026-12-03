@@ -1,5 +1,6 @@
 import {
   channelReceives,
+  PluginOperationRefusal,
   pluginThreadGrants,
   readStatePath,
   type ThreadId,
@@ -7,6 +8,8 @@ import {
 } from "@dx/domain";
 import {
   DISPATCHER_REFUSALS,
+  type LimitRefusal,
+  limitRefusal,
   PLUGIN_REFUSALS,
   type PluginCallGrants,
   type PluginOperationAudit,
@@ -18,8 +21,9 @@ import {
   pluginOperation,
 } from "@dxcode/plugin-api";
 import { Cause, Effect, Exit, type Layer, Schema } from "effect";
+import type { ReceiveInput } from "../../conversations/receive.js";
 import type { Bindings } from "../../http/types.js";
-import type { LinkedAccounts } from "../../notifications/accounts.js";
+import type { LinkedAccounts } from "../../notifications/notifications.js";
 import type { ThreadsLayer } from "../../threads/threads.js";
 import { insertPluginAudit, type PluginAuditOutcome } from "../audit/audit.js";
 import {
@@ -29,10 +33,14 @@ import {
   type CallCounts,
   releaseInCall,
   releaseRates,
-} from "../rates/admission.js";
+} from "../rates/rates.js";
 import { pluginMcpServerEntries } from "../services/mcp-server-list.js";
-import { PluginStore, type PluginStoreShape } from "../store/store.js";
-import type { PromptKind } from "../thread-ui/store.js";
+import {
+  PluginStore,
+  type PluginStoreRefused,
+  type PluginStoreShape,
+} from "../store/store.js";
+import type { PromptKind } from "../thread-ui/thread-ui.js";
 import {
   dataViewOf,
   readPluginViewState,
@@ -40,7 +48,12 @@ import {
 } from "../views/state.js";
 import { Audited, audited } from "./audited.js";
 import type { PluginHost, PluginInstallRecord } from "./host.js";
-import { PluginRefused, refusalOfCode, refused } from "./refusal.js";
+import {
+  PluginRefused,
+  passOn,
+  plainRefusalOfCode,
+  refused,
+} from "./refusal.js";
 
 /**
  * Core's one dispatcher for plugin operations (wiki/plugin-api-design.md):
@@ -102,9 +115,9 @@ export interface OperationCall {
   /**
    * For a binding whose operation's rates say `admittedBy: "binding"`:
    * admits the call against its budgets of one call, synchronously, so call
-   * it before any wait. Answers the refusal's text when one is full.
+   * it before any wait. Answers the limit's refusal when one is full.
    */
-  readonly admitInCall?: () => string | undefined;
+  readonly admitInCall?: () => LimitRefusal | undefined;
   /**
    * For a binding whose operation's rates say `admittedBy: "binding"`:
    * admits the call against them where it starts using them. Answers the
@@ -135,13 +148,15 @@ export type OperationAnswer =
       readonly path?: { readonly status: number; readonly code: string };
       /** The input field the operation's schema refused, when one was. */
       readonly field?: string;
+      /** A limit's refusal, as `limitRefusal` built it, for a limit's. */
+      readonly limit?: LimitRefusal;
     };
 
 type Input<Name extends PluginOperationName> = {
   readonly [Field in keyof PluginOperationInput<Name>]?: unknown;
 };
 
-type Binding<Name extends PluginOperationName> = (
+export type Binding<Name extends PluginOperationName> = (
   call: OperationCall,
   input: Input<Name>,
 ) => Promise<unknown>;
@@ -164,10 +179,7 @@ const store = <A>(
   question: (
     store: PluginStoreShape,
     owner: { readonly pluginId: string; readonly repository: boolean },
-  ) => Effect.Effect<
-    A,
-    { readonly refusal: PluginRefusal; readonly message: string }
-  >,
+  ) => Effect.Effect<A, PluginStoreRefused>,
 ): Promise<A> =>
   Effect.runPromise(
     Effect.gen(function* () {
@@ -181,8 +193,12 @@ const store = <A>(
       );
     }).pipe(Effect.provide(call.store)),
   ).then((answer) => {
-    if ("refusal" in answer)
-      throw refused(answer.refusal.refusal, answer.refusal.message);
+    if ("refusal" in answer) {
+      const { refused: built } = answer.refusal;
+      throw "limit" in built
+        ? refused(built)
+        : refused(built.refusal, built.message);
+    }
     return answer.value;
   });
 
@@ -219,8 +235,8 @@ const fromReply = async <A>(
       | { readonly code?: unknown; readonly message?: unknown }
       | undefined;
     const code = typeof error?.code === "string" ? error.code : "failed";
-    throw refused(
-      refusalOfCode(error?.code),
+    throw passOn(
+      plainRefusalOfCode(error?.code),
       typeof error?.message === "string" ? error.message : "dx refused it.",
       { status: settled.status, code },
       // The function's own reason, as its rows recorded it.
@@ -247,7 +263,7 @@ const admitRatesOf = (call: OperationCall) => admissionOf(call).windows;
  */
 export interface RateAdmissionPoints {
   /** The call's own budgets: synchronous, so before any wait. */
-  readonly inCall: () => string | undefined;
+  readonly inCall: () => LimitRefusal | undefined;
   /** The windows, where the call starts using them. */
   readonly windows: () => Promise<string | undefined>;
 }
@@ -313,17 +329,17 @@ const BINDINGS: { readonly [Name in PluginOperationName]: Binding<Name> } = {
       ? (await import("../drafts/views.js")).setDraftViewState(bindings, write)
       : setPluginViewState(bindings, write));
     if (!result.ok)
-      throw refused(refusalOfCode(result.code), result.message, {
-        status:
-          result.code === "unknown-view"
-            ? 404
-            : result.code === "too-large"
-              ? 413
-              : result.code === "busy"
-                ? 429
-                : 400,
-        code: result.code,
-      });
+      throw result.code === "too-large"
+        ? refused(result.limit, { status: 413, code: result.code })
+        : passOn(plainRefusalOfCode(result.code), result.message, {
+            status:
+              result.code === "unknown-view"
+                ? 404
+                : result.code === "busy"
+                  ? 429
+                  : 400,
+            code: result.code,
+          });
     return result.version;
   },
   "views.get": async (call, { viewId, path }) => {
@@ -442,7 +458,7 @@ const BINDINGS: { readonly [Name in PluginOperationName]: Binding<Name> } = {
     const [conversations, linked, threads, auth, access, sharing] =
       await Promise.all([
         import("../../conversations/receive.js"),
-        import("../../notifications/accounts.js"),
+        import("../../notifications/notifications.js"),
         import("../../threads/threads.js"),
         import("../../auth/requirements.js"),
         import("../../thread-sharing/access.js"),
@@ -473,6 +489,18 @@ const BINDINGS: { readonly [Name in PluginOperationName]: Binding<Name> } = {
             workspaceId: share.workspaceId,
           }),
         origin,
+        runReply: linked.conversationReplyRunner({
+          db: call.db,
+          runEvent: (provider, event, payload, timeoutMs) =>
+            linked.runProviderEvent(
+              call.bindings,
+              call.db,
+              provider,
+              event,
+              payload,
+              timeoutMs,
+            ),
+        }),
         ...(call.waitUntil === undefined ? {} : { waitUntil: call.waitUntil }),
       },
       {
@@ -483,7 +511,8 @@ const BINDINGS: { readonly [Name in PluginOperationName]: Binding<Name> } = {
           .filter(channelReceives)
           .map(({ kind }) => kind),
       },
-      input,
+      // The dispatcher checked it against the operation's schema.
+      input as ReceiveInput,
     );
   },
   "identity.token": async (call, { audience, ttlSeconds }) => {
@@ -552,11 +581,17 @@ export const programGrants = (
 const isRefusal = (code: unknown): code is PluginRefusal =>
   typeof code === "string" && Object.hasOwn(PLUGIN_REFUSALS, code);
 
-/** What a binding threw, as the refusal it names: its own or its helper's. */
+/**
+ * What a binding threw, as the refusal it names: its own, or a dx module's
+ * (`PluginOperationRefusal`). Any other thrown object is no refusal, even
+ * with a `refusal` field.
+ */
 const refusalOf = (error: unknown) => {
   if (error instanceof PluginRefused) return error.code;
-  const named = (error as { readonly refusal?: unknown } | null)?.refusal;
-  return isRefusal(named) ? named : undefined;
+  if (!(error instanceof PluginOperationRefusal)) return undefined;
+  const code =
+    typeof error.refusal === "string" ? error.refusal : error.refusal.refusal;
+  return isRefusal(code) ? code : undefined;
 };
 
 /**
@@ -572,22 +607,31 @@ const callCountsOf = (call: OperationCall) => {
 };
 
 /**
- * The refusal a check in the table names for its failure (`dx/refusal` in
- * its annotations, such as `textOfAtMost`'s `too_large`), when one does.
+ * The limit's refusal a check in the table carries for its failure
+ * (`dx/refusal` in its annotations, such as `textOfAtMost`'s), when one
+ * does: built in the table with `limitRefusal`.
  */
 const refusalInSchemaIssue = (
   cause: Cause.Cause<unknown>,
-): PluginRefusal | undefined => {
+): LimitRefusal | undefined => {
   const issue = (Cause.squash(cause) as { readonly issue?: unknown }).issue;
-  const visit = (node: unknown): PluginRefusal | undefined => {
+  const visit = (node: unknown): LimitRefusal | undefined => {
     if (node === null || typeof node !== "object") return undefined;
     const value = node as {
       readonly filter?: { readonly annotations?: Record<string, unknown> };
       readonly issue?: unknown;
       readonly issues?: ReadonlyArray<unknown>;
     };
-    const named = value.filter?.annotations?.["dx/refusal"];
-    if (isRefusal(named)) return named;
+    const named = value.filter?.annotations?.["dx/refusal"] as
+      | LimitRefusal
+      | undefined;
+    if (
+      typeof named === "object" &&
+      named !== null &&
+      isRefusal(named.refusal) &&
+      typeof named.message === "string"
+    )
+      return named;
     for (const child of [value.issue, ...(value.issues ?? [])]) {
       const found = visit(child);
       if (found !== undefined) return found;
@@ -631,31 +675,56 @@ const schemaIssueOf = (cause: Cause.Cause<unknown>) => {
 
 /**
  * The input as an operation's schema reads it: an optional field set to
- * `null` or `undefined` is absent, at any depth of nested objects, and a
- * required field that takes anything (`unknown`) and is missing is
- * `undefined`, since an `undefined` value does not survive the trip from
- * plugin code. A required field set to `null` stays as it is, for the
- * schema to refuse.
+ * `null` or `undefined` is absent, at any depth of nested objects and
+ * arrays, and in every object a union may be, and a required field that
+ * takes anything (`unknown`) and is missing is `undefined`, since an
+ * `undefined` value does not survive the trip from plugin code. A required
+ * field set to `null` stays as it is, for the schema to refuse or take (an
+ * ask's `deadline: null` clears it). A field optional in one member of a
+ * union and required in another stays, so no member loses what it needs.
  */
 export const withAbsentOptionals = (ast: unknown, value: unknown): unknown => {
-  if (value === null || typeof value !== "object" || Array.isArray(value))
-    return value;
-  const objects = objectsOf(ast);
-  if (objects === undefined) return value;
+  if (Array.isArray(value)) {
+    const items = arrayItemsOf(ast);
+    return items.length === 0
+      ? value
+      : value.map((item) => withAbsentOptionals(unionOf(items), item));
+  }
+  if (value === null || typeof value !== "object") return value;
+  const members = objectsOf(ast);
+  if (members.length === 0) return value;
   const out: Record<string, unknown> = {
     ...(value as Record<string, unknown>),
   };
-  for (const property of objects.propertySignatures) {
-    const name = property.name;
-    if (typeof name !== "string") continue;
-    const optional = property.type?.context?.isOptional === true;
+  const names = new Set(
+    members.flatMap(({ propertySignatures }) =>
+      propertySignatures.flatMap(({ name }) =>
+        typeof name === "string" ? [name] : [],
+      ),
+    ),
+  );
+  for (const name of names) {
+    const signatures = members.flatMap(({ propertySignatures }) =>
+      propertySignatures.filter((property) => property.name === name),
+    );
+    const optional = signatures.every(
+      (property) => property.type?.context?.isOptional === true,
+    );
     if (!(name in out)) {
-      if (!optional && property.type?._tag === "Unknown") out[name] = undefined;
+      if (
+        !optional &&
+        signatures.some((property) => property.type?._tag === "Unknown")
+      )
+        out[name] = undefined;
       continue;
     }
     if (optional && (out[name] === null || out[name] === undefined))
       delete out[name];
-    else out[name] = withAbsentOptionals(property.type, out[name]);
+    else
+      out[name] = withAbsentOptionals(
+        unionOf(signatures.map((property) => property.type)),
+        out[name],
+      );
   }
   return out;
 };
@@ -670,19 +739,32 @@ interface ObjectsAst {
   }>;
 }
 
-/** The object schema an AST is, or holds as an optional field's type. */
-const objectsOf = (ast: unknown): ObjectsAst | undefined => {
-  const node = ast as {
-    readonly _tag?: string;
-    readonly types?: ReadonlyArray<unknown>;
-  } | null;
-  if (node?._tag === "Objects") return node as unknown as ObjectsAst;
-  if (node?._tag === "Union")
-    for (const member of node.types ?? []) {
-      const found = objectsOf(member);
-      if (found !== undefined) return found;
-    }
-  return undefined;
+interface AstNode {
+  readonly _tag?: string;
+  readonly types?: ReadonlyArray<unknown>;
+  readonly elements?: ReadonlyArray<unknown>;
+  readonly rest?: ReadonlyArray<unknown>;
+}
+
+/** Several ASTs read as one: a union of them, or the one. */
+const unionOf = (asts: ReadonlyArray<unknown>): unknown =>
+  asts.length === 1 ? asts[0] : { _tag: "Union", types: asts };
+
+/** Every object schema an AST is, or may be as a member of a union. */
+const objectsOf = (ast: unknown): ReadonlyArray<ObjectsAst> => {
+  const node = ast as AstNode | null;
+  if (node?._tag === "Objects") return [node as unknown as ObjectsAst];
+  if (node?._tag === "Union") return (node.types ?? []).flatMap(objectsOf);
+  return [];
+};
+
+/** The item schemas of every array an AST is, or may be in a union. */
+const arrayItemsOf = (ast: unknown): ReadonlyArray<unknown> => {
+  const node = ast as AstNode | null;
+  if (node?._tag === "Arrays")
+    return [...(node.elements ?? []), ...(node.rest ?? [])];
+  if (node?._tag === "Union") return (node.types ?? []).flatMap(arrayItemsOf);
+  return [];
 };
 
 /** Runs one operation for `call`, answering its value or a refusal. */
@@ -690,6 +772,13 @@ export const dispatchPluginOperation = async (
   call: OperationCall,
   name: unknown,
   input: unknown,
+  /**
+   * The operation's binding. Core passes none, and runs BINDINGS; the
+   * table's test passes a stub to see the input every binding is handed.
+   */
+  bindingOf: (name: PluginOperationName) => Binding<PluginOperationName> = (
+    operationName,
+  ) => BINDINGS[operationName] as Binding<PluginOperationName>,
 ): Promise<OperationAnswer> => {
   const operation = pluginOperation(name);
   if (
@@ -718,7 +807,8 @@ export const dispatchPluginOperation = async (
   // not dropped.
   const strict = call.input === "strict";
   // An optional field set to null or undefined is absent, as plugin code
-  // means it; the binding gets the input as it was sent.
+  // means it, for the schema and for the binding: a binding never sees a
+  // null where the table says a field may be left out.
   const given = withAbsentOptionals(
     operation.input.ast,
     strict ? (input ?? {}) : fields,
@@ -728,23 +818,30 @@ export const dispatchPluginOperation = async (
     { onExcessProperty: strict ? "error" : "ignore" },
   )(given);
   if (Exit.isFailure(decoded)) {
-    // A length check in the table says it is `too_large`; any other misfit
-    // is `bad_input`.
+    // A length check in the table carries its limit's refusal; any other
+    // misfit is `bad_input`.
     const named = refusalInSchemaIssue(decoded.cause);
-    const refusal: PluginRefusal =
+    const limit =
       named !== undefined &&
-      (operation.refusals as ReadonlyArray<PluginRefusal>).includes(named)
+      (operation.refusals as ReadonlyArray<PluginRefusal>).includes(
+        named.refusal,
+      )
         ? named
-        : "bad_input";
+        : undefined;
+    const refusal: PluginRefusal = limit?.refusal ?? "bad_input";
     await auditRow(call, operation, record(fields)).refusedBefore(refusal);
     const field = fieldOfSchemaIssue(decoded.cause);
     return {
       refused: refusal,
-      message: `${operation.name} takes other input: ${schemaIssueOf(decoded.cause)}`,
+      message:
+        limit === undefined
+          ? `${operation.name} takes other input: ${schemaIssueOf(decoded.cause)}`
+          : `${operation.name} takes other input: ${field === undefined ? "" : `${field} is too long. `}${limit.message}`,
       ...(field === undefined ? {} : { field }),
+      ...(limit === undefined ? {} : { limit }),
     };
   }
-  if (strict) fields = decoded.value;
+  fields = strict ? decoded.value : given;
   const row = auditRow(call, operation, record(fields));
   // The operation's rates, counted here for every runtime. Most are
   // admitted before the binding runs; those marked `admittedBy: "binding"`
@@ -780,10 +877,15 @@ export const dispatchPluginOperation = async (
       windows.filter(({ rate }) => !keep(rate)),
     ).catch(() => undefined);
   };
-  /** Admits `admitting`; the refusal's code and text when one is full. */
+  /** Admits `admitting`; the limit's refusal when one is full. */
   const admitSync = (admitting: ReadonlyArray<PluginOperationRate>) => {
     const own = admitInCall(counts, admitting);
-    if ("refused" in own) return own.refused.refusal;
+    if ("refused" in own)
+      return limitRefusal(
+        "limit_reached",
+        own.refused.max,
+        own.refused.refusal,
+      );
     inCall.push(...own.admitted);
     return undefined;
   };
@@ -791,7 +893,10 @@ export const dispatchPluginOperation = async (
     admitting: ReadonlyArray<PluginOperationRate>,
   ) => {
     const admission = await admitRates(call.db, admitting, rateCall);
-    if ("refused" in admission) return admission.refused.refusal;
+    if ("refused" in admission)
+      return admission.refused.refusal(
+        admission.refused.max.toLocaleString("en-US"),
+      );
     windows.push(...admission.admitted);
     return undefined;
   };
@@ -806,14 +911,11 @@ export const dispatchPluginOperation = async (
       return admitWindows(byBinding);
     },
   };
-  const binding = BINDINGS[operation.name] as Binding<PluginOperationName>;
+  const binding = bindingOf(operation.name);
   try {
     const full = admitSync(upfront);
     if (full !== undefined)
-      throw refused("limit_reached", full, {
-        status: 429,
-        code: "limit-reached",
-      });
+      throw refused(full, { status: 429, code: "limit-reached" });
     const spent = await admitWindows(upfront);
     if (spent !== undefined)
       throw refused("rate_limited", spent, {
@@ -852,12 +954,20 @@ export const dispatchPluginOperation = async (
         code,
         error instanceof PluginRefused ? error.audit : undefined,
       );
+      const limit =
+        error instanceof PluginRefused
+          ? error.limit
+          : error instanceof PluginOperationRefusal &&
+              typeof error.refusal === "object"
+            ? error.refusal
+            : undefined;
       return {
         refused: code,
         message,
         ...(error instanceof PluginRefused && error.path !== undefined
           ? { path: error.path }
           : {}),
+        ...(limit === undefined ? {} : { limit }),
       };
     }
     // Not one of the operation's refusals: a bug, passed on as it is.

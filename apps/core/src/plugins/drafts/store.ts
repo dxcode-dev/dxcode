@@ -3,6 +3,7 @@ import {
   parseStatePath,
   writeStatePath,
 } from "@dx/domain";
+import { stateTooLarge, type ViewStateTooLarge } from "../views/state-limit.js";
 import type { ResolvedCodePlugin } from "../worker-host/resolve.js";
 
 /**
@@ -57,9 +58,10 @@ export type SetDraftViewStateResult =
   | { readonly ok: true; readonly version: number }
   | {
       readonly ok: false;
-      readonly code: "unknown-view" | "bad-path" | "too-large";
+      readonly code: "unknown-view" | "bad-path";
       readonly message: string;
-    };
+    }
+  | ViewStateTooLarge;
 
 const encoder = new TextEncoder();
 
@@ -178,12 +180,7 @@ export class DraftStore {
       };
     const json = JSON.stringify(written.state ?? {});
     const bytes = encoder.encode(json).byteLength;
-    if (bytes > MAX_DATA_VIEW_STATE_BYTES)
-      return {
-        ok: false,
-        code: "too-large",
-        message: `The view ${viewId}'s state would be ${bytes.toLocaleString("en-US")} bytes; a view's state is at most ${MAX_DATA_VIEW_STATE_BYTES.toLocaleString("en-US")}. Keep fewer rows or shorter values.`,
-      };
+    if (bytes > MAX_DATA_VIEW_STATE_BYTES) return stateTooLarge(viewId, bytes);
     const version = (current?.version ?? 0) + 1;
     await this.#storage.put(stateKey(name, viewId), {
       state: JSON.parse(json) as unknown,

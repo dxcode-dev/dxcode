@@ -40,13 +40,21 @@ export interface OrbProviderConnector {
   readonly start: (
     credentials: OrbProviderCredentials,
     recipe: string,
+    options?: OrbPreparationOptions,
   ) => Promise<OrbPreparation>;
   /** One preparation step after `current`, which is still preparing. */
   readonly advance: (
     credentials: OrbProviderCredentials,
     recipe: string,
     current: OrbPreparation,
+    options?: OrbPreparationOptions,
   ) => Promise<OrbPreparation>;
+  /**
+   * The provider lets a scope connect it more than once, each connection
+   * named and offering only the sizes its owner picks (E2B Cloud beside a
+   * self-hosted server). Other providers take one connection per scope.
+   */
+  readonly multipleConnections?: true;
   /**
    * What each size's Threads pin once the connection is ready, by runner
    * profile ID: E2B's template built into the team, or the Cloudflare
@@ -77,6 +85,21 @@ export interface OrbProviderConnector {
     sandboxId: string,
   ) => Promise<void>;
 }
+
+/** What a connection asks of its preparation beyond its credentials. */
+export interface OrbPreparationOptions {
+  /**
+   * The sizes (runner profile IDs) the connection offers; preparation makes
+   * targets for these only. Absent: every size.
+   */
+  readonly sizes?: ReadonlyArray<string>;
+}
+
+/** A connection's preparation options. */
+export const preparationOptions = (connection: {
+  readonly sizes: ReadonlyArray<string> | null;
+}): OrbPreparationOptions =>
+  connection.sizes === null ? {} : { sizes: connection.sizes };
 
 export type OrbProviderConnectors = Readonly<
   Partial<Record<ExecutionProviderId, OrbProviderConnector>>

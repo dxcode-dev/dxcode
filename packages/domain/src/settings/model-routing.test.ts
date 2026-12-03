@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { parseCustomModelLines } from "./custom-model-lines.js";
 import {
   customModelBaseUrlForFormatChange,
   customModelEndpoint,
@@ -134,4 +135,45 @@ describe("custom model endpoints", () => {
       ).toBe(endpoint);
     },
   );
+});
+
+describe("Custom URL model lines", () => {
+  it("accepts models no catalog lists, bare or with a provider", () => {
+    const { models, errors } = parseCustomModelLines(
+      [
+        "subq-savant-1.4",
+        "# comment",
+        "",
+        "openai/gpt-6-astra -> astra-litellm",
+        "openai/not-in-any-catalog",
+        "savant -> subq-savant-1.4",
+      ].join("\n"),
+    );
+    expect(errors).toEqual([]);
+    expect(models).toEqual([
+      { canonical: "custom/subq-savant-1.4" },
+      { canonical: "openai/gpt-6-astra", upstream: "astra-litellm" },
+      { canonical: "openai/not-in-any-catalog" },
+      { canonical: "custom/savant", upstream: "subq-savant-1.4" },
+    ]);
+  });
+
+  it("rejects bad lines with their line numbers", () => {
+    const { models, errors } = parseCustomModelLines(
+      [
+        "bad line",
+        "openai/gpt-6-astra -> astra -> ignored",
+        "subq-savant-1.4",
+        "custom/subq-savant-1.4",
+        "x -> has space",
+      ].join("\n"),
+    );
+    expect(models).toEqual([{ canonical: "custom/subq-savant-1.4" }]);
+    expect(errors).toEqual([
+      { line: 1, message: expect.stringContaining("subq-savant-1.4") },
+      { line: 2, message: "Expected at most one `->` separator." },
+      { line: 4, message: "Duplicate of line 3." },
+      { line: 5, message: expect.stringContaining("without spaces") },
+    ]);
+  });
 });

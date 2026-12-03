@@ -10,6 +10,10 @@ import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import app from "../../src/app.js";
 import type { Bindings } from "../../src/http/types.js";
+import {
+  askLinkedAccounts,
+  LinkedAccounts,
+} from "../../src/notifications/accounts.js";
 import { publishNotification } from "../../src/notifications/publish.js";
 import { buildZip } from "../../src/settings/plugins/bundles/zip-fixture.js";
 import { TEST_CONFIG_ENCRYPTION_KEYS } from "../../src/testing/bindings.js";
@@ -1306,7 +1310,13 @@ describe("phone calls from a plugin's channel", () => {
  * `https://<provider>/signin`, and the service's callback is the plugin's
  * `callback` trigger, which completes the link as the plugin's code would.
  */
-const chatZip = (name: string, provider: string, kind = "chat") =>
+const chatZip = (
+  name: string,
+  provider: string,
+  kind = "chat",
+  receive = false,
+  version = "1.0.0",
+) =>
   buildZip([
     {
       name: "plugin.json",
@@ -1314,12 +1324,19 @@ const chatZip = (name: string, provider: string, kind = "chat") =>
         $schema: "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
         name,
         displayName: `Chat ${provider}`,
-        version: "1.0.0",
+        version,
         extensions: {
           "dev.dxcode": {
             apiVersion: 1,
             entry: "dev.dxcode/index.js",
-            channels: [{ kind, title: "Chat", address: "account" }],
+            channels: [
+              {
+                kind,
+                title: "Chat",
+                address: "account",
+                ...(receive ? { receive: true, updates: ["reply"] } : {}),
+              },
+            ],
             triggers: [{ name: "callback", delivery: "direct", headers: [] }],
             permissions: { network: [provider] },
           },
@@ -1339,6 +1356,7 @@ const chatZip = (name: string, provider: string, kind = "chat") =>
       ? { code: "4821", instructions: "Send 4821 to the dx bot." }
       : { redirect: "https://${provider}/signin?link=" + event.linkId };
   });
+  dx.on("conversation.reply", async () => ({ accepted: true }));
   dx.on("account.unlinked", async (event, ctx) => {
     await ctx.fetch("https://${provider}/unlinked", {
       method: "POST",
@@ -1376,6 +1394,106 @@ const sentTo = (host: string, path: string) =>
     .filter((item) => item.host === host)
     .map((item) => item as unknown as Record<string, unknown>)
     .filter((item) => item.path === path);
+
+/** Connect (POST) or Remove (DELETE) a chat link through one install. */
+const linkPath = (pluginId: string, kind = "chat") =>
+  `/v1/notifications/channels/${kind}/links/${pluginId}`;
+
+/** One browser: a person's dx session, and the link cookies Connect set in it. */
+interface Browser {
+  readonly person: Person;
+  /** `name=value` of each link cookie this browser holds. */
+  readonly links: Array<string>;
+}
+
+const browserOf = (person: Person): Browser => ({ person, links: [] });
+
+/** The browser's Cookie header: its session and its link cookies. */
+const cookieOf = (browser: Browser) =>
+  [browser.person.cookie, ...browser.links].filter(Boolean).join("; ");
+
+/** Which browser pressed Connect for each linkId, for `finish` below. */
+const connectedIn = new Map<string, Browser>();
+
+/**
+ * Presses Connect in `browser`: dx's answer, the Set-Cookie it sent, and
+ * the link it started. The browser keeps the cookie, as a real one does.
+ */
+const connect = async (browser: Browser, pluginId: string, kind = "chat") => {
+  const response = await app.request(
+    linkPath(pluginId, kind),
+    {
+      method: "POST",
+      headers: {
+        cookie: cookieOf(browser),
+        origin,
+        "content-type": "application/json",
+      },
+    },
+    bindings,
+  );
+  const setCookie =
+    response.headers
+      .getSetCookie()
+      .find((value) => value.startsWith("__Secure-dx_link_")) ?? "";
+  const cookie = /^(__Secure-dx_link_([0-9a-f]{32})=[^;]+)/.exec(setCookie);
+  if (cookie?.[1] !== undefined && cookie[2] !== undefined) {
+    browser.links.push(cookie[1]);
+    connectedIn.set(`lnk_${cookie[2]}`, browser);
+  }
+  return {
+    status: response.status,
+    body: (await response.json()) as {
+      data: Record<string, unknown> & { code?: string };
+    },
+    setCookie,
+    linkId: cookie?.[2] === undefined ? undefined : `lnk_${cookie[2]}`,
+  };
+};
+
+/** The confirm URL's token, the last segment of its path. */
+const tokenOf = (confirmUrl: unknown) =>
+  new URL(String(confirmUrl)).pathname.split("/").at(-1) ?? "";
+
+/** What the confirm screen reads (GET) or sends (POST), from `browser`. */
+const accountLinkCall = async (
+  browser: Browser,
+  token: string,
+  step: "present" | "confirm",
+) => {
+  const response = await app.request(
+    `/v1/notifications/account-links/${token}${step === "confirm" ? "/confirm" : ""}`,
+    {
+      method: step === "confirm" ? "POST" : "GET",
+      headers: {
+        cookie: cookieOf(browser),
+        origin,
+        "content-type": "application/json",
+      },
+    },
+    bindings,
+  );
+  return {
+    status: response.status,
+    body: (await response.json()) as {
+      data: Record<string, unknown> & { state?: string; reason?: string };
+    },
+  };
+};
+const present = (browser: Browser, token: string) =>
+  accountLinkCall(browser, token, "present");
+const confirm = (browser: Browser, token: string) =>
+  accountLinkCall(browser, token, "confirm");
+
+/** The links a person holds, straight from D1. */
+const linksOf = async (person: Person) =>
+  (
+    await env.DB.prepare(
+      "SELECT plugin_id, external_id, label FROM linked_account WHERE user_id = ?1",
+    )
+      .bind(person.userId)
+      .all<{ plugin_id: string; external_id: string; label: string | null }>()
+  ).results;
 
 describe("linked accounts on a plugin's channel", () => {
   /**
@@ -1418,9 +1536,39 @@ describe("linked accounts on a plugin's channel", () => {
 
   const complete = (pluginId: string, input: unknown) =>
     asPluginTrigger(pluginId, "callback", input);
-  /** Connect (POST) or Remove (DELETE) a chat link through one install. */
-  const linkPath = (pluginId: string) =>
-    `/v1/notifications/channels/chat/links/${pluginId}`;
+  /**
+   * The whole sign-in, as the person's browser goes through it: the plugin
+   * completes, and the browser that pressed Connect opens the confirm URL
+   * and presses Confirm. Answers as `complete` did when it wrote the link.
+   */
+  const finish = async (
+    pluginId: string,
+    input: {
+      readonly linkId: string;
+      readonly externalId: string;
+      readonly label?: string;
+    },
+  ) => {
+    const completed = await complete(pluginId, input);
+    if (typeof completed.body.confirmUrl !== "string") return completed;
+    const browser = connectedIn.get(input.linkId);
+    if (browser === undefined) throw new Error("No browser pressed Connect.");
+    const token = tokenOf(completed.body.confirmUrl);
+    const shown = await present(browser, token);
+    const done =
+      shown.body.data.state === "confirm"
+        ? await confirm(browser, token)
+        : shown;
+    return {
+      status: done.status,
+      body: (done.body.data.state === "linked"
+        ? { linked: true, kind: done.body.data.kind }
+        : { linked: false, refused: done.body.data.reason }) as Record<
+        string,
+        unknown
+      >,
+    };
+  };
 
   it("link only the person who pressed Connect, through the install dx asked, once per identity and install", async () => {
     const ada = await signUp("ada");
@@ -1465,7 +1613,7 @@ describe("linked accounts on a plugin's channel", () => {
     ]);
     // An install that does not run for her cannot be linked through: Ben's
     // own plugin is his alone.
-    const stranger = await call(ada, linkPath(otherId), { method: "POST" });
+    const stranger = await connect(browserOf(ada), otherId);
     expect(stranger.status).toBe(400);
     expect(stranger.body.data.code).toBe("CHANNEL_UNAVAILABLE");
     expect(sentTo("chat-own.test", "/link")).toEqual([]);
@@ -1483,9 +1631,7 @@ describe("linked accounts on a plugin's channel", () => {
     ]);
 
     // Ada presses Connect: dx asks the provider, which never learns her id.
-    const started = await call(ada, linkPath(chatId), {
-      method: "POST",
-    });
+    const started = await connect(browserOf(ada), chatId);
     expect(started.status).toBe(200);
     const asked = sentTo("chat-team.test", "/link");
     expect(asked).toHaveLength(1);
@@ -1520,7 +1666,7 @@ describe("linked accounts on a plugin's channel", () => {
     // the same link cannot then name another identity.
     expect(
       (
-        await complete(chatId, {
+        await finish(chatId, {
           linkId,
           externalId: "T1:U42",
           label: "@ada in Acme",
@@ -1552,13 +1698,11 @@ describe("linked accounts on a plugin's channel", () => {
 
     // Ben's own plugin, which runs for him before the workspace's, claims
     // the identity Ada linked. Its word is its own: Ada's link stands.
-    const benStarted = await call(ben, linkPath(otherId), {
-      method: "POST",
-    });
+    const benStarted = await connect(browserOf(ben), otherId);
     expect(benStarted.status).toBe(200);
     const benLink = String(sentTo("chat-own.test", "/link")[0]?.linkId);
     expect(
-      (await complete(otherId, { linkId: benLink, externalId: "T1:U42" })).body,
+      (await finish(otherId, { linkId: benLink, externalId: "T1:U42" })).body,
     ).toEqual({ linked: true, kind: "chat" });
     expect(
       (await call(ada, "/v1/notifications/channels")).body.data.channels,
@@ -1576,26 +1720,22 @@ describe("linked accounts on a plugin's channel", () => {
 
     // Through the workspace's plugin, which vouched for Ada, the identity
     // is hers: Cat cannot link it too.
-    const catStarted = await call(cat, linkPath(chatId), {
-      method: "POST",
-    });
+    const catStarted = await connect(browserOf(cat), chatId);
     expect(catStarted.status).toBe(200);
     const catLink = String(sentTo("chat-team.test", "/link")[1]?.linkId);
     expect(
       (await complete(chatId, { linkId: catLink, externalId: "T1:U42" })).body,
     ).toEqual({ linked: false, refused: "account_taken" });
     expect(
-      (await complete(chatId, { linkId: catLink, externalId: "T1:U7" })).body,
+      (await finish(chatId, { linkId: catLink, externalId: "T1:U7" })).body,
     ).toEqual({ linked: true, kind: "chat" });
 
     // Cat connects again with another identity: the install hears that the
     // one it replaced was removed.
-    await call(cat, linkPath(chatId), {
-      method: "POST",
-    });
+    await connect(browserOf(cat), chatId);
     const relink = String(sentTo("chat-team.test", "/link")[2]?.linkId);
     expect(
-      (await complete(chatId, { linkId: relink, externalId: "T1:U8" })).body,
+      (await finish(chatId, { linkId: relink, externalId: "T1:U8" })).body,
     ).toEqual({ linked: true, kind: "chat" });
     expect(sentTo("chat-team.test", "/unlinked")).toEqual([
       expect.objectContaining({ kind: "chat", externalId: "T1:U7" }),
@@ -1618,12 +1758,10 @@ describe("linked accounts on a plugin's channel", () => {
       ),
     );
     const incident = await threadIn(ada, team.id, true);
-    await call(ben, linkPath(teamId), {
-      method: "POST",
-    });
+    await connect(browserOf(ben), teamId);
     const linkId = String(sentTo("chat-linked.test", "/link")[0]?.linkId);
     expect(
-      (await complete(teamId, { linkId, externalId: "ACME:U7" })).body,
+      (await finish(teamId, { linkId, externalId: "ACME:U7" })).body,
     ).toEqual({ linked: true, kind: "chat" });
     await call(ben, "/v1/settings/personal/notifications", {
       method: "PUT",
@@ -1745,11 +1883,11 @@ describe("linked accounts on a plugin's channel", () => {
       host: string,
       externalId: string,
     ) => {
-      const started = await call(ben, linkPath(pluginId), { method: "POST" });
+      const started = await connect(browserOf(ben), pluginId);
       expect(started.status).toBe(200);
       const linkId = String(sentTo(host, "/link").at(-1)?.linkId);
       expect(
-        (await complete(pluginId, { linkId, externalId, label: externalId }))
+        (await finish(pluginId, { linkId, externalId, label: externalId }))
           .body,
       ).toEqual({ linked: true, kind: "chat" });
     };
@@ -1846,15 +1984,15 @@ describe("linked accounts on a plugin's channel", () => {
     // the install hears the other was replaced. One request completed
     // twice at once with two identities links one of them.
     const startOwn = async () => {
-      await call(ben, linkPath(ownId), { method: "POST" });
+      await connect(browserOf(ben), ownId);
       return String(sentTo("chat-mine.test", "/link").at(-1)?.linkId);
     };
     const first = await startOwn();
     const second = await startOwn();
     placed = [];
     const both = await Promise.all([
-      complete(ownId, { linkId: first, externalId: "MINE:A" }),
-      complete(ownId, { linkId: second, externalId: "MINE:B" }),
+      finish(ownId, { linkId: first, externalId: "MINE:A" }),
+      finish(ownId, { linkId: second, externalId: "MINE:B" }),
     ]);
     expect(both.map(({ body }) => body)).toEqual([
       { linked: true, kind: "chat" },
@@ -1881,8 +2019,8 @@ describe("linked accounts on a plugin's channel", () => {
     ]);
     const twice = await startOwn();
     const raced = await Promise.all([
-      complete(ownId, { linkId: twice, externalId: "MINE:C" }),
-      complete(ownId, { linkId: twice, externalId: "MINE:D" }),
+      finish(ownId, { linkId: twice, externalId: "MINE:C" }),
+      finish(ownId, { linkId: twice, externalId: "MINE:D" }),
     ]);
     expect(
       raced.filter(({ body }) => body.linked === true).map(({ body }) => body),
@@ -1904,16 +2042,8 @@ describe("linked accounts on a plugin's channel", () => {
       ),
     );
     for (let index = 0; index < 5; index++)
-      expect(
-        (
-          await call(ada, linkPath(chatId), {
-            method: "POST",
-          })
-        ).status,
-      ).toBe(200);
-    const sixth = await call(ada, linkPath(chatId), {
-      method: "POST",
-    });
+      expect((await connect(browserOf(ada), chatId)).status).toBe(200);
+    const sixth = await connect(browserOf(ada), chatId);
     expect(sixth.status).toBe(429);
     expect(sixth.body.data.code).toBe("ACCOUNT_LINK_TOO_MANY");
 
@@ -1927,13 +2057,7 @@ describe("linked accounts on a plugin's channel", () => {
       (await complete(chatId, { linkId, externalId: "T1:U42" })).body,
     ).toEqual({ linked: false, refused: "link_expired" });
     // The expired one no longer counts against a new start.
-    expect(
-      (
-        await call(ada, linkPath(chatId), {
-          method: "POST",
-        })
-      ).status,
-    ).toBe(200);
+    expect((await connect(browserOf(ada), chatId)).status).toBe(200);
   });
 
   it("offer a code instead of a sign-in page when the plugin answers one", async () => {
@@ -1946,14 +2070,21 @@ describe("linked accounts on a plugin's channel", () => {
         "chat-code.test",
       ),
     );
-    const started = await call(coder, linkPath(coderChatId), {
-      method: "POST",
-    });
+    const started = await connect(browserOf(coder), coderChatId);
     expect(started.body.data).toEqual({
       code: "4821",
       instructions: "Send 4821 to the dx bot.",
       expiresAt: expect.any(String),
     });
+    // The code reaches the bot with no browser round trip: the plugin's
+    // word links it, and its message to the sender names the dx account.
+    const linkId = String(sentTo("chat-code.test", "/link")[0]?.linkId);
+    expect(
+      (await complete(coderChatId, { linkId, externalId: "T1:U5" })).body,
+    ).toEqual({ linked: true, kind: "chat" });
+    expect(await linksOf(coder)).toEqual([
+      { plugin_id: coderChatId, external_id: "T1:U5", label: null },
+    ]);
   });
 
   it("deliver only the topics the person turned on, to the identity they linked, until they remove it", async () => {
@@ -2010,12 +2141,10 @@ describe("linked accounts on a plugin's channel", () => {
       reason: "no chat account linked",
     });
 
-    await call(ben, linkPath(chatId), {
-      method: "POST",
-    });
+    await connect(browserOf(ben), chatId);
     const linkId = String(sentTo("chat-deliver.test", "/link")[0]?.linkId);
     expect(
-      (await complete(chatId, { linkId, externalId: "T1:U7" })).body,
+      (await finish(chatId, { linkId, externalId: "T1:U7" })).body,
     ).toEqual({ linked: true, kind: "chat" });
     const rows = (await call(ben, "/v1/settings/personal/notifications")).body
       .data.subscriptions as ReadonlyArray<Record<string, unknown>>;
@@ -2126,6 +2255,674 @@ describe("linked accounts on a plugin's channel", () => {
         (await preview.json<{ data: { message: string } }>()).data.message,
       ).toContain(reason);
     }
+  });
+
+  it("refuse a bundle whose receiving kind takes no replies, whole, rather than turning its code off", async () => {
+    // A kind that receives takes the agent's replies too: otherwise a
+    // message dx could not deliver tells nobody. The plugin also brings a
+    // skill, so turning only its code off would still install it, and an
+    // update would silently stop its conversations.
+    const ada = await signUp("ada");
+    const zip = await buildZip([
+      {
+        name: "plugin.json",
+        content: JSON.stringify({
+          $schema: "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+          name: `com.example.silent-${crypto.randomUUID().slice(0, 8)}`,
+          version: "1.0.0",
+          extensions: {
+            "dev.dxcode": {
+              apiVersion: 1,
+              entry: "dev.dxcode/index.js",
+              channels: [
+                {
+                  kind: "chat",
+                  title: "Chat",
+                  address: "account",
+                  receive: true,
+                },
+              ],
+            },
+          },
+        }),
+      },
+      { name: "dev.dxcode/index.js", content: "export default () => {};" },
+      {
+        name: "skills/triage/SKILL.md",
+        content:
+          "---\nname: triage\ndescription: Triage a chat message.\n---\n\nRead it.\n",
+      },
+    ]);
+    const preview = await app.request(
+      "/v1/settings/personal/plugin-bundles/preview?name=p.zip",
+      {
+        method: "POST",
+        headers: {
+          cookie: ada.cookie,
+          origin,
+          "content-type": "application/zip",
+        },
+        body: zip.slice(),
+      },
+      bindings,
+    );
+    expect(preview.status, await preview.clone().text()).toBe(400);
+    expect(
+      (await preview.json<{ data: { message: string } }>()).data.message,
+    ).toContain('add updates: ["reply"]');
+  });
+});
+
+describe("confirming a linked account in the browser that pressed Connect", () => {
+  /**
+   * Login CSRF (wiki/plugin-api-design.md, "`people` and `accounts`"): Cara
+   * presses Connect in her dx, sends the "Sign in with Chat" URL to Arjun,
+   * and Arjun signs in. If that linked, Arjun's messages to dx would land
+   * in Cara's Threads. Ways it could fail, each covered below:
+   * - the plugin's `complete` writes the link, with no step in dx;
+   * - the confirm screen passes in a browser without the cookie Connect set
+   *   (Arjun's), or with another link's cookie;
+   * - the confirm URL can be built from what Cara sees (the linkId in the
+   *   sign-in URL), so she opens it herself once Arjun signed in;
+   * - a person signed in to dx as someone else confirms the request, or is
+   *   not told whose it is;
+   * - an expired request is shown or confirmed;
+   * - a request refused in one browser is then shown in another, or shown
+   *   twice, or confirmed twice;
+   * - a GET alone (a prefetch, a link scanner) writes the link, or a POST
+   *   without the screen first does;
+   * - the cookie is readable by script, sent over plain http, sent to
+   *   other paths, or outlives the request;
+   * - a browser with no dx session sees the URL without using it up, so
+   *   it can be passed back to the person who pressed Connect.
+   */
+  beforeEach(() => {
+    vi.mocked(globalThis.fetch).mockImplementation(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input as RequestInfo, init);
+        const url = new URL(request.url);
+        if (!url.hostname.endsWith(".test")) return realFetch(input, init);
+        placed.push({
+          host: url.hostname,
+          path: url.pathname,
+          ...((await request.json()) as object),
+        } as unknown as Placed);
+        return new Response(null, { status: 200 });
+      },
+    );
+  });
+
+  const emailOf = async (person: Person) =>
+    String(
+      (
+        await env.DB.prepare('SELECT email FROM "user" WHERE id = ?1')
+          .bind(person.userId)
+          .first<{ email: string }>()
+      )?.email,
+    );
+
+  /**
+   * Cara's own chat plugin, Connect pressed in `browser`, and the plugin
+   * completing with Arjun's identity: the confirm URL's token, and the
+   * request.
+   */
+  const signedInElsewhere = async (cara: Person, browser = browserOf(cara)) => {
+    const host = `chat-${crypto.randomUUID().slice(0, 8)}.test`;
+    const pluginId = await installAt(
+      cara,
+      "/v1/settings/personal/plugin-bundles",
+      await chatZip(
+        `com.example.chat-${crypto.randomUUID().slice(0, 8)}`,
+        host,
+      ),
+    );
+    const started = await connect(browser, pluginId);
+    expect(started.status).toBe(200);
+    const linkId = String(started.linkId);
+    const completed = await asPluginTrigger(pluginId, "callback", {
+      linkId,
+      externalId: "T1:ARJUN",
+      label: "@arjun in Acme",
+    });
+    return {
+      pluginId,
+      host,
+      linkId,
+      browser,
+      completed,
+      token: tokenOf(completed.body.confirmUrl),
+    };
+  };
+
+  it("write the link only when the browser that pressed Connect confirms it on dx's screen", async () => {
+    const cara = await signUp("cara");
+    const { pluginId, linkId, browser, completed, token } =
+      await signedInElsewhere(cara);
+
+    // Connect set a one-time cookie for this link alone: script cannot read
+    // it, plain http never carries it, and it lapses with the request.
+    const started = connectedIn.get(linkId);
+    expect(started).toBe(browser);
+    const attributes = (await env.DB.prepare(
+      "SELECT browser_hash, answer FROM account_link_request WHERE id = ?1",
+    )
+      .bind(linkId)
+      .first<{ browser_hash: string; answer: string }>()) ?? {
+      browser_hash: "",
+      answer: "",
+    };
+    expect(attributes.answer).toBe("redirect");
+    expect(attributes.browser_hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(browser.links[0]).not.toContain(attributes.browser_hash);
+
+    // The plugin proved Arjun's identity: nothing is linked yet, and the
+    // answer is a dx URL with a token Cara never saw (not the linkId).
+    expect(completed.body).toEqual({
+      linked: false,
+      confirmUrl: expect.stringMatching(
+        new RegExp(`^${origin}/link-account/[0-9a-f]{64}$`),
+      ),
+    });
+    expect(String(completed.body.confirmUrl)).not.toContain(linkId.slice(4));
+    expect(await linksOf(cara)).toEqual([]);
+    // The linkId, which the sign-in URL carries, opens nothing.
+    const guessed = await present(browser, linkId.slice(4).padEnd(64, "0"));
+    expect(guessed.body.data).toEqual({
+      state: "refused",
+      reason: "not_found",
+    });
+
+    // Opened in the browser that pressed Connect, by the person who did:
+    // the screen names both accounts. Still nothing linked.
+    const shown = await present(browser, token);
+    expect(shown.status).toBe(200);
+    expect(shown.body.data).toEqual({
+      state: "confirm",
+      kind: "chat",
+      service: "Chat",
+      install: expect.any(String),
+      label: "@arjun in Acme",
+      receives: false,
+      account: await emailOf(cara),
+    });
+    expect(await linksOf(cara)).toEqual([]);
+
+    // Confirm, a POST: now it is linked, and Settings lists it.
+    const confirmed = await confirm(browser, token);
+    expect(confirmed.status).toBe(200);
+    expect(confirmed.body.data).toEqual({
+      state: "linked",
+      kind: "chat",
+      service: "Chat",
+      label: "@arjun in Acme",
+    });
+    expect(await linksOf(cara)).toEqual([
+      { plugin_id: pluginId, external_id: "T1:ARJUN", label: "@arjun in Acme" },
+    ]);
+    // The plugin's callback retried says linked; the request is used up.
+    expect(
+      (
+        await asPluginTrigger(pluginId, "callback", {
+          linkId,
+          externalId: "T1:ARJUN",
+        })
+      ).body,
+    ).toEqual({ linked: true, kind: "chat" });
+    expect((await confirm(browser, token)).body.data).toEqual({
+      state: "refused",
+      reason: "used",
+    });
+  });
+
+  it("name the outside account on the screen even when the plugin gives no label", async () => {
+    const cara = await signUp("cara");
+    const host = `chat-${crypto.randomUUID().slice(0, 8)}.test`;
+    const pluginId = await installAt(
+      cara,
+      "/v1/settings/personal/plugin-bundles",
+      await chatZip(
+        `com.example.chat-${crypto.randomUUID().slice(0, 8)}`,
+        host,
+      ),
+    );
+    const browser = browserOf(cara);
+    const started = await connect(browser, pluginId);
+    const completed = await asPluginTrigger(pluginId, "callback", {
+      linkId: String(started.linkId),
+      externalId: "T1:ARJUN",
+    });
+    const token = tokenOf(completed.body.confirmUrl);
+    expect((await present(browser, token)).body.data).toMatchObject({
+      state: "confirm",
+      label: "T1:ARJUN",
+    });
+    expect((await confirm(browser, token)).body.data).toMatchObject({
+      state: "linked",
+      label: "T1:ARJUN",
+    });
+  });
+
+  it("refuse a code for a kind whose messages run as the person (receive: true)", async () => {
+    // Its bot can name the dx account only by a display name: Cara renames
+    // herself "Arjun Rao", gets Arjun to send her code, and his messages
+    // would run as her.
+    const coder = await signUp("coder");
+    const host = `chat-${crypto.randomUUID().slice(0, 8)}.test`;
+    const pluginId = await installAt(
+      coder,
+      "/v1/settings/personal/plugin-bundles",
+      await chatZip(
+        `com.example.chat-${crypto.randomUUID().slice(0, 8)}`,
+        host,
+        "chat",
+        true,
+      ),
+    );
+    const started = await connect(browserOf(coder), pluginId);
+    expect(started.status).toBe(400);
+    expect(started.body.data.code).toBe("ACCOUNT_LINK_FAILED");
+    const linkId = String(sentTo(host, "/link")[0]?.linkId);
+    expect(
+      await env.DB.prepare("SELECT 1 FROM account_link_request WHERE id = ?1")
+        .bind(linkId)
+        .first(),
+    ).toBeNull();
+    // A request that took a code before the install gained `receive`:
+    // complete refuses it too, and nothing is linked.
+    const sender = await signUp("sender");
+    const redirectId = await installAt(
+      sender,
+      "/v1/settings/personal/plugin-bundles",
+      await chatZip(
+        `com.example.chat-${crypto.randomUUID().slice(0, 8)}`,
+        `chat-${crypto.randomUUID().slice(0, 8)}.test`,
+        "chat",
+        true,
+      ),
+    );
+    const open = await connect(browserOf(sender), redirectId);
+    await env.DB.prepare(
+      "UPDATE account_link_request SET answer = 'code' WHERE id = ?1",
+    )
+      .bind(String(open.linkId))
+      .run();
+    expect(
+      (
+        await asPluginTrigger(redirectId, "callback", {
+          linkId: String(open.linkId),
+          externalId: "T1:ARJUN",
+        })
+      ).body,
+    ).toEqual({ linked: false, refused: "code_not_allowed" });
+    expect(await linksOf(sender)).toEqual([]);
+  });
+
+  it("let only a link confirmed on dx's screen name a sender, even after a code link's kind gains receive", async () => {
+    const personFor = (pluginId: string, externalId: string) =>
+      askLinkedAccounts(LinkedAccounts.fromEnv(bindings), (accounts) =>
+        accounts.personFor({ pluginId, kind: "chat", externalId }),
+      );
+    // A code link while the kind only sends: it links, and delivers, but
+    // names no sender.
+    const coder = await signUp("coder");
+    const host = `chat-${crypto.randomUUID().slice(0, 8)}.test`;
+    const name = `com.example.chat-${crypto.randomUUID().slice(0, 8)}`;
+    const pluginId = await installAt(
+      coder,
+      "/v1/settings/personal/plugin-bundles",
+      await chatZip(name, host),
+    );
+    const started = await connect(browserOf(coder), pluginId);
+    expect(started.body.data).toMatchObject({ code: "4821" });
+    const linkId = String(sentTo(host, "/link")[0]?.linkId);
+    expect(
+      (
+        await asPluginTrigger(pluginId, "callback", {
+          linkId,
+          externalId: "T1:CODE",
+        })
+      ).body,
+    ).toEqual({ linked: true, kind: "chat" });
+    expect(await personFor(pluginId, "T1:CODE")).toBeUndefined();
+    // The install gains receive: the code link still names no sender.
+    const base = `/v1/settings/personal/plugin-bundles/${pluginId}/update`;
+    const zip = await chatZip(name, host, "chat", true, "1.0.1");
+    const send = (path: string) =>
+      app.request(
+        path,
+        {
+          method: "POST",
+          headers: {
+            cookie: coder.cookie,
+            origin,
+            "content-type": "application/zip",
+          },
+          body: zip.slice(),
+        },
+        bindings,
+      );
+    const preview = await send(`${base}/preview?name=p.zip`);
+    expect(preview.status).toBe(200);
+    const { data } = await preview.json<{ data: { integrity: string } }>();
+    expect(
+      (
+        await send(
+          `${base}?name=p.zip&integrity=${data.integrity}&acceptPermissions=1`,
+        )
+      ).status,
+    ).toBe(200);
+    expect(await personFor(pluginId, "T1:CODE")).toBeUndefined();
+    // A link confirmed on the screen names its person.
+    const cara = await signUp("cara");
+    const confirmed = await signedInElsewhere(cara);
+    await present(confirmed.browser, confirmed.token);
+    expect(
+      (await confirm(confirmed.browser, confirmed.token)).body.data.state,
+    ).toBe("linked");
+    expect(await personFor(confirmed.pluginId, "T1:ARJUN")).toBe(cara.userId);
+  });
+
+  it("build the confirm URL from DX_AUTH_URL's origin, so a trigger may redirect to it", async () => {
+    const { isAccountLinkConfirmUrl } = await import(
+      "../../src/notifications/accounts.js"
+    );
+    const cara = await signUp("cara");
+    const host = `chat-${crypto.randomUUID().slice(0, 8)}.test`;
+    const pluginId = await installAt(
+      cara,
+      "/v1/settings/personal/plugin-bundles",
+      await chatZip(
+        `com.example.chat-${crypto.randomUUID().slice(0, 8)}`,
+        host,
+      ),
+    );
+    const started = await connect(browserOf(cara), pluginId);
+    // An upper-case host, the default port, and a path, as a deployment
+    // may write it.
+    const written = "HTTP://DX.TEST:80/base/";
+    const { directTriggerUrl } = await import(
+      "../../src/settings/triggers/direct.js"
+    );
+    const url = await directTriggerUrl(bindings, env.DB, pluginId, "callback");
+    const response = await app.request(
+      String(url),
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          linkId: String(started.linkId),
+          externalId: "T1:ARJUN",
+        }),
+      },
+      { ...bindings, DX_AUTH_URL: written },
+    );
+    const { confirmUrl } = (await response.json()) as { confirmUrl: string };
+    expect(confirmUrl).toMatch(
+      /^http:\/\/dx\.test\/link-account\/[0-9a-f]{64}$/,
+    );
+    expect(isAccountLinkConfirmUrl(confirmUrl, written)).toBe(true);
+  });
+
+  it("set the cookie HttpOnly, Secure, SameSite=Lax, on the link routes only, for the request's 15 minutes", async () => {
+    const cara = await signUp("cara");
+    const host = "chat-cookie.test";
+    const pluginId = await installAt(
+      cara,
+      "/v1/settings/personal/plugin-bundles",
+      await chatZip(
+        `com.example.chat-${crypto.randomUUID().slice(0, 8)}`,
+        host,
+      ),
+    );
+    const started = await connect(browserOf(cara), pluginId);
+    const attributes = started.setCookie
+      .split(";")
+      .slice(1)
+      .map((part) => part.trim().toLowerCase());
+    // __Secure-: a sibling subdomain cannot set one over it.
+    expect(started.setCookie).toMatch(
+      /^__Secure-dx_link_[0-9a-f]{32}=[0-9a-f]{64};/,
+    );
+    expect(attributes).toEqual(
+      expect.arrayContaining([
+        "httponly",
+        "secure",
+        "samesite=lax",
+        "path=/v1/notifications/account-links",
+        "max-age=900",
+      ]),
+    );
+  });
+
+  it("refuse a browser without the cookie, or with another link's, and use the request up", async () => {
+    const cara = await signUp("cara");
+    const arjun = await signUp("arjun");
+    // Cara's URL, opened in Arjun's browser, signed in to his own dx.
+    const forwarded = await signedInElsewhere(cara);
+    const inArjuns = await present(browserOf(arjun), forwarded.token);
+    expect(inArjuns.body.data).toEqual({
+      state: "refused",
+      reason: "wrong_browser",
+    });
+    // Pasted into Cara's browser afterwards, it is used up.
+    expect(
+      (await present(forwarded.browser, forwarded.token)).body.data,
+    ).toEqual({ state: "refused", reason: "used" });
+    expect(
+      (await confirm(forwarded.browser, forwarded.token)).body.data,
+    ).toEqual({ state: "refused", reason: "used" });
+
+    // A cookie from another Connect, in the same session, does not stand
+    // in for this link's.
+    const other = await signedInElsewhere(cara);
+    const elsewhere = browserOf(cara);
+    const second = await signedInElsewhere(cara, elsewhere);
+    elsewhere.links.splice(0, elsewhere.links.length, ...other.browser.links);
+    expect((await present(elsewhere, second.token)).body.data).toEqual({
+      state: "refused",
+      reason: "wrong_browser",
+    });
+    // A forged value under the right name fails the same way.
+    const third = await signedInElsewhere(cara);
+    const forged = browserOf(cara);
+    forged.links.push(
+      `${String(third.browser.links[0]).split("=")[0]}=${"0".repeat(64)}`,
+    );
+    expect((await present(forged, third.token)).body.data).toEqual({
+      state: "refused",
+      reason: "wrong_browser",
+    });
+    expect((await present(third.browser, third.token)).body.data).toEqual({
+      state: "refused",
+      reason: "used",
+    });
+    expect(await linksOf(cara)).toEqual([]);
+  });
+
+  it("refuse a person signed in as someone else, and tell them whose request it is", async () => {
+    const cara = await signUp("cara");
+    const dan = await signUp("dan");
+    const request = await signedInElsewhere(cara);
+    // The same browser, now signed in to dx as Dan.
+    const switched: Browser = { person: dan, links: request.browser.links };
+    expect((await present(switched, request.token)).body.data).toEqual({
+      state: "refused",
+      reason: "wrong_account",
+      account: await emailOf(cara),
+    });
+    expect((await present(request.browser, request.token)).body.data).toEqual({
+      state: "refused",
+      reason: "used",
+    });
+    expect(await linksOf(cara)).toEqual([]);
+    expect(await linksOf(dan)).toEqual([]);
+
+    // Shown to Cara, then confirmed as Dan: refused, and nobody linked.
+    const later = await signedInElsewhere(cara);
+    expect((await present(later.browser, later.token)).body.data.state).toBe(
+      "confirm",
+    );
+    expect(
+      (await confirm({ person: dan, links: later.browser.links }, later.token))
+        .body.data,
+    ).toEqual({
+      state: "refused",
+      reason: "wrong_account",
+      account: await emailOf(cara),
+    });
+    expect((await confirm(later.browser, later.token)).body.data).toEqual({
+      state: "refused",
+      reason: "used",
+    });
+    expect(await linksOf(cara)).toEqual([]);
+    expect(await linksOf(dan)).toEqual([]);
+  });
+
+  it("refuse an expired request, shown or confirmed", async () => {
+    const cara = await signUp("cara");
+    const expire = (linkId: string) =>
+      env.DB.prepare(
+        "UPDATE account_link_request SET expires_at = ?2 WHERE id = ?1",
+      )
+        .bind(linkId, new Date(Date.now() - 1_000).toISOString())
+        .run();
+    const unopened = await signedInElsewhere(cara);
+    await expire(unopened.linkId);
+    expect((await present(unopened.browser, unopened.token)).body.data).toEqual(
+      { state: "refused", reason: "expired", minutes: 15 },
+    );
+    const opened = await signedInElsewhere(cara);
+    expect((await present(opened.browser, opened.token)).body.data.state).toBe(
+      "confirm",
+    );
+    await expire(opened.linkId);
+    expect((await confirm(opened.browser, opened.token)).body.data).toEqual({
+      state: "refused",
+      reason: "expired",
+      minutes: 15,
+    });
+    expect(await linksOf(cara)).toEqual([]);
+  });
+
+  it("refuse a request already used: shown once, confirmed once", async () => {
+    const cara = await signUp("cara");
+    const request = await signedInElsewhere(cara);
+    expect(
+      (await present(request.browser, request.token)).body.data.state,
+    ).toBe("confirm");
+    // Shown again, as a reload or a second tab would: used.
+    expect((await present(request.browser, request.token)).body.data).toEqual({
+      state: "refused",
+      reason: "used",
+    });
+    // The screen first shown still confirms; once.
+    expect(
+      (await confirm(request.browser, request.token)).body.data.state,
+    ).toBe("linked");
+    expect((await confirm(request.browser, request.token)).body.data).toEqual({
+      state: "refused",
+      reason: "used",
+    });
+    expect(await linksOf(cara)).toHaveLength(1);
+  });
+
+  it("link nothing without Confirm: a GET alone, or a POST without the screen", async () => {
+    const cara = await signUp("cara");
+    // Shown, never confirmed: nothing linked, and nothing after it lapses.
+    const shownOnly = await signedInElsewhere(cara);
+    expect(
+      (await present(shownOnly.browser, shownOnly.token)).body.data.state,
+    ).toBe("confirm");
+    expect(await linksOf(cara)).toEqual([]);
+
+    // A POST with no screen shown first: refused, and the request is used.
+    const posted = await signedInElsewhere(cara);
+    expect((await confirm(posted.browser, posted.token)).body.data).toEqual({
+      state: "refused",
+      reason: "not_presented",
+    });
+    expect((await present(posted.browser, posted.token)).body.data).toEqual({
+      state: "refused",
+      reason: "used",
+    });
+    expect(await linksOf(cara)).toEqual([]);
+  });
+
+  it("use the request up in a signed-out browser without the cookie, and ask the one holding it to sign in", async () => {
+    const cara = await signUp("cara");
+    const signedOut = async (browser: Browser, token: string) => {
+      const response = await app.request(
+        `/v1/notifications/account-links/${token}/signed-out`,
+        { headers: { cookie: browser.links.join("; ") } },
+        bindings,
+      );
+      return {
+        status: response.status,
+        body: (await response.json()) as { data: Record<string, unknown> },
+      };
+    };
+    // Arjun has no dx session: his browser lands on the URL signed out.
+    // The request is used up, so he cannot pass it on to Cara.
+    const forwarded = await signedInElsewhere(cara);
+    const arjuns = await signedOut(browserOf(cara), forwarded.token);
+    expect(arjuns.body.data).toEqual({
+      state: "refused",
+      reason: "wrong_browser",
+    });
+    // browserOf gives no link cookies; Cara's own browser now finds it used.
+    expect(
+      (await present(forwarded.browser, forwarded.token)).body.data,
+    ).toEqual({ state: "refused", reason: "used" });
+    // Cara's own browser, signed out a moment: asked to sign in, and the
+    // request stays open for the screen after sign-in.
+    const own = await signedInElsewhere(cara);
+    expect((await signedOut(own.browser, own.token)).body.data).toEqual({
+      state: "sign_in",
+    });
+    expect((await present(own.browser, own.token)).body.data.state).toBe(
+      "confirm",
+    );
+    expect((await confirm(own.browser, own.token)).body.data.state).toBe(
+      "linked",
+    );
+  });
+
+  it("refuse Connect in one browser finished in another, end to end, with no way to reuse the request", async () => {
+    const cara = await signUp("cara");
+    const arjun = await signUp("arjun");
+    const caras = browserOf(cara);
+    const arjuns = browserOf(arjun);
+    // Cara presses Connect; Arjun opens her sign-in URL and signs in; the
+    // plugin sends his browser to the confirm URL.
+    const request = await signedInElsewhere(cara, caras);
+    expect((await present(arjuns, request.token)).body.data).toEqual({
+      state: "refused",
+      reason: "wrong_browser",
+    });
+    expect((await confirm(arjuns, request.token)).body.data).toEqual({
+      state: "refused",
+      reason: "used",
+    });
+    // Arjun sends Cara the URL: used up, shown or confirmed.
+    expect((await present(caras, request.token)).body.data).toEqual({
+      state: "refused",
+      reason: "used",
+    });
+    expect((await confirm(caras, request.token)).body.data).toEqual({
+      state: "refused",
+      reason: "used",
+    });
+    // The plugin cannot reissue it with the same identity once shown.
+    expect(
+      (
+        await asPluginTrigger(request.pluginId, "callback", {
+          linkId: request.linkId,
+          externalId: "T1:ARJUN",
+        })
+      ).body,
+    ).toEqual({ linked: false, refused: "link_not_found" });
+    expect(await linksOf(cara)).toEqual([]);
+    expect(await linksOf(arjun)).toEqual([]);
   });
 });
 

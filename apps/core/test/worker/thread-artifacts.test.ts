@@ -26,6 +26,7 @@ import { errorHandler } from "../../src/http/http-errors.js";
 import { requestId } from "../../src/http/request-id.js";
 import type { AppEnv, Bindings } from "../../src/http/types.js";
 import { settingsRoutes } from "../../src/settings/routes.js";
+import { requestSourceControl } from "../../src/source-control/source-control.js";
 import {
   TEST_CONFIG_ENCRYPTION_KEYS,
   TEST_RUNNER_PROFILE_CATALOG,
@@ -109,6 +110,11 @@ const as =
   (path: string, method = "GET", body?: unknown) => {
     const routes = new Hono<AppEnv>();
     routes.use("*", requestId);
+    // The app builds the request's source control where it enters.
+    routes.use("*", async (context, next) => {
+      requestSourceControl(context);
+      await next();
+    });
     routes.use("*", async (context, next) => {
       context.set(
         "principal",

@@ -1,9 +1,11 @@
 import {
   listInWords,
-  PLUGIN_HOOKS,
   PLUGIN_OPERATIONS,
   PLUGIN_PERMISSION_REVIEW,
 } from "@dxcode/plugin-api";
+// The review lines alone: the hook table would bring its payload schemas
+// and the limits their descriptions state into the web app's first load.
+import { PLUGIN_HOOK_REVIEWS } from "@dxcode/plugin-api/hook-reviews";
 import type {
   PluginBundleCode,
   PluginCodeEvent,
@@ -19,6 +21,7 @@ import {
 import {
   channelAddress,
   channelReceives,
+  channelTakesReplies,
   channelTitle,
   type PluginChannel,
 } from "./plugin-channel.js";
@@ -57,15 +60,18 @@ export { listInWords };
 const hostOf = (endpoint: string) =>
   URL.canParse(endpoint) ? new URL(endpoint).host : endpoint;
 
-// What each hook does, as the install review says it, from the hook table.
+// What each hook does, as the install review says it.
 const EVENT_TEXT: Readonly<Record<PluginCodeEvent, string>> =
   Object.fromEntries(
-    Object.entries(PLUGIN_HOOKS).map(([name, hook]) => [name, hook.review]),
+    Object.entries(PLUGIN_HOOK_REVIEWS).map(([name, hook]) => [
+      name,
+      hook.review,
+    ]),
   ) as Record<PluginCodeEvent, string>;
 
 // Hooks another line of the review already covers: notifications, channels.
 const SAID_ELSEWHERE: ReadonlySet<string> = new Set(
-  Object.entries(PLUGIN_HOOKS)
+  Object.entries(PLUGIN_HOOK_REVIEWS)
     .filter(([, hook]) => "reviewedWith" in hook)
     .map(([name]) => name),
 );
@@ -178,6 +184,8 @@ export const pluginCapabilities = (
     add(`channel:${channel.kind}`, channelText(channel));
     if (channelReceives(channel))
       add(`receive:${channel.kind}`, receiveText(channel.kind));
+    if (channelTakesReplies(channel))
+      add(`reply:${channel.kind}`, replyText(channel.kind));
   }
   if (permissions.notifications === true)
     add("notifications", review.notifications.install(NO_MANIFEST));
@@ -231,6 +239,10 @@ const channelText = (channel: PluginChannel) =>
 /** A kind that brings messages in, as the install review says it. */
 const receiveText = (kind: string) =>
   `${PLUGIN_OPERATIONS["conversations.receive"].review(NO_MANIFEST)} (${kind})`;
+
+/** A kind that takes the agent's replies, as the install review says it. */
+const replyText = (kind: string) =>
+  `${PLUGIN_HOOK_REVIEWS["conversation.reply"].review} (${kind})`;
 
 /** The internal names of where plugin code runs, as a person reads them. */
 const HOST_CHANGE_TEXT: Readonly<Record<string, string>> = {
@@ -294,6 +306,8 @@ export const pluginPermissionChangeText = (
     case "notifications":
       if (value.startsWith("receive:"))
         return receiveText(value.slice("receive:".length));
+      if (value.startsWith("reply:"))
+        return replyText(value.slice("reply:".length));
       return value === "send"
         ? "Notifies people about Threads"
         : channelText(

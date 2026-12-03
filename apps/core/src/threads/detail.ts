@@ -20,7 +20,7 @@ import { readExecutionWorkspaceReadiness } from "../execution/workspace-readines
 import {
   threadPluginAgentData,
   threadPluginAgentStatement,
-} from "../plugins/agents/threads.js";
+} from "../plugins/agents/agents.js";
 import { ProjectRepositoryD1 } from "../projects/repository-d1.js";
 import { PersonalAgentInstructionsRepositoryD1 } from "../settings/agent-instructions/repository-d1.js";
 import { SettingsAudit } from "../settings/audit.js";

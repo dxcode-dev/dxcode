@@ -5,6 +5,7 @@ import type {
 import {
   channelAddress,
   channelReceives,
+  channelTakesReplies,
   channelTitle,
   PluginChannel,
   type PluginChannelAddress,
@@ -170,6 +171,28 @@ export const personalProviders = async (
       .bind(JSON.stringify([userId]), kind)
       .all<ProviderRow>()
   ).results;
+
+/**
+ * Whether a provider declares `kind` taking the agent's replies
+ * (`receive: true`, `updates: ["reply"]`).
+ */
+export const providerTakesReplies = (provider: ProviderRow, kind: string) => {
+  try {
+    const manifest = JSON.parse(provider.manifest_json) as {
+      readonly code?: { readonly channels?: ReadonlyArray<unknown> };
+    };
+    return (manifest.code?.channels ?? []).some((declared) => {
+      const decoded = Schema.decodeUnknownOption(PluginChannel)(declared);
+      return (
+        Option.isSome(decoded) &&
+        decoded.value.kind === kind &&
+        channelTakesReplies(decoded.value)
+      );
+    });
+  } catch {
+    return false;
+  }
+};
 
 /** Whether a provider declares `kind` with `receive: true`. */
 export const providerReceives = (provider: ProviderRow, kind: string) => {
@@ -475,7 +498,11 @@ export const runProviderEvent = async (
   bindings: Bindings,
   db: D1Database,
   provider: ProviderRow,
-  event: "notification.deliver" | "account.link" | "account.unlinked",
+  event:
+    | "notification.deliver"
+    | "account.link"
+    | "account.unlinked"
+    | "conversation.reply",
   payload: unknown,
   timeoutMs = DELIVER_TIMEOUT_MS,
 ): Promise<unknown> => {

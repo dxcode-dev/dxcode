@@ -71,7 +71,8 @@ const THREAD_POSTS = {
   windowMs: MINUTE,
   by: { field: "threadId", orCallingThread: true },
   admittedBy: "binding",
-  refusal: `A plugin posts at most ${PLUGIN_LIMITS["threads.append"].perMinute} times a minute into one Thread.`,
+  refusal: (most) =>
+    `A plugin posts at most ${most} times a minute into one Thread.`,
 } as const satisfies PluginOperationRate;
 
 /**
@@ -398,9 +399,11 @@ export const PLUGIN_OPERATIONS = {
       "Opens a Thread as the install's person (a workspace install's installer), from any call. With `key`, the Thread already open for that key comes back with `created: false`, so repeated incidents open one Thread.",
     form: "derived",
     input: Struct({
-      prompt: Str,
-      key: optional(Str, "1 to 200 characters."),
-      title: optional(Str),
+      prompt: textOfAtMost(PLUGIN_LIMITS["threads.open"].promptChars),
+      key: optional(
+        textOfAtMost(PLUGIN_LIMITS["threads.open"].keyChars, "Not empty."),
+      ),
+      title: optional(textOfAtMost(PLUGIN_LIMITS["threads.open"].titleChars)),
       projectId: optional(Str),
     }),
     output: Struct({ threadId: Str, url: Str, created: Bool }),
@@ -422,7 +425,7 @@ export const PLUGIN_OPERATIONS = {
         keep: (output) =>
           (output as { readonly created?: unknown } | undefined)?.created ===
           true,
-        refusal: `A plugin opens at most ${PLUGIN_LIMITS["threads.open"].perHour} Threads an hour.`,
+        refusal: (most) => `A plugin opens at most ${most} Threads an hour.`,
       },
     ],
     refusals: [
@@ -445,7 +448,7 @@ export const PLUGIN_OPERATIONS = {
     form: "derived",
     input: Struct({
       threadId: Str,
-      text: Str,
+      text: textOfAtMost(PLUGIN_LIMITS["threads.post"].textChars),
       wake: optional(Bool, "Starts the agent; needs the `post` grant."),
     }),
     output: Schema.Void,
@@ -568,7 +571,7 @@ export const PLUGIN_OPERATIONS = {
         max: PLUGIN_LIMITS["threads.append"].perCall,
         by: "call",
         admittedBy: "binding",
-        refusal: `A plugin call posts at most ${PLUGIN_LIMITS["threads.append"].perCall} times.`,
+        refusal: (most) => `A plugin call posts at most ${most} times.`,
       },
       THREAD_POSTS,
     ],
@@ -686,7 +689,8 @@ export const PLUGIN_OPERATIONS = {
         // input says.
         by: "callingThread",
         admittedBy: "binding",
-        refusal: `A plugin shows at most ${PLUGIN_LIMITS["ui.notify"].perMinute} notices a minute in a Thread.`,
+        refusal: (most) =>
+          `A plugin shows at most ${most} notices a minute in a Thread.`,
       },
     ],
     refusals: [
@@ -885,11 +889,11 @@ export const PLUGIN_OPERATIONS = {
       "Alerts people about a Thread through dx, as each of them chose: a workspace install reaches its workspace's members about its workspace's Threads, a personal install only its person. `urgent` may ring a confirmed phone. The same `key` again notifies nobody twice.",
     form: "derived",
     input: Struct({
-      threadId: textOfAtMost(128),
+      threadId: textOfAtMost(PLUGIN_LIMITS["notifications.send"].threadIdChars),
       to: optional(
         Schema.Array(
           textOfAtMost(
-            128,
+            PLUGIN_LIMITS["notifications.send"].personChars,
             "A user id or an `@handle`; an entry that is neither is refused for itself, and the rest are notified.",
           ),
         ),
@@ -906,7 +910,10 @@ export const PLUGIN_OPERATIONS = {
       urgent: optional(Bool),
       key: optional(Str),
       ask: optional(
-        Struct({ id: textOfAtMost(128), deadline: optional(Str) }),
+        Struct({
+          id: textOfAtMost(PLUGIN_LIMITS["notifications.send"].askIdChars),
+          deadline: optional(Str),
+        }),
         "Asks the people to acknowledge, on every channel: the first answer wins and stops the rest. Every page of one incident passes the same `id`; each adds its people. `deadline` (ISO 8601) fires `ask.deadline` once if nobody answered by then.",
       ),
     }),
@@ -979,7 +986,8 @@ export const PLUGIN_OPERATIONS = {
     ...experimental,
     summary: "The ask, or null when this install opened none by that id.",
     form: "derived",
-    input: Struct({ id: textOfAtMost(128) }),
+    input: Struct({ id: textOfAtMost(PLUGIN_LIMITS["asks.get"].idChars) }),
+    limits: PLUGIN_LIMITS["asks.get"],
     output: Schema.NullOr(AskInfo),
     args: [{ name: "id", as: "string" }],
     grant: "notificationsSend",
@@ -992,7 +1000,11 @@ export const PLUGIN_OPERATIONS = {
     ...experimental,
     summary: "Moves an ask's deadline (ISO 8601), or clears it with null.",
     form: "derived",
-    input: Struct({ id: textOfAtMost(128), deadline: Schema.NullOr(Str) }),
+    input: Struct({
+      id: textOfAtMost(PLUGIN_LIMITS["asks.update"].idChars),
+      deadline: Schema.NullOr(Str),
+    }),
+    limits: PLUGIN_LIMITS["asks.update"],
     output: Schema.NullOr(AskInfo),
     args: [
       { name: "id", as: "string" },
@@ -1010,10 +1022,11 @@ export const PLUGIN_OPERATIONS = {
       "Answers for a person the ask names: `userId` defaults to `ctx.caller`, the person who pressed the plugin's own button. `answered` is false when it was no longer open or they may not answer.",
     form: "derived",
     input: Struct({
-      id: textOfAtMost(128),
+      id: textOfAtMost(PLUGIN_LIMITS["asks.answer"].idChars),
       choice: optional(Str),
       userId: optional(Str),
     }),
+    limits: PLUGIN_LIMITS["asks.answer"],
     output: Struct({ answered: Bool, ask: Schema.NullOr(AskInfo) }),
     args: [
       { name: "id", as: "string" },
@@ -1029,7 +1042,8 @@ export const PLUGIN_OPERATIONS = {
     ...experimental,
     summary: "Stops asking everywhere: the incident is resolved.",
     form: "derived",
-    input: Struct({ id: textOfAtMost(128) }),
+    input: Struct({ id: textOfAtMost(PLUGIN_LIMITS["asks.close"].idChars) }),
+    limits: PLUGIN_LIMITS["asks.close"],
     output: Schema.NullOr(AskInfo),
     args: [{ name: "id", as: "string" }],
     grant: "notificationsSend",
@@ -1043,26 +1057,44 @@ export const PLUGIN_OPERATIONS = {
   "accounts.complete": defineOperation({
     ...experimental,
     summary:
-      "Completes a link a person started in Settings with Connect, which reached the plugin as `account.link`: the outside service confirmed who they are. dx made `linkId` in that person's signed-in session for this install, so only they can be linked by it. `externalId` is their identity on the service, unique per kind, such as `T1:U42` for a Slack user; it is the `to` of each delivery. The same link again does nothing new.",
+      "Completes a link a person started in Settings with Connect, which reached the plugin as `account.link`: the outside service confirmed who they are. dx made `linkId` in that person's signed-in session for this install, so only they can be linked by it. `externalId` is their identity on the service, unique per kind, such as `T1:U42` for a Slack user; it is the `to` of each delivery. " +
+      "After a sign-in page (`account.link` answered `redirect`), dx does not link yet: it answers `confirmUrl`, and the plugin redirects the browser that finished the sign-in there: the trigger answers `{ status: 302, headers: { location: confirmUrl } }`, the one redirect a trigger's reply may carry. dx links only when that is the browser that pressed Connect, signed in to dx as the person who did, and they press Confirm on a screen naming both accounts; otherwise whoever forwards their sign-in URL would link whoever opens it. " +
+      "After a code (`account.link` answered `{ code, instructions }`), allowed only for a kind that only sends (not `receive: true`), there is no browser round trip and dx links at once, so the bot's message to the sender must name the dx account being linked (`person.name` from `account.link`), such as `This links your Slack to Cara Diaz in dx. Reply yes to link it.`, and complete only after they agree: the sender is the only one who can tell a code someone forwarded them. " +
+      "The same call again does nothing new.",
     form: "derived",
     input: Struct({
       linkId: described(Str, "From `account.link`, as dx gave it."),
       externalId: described(Str, "1 to 256 characters."),
       label: optional(
         Str,
-        "What Settings shows for the account, up to 128 characters: `@arjun in Acme`.",
+        "What Settings and the confirm screen show for the account, up to 128 characters: `@arjun in Acme`.",
       ),
     }),
     output: Schema.Union([
       Struct({ linked: Schema.Literal(true), kind: Str }),
       Struct({
         linked: Schema.Literal(false),
+        confirmUrl: described(
+          Str,
+          "After a sign-in page: the dx page to send the browser to, where the person confirms. Shown once; called again with the same identity before it is shown, a new URL replaces it.",
+        ),
+      }),
+      Struct({
+        linked: Schema.Literal(false),
         refused: described(
-          Schema.Literals(["link_not_found", "link_expired", "account_taken"]),
-          "`link_not_found`: no open link by that id for this install. `link_expired`: the person took longer than 15 minutes; they press Connect again. `account_taken`: another person already linked that identity for the kind.",
+          Schema.Literals([
+            "link_not_found",
+            "link_expired",
+            "account_taken",
+            "code_not_allowed",
+          ]),
+          "`link_not_found`: no open link by that id for this install, or its confirm page was already shown. `link_expired`: the person took longer than " +
+            `${PLUGIN_LIMITS["accounts.complete"].linkMinutes} minutes; ` +
+            "they press Connect again. `account_taken`: another person already linked that identity for the kind. `code_not_allowed`: the link was made by a code for a kind this install receives messages on (`receive: true`); dx takes a code only for a kind that only sends, because the bot can name the dx account only by a display name its owner edits.",
         ),
       }),
     ]),
+    limits: PLUGIN_LIMITS["accounts.complete"],
     args: [{ name: "options", as: "fields" }],
     grant: "accounts",
     runtimes: WORKER,
@@ -1075,7 +1107,9 @@ export const PLUGIN_OPERATIONS = {
     since: 2,
     stability: "experimental",
     summary:
-      "A message in an outside conversation, on a kind this install declares with `receive: true`. dx finds the person who linked `from` through this install. With `start` and no Thread bound to the conversation yet, it opens a Thread that person owns; otherwise the message goes into the bound Thread as its sender. dx records the message before it answers and delivers it after, so the same `key` again is `repeated` and posts nothing new. A message without `start` in a conversation with no Thread is `ignored`, and its key is not recorded.",
+      "A message in an outside conversation, on a kind this install declares with `receive: true`. dx finds the person who linked `from` through this install. With `start` and no Thread bound to the conversation yet, it opens a Thread that person owns; otherwise the message goes into the bound Thread as its sender. dx records the message before it answers and delivers it after, so the same `key` again is `repeated` and posts nothing new. A key names one message for the whole install, and dx keeps it " +
+      `${PLUGIN_LIMITS["conversations.receive"].keyDays} days after receiving the message. ` +
+      "A message without `start` in a conversation with no Thread is `ignored`, and its key is not recorded.",
     form: "derived",
     input: Struct({
       kind: described(
@@ -1090,10 +1124,15 @@ export const PLUGIN_OPERATIONS = {
         PLUGIN_LIMITS["conversations.receive"].fromChars,
         "The sender's outside identity, formed exactly as when they linked it: `T1:U42`.",
       ),
-      text: described(Str, "Markdown, up to 30,000 characters."),
+      text: textOfAtMost(
+        PLUGIN_LIMITS["conversations.receive"].textChars,
+        "Markdown.",
+      ),
       key: textOfAtMost(
         PLUGIN_LIMITS["conversations.receive"].keyChars,
-        "Names this outside message, not the event that carried it: `T1:C9:1733130000.000200`.",
+        "Names this outside message, not the event that carried it, and is unique across everything this install receives, not only within one conversation: include the team and channel, such as `T1:C9:1733130000.000200`. " +
+          `dx keeps a key for ${PLUGIN_LIMITS["conversations.receive"].keyDays} days after it received the message; ` +
+          "the same key again within them is `repeated`, and after them it is a new message.",
       ),
       start: optional(
         Bool,
@@ -1101,10 +1140,10 @@ export const PLUGIN_OPERATIONS = {
       ),
       place: described(
         Schema.Literals(["direct", "channel"]),
-        "Where the conversation is: `direct`, a message to the plugin's bot, whose Thread is its sender's alone; `channel`, a conversation several people see, whose Thread a workspace install shares with its workspace for Contribute, so other members who linked post into it as themselves.",
+        "Where the conversation is: `direct`, a message to the plugin's bot, whose Thread opens shared with no one; `channel`, a conversation several people see, whose Thread a workspace install shares with its workspace for Contribute. Either way, whoever holds Contribute on the Thread, as its owner may share it in dx, writes into it as themselves.",
       ),
       projectId: optional(
-        textOfAtMost(128),
+        textOfAtMost(PLUGIN_LIMITS["conversations.receive"].projectIdChars),
         "The Project for a new Thread, such as the plugin's setting for the channel: one of the install's workspace, or the sender's own for a personal install. Unset: a Thread with no Project.",
       ),
     }),
@@ -1116,6 +1155,16 @@ export const PLUGIN_OPERATIONS = {
         repeated: described(
           Bool,
           "dx accepted a message with this key before; nothing new was posted.",
+        ),
+      }),
+      Struct({
+        accepted: described(
+          Schema.Literal("pending"),
+          "dx kept the message for the conversation's Thread, which is still opening and shared with no one yet, so it does not name the Thread. When the Thread opens, the message is posted if its sender may post there (Contribute), and dropped if not: the plugin hears that only once dx reports outcomes of messages.",
+        ),
+        repeated: described(
+          Bool,
+          "dx kept a message with this key before; nothing new was kept.",
         ),
       }),
       Struct({
@@ -1168,7 +1217,8 @@ export const PLUGIN_OPERATIONS = {
         keep: (output) =>
           (output as { readonly created?: unknown } | undefined)?.created ===
           true,
-        refusal: `One sender starts at most ${PLUGIN_LIMITS["conversations.receive"].startsPerHour} conversations an hour.`,
+        refusal: (most) =>
+          `One sender starts at most ${most} conversations an hour.`,
       },
       {
         rate: "conversation-messages",
@@ -1176,7 +1226,8 @@ export const PLUGIN_OPERATIONS = {
         windowMs: MINUTE,
         by: { field: "conversation" },
         keep: receivedMessage,
-        refusal: `One conversation takes at most ${PLUGIN_LIMITS["conversations.receive"].messagesPerMinute} messages a minute.`,
+        refusal: (most) =>
+          `One conversation takes at most ${most} messages a minute.`,
       },
       {
         rate: "conversation-install",
@@ -1184,7 +1235,8 @@ export const PLUGIN_OPERATIONS = {
         windowMs: HOUR,
         by: "install",
         keep: receivedMessage,
-        refusal: `A plugin receives at most ${PLUGIN_LIMITS["conversations.receive"].installPerHour} messages an hour.`,
+        refusal: (most) =>
+          `A plugin receives at most ${most} messages an hour.`,
       },
     ],
     refusals: [
@@ -1192,6 +1244,7 @@ export const PLUGIN_OPERATIONS = {
       "wrong_context",
       "bad_input",
       "too_large",
+      "limit_reached",
       "rate_limited",
       "unavailable",
       "failed",

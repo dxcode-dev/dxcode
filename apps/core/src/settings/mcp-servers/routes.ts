@@ -67,6 +67,10 @@ import {
 } from "../../auth/request-auth.js";
 import { loadAuthenticationRequirements } from "../../auth/requirements.js";
 import {
+  createOAuthProof,
+  hashOAuthState,
+} from "../../encoding/oauth-proof.js";
+import {
   decodeJsonBody,
   decodeRequestInput,
 } from "../../http/request-decoding.js";
@@ -80,10 +84,6 @@ import {
   loadConfigEncryptionKeyring,
 } from "../environment-variables/encryption.js";
 import { EnvironmentVariableRepositoryD1 } from "../environment-variables/repository-d1.js";
-import {
-  createOAuthProof,
-  hashOAuthState,
-} from "../integrations/provider-registry.js";
 import { SettingsService } from "../service.js";
 import { WorkspaceRepositoryD1 } from "../workspace/repository-d1.js";
 import { WorkspacePolicyRepositoryD1 } from "../workspace-policy/repository-d1.js";

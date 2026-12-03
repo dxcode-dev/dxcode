@@ -92,6 +92,19 @@ export const CreateThreadRequestSchema = /* @__PURE__ */ Schema.Struct({
   projectId: Schema.optional(ProjectId),
   runnerProfileId: Schema.optional(RunnerProfileId),
   /**
+   * The named Orb connection the Thread runs on ("Self-hosted Mumbai ·
+   * a1.medium"), from the resolved Orb set's `connectionId`. A connection
+   * the person cannot use refuses the Thread. Left out, the project's
+   * connection when it names one, else the first that offers the size.
+   */
+  orbConnectionId: Schema.optional(
+    Schema.String.check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(64),
+      Schema.isPattern(/^[a-z0-9][a-z0-9_-]*$/),
+    ),
+  ),
+  /**
    * The person's paired machine a runner Thread (`rn.machine`) runs on;
    * left out, their most recently seen machine.
    */

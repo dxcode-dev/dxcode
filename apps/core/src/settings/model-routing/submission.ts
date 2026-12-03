@@ -2,12 +2,14 @@ import {
   CLAUDE_CODE_PROVIDER_ID,
   type ClaudeAutoPlan,
   ClaudePlanRefused,
+  type ConnectionModelSpec,
   isClaudeCodeModel,
   normalizeCustomModelBaseUrl,
   pickClaudePlan,
   type StoredModelConnection,
   type ThinkingLevel,
   type ThreadModelSelection,
+  UNLISTED_MODEL_CAPABILITIES,
   type UserId,
 } from "@dx/domain";
 import type { Api, Model } from "@earendil-works/pi-ai";
@@ -44,6 +46,7 @@ import {
 import { deploymentRouting } from "./deployment-routing.js";
 import {
   type CopilotEntitlements,
+  connectionModelSpec,
   findServingConnection,
   pinThinking,
   resolveSubmissionModel,
@@ -354,12 +357,42 @@ const customEndpointCompat = (compat: Model<Api>["compat"]) => {
   return { ...traits, supportsToolReferences: false };
 };
 
+/**
+ * A Custom URL model with the details its person entered: limits,
+ * abilities, and price (cached input and cache writes at the input price
+ * unless given).
+ */
+const withConnectionSpec = (
+  model: Model<Api>,
+  spec: ConnectionModelSpec | undefined,
+): Model<Api> =>
+  spec === undefined
+    ? model
+    : {
+        ...model,
+        contextWindow: spec.contextWindow,
+        maxTokens: spec.maxTokens,
+        reasoning: spec.reasoning,
+        input: spec.vision ? ["text", "image"] : ["text"],
+        cost: {
+          input: spec.price.input,
+          output: spec.price.output,
+          cacheRead: spec.price.cacheRead ?? spec.price.input,
+          cacheWrite: spec.price.cacheWrite ?? spec.price.input,
+        },
+      };
+
 /** One descriptor drives both serialization and credential forwarding. */
 export const connectionModel = (
   connection: StoredModelConnection,
   canonical: string,
 ): Model<Api> =>
-  withEffectiveContextWindow(servingModel(connection, canonical));
+  withEffectiveContextWindow(
+    withConnectionSpec(
+      servingModel(connection, canonical),
+      connectionModelSpec(connection, canonical),
+    ),
+  );
 
 /** Applies dx's context policy, including to routes pinned before it. */
 export const withEffectiveContextWindow = (model: Model<Api>): Model<Api> => ({
@@ -417,6 +450,30 @@ const servingModel = (
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: copilot.capabilities.contextWindow,
         maxTokens: copilot.capabilities.maxOutputTokens,
+      } as Model<Api>;
+    }
+    // Any other model the endpoint serves, such as a self-hosted one no
+    // catalog lists, runs with dx's assumed limits.
+    if (
+      connection.format &&
+      connection.baseUrl &&
+      connection.models.some((model) => model.canonical === canonical)
+    ) {
+      return {
+        id,
+        provider,
+        name: id,
+        api: connection.format,
+        baseUrl: normalizeCustomModelBaseUrl(
+          connection.format,
+          connection.baseUrl,
+        ),
+        reasoning: UNLISTED_MODEL_CAPABILITIES.reasoning,
+        input: ["text"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: UNLISTED_MODEL_CAPABILITIES.contextWindow,
+        maxTokens: UNLISTED_MODEL_CAPABILITIES.maxOutputTokens,
+        compat: customEndpointCompat(undefined),
       } as Model<Api>;
     }
   }

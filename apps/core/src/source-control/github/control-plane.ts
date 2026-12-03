@@ -4,6 +4,10 @@ import {
   signGitHubAppRelayState,
 } from "@dx/domain";
 import { Effect, Redacted, Schema } from "effect";
+import {
+  createOAuthProof,
+  hashOAuthState,
+} from "../../encoding/oauth-proof.js";
 import { sourceControlLogger } from "../../logging.js";
 import {
   type ConfigEncryptionKeyring,
@@ -14,10 +18,6 @@ import {
   IntegrationCredentialVaultD1,
   type IntegrationCredentialVaultShape,
 } from "../../settings/integrations/credential-vault.js";
-import {
-  createOAuthProof,
-  hashOAuthState,
-} from "../../settings/integrations/provider-registry.js";
 import { createGitHubAppJwt } from "./app-auth.js";
 import {
   type GitHubAppConfiguration,

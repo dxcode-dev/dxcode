@@ -36,6 +36,7 @@ import { Models } from "../models/models.js";
 import { publishRealtimeInvalidation } from "../realtime/publication.js";
 import { listenForThreadHints } from "../realtime/thread-hints.js";
 import { threadProjectReachableSql } from "../settings/members/membership-sql.js";
+import type { SourceControlShape } from "../source-control/source-control.js";
 import {
   SPACE_CREATE_THREAD_DESCRIPTION,
   SPACE_TOOL_PARAMETER_DESCRIPTIONS,
@@ -63,6 +64,8 @@ export interface ThreadToolsContext {
   readonly models?: Layer.Layer<Models>;
   /** The Threads service, built where the agent's Durable Object starts. */
   readonly threads?: ThreadsLayer;
+  /** Source control, built where the agent's Durable Object starts. */
+  readonly sourceControl?: SourceControlShape;
 }
 
 /**
@@ -622,10 +625,9 @@ export const createThreadTools = (
       throw new Error(
         "A plugin agent mode decides its own model; omit orb_provider, orb_size, and claude_plan.",
       );
-    const [{ findPluginAgentMode }, { startAgentThread }] = await Promise.all([
-      import("../plugins/agents/modes.js"),
-      import("../plugins/agents/threads.js"),
-    ]);
+    const { findPluginAgentMode, startAgentThread } = await import(
+      "../plugins/agents/agents.js"
+    );
     const mode = await findPluginAgentMode(
       context.bindings,
       context.db,
@@ -1458,7 +1460,7 @@ export const createThreadTools = (
             ownerChoices(context, owner, "list_agent_modes"),
             owner.space
               ? []
-              : import("../plugins/agents/modes.js").then(
+              : import("../plugins/agents/agents.js").then(
                   ({ listPluginAgentModes }) =>
                     listPluginAgentModes(
                       context.bindings,

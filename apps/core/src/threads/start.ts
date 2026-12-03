@@ -75,7 +75,7 @@ import { decodeD1Binding } from "../persistence/d1-binding.js";
 import {
   bindPluginAgentMode,
   PluginAgentModeNotOffered,
-} from "../plugins/agents/threads.js";
+} from "../plugins/agents/agents.js";
 import { hiddenOrbProviders } from "../plugins/execution/orb-provider-beta.js";
 import {
   OrbUnavailable,
@@ -98,11 +98,7 @@ import {
 } from "../settings/project-defaults/service.js";
 import { WorkspaceRepositoryD1 } from "../settings/workspace/repository-d1.js";
 import { WorkspacePolicyService } from "../settings/workspace-policy/service.js";
-import {
-  SourceControl,
-  type SourceControlShape,
-  sourceControlOf,
-} from "../source-control/source-control.js";
+import type { SourceControlShape } from "../source-control/source-control.js";
 import { isDeletedThread } from "../thread-deletion/tombstone.js";
 import { canUseSharedThreads } from "../thread-sharing/access.js";
 import {
@@ -273,6 +269,8 @@ export interface ThreadOpenInput {
     readonly sourceThreadId?: string;
     /** The schedule, subscription, or outside source starting it. */
     readonly automation?: MessageAutomation;
+    /** The outside conversation it came from (`conversations.receive`). */
+    readonly channel?: { readonly kind: string };
   };
   /** A Space's child: the person whose message made the Space start it. */
   readonly requestedBy?: UserId;
@@ -318,8 +316,8 @@ export interface ThreadOpenRun {
   readonly marks?: ThreadOpenMarks;
   /** Replaces these parts of the runtime; tests stand in for Flue here. */
   readonly runtime?: Partial<ThreadOpenRuntime>;
-  /** Source control, as the caller built it; else built from `env`. */
-  readonly sourceControl?: SourceControlShape;
+  /** Source control, as the entry built it (`Threads.fromEnv`). */
+  readonly sourceControl: SourceControlShape;
 }
 
 type CreateThreadResponse = typeof CreateThreadResponseSchema.Encoded;
@@ -613,8 +611,7 @@ const startThread = async (
   run: ThreadOpenRun,
 ): Promise<Result.Result<ThreadStarted, ThreadOpenRefusal>> => {
   const { env } = run;
-  const sourceControl =
-    run.sourceControl ?? sourceControlOf(SourceControl.fromEnv(env));
+  const { sourceControl } = run;
   const startedAt = run.startedAt ?? Date.now();
   const {
     dispatchInitialMessage,
@@ -1002,6 +999,9 @@ const startThread = async (
                         projectId:
                           project.kind === "project" ? project.projectId : null,
                         runnerProfileId: requestedRunnerProfileId,
+                        ...(input.orbConnectionId === undefined
+                          ? {}
+                          : { orbConnectionId: input.orbConnectionId }),
                         ...(input.runnerMachineId === undefined
                           ? {}
                           : { runnerMachineId: input.runnerMachineId }),
@@ -1199,6 +1199,10 @@ const startThread = async (
                   ...(start.attribution?.automation === undefined
                     ? {}
                     : { automation: start.attribution?.automation }),
+                  // Set only by conversations/: the reply goes back there.
+                  ...(start.attribution?.channel === undefined
+                    ? {}
+                    : { channel: start.attribution.channel.kind }),
                   ...(initialMentions === undefined
                     ? {}
                     : {

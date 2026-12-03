@@ -2,7 +2,7 @@ import { Option } from "effect";
 import type { Bindings } from "../../http/types.js";
 import { activeMemberSql } from "../../settings/members/membership-sql.js";
 import { pluginRunsForOwnerSql } from "../../settings/plugins/bundles/overlap.js";
-import { manifestIconSet } from "../icons/store.js";
+import { manifestIconSet } from "../icons/icons.js";
 import { mapPluginsLimited } from "./concurrency.js";
 import type { PluginInstallRecord } from "./host.js";
 import {

@@ -14,6 +14,9 @@
 
 /** Tables with a row per Thread, turn, event, or request. */
 export const GROWING_TABLES: ReadonlySet<string> = new Set([
+  "channel_inbox",
+  "channel_reply",
+  "channel_thread",
   "github_webhook_delivery",
   "notification",
   "plugin_audit",

@@ -82,11 +82,15 @@ export type ExecutionAccount =
       readonly scope: "workspace";
       readonly workspaceId: string;
       readonly providerAccount: string;
+      /** Which of the workspace's connections of the provider. */
+      readonly connectionId?: string;
     }
   | {
       readonly scope: "personal";
       readonly userId: string;
       readonly providerAccount: string;
+      /** Which of the person's connections of the provider. */
+      readonly connectionId?: string;
     };
 
 export type ExecutionProfile = OrbRunnerProfileConfiguration;
@@ -945,11 +949,17 @@ export const composeExecutionWorkspaces = (
               scope: "personal",
               userId: credential.ownerId,
               providerAccount: credential.account,
+              ...(credential.connectionId === undefined
+                ? {}
+                : { connectionId: credential.connectionId }),
             }
           : {
               scope: "workspace",
               workspaceId: credential.ownerId,
               providerAccount: credential.account,
+              ...(credential.connectionId === undefined
+                ? {}
+                : { connectionId: credential.connectionId }),
             },
       credentials: credential.credentials,
       profile,

@@ -37,6 +37,7 @@ const ConnectionModelRow = Schema.Struct({
   connection_id: Schema.String,
   canonical: Schema.String,
   upstream: Schema.NullOr(Schema.String),
+  spec_json: Schema.optional(Schema.NullOr(Schema.String)),
   position: Schema.Number,
 });
 
@@ -77,9 +78,10 @@ const decodeConnection = (
       ...(row.format === null ? {} : { format: row.format }),
       fields,
       headers: headers.map(({ name, value }) => ({ name, value })),
-      models: models.map(({ canonical, upstream }) => ({
+      models: models.map(({ canonical, upstream, spec_json }) => ({
         canonical,
         ...(upstream === null ? {} : { upstream }),
+        ...(spec_json == null ? {} : { spec: JSON.parse(spec_json) }),
       })),
       enabled: row.enabled === 1,
       priority: row.priority,
@@ -144,13 +146,14 @@ export const insertConnectionStatements = (
   ...connection.models.map((model, position) =>
     db
       .prepare(
-        `INSERT INTO model_connection_model (connection_id, canonical, upstream, position)
-         SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM model_connection WHERE id = ?)`,
+        `INSERT INTO model_connection_model (connection_id, canonical, upstream, spec_json, position)
+         SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM model_connection WHERE id = ?)`,
       )
       .bind(
         connection.id,
         model.canonical,
         model.upstream ?? null,
+        model.spec === undefined ? null : JSON.stringify(model.spec),
         position,
         connection.id,
       ),
@@ -234,15 +237,16 @@ export const replaceConnectionStatements = (
       db
         .prepare(
           guarded
-            ? `INSERT INTO model_connection_model (connection_id, canonical, upstream, position)
-               SELECT ?, ?, ?, ? WHERE ${ownerExists}`
-            : `INSERT INTO model_connection_model (connection_id, canonical, upstream, position)
-               VALUES (?, ?, ?, ?)`,
+            ? `INSERT INTO model_connection_model (connection_id, canonical, upstream, spec_json, position)
+               SELECT ?, ?, ?, ?, ? WHERE ${ownerExists}`
+            : `INSERT INTO model_connection_model (connection_id, canonical, upstream, spec_json, position)
+               VALUES (?, ?, ?, ?, ?)`,
         )
         .bind(
           connection.id,
           model.canonical,
           model.upstream ?? null,
+          model.spec === undefined ? null : JSON.stringify(model.spec),
           position,
           ...(guarded ? ownerBindings : []),
         ),
@@ -300,7 +304,7 @@ export const ModelRoutingRepositoryD1 = (db: D1Database) =>
             try: () =>
               db
                 .prepare(
-                  `SELECT connection_id, canonical, upstream, position
+                  `SELECT connection_id, canonical, upstream, spec_json, position
                    FROM model_connection_model
                    WHERE connection_id IN (${placeholders})
                    ORDER BY position ASC, canonical`,

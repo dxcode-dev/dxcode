@@ -12,7 +12,7 @@ import { type Context, Hono } from "hono";
 import { readBoundedJson } from "../http/bounded-body.js";
 import type { AppEnv } from "../http/types.js";
 import { notificationLogger } from "../logging.js";
-import { page } from "../notifications/routes.js";
+import { page } from "../notifications/notifications.js";
 import { answerAsk, askData, asksPerson, listOpenAsks } from "./asks.js";
 import { askChoices, readAsk } from "./store.js";
 import { verifyAnswerToken } from "./tokens.js";
@@ -115,7 +115,8 @@ export const askRoutes = new Hono<AppEnv>()
           400,
           "Request validation failed.",
         );
-      // Someone the ask does not name learns nothing about it.
+      // Someone the ask does not name, or who can no longer open its
+      // Thread, learns nothing about it.
       if (!(await asksPerson(db, params.value.askId, userId)))
         return failure(context, "ASK_NOT_FOUND", 404, "No such ask.");
       const { answered, ask } = await answerAsk(
@@ -196,6 +197,10 @@ export const askAnswerRoutes = new Hono<AppEnv>()
     const grant =
       secret === undefined ? undefined : await verifyAnswerToken(secret, token);
     if (grant === undefined || db === undefined) return invalidLink(context);
+    // The page shows the ask's subject: only to someone who can still open
+    // its Thread.
+    if (!(await asksPerson(db, grant.askId, grant.userId as UserId)))
+      return invalidLink(context);
     const ask = await readAsk(db, grant.askId);
     if (ask === null || ask.state !== "open") {
       const said = await answeredText(db, false, grant.askId);
@@ -228,7 +233,9 @@ export const askAnswerRoutes = new Hono<AppEnv>()
     const token = json
       ? String(
           (
-            (await readBoundedJson(context.req.raw).catch(() => ({}))) as {
+            (await readBoundedJson(context.req.raw, 4096).catch(
+              () => ({}),
+            )) as {
               token?: unknown;
             }
           ).token ?? "",

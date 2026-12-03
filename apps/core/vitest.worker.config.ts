@@ -1,54 +1,15 @@
-import { readdirSync, readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 import { loadMigrationManifest } from "../../scripts/migration-manifest.mjs";
+import { prebundledPackageImports } from "./test/prebundled-packages.js";
 
 // Each test file starts a fresh Worker that imports all of Core. Loading every
 // dependency module by module cost about 9 s per file, so Vite pre-bundles the
-// packages Core and its tests import, every subpath included: a subpath left
-// out would load beside its bundle as a second copy of the package.
-const prebundledPackageImports = () => {
-  const roots = [
-    "src",
-    "test/worker",
-    "../../packages/domain/src",
-    "../../packages/api/src",
-  ];
-  // QuickJS ships WebAssembly that the root config compiles as Workerd does.
-  const unbundled = /^(vitest|@jitl\/quickjs-|quickjs-emscripten)/;
-  const imports = new Set<string>();
-  const scan = (directory: string) => {
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      const entryPath = path.join(directory, entry.name);
-      if (entry.isDirectory()) scan(entryPath);
-      else if (/\.tsx?$/.test(entry.name))
-        for (const [, specifier] of readFileSync(entryPath, "utf8").matchAll(
-          /(?:\bfrom|\bimport\(?)\s*["']([^"'./][^"']*)["']/g,
-        ))
-          if (
-            specifier !== undefined &&
-            !/^(node|cloudflare|workerd):|^@dx\//.test(specifier) &&
-            !builtinModules.includes(specifier) &&
-            !unbundled.test(specifier)
-          )
-            imports.add(specifier);
-    }
-  };
-  for (const root of roots) scan(path.join(import.meta.dirname, root));
-  return [...imports]
-    .filter((specifier) => {
-      try {
-        import.meta.resolve(specifier);
-        return true;
-      } catch {
-        return false;
-      }
-    })
-    .sort();
-};
+// third-party packages Core and its tests import (test/prebundled-packages.ts),
+// never a package of this workspace.
 
 type D1Migration = { readonly name: string; readonly queries: string[] };
 type SnapshotStatement = {
@@ -161,6 +122,11 @@ export default defineConfig({
     __DX_RECORD_SPAN_BASELINE__: JSON.stringify(
       process.env.DX_RECORD_SPAN_BASELINE === "1",
     ),
+    // DX_CAPTURE_USAGE_EVENT_SQL=1 (with -u) writes the usage_event statements
+    // each file runs to artifacts/usage-event-statements/ (usage-event-plans.ts).
+    __DX_CAPTURE_USAGE_EVENT_SQL__: JSON.stringify(
+      process.env.DX_CAPTURE_USAGE_EVENT_SQL === "1",
+    ),
     // DX_RECORD_D1_CALLS=<name> (with -u) writes artifacts/request-d1-calls/<name>.json.
     __DX_RECORD_D1_CALLS__: JSON.stringify(
       /^[\w-]+$/.test(process.env.DX_RECORD_D1_CALLS ?? "")
@@ -197,6 +163,7 @@ export default defineConfig({
     setupFiles: [
       "./test/worker/network-boundary.ts",
       "./test/worker/apply-migrations.ts",
+      "./test/worker/usage-event-plans.ts",
     ],
     fileParallelism: true,
     // Each test drives a workerd isolate and real D1: 1-2 s alone, and a full
@@ -208,7 +175,7 @@ export default defineConfig({
       optimizer: {
         ssr: {
           enabled: true,
-          include: prebundledPackageImports(),
+          include: prebundledPackageImports(import.meta.dirname),
           rolldownOptions: {
             external: [/^(node|cloudflare|workerd):/, ...builtinModules],
           },

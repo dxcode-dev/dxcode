@@ -229,6 +229,25 @@ const scenarioResponses = {
     fauxAssistantMessage("duplicate-retry-complete"),
     fauxAssistantMessage("after-duplicate-complete"),
   ],
+  // thr_71d32d94: mid-loop, the provider answers with no text, thinking, or
+  // tool call but reports usage (faux usage counts the prompt). The turn must
+  // ask again and finish its work, not settle on the empty reply.
+  "empty-reply-with-usage": () => [
+    recorded(() =>
+      fauxAssistantMessage(
+        [fauxToolCall("bash", { command: "fixture-count before-empty" })],
+        { stopReason: "toolUse" },
+      ),
+    ),
+    recorded(() => fauxAssistantMessage([])),
+    recorded(() =>
+      fauxAssistantMessage(
+        [fauxToolCall("bash", { command: "fixture-count after-empty" })],
+        { stopReason: "toolUse" },
+      ),
+    ),
+    recorded(() => fauxAssistantMessage("empty-reply-recovered")),
+  ],
   // #1934: a long Thread whose next turn is wedged in recovery. The first
   // turn writes over 5,000 history items; the second holds until the probe
   // wedges it; the third runs once recovery has given up.
@@ -316,6 +335,31 @@ const settlements: Array<{
   error?: string;
   at: number;
 }> = [];
+/** Each agent model call: what it answered, the usage it reported, and its error. */
+const modelTurns: Array<{
+  threadId: string;
+  isError: boolean;
+  outputBlocks: number;
+  usage?: unknown;
+  error?: string;
+}> = [];
+observe((event) => {
+  if (
+    event.type !== "turn" ||
+    event.purpose !== "agent" ||
+    event.instanceId === undefined
+  )
+    return;
+  modelTurns.push({
+    threadId: event.instanceId,
+    isError: event.isError,
+    outputBlocks: event.response.output?.content.length ?? 0,
+    usage: event.response.usage,
+    ...(event.response.error === undefined
+      ? {}
+      : { error: event.response.error.message }),
+  });
+});
 observe((event) => {
   if (event.type !== "submission_settled" || event.instanceId === undefined)
     return;
@@ -500,6 +544,13 @@ app.post("/__fixture/scenario/:name", (context) => {
   return context.body(null, 204);
 });
 app.get("/__fixture/model-requests", (context) => context.json(modelRequests));
+app.get("/__fixture/model-turns/:threadId", (context) =>
+  context.json(
+    modelTurns.filter(
+      ({ threadId }) => threadId === context.req.param("threadId"),
+    ),
+  ),
+);
 app.get("/__fixture/claude-code-calls", (context) =>
   context.json(claudeCodeCalls()),
 );

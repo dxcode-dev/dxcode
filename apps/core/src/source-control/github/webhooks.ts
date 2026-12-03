@@ -20,8 +20,9 @@ export class GitHubWebhookUnavailable extends Schema.TaggedError<GitHubWebhookUn
 ) {}
 
 /**
- * Events only GitHub subscriptions (`automations/deliver.ts`) read. Any
- * action is accepted; the subscriptions decide which they follow.
+ * Events only event subscriptions read, translated by `issue-tools.ts` and
+ * heard by the `providerWebhooks` listener. Any action is accepted; the
+ * subscriptions decide which they follow.
  */
 export const GITHUB_SUBSCRIPTION_EVENTS = [
   "check_run",

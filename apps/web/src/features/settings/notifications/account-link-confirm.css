@@ -1,0 +1,12 @@
+.account-link-card > p {
+  margin: 0;
+  text-align: center;
+}
+.account-link-card > .account-link-detail {
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
+}
+.account-link-actions {
+  display: flex;
+  gap: var(--space-2);
+}

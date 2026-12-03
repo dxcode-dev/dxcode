@@ -42,7 +42,7 @@ const check = (...flags) => {
 const counts = () => JSON.parse(readFileSync(baseline, "utf8"));
 /** The baseline's counts without its list of modules. */
 const countsOnly = () => {
-  const { "entry-modules": _, ...only } = counts();
+  const { "entry-modules": _, "folders-without-entry": __, ...only } = counts();
   return only;
 };
 
@@ -104,6 +104,18 @@ export const deliver = (env) => Threads.fromEnv(env);`,
 export const exec = PLUGIN_OPERATIONS.exec;
 export const cwdOf = (cwd) => (cwd.length > 512 ? undefined : cwd);`,
   ],
+  "folders-without-entry": [
+    "billing-export/start.ts",
+    `export const start = 1;`,
+    "apps/core/src/billing-export",
+  ],
+  "limit-text-literals": [
+    "../../../packages/plugin-api/src/hooks.ts",
+    `const LIMIT = 300;
+export const read = \`Up to \${LIMIT} characters.\`;
+export const connect = "Answer within 20 seconds.";`,
+    "packages/plugin-api/src/hooks.ts",
+  ],
   "tool-name-literals": [
     "spaces/kept-tools.ts",
     `export const kept = new Set(["create_thread", "post"]);`,
@@ -133,6 +145,25 @@ export const named = agentTool("create_thread");`,
     "threads/owner-request.ts",
     `export const ownerRequest = async () => ({});`,
   );
+  // Every folder a later fixture writes into exists from the start, so
+  // folders-without-entry measures the same folders throughout.
+  for (const folder of [
+    "app-tools",
+    "automations",
+    "billing",
+    "claude-code",
+    "dev",
+    "execution",
+    "mail",
+    "notifications",
+    "plugins",
+    "projects",
+    "search",
+    "source-control",
+    "spaces",
+    "threads",
+  ])
+    write(`${folder}/fixture-folder.ts`, `export {};`);
   // The contracts CONTRACTS lists, taking values only.
   const contracts = () => {
     write(
@@ -228,6 +259,7 @@ export const read = (env: Pick<Bindings, "DB">) => env.DB;`,
       "bindings-parameter": {},
       "tool-name-literals": {},
       "contract-handles": {},
+      "limit-text-literals": {},
       "service-built-outside-entry": {},
       "unread-plugin-limits": {},
       "plugin-limit-literals": {},
@@ -257,6 +289,10 @@ export const read = (env: Pick<Bindings, "DB">) => env.DB;`,
   // Start from a baseline that holds one of each, then remove them.
   const modules = counts()["entry-modules"];
   for (const [path, source] of Object.values(violations)) write(path, source);
+  // The folders the violations' files bring, measured as they stand.
+  rmSync(baseline);
+  check("--update");
+  const withoutEntry = counts()["folders-without-entry"];
   writeFileSync(
     baseline,
     JSON.stringify({
@@ -279,6 +315,8 @@ export const read = (env: Pick<Bindings, "DB">) => env.DB;`,
       "tool-name-literals": { "apps/core/src/spaces/kept-tools.ts": 1 },
       "service-built-outside-entry": { "apps/core/src/mail/deliver.ts": 1 },
       "entry-modules": modules,
+      "folders-without-entry": withoutEntry,
+      "limit-text-literals": { "packages/plugin-api/src/hooks.ts": 1 },
       "unread-plugin-limits": { "storage.list.keys": 1 },
       "plugin-limit-literals": {
         "apps/core/src/plugins/worker-host/shell.ts": 1,
@@ -625,6 +663,140 @@ export const digest = bar;`,
   rmSync(baseline);
   assert.equal(check("--update").status, 0, "The tree is clean again");
 
+  // A folder added to MODULE_ENTRIES is listed once it complies: an import
+  // past its entry fails, and --update refuses it (where a new X/X.ts
+  // records them).
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0);
+  write("workers-ai/clef.ts", `export const clef = 1;`);
+  write("workers-ai/enabled.ts", `export const enabled = true;`);
+  write(
+    "spaces/ai.ts",
+    `import { enabled } from "../workers-ai/enabled.js";
+export const on = () => enabled;`,
+  );
+  for (const flags of [[], ["--update"]]) {
+    const listed = check(...flags);
+    assert.equal(listed.status, 1, "A newly listed module with a bypass fails");
+    assert.match(
+      listed.output,
+      /apps\/core\/src\/spaces\/ai\.ts > apps\/core\/src\/workers-ai: 1 \(baseline 0\)/,
+    );
+  }
+  remove("spaces/ai.ts");
+  assert.equal(check("--update").status, 0, "Without the bypass it is listed");
+  for (const path of ["workers-ai/clef.ts", "workers-ai/enabled.ts"])
+    remove(path);
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0, "The tree is clean again");
+
+  // A module with an entry at any depth is its own node in import-cycle: a
+  // nested module and its parent folder that import each other at runtime
+  // are a cycle, though both sit in one top-level folder.
+  write(
+    "app-tools/host.ts",
+    `import { speak } from "./voice/voice.js";
+export const host = () => speak;`,
+  );
+  write(
+    "app-tools/voice/voice.ts",
+    `import { host } from "../host.js";
+export const speak = () => host;`,
+  );
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0);
+  assert.deepEqual(
+    Object.keys(counts()["import-cycle"]).filter((path) =>
+      path.startsWith("apps/core/src/app-tools"),
+    ),
+    ["apps/core/src/app-tools", "apps/core/src/app-tools/voice"],
+    "A nested module and its parent folder in a cycle both count",
+  );
+  remove("app-tools/host.ts");
+  remove("app-tools/voice/voice.ts");
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0, "The tree is clean again");
+
+  // GitLab is a source-control provider like GitHub and Bitbucket.
+  write("automations/gitlab.ts", `export const host = "gitlab.com";`);
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0);
+  assert.equal(
+    counts()["provider-names"]["apps/core/src/automations/gitlab.ts"],
+    1,
+    "GitLab named outside source-control/ counts",
+  );
+  remove("automations/gitlab.ts");
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0, "The tree is clean again");
+
+  // A limit in words counts too ("for up to an hour", "five minutes"); a
+  // rate's denominator after a plural and the ordinal "a second" do not.
+  write(
+    "../../../packages/plugin-api/src/operations.ts",
+    `const PER_MINUTE = 10;
+export const a = "Delivered later, for up to an hour.";
+export const b = "Waits five minutes.";
+export const c = \`At most \${PER_MINUTE} messages a minute.\`;
+export const d = "A second request is refused.";`,
+  );
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0);
+  assert.equal(
+    counts()["limit-text-literals"]["packages/plugin-api/src/operations.ts"],
+    2,
+    "An hour and five minutes count; a rate and an ordinal do not",
+  );
+  remove("../../../packages/plugin-api/src/operations.ts");
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0, "The tree is clean again");
+
+  // A local function whose body builds a service counts at each caller;
+  // one that keeps what it built (??=) does not. A parameter typed
+  // Parameters<typeof X.fromEnv>[0] is the whole Bindings record. A limit in
+  // packages/client's text counts.
+  write(
+    "threads/threads.ts",
+    `export class Threads { static fromEnv = (env) => env; }`,
+  );
+  write(
+    "spaces/links.ts",
+    `import { Threads } from "../threads/threads.js";
+const threadsOf = (env: Parameters<typeof Threads.fromEnv>[0]) => Threads.fromEnv(env);
+let kept;
+const keptThreads = (env) => (kept ??= Threads.fromEnv(env));
+export const a = (env) => threadsOf(env);
+export const b = (env) => threadsOf(env);
+export const c = (env) => keptThreads(env);`,
+  );
+  mkdirSync(join(root, "packages/client/src"), { recursive: true });
+  writeFileSync(
+    join(root, "packages/client/src/account-link.ts"),
+    `export const expiry = "The link expires in 15 minutes.";`,
+  );
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0);
+  assert.equal(
+    counts()["service-built-outside-entry"]["apps/core/src/spaces/links.ts"],
+    4,
+    "The local wrapper's build, its two callers, and the kept build count",
+  );
+  assert.equal(
+    counts()["bindings-parameter"]["apps/core/src/spaces/links.ts"],
+    1,
+    "Parameters<typeof X.fromEnv>[0] is the Bindings record",
+  );
+  assert.equal(
+    counts()["limit-text-literals"]["packages/client/src/account-link.ts"],
+    1,
+    "A limit in packages/client's text counts",
+  );
+  remove("spaces/links.ts");
+  remove("threads/threads.ts");
+  rmSync(join(root, "packages/client"), { recursive: true, force: true });
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0, "The tree is clean again");
+
   // A Flue client's type or constructor outside threads/ fails, whatever
   // the baseline, even when only a method is used.
   for (const [path, source] of [
@@ -653,7 +825,8 @@ export const client = () => createFlueClient({});`,
     `import { createFlueClient, type FlueClient } from "@flue/sdk";
 export const client = (): FlueClient => createFlueClient({});`,
   );
-  assert.equal(check().status, 0, "The reference lifecycle may");
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0, "The reference lifecycle may");
   remove("dev/reference-lifecycle/workflow.ts");
 
   // Plugin rates are counted only in plugins/rates/.
@@ -662,6 +835,7 @@ export const client = (): FlueClient => createFlueClient({});`,
     `export const admit = (db) => db.prepare(\`INSERT INTO plugin_rate_admission (id) SELECT ?1
   WHERE (SELECT count(*) FROM plugin_rate_admission WHERE admitted_at > ?2) < ?3\`);`,
   );
+  rmSync(baseline);
   assert.equal(check("--update").status, 0, "plugins/rates/ counts rates");
   for (const [path, source] of [
     [
@@ -746,7 +920,7 @@ export interface TokenRenewerHandles { readonly db: D1Database }`,
   assert.equal(check().status, 0, "Contracts of values pass");
 
   // A listed contract renamed away fails, so the rule cannot measure
-  // nothing. A type marked @contract anywhere is measured, and so is what
+  // nothing. A type a registry passes to ContractTakesValues<…> is measured, and so is what
   // it reaches in a workspace package through `export *`. Cloudflare.Env,
   // typeof env, and every binding type count.
   write(
@@ -777,7 +951,7 @@ export interface TokenRenewerHandles { readonly db: D1Database }`,
     "notifications/channel.ts",
     `import { env } from "cloudflare:workers";
 import type { Db } from "@dx/domain";
-/** What a channel plugin implements. @contract */
+/** What a channel plugin implements. */
 export interface ChannelProvider {
   readonly deliver: (input: { readonly db: Db }) => Promise<void>;
   readonly env: Cloudflare.Env;
@@ -786,13 +960,21 @@ export interface ChannelProvider {
   readonly session: D1DatabaseSession;
   readonly agents: DurableObjectNamespace;
 }
-export interface Unmarked { readonly files: R2Bucket }`,
+export interface Unregistered { readonly files: R2Bucket }`,
+  );
+  assert.equal(check().status, 0, "An unregistered type is not a contract");
+  write(
+    "notifications/channel-registry.ts",
+    `import type { ContractTakesValues } from "../source-control/contract-takes-values.js";
+import type { ChannelProvider } from "./channel.js";
+export const register = (build: () => ContractTakesValues<ChannelProvider>) => build;`,
   );
   const marked = check();
-  assert.equal(marked.status, 1, "A marked contract is measured");
+  assert.equal(marked.status, 1, "A registered contract is measured");
   assert.match(marked.output, /packages\/domain\/src\/db\.ts: 1/);
   assert.match(marked.output, /apps\/core\/src\/notifications\/channel\.ts: 5/);
   remove("notifications/channel.ts");
+  remove("notifications/channel-registry.ts");
   rmSync(join(root, "packages/domain/package.json"));
   rmSync(baseline);
   assert.equal(check("--update").status, 0, "The tree is clean again");
@@ -804,11 +986,24 @@ export interface Unmarked { readonly files: R2Bucket }`,
   // whose closure builds does not make its callers count.
   write(
     "threads/threads.ts",
-    `export class Threads {
-  static fromEnv = (env) => Threads.layer(env);
+    `import { SourceControl } from "../source-control/source-control.js";
+export class Threads {
+  static fromEnv = (env) => {
+    let sourceControl;
+    return Threads.layer({
+      env,
+      sourceControl: () => (sourceControl ??= SourceControl.fromEnv(env)),
+    });
+  };
   static layer = (handles) => handles;
 }
 export const requestThreads = (context) => Threads.fromEnv(context.env);`,
+  );
+  write(
+    "source-control/source-control.ts",
+    `export class SourceControl {
+  static fromEnv = (env) => env;
+}`,
   );
   write(
     "cloudflare.ts",
@@ -848,6 +1043,13 @@ export class Models extends Context.Service()("Models") {
   static make = (env) => env;
 }`,
   );
+  // The composed build is allowed only inside a service's own fromEnv; a
+  // route that calls that outer fromEnv still counts.
+  write(
+    "spaces/route.ts",
+    `import { Threads } from "../threads/threads.js";
+export const route = (context) => Threads.fromEnv(context.env);`,
+  );
   write(
     "mail/shapes.ts",
     `import * as T from "../threads/threads.js";
@@ -878,8 +1080,9 @@ export const wake = (env) => [sweep(env), routes(env)];`,
       "apps/core/src/mail/shapes.ts": 7,
       "apps/core/src/mail/wake.ts": 1,
       "apps/core/src/search/index-object.ts": 2,
+      "apps/core/src/spaces/route.ts": 1,
     },
-    "A helper beside an entry class, a build in an entry class's method, a default parameter, a layer or make outside its file, any callee shape (bracketed, destructured, aliased, a namespace, import()), and a wrapper's caller count; a field initialiser, ??=, the handler, an entry builder, and a factory's caller do not",
+    "A helper beside an entry class, a build in an entry class's method, a default parameter, a layer or make outside its file, any callee shape (bracketed, destructured, aliased, a namespace, import()), and a wrapper's caller count; a field initialiser, ??=, the handler, an entry builder, a service's own fromEnv building one it needs (while a route calling that fromEnv counts), and a factory's caller do not",
   );
   for (const path of [
     "threads/threads.ts",
@@ -890,6 +1093,8 @@ export const wake = (env) => [sweep(env), routes(env)];`,
     "mail/wake.ts",
     "models/models.ts",
     "mail/shapes.ts",
+    "source-control/source-control.ts",
+    "spaces/route.ts",
   ])
     remove(path);
   rmSync(baseline);
@@ -935,7 +1140,11 @@ export const source = \`const OUTPUT = \${limit("exec", "outputBytes")};\`;`,
     { "storage.set.keys": 1 },
     "Only the limit no code reads counts",
   );
-  assert.deepEqual(counts()["plugin-limit-literals"], {});
+  // A length checked by hand counts even against a limit read from the
+  // table: the operation's input schema checks it.
+  assert.deepEqual(counts()["plugin-limit-literals"], {
+    "apps/core/src/plugins/store/store.ts": 1,
+  });
   // A number compared where an operation is bound counts: a binding outside
   // plugins/, and a file beside one under plugins/. A folder that binds no
   // operation, and a file outside plugins/ that reads no limit, do not.
@@ -943,7 +1152,10 @@ export const source = \`const OUTPUT = \${limit("exec", "outputBytes")};\`;`,
     "notifications/plugin-send.ts",
     `import { PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
 export const LIMITS = PLUGIN_OPERATIONS["notifications.send"];
-export const ok = (key) => key.length <= 128;`,
+const MAX_CHARS = 300;
+export const ok = (key) => key.length <= 128;
+export const fits = (text) => text.length > MAX_CHARS;
+export const some = (people) => people.length > 0 && people.length === 3;`,
   );
   write(
     "plugins/store/keys.ts",
@@ -959,10 +1171,11 @@ export const ok = (key) => key.length <= 128;`,
   assert.deepEqual(
     counts()["plugin-limit-literals"],
     {
-      "apps/core/src/notifications/plugin-send.ts": 1,
+      "apps/core/src/notifications/plugin-send.ts": 2,
       "apps/core/src/plugins/store/keys.ts": 1,
+      "apps/core/src/plugins/store/store.ts": 1,
     },
-    "Where an operation is bound, a compared number counts",
+    "Where an operation is bound, a compared number counts, and so does a length compared with anything but 0 or 1, each comparison once",
   );
   for (const path of [
     "../../../packages/plugin-api/src/limits.ts",

@@ -85,6 +85,7 @@ const createThread = async (
   pluginThreadType?: string,
   fromMailId?: string,
   runnerMachineId?: string,
+  orbConnectionId?: string,
 ): Promise<typeof CreateThreadEndpoint.success.Type> => {
   const body = {
     ...(projectId === undefined ? {} : { projectId }),
@@ -92,6 +93,7 @@ const createThread = async (
     ...(selection === undefined ? {} : { selection }),
     ...(runnerProfileId === undefined ? {} : { runnerProfileId }),
     ...(runnerMachineId === undefined ? {} : { runnerMachineId }),
+    ...(orbConnectionId === undefined ? {} : { orbConnectionId }),
     ...(initialMessage === undefined ? {} : { initialMessage }),
     ...(threadId === undefined ? {} : { threadId }),
     ...(claudeConnectionId === undefined
@@ -273,6 +275,7 @@ export const createThreadMutationOptions = (
               input.pluginThreadType,
               input.fromMailId,
               input.runnerMachineId,
+              input.orbConnectionId,
             )
           : await createThread(
               input.project?.id,
@@ -288,6 +291,7 @@ export const createThreadMutationOptions = (
               undefined,
               undefined,
               input.runnerMachineId,
+              input.orbConnectionId,
             );
       if ("initialMessage" in input && response.initialSubmission === undefined)
         throw new Error("The initial message receipt was missing.");
@@ -313,6 +317,8 @@ interface CreateBlankThreadMutationInput {
   readonly runnerProfileId?: RunnerProfileId;
   /** The person's machine a runner Thread runs on. */
   readonly runnerMachineId?: string;
+  /** The named Orb connection the Thread runs on. */
+  readonly orbConnectionId?: string;
   /** The Claude plan a Claude Code Thread is bound to for its life. */
   readonly claudeConnectionId?: string;
   /** `workspace` shares the Thread with the workspace as it is created. */

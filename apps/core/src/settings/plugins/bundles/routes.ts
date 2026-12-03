@@ -70,7 +70,7 @@ import { authorizationLogger } from "../../../logging.js";
 import { decodeD1Binding } from "../../../persistence/d1-binding.js";
 import { coalescingD1 } from "../../../persistence/d1-coalesce.js";
 import { listPluginHostCostLines } from "../../../plugins/hosts/usage.js";
-import { readPluginIcon as readStoredIcon } from "../../../plugins/icons/store.js";
+import { readPluginIcon as readStoredIcon } from "../../../plugins/icons/icons.js";
 
 import { settleOwnerAsk } from "../../../thread-artifacts/owner-ask.js";
 import { threadsOf } from "../../../threads/threads.js";

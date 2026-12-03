@@ -11,7 +11,7 @@ import {
 } from "../execution/source-preparation.js";
 import type { Bindings } from "../http/types.js";
 import { resolveAgentMailbox as resolveMailboxScope } from "../mail/agent-tools.js";
-import { LinkedAccounts } from "../notifications/accounts.js";
+import { LinkedAccounts } from "../notifications/notifications.js";
 import { threadRunner } from "../runners/repository.js";
 import { markRunFailure } from "../runtime/run-failure.js";
 import { waitUntil } from "../runtime/wait-until.js";
@@ -21,26 +21,27 @@ import {
 } from "../settings/mcp-servers/execution.js";
 import { resolveLocalMcpAgentConnections } from "../settings/mcp-servers/local-servers.js";
 import { loadThreadWorkspaceAgentInstructions } from "../settings/workspace-agent-instructions/thread.js";
+import {
+  SourceControl,
+  type SourceControlShape,
+  sourceControlOf,
+} from "../source-control/source-control.js";
 import { readSpaceAgentPromptData } from "../spaces/agent/prompt-data.js";
 import { readStartingSpace } from "../spaces/agent-prompt.js";
 import { spacesEnabled } from "../spaces/availability.js";
 import { Threads, type ThreadsLayer } from "../threads/threads.js";
-import type { PluginAgentDefinition } from "./agents/definition.js";
-import { pluginAgentThreadOf } from "./agents/threads.js";
+import type { PluginAgentDefinition } from "./agents/agents.js";
+import { pluginAgentThreadOf } from "./agents/agents.js";
 import type { PluginHostContext } from "./host.js";
 import {
   clearRepositoryLocalMcpServers,
-  recordRepositoryLocalMcpServers,
-} from "./repository/repository-local-mcp.js";
-import {
   clearRepositoryMcpServers,
   discoverRepositoryMcpServers,
-} from "./repository/repository-mcp.js";
-import {
   type RepositoryPluginSandbox,
   readRepositoryPlugins,
+  recordRepositoryLocalMcpServers,
   resolveRepositoryPlugins,
-} from "./repository/repository-plugins.js";
+} from "./repository/repository.js";
 import { resolveSubmissionPluginTools } from "./submission-tools.js";
 import {
   describeCodePlugins,
@@ -65,7 +66,21 @@ export const agentThreadToolsContext = () => ({
   waitUntil,
   threads: agentThreads(),
   accounts: agentAccounts(),
+  sourceControl: agentSourceControl(),
 });
+
+let builtSourceControl: SourceControlShape | undefined;
+
+/**
+ * Source control for the agent's tools, built once where the agent's Durable
+ * Object starts, from its `env` and the runtime's `waitUntil`.
+ */
+const agentSourceControl = () => {
+  builtSourceControl ??= sourceControlOf(
+    SourceControl.fromEnv(env as Bindings, { waitUntil }),
+  );
+  return builtSourceControl;
+};
 
 let builtThreads: ThreadsLayer | undefined;
 let builtAccounts: Layer.Layer<LinkedAccounts> | undefined;
@@ -81,7 +96,10 @@ const agentAccounts = () => {
  * Durable Object starts, from its `env` and the runtime's `waitUntil`.
  */
 const agentThreads = () => {
-  builtThreads ??= Threads.fromEnv(env as Bindings, { waitUntil });
+  builtThreads ??= Threads.fromEnv(env as Bindings, {
+    waitUntil,
+    sourceControl: agentSourceControl(),
+  });
   return builtThreads;
 };
 

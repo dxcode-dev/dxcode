@@ -11,7 +11,7 @@ import {
   agentToolLogger,
   settingsPersistenceLogger,
 } from "../logging.js";
-import { notifyTurnCompleted } from "../notifications/turn-completed.js";
+import { notifyTurnCompleted } from "../notifications/notifications.js";
 import { pickQuickActionsAtTurnEnd } from "../quick-actions/turn-ended.js";
 import { recordFlueUsage } from "../settings/usage/recorder.js";
 import { clearSpaceEyesOnSettle } from "../spaces/posts/eyes.js";

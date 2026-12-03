@@ -8,6 +8,20 @@ import { WorkspaceId } from "./workspace.js";
 const Revision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
 /**
+ * The named Orb connection an Orb size runs on (E2B Cloud beside a
+ * self-hosted server): its ID from the resolved Orb set's `connectionId`.
+ * A preference: a person who cannot use it gets the first connection that
+ * offers the size.
+ */
+export const OrbConnectionRef = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(64),
+  Schema.isPattern(/^[a-z0-9][a-z0-9_-]*$/),
+);
+
+export type OrbConnectionRef = typeof OrbConnectionRef.Type;
+
+/**
  * A project's Ship Behavior, the main action in a Thread's Changes pane:
  * `ship` lands the work on the base branch, `push` pushes a feature branch,
  * and `custom` sends the project's own prompt.
@@ -82,6 +96,8 @@ export const ProjectConfiguration = Schema.Struct({
   commitAuthor: ProjectCommitAuthor,
   signingPreference: CommitSigningPreference,
   runnerProfileId: RunnerProfileId,
+  /** The connection the Orb size runs on; absent or null: the first. */
+  orbConnectionId: Schema.optional(Schema.NullOr(OrbConnectionRef)),
   publicCodeEnabled: Schema.Boolean,
   /** Adds dx as co-author to commits the person authors. */
   dxCoAuthor: Schema.Boolean,
@@ -94,6 +110,8 @@ export const ProjectDefaultOverrides = Schema.Struct({
   commitAuthor: Schema.NullOr(CommitAuthorPreference),
   signingPreference: Schema.NullOr(CommitSigningPreference),
   runnerProfileId: Schema.NullOr(RunnerProfileId),
+  /** The connection `runnerProfileId` runs on; only beside a size. */
+  orbConnectionId: Schema.optional(Schema.NullOr(OrbConnectionRef)),
   dxCoAuthor: Schema.NullOr(Schema.Boolean),
 });
 
@@ -143,6 +161,8 @@ export const ResolvedProjectDefaults = Schema.Struct({
     value: RunnerProfileId,
     source: ProjectDefaultSource,
   }),
+  /** The connection the resolved size runs on, from the same layer. */
+  orbConnectionId: Schema.optional(Schema.NullOr(OrbConnectionRef)),
   dxCoAuthor: Schema.Struct({
     value: Schema.Boolean,
     source: ProjectDefaultSource,

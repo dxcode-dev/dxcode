@@ -6,7 +6,10 @@ import {
 } from "@dx/domain";
 import { projectPersistenceLogger } from "../logging.js";
 import { observeExternal } from "../observability/boundaries.js";
-import type { SourceControlShape } from "../source-control/source-control.js";
+import {
+  publicFilesProvider,
+  type SourceControlShape,
+} from "../source-control/source-control.js";
 import { sha256Hex } from "./orb-script-store.js";
 
 /**
@@ -157,39 +160,45 @@ export const combineSetupScripts = (
     withNewline(asBashSnippet(repositorySetup)),
   ].join("\n");
 
-const GITHUB_FULL_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-
-const publicGitHubName = (cloneUrl: string, fullName: string) => {
+/**
+ * The provider that serves the public repository's files without
+ * credentials, from its clone URL's host.
+ */
+const publicFilesOf = (cloneUrl: string, fullName: string) => {
   try {
-    return new URL(cloneUrl).hostname === "github.com" &&
-      GITHUB_FULL_NAME.test(fullName)
-      ? fullName
-      : undefined;
+    return publicFilesProvider(new URL(cloneUrl).hostname, fullName);
   } catch {
     return undefined;
   }
 };
 
 /**
- * The files a public GitHub repository has on its default branch. A 404 is
- * a missing file; anything else but success (a 403 or 429 rate limit, a
- * redirect, a timeout) makes the whole read fail.
+ * The files a public repository has on its default branch, read where its
+ * provider serves them without credentials (GitHub's
+ * raw.githubusercontent.com). A 404 is a missing file; anything else but
+ * success (a 403 or 429 rate limit, a redirect, a timeout) makes the whole
+ * read fail.
  */
-const publicGitHubFiles = async (
+const publicFiles = async (
+  provider: NonNullable<ReturnType<typeof publicFilesOf>>,
   fullName: string,
   paths: ReadonlyArray<string>,
   fetcher: typeof fetch,
 ) => {
   const read = await Promise.all(
     paths.map(async (path): Promise<readonly [string, string?]> => {
-      const url = `https://raw.githubusercontent.com/${fullName}/HEAD/${path}`;
+      const url = provider.url(fullName, path);
       let response: Response;
       try {
-        response = await observeExternal("github", "raw-contents", url, () =>
-          fetcher(url, {
-            redirect: "manual",
-            signal: AbortSignal.timeout(5_000),
-          }),
+        response = await observeExternal(
+          provider.provider,
+          "raw-contents",
+          url,
+          () =>
+            fetcher(url, {
+              redirect: "manual",
+              signal: AbortSignal.timeout(5_000),
+            }),
         );
       } catch {
         throw new PublicFilesUnreadable();
@@ -232,7 +241,6 @@ const readRepositoryFiles = async (input: {
     projectId: input.projectId,
     ownerUserId: input.userId,
     readFiles: { paths, maxBytes: MAX_PROJECT_ORB_SCRIPT_BYTES },
-    ...(input.fetcher === undefined ? {} : { fetcher: input.fetcher }),
     ...(input.waitUntil === undefined ? {} : { waitUntil: input.waitUntil }),
   });
   // The Project has a repository (checked first), so no answer means the
@@ -240,12 +248,13 @@ const readRepositoryFiles = async (input: {
   if (source === undefined) throw new PublicFilesUnreadable();
   if (source.kind === "authorized")
     return { state: "read", files: source.files ?? {} };
-  const fullName = publicGitHubName(source.cloneUrl, source.repositoryName);
-  if (fullName === undefined) return { state: "not-connected" };
+  const provider = publicFilesOf(source.cloneUrl, source.repositoryName);
+  if (provider === undefined) return { state: "not-connected" };
   return {
     state: "read",
-    files: await publicGitHubFiles(
-      fullName,
+    files: await publicFiles(
+      provider,
+      source.repositoryName,
       paths,
       input.fetcher ?? ((request, init) => globalThis.fetch(request, init)),
     ),

@@ -12,8 +12,8 @@ import type { Bindings } from "../../http/types.js";
 import {
   receivesAddresses,
   withoutNumbers,
-} from "../../notifications/redact-numbers.js";
-import type { PluginAgentDefinition } from "../agents/definition.js";
+} from "../../notifications/notifications.js";
+import type { PluginAgentDefinition } from "../agents/agents.js";
 import type { PluginHostDependencies, PluginInstallRecord } from "./host.js";
 
 /**

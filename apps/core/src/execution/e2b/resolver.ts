@@ -41,6 +41,12 @@ export class ExecutionWorkspaceUnavailable extends Schema.TaggedError<ExecutionW
      * template is built there (#1936).
      */
     missingTemplate: Schema.optional(Schema.String),
+    /**
+     * The server refused the sandbox for capacity: a self-hosted server
+     * whose nodes cannot fit its CPU and memory (`503: node full`). The
+     * account works; it has no room now.
+     */
+    full: Schema.optional(Schema.Literal(true)),
   },
 ) {}
 
@@ -53,14 +59,47 @@ const providerCauses = new WeakMap<object, unknown>();
 
 const MISSING_TEMPLATE = /^404\b.*\btemplate '([^']+)' not found/i;
 
+/**
+ * A server with no room for the sandbox (a self-hosted server's `503: node
+ * full`): no room now, not a broken account. E2B Cloud's 429 (its
+ * concurrency limit) stays a refused create, as before.
+ */
+export const refusedForCapacity = (cause: unknown) =>
+  cause instanceof Error &&
+  /^503\b.*\b(full|capacity|fit|no (available |eligible )?nodes?|insufficient|exhausted)\b/i.test(
+    cause.message,
+  );
+
+/**
+ * Waits before creating again after a capacity refusal. A self-hosted
+ * server's scheduler learns that an Orb was freed only from its nodes'
+ * heartbeats (about every 5 s), so a create right after another Orb ends
+ * can be refused though the node has room.
+ */
+export const CAPACITY_RETRY_DELAYS_MS = [3_000, 6_000] as const;
+
+/** A create refused for capacity made no sandbox, so it is tried again. */
+const withCapacityRetry = async <A>(create: () => Promise<A>): Promise<A> => {
+  for (const delay of CAPACITY_RETRY_DELAYS_MS) {
+    try {
+      return await create();
+    } catch (cause) {
+      if (!refusedForCapacity(cause)) throw cause;
+      await new Promise((done) => setTimeout(done, delay));
+    }
+  }
+  return create();
+};
+
 const unavailable = (cause?: unknown) => {
   const missingTemplate =
     cause instanceof SandboxError
       ? MISSING_TEMPLATE.exec(cause.message)?.[1]
       : undefined;
-  const error = new ExecutionWorkspaceUnavailable(
-    missingTemplate === undefined ? {} : { missingTemplate },
-  );
+  const error = new ExecutionWorkspaceUnavailable({
+    ...(missingTemplate === undefined ? {} : { missingTemplate }),
+    ...(refusedForCapacity(cause) ? { full: true as const } : {}),
+  });
   if (cause !== undefined) providerCauses.set(error, cause);
   return error;
 };
@@ -77,10 +116,12 @@ const providerError = (error: unknown) => {
 };
 
 /**
- * E2B answered the create with a client error (`4xx: …`, 401 or 429), so it
- * made no sandbox. A timeout or a 5xx may still have made one.
+ * E2B answered the create with a client error (`4xx: …`, 401 or 429), or
+ * refused it for capacity, so it made no sandbox. A timeout or another 5xx
+ * may still have made one.
  */
 const refusedCreate = (cause: unknown) =>
+  refusedForCapacity(cause) ||
   cause instanceof AuthenticationError ||
   cause instanceof RateLimitError ||
   (cause instanceof SandboxError && /^4\d\d\b/.test(cause.message));
@@ -834,30 +875,32 @@ export const makeResolveExecutionWorkspace = (api: E2BResolverApi) => {
           let reconciledAfterCreate = false;
           const created = yield* Effect.tryPromise({
             try: () =>
-              api.create({
-                ...connection,
-                requestTimeoutMs: REQUEST_TIMEOUT_MS,
-                template: requirements.template,
-                timeoutMs: requirements.timeoutMs,
-                metadata: metadataFor(
-                  requirements.dxEnv,
-                  threadId,
-                  provisioning.initializationAttemptId as string,
-                ),
-                allowInternetAccess: true,
-                // Nothing reaches a Thread's guest ports from outside: Files,
-                // Terminal, Portals, and the Desktop ride the resident
-                // daemon's outbound session, and E2B would otherwise expose
-                // (and auto-resume for) every port, loopback ones included.
-                network: { allowPublicTraffic: false },
-                // E2B pauses a sandbox when its timeout or session limit runs
-                // out, even under a running agent; keeping memory lets the
-                // next request resume it with its processes intact.
-                lifecycle: {
-                  onTimeout: { action: "pause", keepMemory: true },
-                  autoResume: true,
-                },
-              }),
+              withCapacityRetry(() =>
+                api.create({
+                  ...connection,
+                  requestTimeoutMs: REQUEST_TIMEOUT_MS,
+                  template: requirements.template,
+                  timeoutMs: requirements.timeoutMs,
+                  metadata: metadataFor(
+                    requirements.dxEnv,
+                    threadId,
+                    provisioning.initializationAttemptId as string,
+                  ),
+                  allowInternetAccess: true,
+                  // Nothing reaches a Thread's guest ports from outside: Files,
+                  // Terminal, Portals, and the Desktop ride the resident
+                  // daemon's outbound session, and E2B would otherwise expose
+                  // (and auto-resume for) every port, loopback ones included.
+                  network: { allowPublicTraffic: false },
+                  // E2B pauses a sandbox when its timeout or session limit runs
+                  // out, even under a running agent; keeping memory lets the
+                  // next request resume it with its processes intact.
+                  lifecycle: {
+                    onTimeout: { action: "pause", keepMemory: true },
+                    autoResume: true,
+                  },
+                }),
+              ),
             catch: (cause) => cause,
           }).pipe(
             Effect.catch((cause) =>

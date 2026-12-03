@@ -279,7 +279,12 @@ exact global rate). Its code sees `accept`, `content-type`, `user-agent`,
 and the headers the manifest lists; never `authorization`, cookies, or
 dx's own headers, which the manifest may not list. Every reply carries
 `content-security-policy: default-src 'none'; sandbox`, `nosniff`, and
-`no-referrer`, since the URL opens in a browser on dx's origin. A workspace
+`no-referrer`, since the URL opens in a browser on dx's origin. A reply
+keeps only `content-type`, `cache-control`, `allow`, and `retry-after`,
+plus one redirect: `{ status: 302, headers: { location: confirmUrl } }`
+(or 303), where `location` is exactly a `confirmUrl` from
+`ctx.accounts.complete`. Any other `location`, or that one with another
+status, makes the reply a bad one: the caller gets a 502 and no redirect. A workspace
 install's triggers are the workspace's, shown to its admins; they run as the
 person who installed the plugin and stop if that person leaves the
 workspace. A draft has none. Its URL changes when an admin presses New
@@ -354,22 +359,36 @@ person's choices, addresses, and limits apply.
   Connect in Settings → Notifications; the code hears `account.link`
   `{ linkId, kind, person: { name }, returnUrl, expiresAt }` and answers
   `{ redirect }` (an https sign-in page) or `{ code, instructions }` ("Send
-  4821 to @dx in Slack"). Once the service says who they are, usually on a
+  4821 to @dx in Slack"; only for a kind without `"receive": true`, since
+  a bot can name the dx account only by a display name). Once the service says who they are, usually on a
   direct trigger it calls back, call
   `ctx.accounts.complete({ linkId, externalId, label })`: `externalId` is
   their identity, unique per kind (`"T1:U42"`), and becomes the `to` of
-  each delivery; send the browser to `returnUrl`. dx made `linkId` in that
-  person's signed-in session for this install only, so the plugin cannot
-  link anyone who did not ask, and never learns their dx id. The answer is
-  `{ linked: true, kind }` or `{ linked: false, refused }` (`link_not_found`,
-  `link_expired` after 15 minutes, `account_taken` by another person). Such
-  a kind carries any topic a person turns on for it, each off by default,
+  each delivery. dx made `linkId` in that person's signed-in session for
+  this install only, so the plugin cannot link anyone who did not ask, and
+  never learns their dx id. After a sign-in page the answer is
+  `{ linked: false, confirmUrl }`: nothing is linked yet. Redirect the
+  browser there from the trigger: `{ status: 302, headers: { location:
+  confirmUrl } }`, the one redirect a trigger's reply may carry, so no
+  link is left on a page for someone to copy. dx links only if that is the
+  browser that pressed Connect, signed in as the person who did, and they
+  press Confirm on a screen naming both accounts; it shows the screen
+  once. After a code the answer is `{ linked: true, kind }`: there is no
+  browser round trip, so before you call, the bot's message to the sender
+  must name the dx account the code links (`person.name`), such as "This
+  links your Slack to Cara Diaz in dx. Reply yes to link it." Refusals are
+  `{ linked: false, refused }` (`link_not_found`, `link_expired` after 15
+  minutes, `account_taken` by another person, `code_not_allowed` for a
+  code on a kind with `"receive": true`); send the browser to `returnUrl`
+  then. Such a kind carries any topic a person turns on for it, each off by default,
   so `notification.deliver` comes with `urgent` true or false. When the
   person removes the link, the install that made it hears
-  `account.unlinked { kind, externalId }`. Bind the sign-in to the browser
-  that pressed Connect, such as a cookie your trigger sets before sending
-  it on to the service and checks on the callback: otherwise someone who
-  forwards their sign-in URL links whoever opens it.
+  `account.unlinked { kind, externalId }`. A plugin cannot bind its
+  sign-in to the browser that pressed Connect by itself (a trigger's reply
+  sets no cookie, and requests carry none), which is why dx confirms the
+  link: otherwise Cara could press Connect, get Arjun to open her sign-in
+  URL, and have Arjun's identity linked to her account. Never skip the
+  confirm URL, and never show `confirmUrl` on a page: redirect to it.
 - **Bring conversations in.** Add `"receive": true` to a kind on `account`
   and the install gets `ctx.conversations.receive`. Hand it each message
   from the service: `{ kind, conversation, from, text, key, place, start,
@@ -379,11 +398,14 @@ person's choices, addresses, and limits apply.
   retried event or a second event for the same message repeats nothing.
   `start` (an @dx mention) opens a Thread that person owns; later messages
   in the same `conversation` go into it as their sender. `place` is
-  `"direct"` (a message to the bot: the Thread is that person's alone) or
+  `"direct"` (a message to the bot: the Thread opens shared with no one) or
   `"channel"` (a workspace install shares the Thread with its workspace for
   Contribute, so other members who linked write into it as themselves; a
-  personal install's stays its person's). The answer is `{ threadId, url, created,
-  repeated }`, `{ ignored: "not_bound" }` (no `start` and no Thread yet),
+  personal install's opens shared with no one). Either way, whoever holds
+  Contribute on the Thread, as its owner may share it in dx, writes into
+  it. The answer is `{ threadId, url, created, repeated }`, `{ accepted: "pending" }` (another person's message while
+  the Thread a mention started is still opening: dx posts it once it is
+  open, if they may), `{ ignored: "not_bound" }` (no `start` and no Thread yet),
   or `{ declined }`: `"sender_not_linked"` with a `linkUrl` to show the
   sender, `"thread_closed"` with the Thread's `url`,
   `"sender_not_allowed"`, or `"project_not_reachable"` when `projectId` is
@@ -395,6 +417,21 @@ person's choices, addresses, and limits apply.
   before you call `receive`, or anyone who finds your trigger's URL can
   write as your users.
 
+- **Send the agent's replies back.** A kind with `"receive": true` also
+  declares `"updates": ["reply"]`, and the install hears
+  `conversation.reply` each time a turn that a message from one of its
+  conversations woke or joined settles, also while the owner watches it in
+  dx (a turn woken only in dx sends nothing): `{ kind, conversation,
+  threadId, replyId, outcome, reason?, text, excerpt, link }`. `outcome` is
+  `completed`, `failed` (the turn failed, or dx could not deliver a message
+  it accepted from the conversation; `reason` says which, and `text` is a
+  fixed sentence for it), or `aborted` (someone stopped it). `text` is the
+  whole reply as Markdown; `excerpt` its plain short form (at most 280
+  characters); `link` the Thread in dx. To post nothing, accept it and skip. Post what suits the
+  service, such as the excerpt and the link, and answer `{ accepted: true }`.
+  Anything else, or no answer, and dx sends it again later, less often, for
+  an hour. `replyId` names the reply: the same id again is the same reply,
+  so post it once.
 ## Manifest
 
 ```json

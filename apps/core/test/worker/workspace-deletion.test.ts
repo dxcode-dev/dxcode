@@ -8,7 +8,7 @@ import {
 } from "@dx/domain";
 import { Effect, Schema } from "effect";
 import { Hono } from "hono";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { authorizeThread } from "../../src/auth/authorize-thread.js";
 import { errorHandler } from "../../src/http/http-errors.js";
 import { requestId } from "../../src/http/request-id.js";
@@ -16,12 +16,15 @@ import type { AppEnv, Bindings } from "../../src/http/types.js";
 import { recordPluginHostUsage } from "../../src/plugins/hosts/usage.js";
 import { projectRoutes } from "../../src/projects/routes.js";
 import { settingsRoutes } from "../../src/settings/routes.js";
+import { requestSourceControl } from "../../src/source-control/source-control.js";
 import {
   TEST_CONFIG_ENCRYPTION_KEYS,
   TEST_RUNNER_PROFILE_CATALOG,
 } from "../../src/testing/bindings.js";
 import { threadRoutes } from "../../src/threads/routes.js";
+import { countD1Calls } from "./d1-call-counter.js";
 import { project, thread } from "./fixtures.js";
+import { growingTableScans } from "./query-plans.js";
 import { runRepositories } from "./runtime.js";
 
 // Deleting a workspace (#1158) and the owner's way out of one: transfer
@@ -40,8 +43,31 @@ const principal = (userId: UserId) =>
     credentialScopes: ["personal", "workspace"],
   });
 
+// Every statement the deletions send, planned after the file: none may scan
+// a table that grows with use (query-plans.ts). One is left as it is: ending
+// the deleted workspace's sessions scans "session" once per workspace
+// deletion, which is rare, while an index would be written on every
+// session's sign-in and refresh.
+const counter = countD1Calls(env.DB);
+afterAll(async () => {
+  expect(
+    (
+      await growingTableScans(
+        env.DB,
+        counter.calls.flatMap((call) => call.source),
+      )
+    ).filter(
+      ({ table, sql }) =>
+        !(
+          table === "session" &&
+          sql.includes('SET "activeOrganizationId" = NULL')
+        ),
+    ),
+  ).toEqual([]);
+});
+
 const bindings: Bindings = {
-  DB: env.DB,
+  DB: counter.db,
   DX_CONFIG_ENCRYPTION_KEYS: TEST_CONFIG_ENCRYPTION_KEYS,
   DX_RUNNER_PROFILE_CATALOG: TEST_RUNNER_PROFILE_CATALOG,
   DX_AUTH_URL: "https://dx.example.test",
@@ -59,6 +85,11 @@ const executionContext = {
 const createApp = (userId: UserId) => {
   const app = new Hono<AppEnv>();
   app.use("*", requestId);
+  // The app builds the request's source control where it enters.
+  app.use("*", async (context, next) => {
+    requestSourceControl(context);
+    await next();
+  });
   app.use("*", async (context, next) => {
     context.set("principal", principal(userId));
     await next();

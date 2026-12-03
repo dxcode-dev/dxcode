@@ -563,6 +563,24 @@ describe("resolveExecutionWorkspace", () => {
     expect(store.current()).toEqual(initialized("created-after-refusal"));
   });
 
+  it("creates again when a self-hosted server had no room a moment ago", async () => {
+    // Its scheduler sees a freed Orb only at the next node heartbeat.
+    let refusals = 1;
+    const fake = provider({
+      create: async () => {
+        if (refusals-- > 0) throw new SandboxError("503: no nodes available");
+        return { sandboxId: "created-after-heartbeat" };
+      },
+    });
+    const store = stateStore(uninitialized);
+
+    await expect(resolve(fake, store)).resolves.toEqual({
+      sandboxId: "created-after-heartbeat",
+    });
+    expect(fake.create).toHaveBeenCalledTimes(2);
+    expect(store.current()).toEqual(initialized("created-after-heartbeat"));
+  }, 15_000);
+
   it("keeps an attempt whose create E2B failed on its side", async () => {
     const fake = provider({
       create: async () => {

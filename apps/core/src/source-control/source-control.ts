@@ -14,14 +14,45 @@ import {
   readProjectRepository,
   type SourceOwner,
 } from "./admission.js";
+import {
+  bindingGrantLive,
+  type GrantAuthorityValues,
+  type MemberGrantValues,
+  memberGrantLive,
+  projectGrantLive,
+  type ViewerSourceAccess,
+  viewerAccessColumns,
+} from "./authority-sql.js";
 import { loadSourceWorkspaceConfiguration } from "./configuration.js";
 import { connectedProviders, readThreadOwner } from "./connected.js";
-import { sourceControlDescriptors, sourceControlFacts } from "./descriptors.js";
+import type {
+  GitProviderClient,
+  ProviderRepository,
+  ProviderTokenSet,
+  SettingsConnection,
+} from "./connection.js";
+import { IntegrationProviderRequestFailed } from "./connection.js";
+import {
+  providerDeploymentSettings,
+  sourceControlDeployments,
+  sourceControlReadinessCategories,
+} from "./deployments.js";
+import {
+  defaultSourceControlProvider,
+  issueToolProviders,
+  linkedSourceControlFacts,
+  publicFilesProvider,
+  repositoryUrlProvider,
+  sourceControlDescriptors,
+  sourceControlFacts,
+} from "./descriptors.js";
 import {
   ownerlessGitHosts,
   type ThreadGitHost,
   threadGitHosts,
 } from "./git-hosts.js";
+import { githubToken } from "./github/issue-events.js";
+import type { IssueEvents } from "./issue-events.js";
 import type {
   GitCredential,
   ProviderErrorDescription,
@@ -30,6 +61,8 @@ import type {
 import {
   createSourceControlRegistry,
   type SourceControlHandles,
+  settingsConnectionFor,
+  workspaceDeletionStatements,
 } from "./provider-registry.js";
 import type { RepositoryReader } from "./repository-reader.js";
 import {
@@ -51,6 +84,11 @@ export type SourceControlEnv = Pick<Bindings, "DB"> &
 export interface SourceControlRun {
   /** A provider token revoked after an answer is revoked here. */
   readonly waitUntil?: (promise: Promise<unknown>) => void;
+  /**
+   * The fetch every provider call goes through, handed to each adapter when
+   * it is built; the global `fetch` when absent. Tests pass their fake here.
+   */
+  readonly fetcher?: typeof fetch;
 }
 
 /** A provider's own error, described, with the provider it came from. */
@@ -83,6 +121,18 @@ export interface SourceControlShape {
   readonly authorizeProjectSource: (
     input: ProjectSourceInput & { readonly readFiles?: ReadFilesRequest },
   ) => ReturnType<typeof authorizeProjectSource>;
+  /**
+   * Refreshes the person's `provider` grants that come from someone else's
+   * connection (`SourceControlProvider.refreshMemberGrants`); nothing for a
+   * provider without such grants. `missing` is true when the person has none.
+   * Example: GitHub matches the person's collaborator grants, at most once a
+   * minute unless `missing`.
+   */
+  readonly refreshMemberGrants: (input: {
+    readonly provider: string;
+    readonly userId: string;
+    readonly missing: boolean;
+  }) => Promise<void>;
   /** Admits a run at Orb start from D1 alone. */
   readonly authorizeRunStart: (threadId: string) => Promise<void>;
   /** Reads a Project's connected repository through the viewer's own grant. */
@@ -153,10 +203,23 @@ export interface SourceControlShape {
     input: ExecuteSourcePushInput,
   ) => ReturnType<typeof executeSourcePush>;
   /**
+   * Every enabled provider whose connection Settings offers, in registry
+   * order, each with its OAuth client, which calls the provider with the
+   * service's fetch.
+   * Example: `[{ descriptor: GitHub's, client }]`, with `client` undefined
+   * while the GitHub App is not configured.
+   */
+  readonly connections: () => ReadonlyArray<SettingsConnection>;
+  /**
    * The minute cron's renewal of every provider's due tokens; a provider's
    * failure is logged, never thrown.
    */
   readonly renewTokens: (scheduledTime: number) => Promise<void>;
+  /**
+   * The reads a provider's issue tools make as a Thread's owner; undefined
+   * for a provider with none or not enabled. Example: `issueEvents("github")`.
+   */
+  readonly issueEvents: (provider: string) => IssueEvents | undefined;
 }
 
 /** A D1 that refuses every use, for an env without one. */
@@ -178,7 +241,11 @@ const shape = (
   run: SourceControlRun,
 ): SourceControlShape => {
   const db = env.DB ?? missingDatabase();
-  const registry = createSourceControlRegistry({ db, env });
+  const registry = createSourceControlRegistry({
+    db,
+    env,
+    ...(run.fetcher === undefined ? {} : { fetcher: run.fetcher }),
+  });
   const handles: AdmissionHandles = { db, registry };
   const waitUntil =
     run.waitUntil === undefined ? {} : { waitUntil: run.waitUntil };
@@ -191,6 +258,11 @@ const shape = (
       authorizeSource(handles, { ...waitUntil, ...input }),
     authorizeProjectSource: (input) =>
       authorizeProjectSource(handles, { ...waitUntil, ...input }),
+    refreshMemberGrants: async ({ provider, userId, missing }) => {
+      await registry
+        .adapterFor(provider)
+        ?.refreshMemberGrants?.({ userId, missing });
+    },
     authorizeRunStart: (threadId) => authorizeRunStart(db, threadId, registry),
     readProjectRepository: (input) =>
       readProjectRepository(handles, { ...waitUntil, ...input }),
@@ -242,6 +314,19 @@ const shape = (
     },
     workspaceConfiguration: loadSourceWorkspaceConfiguration(env),
     // Loaded on use: the push runs on the deployment's Workers runtime.
+    connections: () =>
+      registry.adapters.flatMap((adapter) => {
+        const connection = settingsConnectionFor(adapter.descriptor.provider);
+        return connection === undefined
+          ? []
+          : [
+              {
+                descriptor: adapter.descriptor,
+                client: connection(env, run.fetcher),
+              },
+            ];
+      }),
+    issueEvents: (provider) => registry.adapterFor(provider)?.issueEvents,
     push: async (input) =>
       (await import("./tools.js")).executeSourcePush(input, { db, registry }),
     renewTokens: async (scheduledTime) => {
@@ -327,5 +412,73 @@ export const requestSourceControl = (
   return service;
 };
 
-export type { AuthorizedSource, SourceOwner, ThreadGitHost };
-export { sourceControlDescriptors, sourceControlFacts };
+/**
+ * The request's service as the Worker built it where the request entered
+ * (`provideThreads` builds it with the request's Threads). It never builds
+ * one: a route mounted without the app's middleware, as a test mounts one,
+ * gets it from its own middleware.
+ */
+export const builtSourceControl = (
+  context: HonoContext<AppEnv>,
+): SourceControlShape => {
+  const built = context.get("sourceControl");
+  if (built === undefined)
+    throw new Error("The request's source-control service was not built.");
+  return built;
+};
+
+export type {
+  DeploymentSettings,
+  ProviderDeployment,
+  SourceControlReadinessCategory,
+} from "./deployments.js";
+export type { SourceControlBindings } from "./descriptors.js";
+export type {
+  CiArguments,
+  CiDetail,
+  FilterKind,
+  Happening,
+  IssueEvents,
+  IssueReader,
+  IssueToolFacts,
+  IssueToolField,
+  IssueToolProvider,
+  ItemKind,
+  ItemSubject,
+  ProviderWebhookChanges,
+  SourceEvent,
+  SubscriptionFilter,
+  WebhookChanges,
+} from "./issue-events.js";
+export { FILTER_KINDS } from "./issue-events.js";
+export type {
+  AuthorizedSource,
+  GitProviderClient,
+  GrantAuthorityValues,
+  MemberGrantValues,
+  ProviderRepository,
+  ProviderTokenSet,
+  SettingsConnection,
+  SourceOwner,
+  ThreadGitHost,
+  ViewerSourceAccess,
+};
+export {
+  bindingGrantLive,
+  defaultSourceControlProvider,
+  githubToken,
+  IntegrationProviderRequestFailed,
+  issueToolProviders,
+  linkedSourceControlFacts,
+  memberGrantLive,
+  projectGrantLive,
+  providerDeploymentSettings,
+  publicFilesProvider,
+  repositoryUrlProvider,
+  sourceControlDeployments,
+  sourceControlDescriptors,
+  sourceControlFacts,
+  sourceControlReadinessCategories,
+  viewerAccessColumns,
+  workspaceDeletionStatements,
+};

@@ -4,6 +4,7 @@ import { orbProvidersLogger } from "../../logging.js";
 import { loadConfigEncryptionKeyring } from "../../settings/config-encryption.js";
 import { isLocalRuntime } from "../registry.js";
 import {
+  connectionIdOf,
   decryptOrbCredentials,
   findConnection,
   type OrbConnection,
@@ -18,6 +19,7 @@ import {
   type OrbProviderConnector,
   type OrbProviderConnectors,
   OrbProviderCredentialsRejected,
+  preparationOptions,
 } from "./connector.js";
 import type { OrbProviderPreparationObject } from "./preparation-object.js";
 
@@ -135,9 +137,10 @@ export const advanceConnection = async (
   let next: OrbPreparation;
   let transient = false;
   try {
+    const options = preparationOptions(connection);
     next = restart
-      ? await connector.start(credentials, recipe)
-      : await connector.advance(credentials, recipe, connection);
+      ? await connector.start(credentials, recipe, options)
+      : await connector.advance(credentials, recipe, connection, options);
   } catch (cause) {
     if (cause instanceof OrbProviderCredentialsRejected)
       next = failedPreparation(connection, cause.message);
@@ -185,8 +188,11 @@ export const advanceConnection = async (
   };
 };
 
+/** A scope's first connection keeps the object it always had. */
 const objectName = (key: OrbConnectionKey) =>
-  `${key.scope}:${key.targetId}:${key.providerId}`;
+  `${key.scope}:${key.targetId}:${key.providerId}${
+    connectionIdOf(key) === key.providerId ? "" : `:${connectionIdOf(key)}`
+  }`;
 
 /**
  * Starts (or resumes) a connection's preparation in its own object. The
@@ -207,5 +213,10 @@ export const schedulePreparation = async (
     });
     return;
   }
-  await namespace.get(namespace.idFromName(objectName(key))).prepare(key);
+  await namespace.get(namespace.idFromName(objectName(key))).prepare({
+    scope: key.scope,
+    targetId: key.targetId,
+    providerId: key.providerId,
+    connectionId: connectionIdOf(key),
+  });
 };

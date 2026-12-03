@@ -12,10 +12,10 @@ import type { AppEnv } from "../http/types.js";
 import { automationLogger } from "../logging.js";
 import {
   type CiDetail,
-  describeTarget,
-  type PullSubject,
-  targetUrl,
-} from "./github.js";
+  type IssueToolFacts,
+  type ItemSubject,
+  issueToolProviders,
+} from "../source-control/source-control.js";
 import { type LinkRow, threadLinks } from "./links.js";
 import { isTimeZone } from "./recurrence.js";
 import { deleteSchedule, patchSchedule, readSchedule } from "./schedules.js";
@@ -120,23 +120,34 @@ const listed = async (
                 ...optional("lastRunDetail", schedule.last_run_detail),
               },
             }),
-        githubSubscriptions: subscriptions.map((row) => ({
-          id: row.id,
-          title: row.title,
-          repository: row.repository,
-          filterKind: row.filter_kind,
-          target: describeTarget(row.filter_kind, filterOf(row)),
-          url: targetUrl(row.repository, row.filter_kind, filterOf(row)),
-          destination: row.destination,
-          automatic: row.automatic === 1,
-          enabled: row.enabled === 1,
-          state: row.state,
-          ...optional("stateDetail", row.state_detail),
-          ...optional("expiresAt", row.expires_at),
-          ...optional("lastEventAt", row.last_event_at),
-          ...optional("lastEvent", row.last_event_summary),
-          createdAt: row.created_at,
-        })),
+        githubSubscriptions: subscriptions.flatMap((row) => {
+          const facts = factsOf(row.provider);
+          return facts === undefined || row.provider !== LISTED_PROVIDER
+            ? []
+            : [
+                {
+                  id: row.id,
+                  title: row.title,
+                  repository: row.repository,
+                  filterKind: row.filter_kind,
+                  target: facts.describeTarget(row.filter_kind, filterOf(row)),
+                  url: facts.urls.target(
+                    row.repository,
+                    row.filter_kind,
+                    filterOf(row),
+                  ),
+                  destination: row.destination,
+                  automatic: row.automatic === 1,
+                  enabled: row.enabled === 1,
+                  state: row.state,
+                  ...optional("stateDetail", row.state_detail),
+                  ...optional("expiresAt", row.expires_at),
+                  ...optional("lastEventAt", row.last_event_at),
+                  ...optional("lastEvent", row.last_event_summary),
+                  createdAt: row.created_at,
+                },
+              ];
+        }),
         issues: issuesOf(links),
         pullRequests: pullRequestsOf(subscriptions, links),
         ciRuns: ciRunsOf(subscriptions, ciResults),
@@ -149,6 +160,18 @@ type ListedSubscription = Awaited<
   ReturnType<typeof listOwnerSubscriptions>
 >[number];
 
+/**
+ * The provider whose subscriptions the public route
+ * (`/automations/github/:id`) and the `githubSubscriptions` field name; a
+ * subscription of another provider is neither listed there nor changed
+ * through it until the API names the provider.
+ */
+const LISTED_PROVIDER = "github";
+
+/** What a row's provider says about its issue tools, if it has them. */
+const factsOf = (provider: string): IssueToolFacts | undefined =>
+  issueToolProviders.find(({ id }) => id === provider)?.facts;
+
 const parse = <A>(json: string | null): A | undefined => {
   if (json === null) return undefined;
   try {
@@ -159,7 +182,7 @@ const parse = <A>(json: string | null): A | undefined => {
 };
 
 /** What a saved subject adds to an issue or PR row. */
-const subjectFields = (subject: PullSubject | undefined) =>
+const subjectFields = (subject: ItemSubject | undefined) =>
   subject === undefined
     ? {}
     : {
@@ -173,13 +196,14 @@ const subjectFields = (subject: PullSubject | undefined) =>
 /** The issues the Thread is linked to, as their webhooks left them. */
 const issuesOf = (links: ReadonlyArray<LinkRow>) =>
   links.flatMap((link) => {
-    if (link.kind !== "issue") return [];
-    const subject = parse<PullSubject>(link.subject_json);
+    const facts = factsOf(link.provider);
+    if (link.kind !== "issue" || facts === undefined) return [];
+    const subject = parse<ItemSubject>(link.subject_json);
     return [
       {
         repository: link.repository,
         number: link.number,
-        url: `https://github.com/${link.repository}/issues/${link.number}`,
+        url: facts.urls.item(link.repository, link.number, "issue"),
         state:
           subject?.state === "closed" || subject?.state === "merged"
             ? ("closed" as const)
@@ -201,14 +225,16 @@ const pullRequestsOf = (
   const followed = subscriptions.flatMap((row) => {
     const number = filterOf(row).prNumber;
     const key = `${row.repository.toLowerCase()}#${number}`;
+    const facts = factsOf(row.provider);
     if (
       row.filter_kind !== "pr-comments" ||
       number === undefined ||
+      facts === undefined ||
       seen.has(key)
     )
       return [];
     seen.add(key);
-    const subject = parse<PullSubject>(row.subject_json);
+    const subject = parse<ItemSubject>(row.subject_json);
     // Before its first webhook, the last lifecycle event says the state.
     const state =
       subject?.state ??
@@ -221,7 +247,7 @@ const pullRequestsOf = (
       {
         repository: row.repository,
         number,
-        url: `https://github.com/${row.repository}/pull/${number}`,
+        url: facts.urls.item(row.repository, number, "pull"),
         state,
         ...subjectFields(subject),
       },
@@ -229,14 +255,15 @@ const pullRequestsOf = (
   });
   const linked = links.flatMap((link) => {
     const key = `${link.repository.toLowerCase()}#${link.number}`;
-    if (link.kind !== "pull" || seen.has(key)) return [];
+    const facts = factsOf(link.provider);
+    if (link.kind !== "pull" || facts === undefined || seen.has(key)) return [];
     seen.add(key);
-    const subject = parse<PullSubject>(link.subject_json);
+    const subject = parse<ItemSubject>(link.subject_json);
     return [
       {
         repository: link.repository,
         number: link.number,
-        url: `https://github.com/${link.repository}/pull/${link.number}`,
+        url: facts.urls.item(link.repository, link.number, "pull"),
         state: subject?.state ?? ("open" as const),
         ...subjectFields(subject),
       },
@@ -255,7 +282,8 @@ const ciRunsOf = (
 ) => {
   const delivered = results.flatMap((row) => {
     const detail = parse<CiDetail>(row.detail_json);
-    return detail === undefined
+    const facts = factsOf(row.provider);
+    return detail === undefined || facts === undefined
       ? []
       : [
           {
@@ -263,9 +291,7 @@ const ciRunsOf = (
             sha: detail.sha,
             ...(detail.branch === undefined ? {} : { branch: detail.branch }),
             result: detail.result,
-            url:
-              row.url ??
-              `https://github.com/${row.repository}/commit/${detail.sha}/checks`,
+            url: row.url ?? facts.urls.checks(row.repository, detail.sha),
             checks: detail.checks,
             at: row.created_at,
           },
@@ -275,7 +301,9 @@ const ciRunsOf = (
   const running = subscriptions.flatMap((row) => {
     const filter = filterOf(row);
     const sha = filter.commitSha;
+    const facts = factsOf(row.provider);
     if (
+      facts === undefined ||
       row.filter_kind !== "ci" ||
       row.state !== "active" ||
       row.enabled !== 1 ||
@@ -290,7 +318,7 @@ const ciRunsOf = (
         sha,
         ...(filter.branch === undefined ? {} : { branch: filter.branch }),
         result: "running" as const,
-        url: `https://github.com/${row.repository}/commit/${sha}/checks`,
+        url: facts.urls.checks(row.repository, sha),
         checks: [],
         at: row.updated_at,
       },
@@ -328,7 +356,8 @@ const subscriptionOf = async (
   const row = await readSubscription(db, id);
   return row === null ||
     row.owner_user_id !== userId ||
-    row.thread_id !== threadId
+    row.thread_id !== threadId ||
+    row.provider !== LISTED_PROVIDER
     ? null
     : row;
 };

@@ -1056,7 +1056,10 @@ const base64 = (value: string) => {
  * installs nothing. One step per file keeps each command under Linux's
  * 128 KiB argument limit. Run as `user`. Orb templates add them to their
  * recipe, so a change to either program builds new templates at the next
- * deploy.
+ * deploy. Each step also gives `user` what it made: an E2B-compatible
+ * builder that ignores a step's user (AgentENV runs every RUN as root) would
+ * otherwise leave the source lock's directory root-owned, and a project's
+ * source activation could not take its lock.
  */
 export const sourceAssetsTemplateCommands = (
   program: string = sourceWorkspaceProgram,
@@ -1066,7 +1069,7 @@ export const sourceAssetsTemplateCommands = (
       [GIT_CREDENTIAL_HELPER_PATH, gitCredentialHelperProgram],
       [SOURCE_WORKSPACE_PROGRAM_PATH, program],
     ] as const
-  ).map(
-    ([path, content]) =>
-      `mkdir -p -m 0700 ${path.slice(0, path.lastIndexOf("/"))} ${SOURCE_STATE_DIRECTORY} && echo ${base64(content)} | base64 -d >${path}.tmp && chmod 0555 ${path}.tmp && mv -f ${path}.tmp ${path}`,
-  );
+  ).map(([path, content]) => {
+    const directory = path.slice(0, path.lastIndexOf("/"));
+    return `mkdir -p -m 0700 ${directory} ${SOURCE_STATE_DIRECTORY} && echo ${base64(content)} | base64 -d >${path}.tmp && chmod 0555 ${path}.tmp && mv -f ${path}.tmp ${path} && chown user:user ${directory} ${SOURCE_STATE_DIRECTORY} ${path}`;
+  });

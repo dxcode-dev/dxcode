@@ -1,9 +1,7 @@
-import type { SourceControlProvider } from "./provider.js";
-import type { ProviderTokenRenewal } from "./token-renewal.js";
-
 /**
- * A compile-time check that the provider contract takes values: no member of
- * `SourceControlProvider` or `ProviderTokenRenewal` takes a D1 database or a
+ * A compile-time check that a contract takes values: no member of a contract
+ * a registry registers (`SourceControlProvider`, `ProviderTokenRenewal`)
+ * takes a D1 database or a
  * deployment's bindings (an object with `DB`), answers a prepared statement,
  * or is named `…Sql`. A provider that is a plugin is handed none of those, so
  * each such member is one GitLab-as-a-plugin could not implement.
@@ -101,16 +99,20 @@ type Inside<T, Path extends string, D extends Depth> = T extends (
         }[keyof T & string]
       : never;
 
-type Assert<Holds extends true> = Holds;
-
-type ContractViolations =
-  | Violations<SourceControlProvider, "SourceControlProvider", [1, 1, 1, 1, 1]>
-  | Violations<ProviderTokenRenewal, "ProviderTokenRenewal", [1, 1, 1, 1, 1]>;
+/** How deep the check looks into a contract's members. */
+type CheckDepth = [1, 1, 1, 1, 1];
 
 /**
- * Fails to compile, naming each offending member, when the contract stops
- * taking values.
+ * `T` when every member of the contract takes and answers values; otherwise
+ * a type naming each offending member, so the registration that asks for it
+ * fails to compile with that path. A registry types what it registers with
+ * it, so any contract a registry takes is checked without being listed.
+ * Example: a builder typed `(handles) => ContractTakesValues<SourceControlProvider>`
+ * stops compiling when a member gains a `db: D1Database` parameter, with
+ * `"SourceControlProvider.checkRunStart(param 0): D1Database"`.
  */
-export type SourceControlContractTakesValues = Assert<
-  [ContractViolations] extends [never] ? true : ContractViolations
->;
+export type ContractTakesValues<T, Name extends string = "contract"> = [
+  Violations<T, Name, CheckDepth>,
+] extends [never]
+  ? T
+  : { readonly "contract takes values": Violations<T, Name, CheckDepth> };

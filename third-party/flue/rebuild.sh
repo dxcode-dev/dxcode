@@ -3,13 +3,13 @@ set -euo pipefail
 script_directory=${0%/*}
 if [[ "$script_directory" == "$0" ]]; then script_directory=.; fi
 here="$(cd -- "$script_directory" && pwd -P)"
-revision=463e2636735bf357fa6dac8ad81956b269825aba
+revision=14b87d5c2f82ed4a8f20128b4e36aa57e3e7727b
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 node - "$here/source.bundle" <<'NODE'
 const { createHash } = require("node:crypto");
 const { readFileSync } = require("node:fs");
-const expected = "be9a2d9aaedc7a858205cfbb9aed3161d347e1b8bce3c8f420bfe9bf08f48dee";
+const expected = "10c848acb0cf66cc71fb5e8f0b0d1403a7d6ee945274ab31a363995e6136fe1c";
 const actual = createHash("sha256").update(readFileSync(process.argv[2])).digest("hex");
 if (actual !== expected) throw new Error("Retained Flue source bundle checksum mismatch.");
 NODE

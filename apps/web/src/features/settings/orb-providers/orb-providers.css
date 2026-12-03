@@ -96,3 +96,33 @@
   font-weight: 400;
   line-height: 17.875px;
 }
+/* A named connection under its provider's row, aligned with its name. */
+.orb-provider-row.orb-connection-row {
+  padding-left: calc(var(--space-4) + 32px + var(--space-3));
+}
+.orb-connection-sizes {
+  display: grid;
+  gap: var(--space-1-5);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font-size: var(--text-sm);
+}
+.orb-connection-sizes legend {
+  margin-bottom: var(--space-1-5);
+  padding: 0;
+  font-weight: var(--weight-medium);
+}
+.orb-connection-sizes label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.orb-connection-sizes small {
+  margin-left: auto;
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+}
+.orb-key-field small[role="alert"] {
+  color: var(--destructive);
+}

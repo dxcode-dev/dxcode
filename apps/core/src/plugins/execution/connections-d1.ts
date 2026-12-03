@@ -22,13 +22,34 @@ export interface OrbConnectionKey {
   readonly scope: OrbConnectionScope;
   readonly targetId: string;
   readonly providerId: ExecutionProviderId;
+  /**
+   * Which of the scope's connections of the provider; absent for its first,
+   * whose ID is the provider's (every connection before named connections).
+   */
+  readonly connectionId?: string;
 }
+
+/** The key's connection ID: the provider's ID for a scope's first connection. */
+export const connectionIdOf = (key: OrbConnectionKey) =>
+  key.connectionId ?? key.providerId;
+
+/** A connection added beside a scope's first one gets a generated ID. */
+export const newConnectionId = () =>
+  `oc_${crypto.randomUUID().replaceAll("-", "").slice(0, 20)}`;
 
 /**
  * A person's or workspace's own provider account and where dx's
  * preparation of it stands (`orb_connection`).
  */
 export interface OrbConnection extends OrbConnectionKey {
+  readonly connectionId: string;
+  /** The name its owner gave it; null shows the provider's name. */
+  readonly name: string | null;
+  /** The sizes it offers (runner profile IDs); null offers every size. */
+  readonly sizes: ReadonlyArray<string> | null;
+  /** Size → when its server last refused an Orb of it for capacity. */
+  readonly full: Readonly<Record<string, string>>;
+  readonly createdAt: string;
   readonly configuredAt: string;
   /** The recipe preparation ran for; null before its first step. */
   readonly recipe: string | null;
@@ -87,6 +108,11 @@ export interface OrbConnectionRow {
   readonly scope: OrbConnectionScope;
   readonly target_id: string;
   readonly provider_id: string;
+  readonly connection_id: string;
+  readonly name: string | null;
+  readonly sizes_json: string | null;
+  readonly full_json: string | null;
+  readonly created_at: string;
   readonly configured_at: string;
   readonly recipe: string | null;
   readonly account: string | null;
@@ -113,6 +139,27 @@ const parseState = (json: string): OrbPreparationState => {
   }
 };
 
+const parseSizes = (json: string | null): ReadonlyArray<string> | null => {
+  if (json === null) return null;
+  try {
+    const value: unknown = JSON.parse(json);
+    return Array.isArray(value)
+      ? value.filter((entry): entry is string => typeof entry === "string")
+      : null;
+  } catch {
+    return null;
+  }
+};
+
+const parseFull = (json: string | null): Readonly<Record<string, string>> => {
+  const value = json === null ? {} : parseState(json);
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      (entry): entry is [string, string] => typeof entry[1] === "string",
+    ),
+  );
+};
+
 export const connectionFromRow = (row: OrbConnectionRow): OrbConnection => {
   const progress =
     row.progress_json === null
@@ -123,6 +170,11 @@ export const connectionFromRow = (row: OrbConnectionRow): OrbConnection => {
     scope: row.scope,
     targetId: row.target_id,
     providerId: row.provider_id as ExecutionProviderId,
+    connectionId: row.connection_id,
+    name: row.name,
+    sizes: parseSizes(row.sizes_json),
+    full: parseFull(row.full_json),
+    createdAt: row.created_at,
     configuredAt: row.configured_at,
     recipe: row.recipe,
     account: row.account,
@@ -136,9 +188,14 @@ export const connectionFromRow = (row: OrbConnectionRow): OrbConnection => {
   };
 };
 
-export const CONNECTION_COLUMNS = `scope, target_id, provider_id, configured_at,
+export const CONNECTION_COLUMNS = `scope, target_id, provider_id,
+  connection_id, name, sizes_json, full_json, created_at, configured_at,
   recipe, account, status, state_json, progress_json, error, revision,
   updated_at`;
+
+/** A scope's connections in the order people see them: first one first. */
+export const CONNECTION_ORDER = `(connection_id = provider_id) DESC,
+  created_at, connection_id`;
 
 /** A connection's envelope, for decrypting its credentials. */
 export interface StoredOrbCredentials extends OrbConnectionKey {
@@ -152,6 +209,11 @@ export interface StoredOrbCredentials extends OrbConnectionKey {
  * target, or provider.
  */
 const additionalData = (key: OrbConnectionKey) => ({
+  // A connection added beside the first binds its own ID too, so one
+  // connection's envelope never decrypts as another's.
+  ...(connectionIdOf(key) === key.providerId
+    ? {}
+    : { connectionId: connectionIdOf(key) }),
   // A deployment account's envelope has a kind of its own, so it can never
   // stand in for a person's or workspace's key, or the reverse.
   kind:
@@ -203,6 +265,7 @@ interface EnvelopeRow {
   readonly scope: OrbConnectionScope;
   readonly target_id: string;
   readonly provider_id: string;
+  readonly connection_id: string;
   readonly key_version: number;
   readonly value_nonce: string;
   readonly ciphertext: string;
@@ -216,6 +279,7 @@ export const storedCredentialsFromRow = (
   scope: row.scope,
   targetId: row.target_id,
   providerId: row.provider_id as ExecutionProviderId,
+  connectionId: row.connection_id,
   envelope: {
     version: 1,
     keyVersion: row.key_version,
@@ -242,9 +306,10 @@ export const findConnection = async (
       `SELECT ${CONNECTION_COLUMNS}, key_version, value_nonce, ciphertext,
               wrapped_key_nonce, wrapped_key
          FROM orb_connection
-        WHERE scope = ? AND target_id = ? AND provider_id = ?`,
+        WHERE scope = ? AND target_id = ? AND provider_id = ?
+          AND connection_id = ?`,
     )
-    .bind(key.scope, key.targetId, key.providerId)
+    .bind(key.scope, key.targetId, key.providerId, connectionIdOf(key))
     .first<OrbConnectionRow & EnvelopeRow>();
   return row === null
     ? undefined
@@ -256,6 +321,28 @@ export const findConnection = async (
 
 const progressJson = (preparation: Pick<OrbPreparation, "progress">) =>
   preparation.progress === null ? null : JSON.stringify(preparation.progress);
+
+/** Saving a connection again replaces its credentials and preparation. */
+const REPLACE_CONNECTION = `DO UPDATE SET
+         name = excluded.name,
+         sizes_json = excluded.sizes_json,
+         -- New credentials or sizes are checked afresh.
+         full_json = NULL,
+         envelope_version = 1,
+         key_version = excluded.key_version,
+         value_nonce = excluded.value_nonce,
+         ciphertext = excluded.ciphertext,
+         wrapped_key_nonce = excluded.wrapped_key_nonce,
+         wrapped_key = excluded.wrapped_key,
+         configured_at = excluded.configured_at,
+         recipe = excluded.recipe,
+         account = excluded.account,
+         status = excluded.status,
+         state_json = excluded.state_json,
+         progress_json = excluded.progress_json,
+         error = excluded.error,
+         revision = orb_connection.revision + 1,
+         updated_at = excluded.updated_at`;
 
 /**
  * Saves credentials and their first preparation step. Saving again
@@ -271,37 +358,39 @@ export const putConnectionStatement = (
     readonly preparation: OrbPreparation;
     /** The version new Threads keep using while this one prepares. */
     readonly served?: OrbServedVersion | null;
+    /** Its name; null shows the provider's. */
+    readonly name?: string | null;
+    /** The sizes it offers; null offers every size. */
+    readonly sizes?: ReadonlyArray<string> | null;
+    /**
+     * Adds a connection: an existing one with the key is left as it is
+     * (the statement changes no row), never replaced.
+     */
+    readonly onlyNew?: boolean;
   },
 ) =>
   db
     .prepare(
       `INSERT INTO orb_connection (
-         scope, target_id, provider_id, envelope_version, key_version,
+         scope, target_id, provider_id, connection_id, name, sizes_json,
+         envelope_version, key_version,
          value_nonce, ciphertext, wrapped_key_nonce, wrapped_key,
          configured_at, recipe, account, status, state_json, progress_json,
-         error, revision, updated_at
-       ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
-       ON CONFLICT (scope, target_id, provider_id) DO UPDATE SET
-         envelope_version = 1,
-         key_version = excluded.key_version,
-         value_nonce = excluded.value_nonce,
-         ciphertext = excluded.ciphertext,
-         wrapped_key_nonce = excluded.wrapped_key_nonce,
-         wrapped_key = excluded.wrapped_key,
-         configured_at = excluded.configured_at,
-         recipe = excluded.recipe,
-         account = excluded.account,
-         status = excluded.status,
-         state_json = excluded.state_json,
-         progress_json = excluded.progress_json,
-         error = excluded.error,
-         revision = orb_connection.revision + 1,
-         updated_at = excluded.updated_at`,
+         error, revision, updated_at, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+       ON CONFLICT (scope, target_id, provider_id, connection_id) ${
+         input.onlyNew === true ? "DO NOTHING" : REPLACE_CONNECTION
+}`,
     )
     .bind(
       key.scope,
       key.targetId,
       key.providerId,
+      connectionIdOf(key),
+      input.name ?? null,
+      input.sizes === undefined || input.sizes === null
+        ? null
+        : JSON.stringify(input.sizes),
       input.envelope.keyVersion,
       input.envelope.valueNonce,
       input.envelope.ciphertext,
@@ -315,6 +404,7 @@ export const putConnectionStatement = (
       progressJson(input.preparation),
       input.preparation.error,
       input.configuredAt,
+      input.configuredAt,
     );
 
 /**
@@ -326,7 +416,12 @@ export const recordPreparation = async (
   db: D1Database,
   expected: Pick<
     OrbConnection,
-    "scope" | "targetId" | "providerId" | "configuredAt" | "revision"
+    | "scope"
+    | "targetId"
+    | "providerId"
+    | "connectionId"
+    | "configuredAt"
+    | "revision"
   >,
   recipe: string,
   preparation: OrbPreparation,
@@ -341,7 +436,7 @@ export const recordPreparation = async (
            progress_json = ?, error = ?, revision = revision + 1,
            updated_at = ?
          WHERE scope = ? AND target_id = ? AND provider_id = ?
-           AND configured_at = ? AND revision = ?`,
+           AND connection_id = ? AND configured_at = ? AND revision = ?`,
       )
       .bind(
         recipe,
@@ -354,6 +449,7 @@ export const recordPreparation = async (
         expected.scope,
         expected.targetId,
         expected.providerId,
+        connectionIdOf(expected),
         expected.configuredAt,
         expected.revision,
       )
@@ -369,7 +465,7 @@ export const restartPreparationRecord = async (
   db: D1Database,
   expected: Pick<
     OrbConnection,
-    "scope" | "targetId" | "providerId" | "revision" | "state"
+    "scope" | "targetId" | "providerId" | "connectionId" | "revision" | "state"
   >,
   served: OrbServedVersion | null,
   now: string,
@@ -382,7 +478,7 @@ export const restartPreparationRecord = async (
            progress_json = NULL, error = NULL, revision = revision + 1,
            updated_at = ?
          WHERE scope = ? AND target_id = ? AND provider_id = ?
-           AND revision = ?`,
+           AND connection_id = ? AND revision = ?`,
       )
       .bind(
         stateJson(expected.state, served),
@@ -390,6 +486,7 @@ export const restartPreparationRecord = async (
         expected.scope,
         expected.targetId,
         expected.providerId,
+        connectionIdOf(expected),
         expected.revision,
       )
       .run()
@@ -402,6 +499,66 @@ export const deleteConnectionStatement = (
   db
     .prepare(
       `DELETE FROM orb_connection
-        WHERE scope = ? AND target_id = ? AND provider_id = ?`,
+        WHERE scope = ? AND target_id = ? AND provider_id = ?
+          AND connection_id = ?`,
     )
-    .bind(key.scope, key.targetId, key.providerId);
+    .bind(key.scope, key.targetId, key.providerId, connectionIdOf(key));
+
+/** Renames a connection; its credentials and preparation stay. */
+export const renameConnectionStatement = (
+  db: D1Database,
+  key: OrbConnectionKey,
+  name: string | null,
+) =>
+  db
+    .prepare(
+      `UPDATE orb_connection SET name = ?
+        WHERE scope = ? AND target_id = ? AND provider_id = ?
+          AND connection_id = ?`,
+    )
+    .bind(name, key.scope, key.targetId, key.providerId, connectionIdOf(key));
+
+/**
+ * How long a size a server refused for capacity shows as full: one
+ * refusal (after the create's retries) never blocks a connection's size
+ * for long, since a paused or finished Orb frees its room.
+ */
+export const FULL_FOR_MS = 60_000;
+
+/** The sizes a connection's server refused for capacity within FULL_FOR_MS. */
+export const fullSizes = (
+  connection: Pick<OrbConnection, "full">,
+  now: number = Date.now(),
+): ReadonlySet<string> =>
+  new Set(
+    Object.entries(connection.full).flatMap(([size, at]) =>
+      now - Date.parse(at) < FULL_FOR_MS ? [size] : [],
+    ),
+  );
+
+/**
+ * Records that a connection's server refused an Orb of `size` for
+ * capacity. It is no preparation step: the revision stays, so preparation
+ * is never interrupted, and the connection stays ready.
+ */
+export const recordFullSize = (
+  db: D1Database,
+  key: OrbConnectionKey,
+  size: string,
+  at: string,
+) =>
+  db
+    .prepare(
+      `UPDATE orb_connection
+          SET full_json = json_set(COALESCE(full_json, '{}'), ?, ?)
+        WHERE scope = ? AND target_id = ? AND provider_id = ?
+          AND connection_id = ?`,
+    )
+    .bind(
+      `$."${size}"`,
+      at,
+      key.scope,
+      key.targetId,
+      key.providerId,
+      connectionIdOf(key),
+    );

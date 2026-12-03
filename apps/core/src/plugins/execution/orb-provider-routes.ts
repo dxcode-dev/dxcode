@@ -1,5 +1,7 @@
 import {
+  CreateOrbProviderConnectionRequestSchema,
   type OrbProviderConnectionData,
+  OrbProviderConnectionParamsSchema,
   type OrbProviderData,
   OrbProviderErrorResponseSchema,
   type OrbProviderListData,
@@ -8,6 +10,7 @@ import {
   OrbProviderParamsSchema,
   SetOrbProviderConnectionRequestSchema,
   SetOrbProviderPolicyRequestSchema,
+  UpdateOrbProviderConnectionRequestSchema,
   WorkspaceOrbProviderParamsSchema,
 } from "@dx/api";
 import {
@@ -47,13 +50,17 @@ import { WorkspacePolicyService } from "../../settings/workspace-policy/service.
 import { findPlugin, isLocalRuntime } from "../registry.js";
 import { workspacePolicyLayer } from "../resolution.js";
 import {
+  connectionIdOf,
   decryptOrbCredentials,
   deleteConnectionStatement,
   encryptOrbCredentials,
   findConnection,
+  fullSizes,
+  newConnectionId,
   type OrbConnection,
   type OrbConnectionKey,
   putConnectionStatement,
+  renameConnectionStatement,
 } from "./connections-d1.js";
 import {
   type OrbPreparation,
@@ -65,6 +72,7 @@ import { hiddenOrbProviders } from "./orb-provider-beta.js";
 import {
   connectionMember,
   loadOrbScope,
+  NOT_OFFERED,
   type OrbScopeContext,
   orbProviderRecipes,
   orbProviderSet,
@@ -178,21 +186,39 @@ const loadScope = async (
   return scope;
 };
 
+/** What a connection's list entry shows beyond its row. */
+interface ConnectionContext {
+  readonly recipes: ReadonlyMap<ExecutionProviderId, string>;
+  readonly connectors: OrbProviderConnectors;
+  readonly localRuntime: boolean;
+  /** The provider's sizes, in catalog order. */
+  readonly sizeIds: ReadonlyArray<RunnerProfileId>;
+  readonly providerName: string;
+  /** Each connection's non-secret credential fields, by connection. */
+  readonly values: ReadonlyMap<OrbConnection, Readonly<Record<string, string>>>;
+}
+
 const connectionData = (
   connection: OrbConnection | undefined,
-  recipes: ReadonlyMap<ExecutionProviderId, string>,
-  connectors: OrbProviderConnectors,
-  localRuntime: boolean,
-  sizeIds: ReadonlyArray<RunnerProfileId>,
+  context: ConnectionContext,
 ): OrbProviderConnectionData | null => {
   if (connection === undefined) return null;
+  const { recipes, connectors, localRuntime, sizeIds } = context;
   const recipe = recipes.get(connection.providerId);
   const connector = connectors[connection.providerId];
   const status =
     localRuntime || recipe === undefined
       ? null
       : connectionStatus(connection, recipe);
+  const offered = connection.sizes;
+  const full = fullSizes(connection);
   return {
+    id: connection.connectionId,
+    name: connection.name ?? context.providerName,
+    sizes:
+      offered === null ? sizeIds : sizeIds.filter((id) => offered.includes(id)),
+    values: context.values.get(connection) ?? {},
+    fullSizes: sizeIds.filter((id) => full.has(id)),
     configuredAt: connection.configuredAt,
     account: connection.account,
     status,
@@ -206,18 +232,60 @@ const connectionData = (
         ? connection.progress
         : null,
     error: status === "failed" ? connection.error : null,
+    // A size its owner left out is a choice, not a refusal.
     unavailableSizes:
       status === null
         ? []
         : unavailableSizes(
             connectionMember(connection, { recipes, connectors }),
             sizeIds,
-          ),
+          ).filter(({ reason }) => reason !== NOT_OFFERED),
   };
+};
+
+/**
+ * Each connection's non-secret credential fields (a self-hosted server's
+ * API URL), for its edit form. A key that no longer decrypts shows none.
+ */
+const connectionValues = async (
+  bindings: Pick<Bindings, "DX_CONFIG_ENCRYPTION_KEYS">,
+  db: D1Database,
+  connections: ReadonlyArray<OrbConnection>,
+  connectors: OrbProviderConnectors,
+): Promise<ReadonlyMap<OrbConnection, Readonly<Record<string, string>>>> => {
+  const shown = connections.filter(
+    ({ providerId }) =>
+      connectors[providerId]?.fields.some(({ secret }) => !secret) === true,
+  );
+  if (shown.length === 0) return new Map();
+  const keyring = await runEffect(loadConfigEncryptionKeyring(bindings));
+  return new Map(
+    await Promise.all(
+      shown.map(async (connection) => {
+        const fields = (connectors[connection.providerId]?.fields ?? [])
+          .filter(({ secret }) => !secret)
+          .map(({ id }) => id);
+        const found = await findConnection(db, connection);
+        const credentials =
+          found === undefined
+            ? {}
+            : await decryptOrbCredentials(keyring, found.stored).catch(
+                () => ({}),
+              );
+        return [
+          connection,
+          Object.fromEntries(
+            Object.entries(credentials).filter(([id]) => fields.includes(id)),
+          ),
+        ] as const;
+      }),
+    ),
+  );
 };
 
 const listData = async (
   bindings: Bindings,
+  db: D1Database,
   target: ScopeTarget,
   scope: OrbScopeContext,
   connectors: OrbProviderConnectors,
@@ -241,6 +309,13 @@ const listData = async (
   const accountNamed = accountDeploymentProviders(deploymentOrbs);
   const recipes = await orbProviderRecipes(connectors);
   const own = target.scope === "personal" ? scope.personal : scope.workspace;
+  const shownWorkspace = target.scope === "personal" ? scope.workspace : [];
+  const values = await connectionValues(
+    bindings,
+    db,
+    [...own, ...shownWorkspace],
+    connectors,
+  );
   const providers: Array<OrbProviderData> = (plugin?.providers ?? []).flatMap(
     (provider) => {
       const id = provider.id as ExecutionProviderId;
@@ -281,6 +356,23 @@ const listData = async (
         !(connector !== undefined && (localRuntime || adapters.has(id)))
       )
         return [];
+      const context: ConnectionContext = {
+        recipes,
+        connectors,
+        localRuntime,
+        sizeIds,
+        providerName: provider.displayName,
+        values,
+      };
+      const ofProvider = (connections: ReadonlyArray<OrbConnection>) =>
+        connections
+          .filter(({ providerId }) => providerId === id)
+          .flatMap((connection) => {
+            const data = connectionData(connection, context);
+            return data === null ? [] : [data];
+          });
+      const connections = ofProvider(own);
+      const workspaceConnections = ofProvider(shownWorkspace);
       return [
         {
           id,
@@ -303,23 +395,11 @@ const listData = async (
             ? (provider.pauseResumePreserves ?? null)
             : null,
           deployment,
-          connection: connectionData(
-            own.find(({ providerId }) => providerId === id),
-            recipes,
-            connectors,
-            localRuntime,
-            sizeIds,
-          ),
-          workspaceConnection:
-            target.scope === "personal"
-              ? connectionData(
-                  scope.workspace.find(({ providerId }) => providerId === id),
-                  recipes,
-                  connectors,
-                  localRuntime,
-                  sizeIds,
-                )
-              : null,
+          connection: connections[0] ?? null,
+          workspaceConnection: workspaceConnections[0] ?? null,
+          multipleConnections: connector?.multipleConnections === true,
+          connections,
+          workspaceConnections,
         },
       ];
     },
@@ -386,6 +466,21 @@ const listData = async (
         scope: member.scope,
         account: member.account,
         status: member.status,
+        // Only a provider that takes several connections names them.
+        ...(member.connectionId === undefined ||
+        connectors[member.providerId]?.multipleConnections !== true
+          ? {}
+          : {
+              connectionId: member.connectionId,
+              connectionName:
+                member.name ??
+                plugin?.providers.find(({ id }) => id === member.providerId)
+                  ?.displayName ??
+                member.providerId,
+            }),
+        ...(member.full === undefined || member.full.size === 0
+          ? {}
+          : { fullSizes: [...member.full] as Array<RunnerProfileId> }),
         ...(member.namedSizes === true ? { namedSizes: true as const } : {}),
         ...(presented?.displayName === undefined
           ? {}
@@ -615,7 +710,12 @@ const pauseOrbsOnRemovedConnection = async (
     const credentials = await decryptOrbCredentials(keyring, found.stored);
     await pauseConnectionOrbs(
       db,
-      { scope: key.scope, targetId: key.targetId, providerId: key.providerId },
+      {
+        scope: key.scope,
+        targetId: key.targetId,
+        providerId: key.providerId,
+        connectionId: connectionIdOf(key),
+      },
       (sandboxId) => pause(credentials, sandboxId),
     );
   } catch (cause) {
@@ -624,6 +724,45 @@ const pauseOrbsOnRemovedConnection = async (
       providerId: key.providerId,
       error: cause instanceof Error ? cause.message : String(cause),
     });
+  }
+};
+
+const providerDisplayName = (connector: OrbProviderConnector) =>
+  findPlugin("execution")?.providers.find(
+    ({ id }) => id === connector.providerId,
+  )?.displayName ?? connector.providerId;
+
+/**
+ * A new connection's name when its person gave none: a self-hosted
+ * server's host (its URL field), else the provider's name.
+ */
+const defaultConnectionName = (
+  connector: OrbProviderConnector,
+  credentials: Readonly<Record<string, string>>,
+) => {
+  for (const { id, secret } of connector.fields) {
+    const value = credentials[id];
+    if (secret || value === undefined || !URL.canParse(value)) continue;
+    const host = new URL(value).host;
+    if (host.length > 0) return host.slice(0, 64);
+  }
+  return providerDisplayName(connector);
+};
+
+/** `name`, numbered when another connection of the provider has it. */
+const freeConnectionName = (
+  connections: ReadonlyArray<OrbConnection>,
+  providerName: string,
+  name: string,
+) => {
+  const taken = new Set(
+    connections.map((connection) =>
+      (connection.name ?? providerName).toLowerCase(),
+    ),
+  );
+  for (let number = 1; ; number += 1) {
+    const candidate = number === 1 ? name : `${name.slice(0, 60)} ${number}`;
+    if (!taken.has(candidate.toLowerCase())) return candidate;
   }
 };
 
@@ -686,6 +825,7 @@ const mount = (
       );
       return listData(
         c.env,
+        db,
         target,
         scope,
         connectors,
@@ -697,119 +837,397 @@ const mount = (
     }),
   );
 
+  /** The list after a change, as every mutation answers. */
+  const listAfter = async (
+    c: Context<AppEnv>,
+    db: D1Database,
+    target: ScopeTarget,
+  ) =>
+    listData(
+      c.env,
+      db,
+      target,
+      await loadScope(db, c.get("principal").userId, null, target),
+      connectors,
+      await presentation(c.env),
+      await hiddenOrbProviders(c.env, c.get("principal")),
+      await closedOrbProviders(c.env, c.get("principal").userId),
+      await registeredOrbsUnavailableNotice(c.env, c.get("principal").userId),
+    );
+
+  /** The scope a mutation acts in, refused unless its person may change it. */
+  const mutationTarget = async (
+    c: Context<AppEnv>,
+    db: D1Database,
+    action: string,
+  ) => {
+    const target = await resolveTarget(c, db);
+    const scope = await loadScope(db, c.get("principal").userId, null, target);
+    if (!target.canUpdate) {
+      audit(c, target, action, "rejected");
+      throw new OrbProviderFailure("ORB_PROVIDER_SETTINGS_FORBIDDEN", 403);
+    }
+    return { target, scope };
+  };
+
   /**
-   * Saves a connection: the provider verifies the credentials in this
-   * request, then the connection's object prepares the account.
+   * Saves a connection's credentials, name, and sizes: the provider verifies
+   * the credentials in this request, then the connection's object prepares
+   * the account for the sizes it offers.
    */
+  const saveConnection = async (
+    c: Context<AppEnv>,
+    db: D1Database,
+    target: ScopeTarget,
+    connector: OrbProviderConnector,
+    key: OrbConnectionKey,
+    input: {
+      readonly credentials: Readonly<Record<string, string>>;
+      /** A secret field left out keeps its saved value. */
+      readonly keepSecrets: boolean;
+      readonly existing: Awaited<ReturnType<typeof findConnection>>;
+      readonly name: string | null;
+      readonly sizes: ReadonlyArray<string> | null;
+      /**
+       * Adds the connection: when its key is taken meanwhile (two first
+       * Adds at once), it is saved under `retryKey` instead of replacing it.
+       */
+      readonly retryKey?: OrbConnectionKey;
+    },
+  ) => {
+    const keyring = await runEffect(loadConfigEncryptionKeyring(c.env));
+    const saved =
+      input.existing === undefined
+        ? {}
+        : await decryptOrbCredentials(keyring, input.existing.stored).catch(
+            () => ({}),
+          );
+    // A saved secret is sent only where it was saved: a change to a
+    // non-secret field (a self-hosted server's API URL, set, changed, or
+    // cleared) needs the secret again, or the key would reach a server its
+    // owner never chose.
+    const sameServer = connector.fields.every(
+      ({ id, secret }) =>
+        secret ||
+        input.credentials[id] ===
+          (saved as Record<string, string | undefined>)[id],
+    );
+    const kept = Object.fromEntries(
+      connector.fields.flatMap(({ id, secret }) => {
+        const value = (saved as Record<string, string | undefined>)[id];
+        return input.keepSecrets &&
+          sameServer &&
+          secret &&
+          value !== undefined &&
+          !(id in input.credentials)
+          ? [[id, value] as const]
+          : [];
+      }),
+    );
+    const credentials = {
+      ...kept,
+      ...input.credentials,
+      ...(await generatedCredentials(keyring, input.existing, connector)),
+    };
+    // The provider's fields only, each required one filled in.
+    const fieldIds = connector.fields.map(({ id }) => id);
+    const submitted = Object.keys(credentials).filter(
+      (id) => !(id in (connector.generatedFields ?? {})),
+    );
+    if (
+      !submitted.every((id) => fieldIds.includes(id)) ||
+      !connector.fields.every(
+        ({ id, optional }) => optional === true || submitted.includes(id),
+      )
+    )
+      throw new OrbProviderFailure("INVALID_ORB_PROVIDER_REQUEST", 400);
+    const localRuntime = isLocalRuntime(c.env);
+    let preparation = unpreparedConnection;
+    const recipe = localRuntime ? null : await connector.recipe();
+    if (recipe !== null)
+      try {
+        preparation = await connector.start(
+          credentials,
+          recipe,
+          input.sizes === null ? {} : { sizes: input.sizes },
+        );
+      } catch (cause) {
+        if (cause instanceof OrbProviderCredentialsRejected) {
+          audit(c, target, "orb-provider.connection.set", "rejected");
+          throw new OrbProviderFailure(
+            "ORB_PROVIDER_CREDENTIALS_REJECTED",
+            400,
+            cause.detail,
+          );
+        }
+        orbProvidersLogger.warn("Orb provider verification failed.", {
+          event: "orb_connection_start_failed",
+          scope: target.scope,
+          provider: connector.providerId,
+          error:
+            cause instanceof Error ? cause.message.slice(0, 200) : "unknown",
+        });
+        throw new OrbProviderFailure("ORB_PROVIDER_SETTINGS_UNAVAILABLE", 503);
+      }
+    // New credentials for the same account keep the version new Threads
+    // use until these are ready (a token rotation stops nothing).
+    const existing = input.existing;
+    const served =
+      existing === undefined ||
+      preparation.status === "ready" ||
+      existing.connection.account === null ||
+      existing.connection.account !== preparation.account
+        ? null
+        : servedVersion(existing.connection, connector);
+    const put = async (saving: OrbConnectionKey) =>
+      (
+        await putConnectionStatement(db, saving, {
+          envelope: await encryptOrbCredentials(keyring, saving, credentials),
+          configuredAt: new Date().toISOString(),
+          recipe,
+          preparation,
+          served,
+          name: input.name,
+          sizes: input.sizes,
+          onlyNew: input.retryKey !== undefined,
+        }).run()
+      ).meta.changes === 1;
+    let savedKey = key;
+    if (!(await put(key))) {
+      if (input.retryKey === undefined || !(await put(input.retryKey)))
+        throw new OrbProviderFailure("ORB_PROVIDER_SETTINGS_UNAVAILABLE", 503);
+      savedKey = input.retryKey;
+    }
+    if (preparation.status === "preparing")
+      await schedulePreparation(c.env, savedKey);
+    audit(c, target, "orb-provider.connection.set", "success");
+  };
+
+  /**
+   * The sizes a request offers, checked against the provider's: null (every
+   * size) when it names none or names them all.
+   */
+  const offeredSizes = async (
+    c: Context<AppEnv>,
+    connector: OrbProviderConnector,
+    sizes: ReadonlyArray<string> | undefined,
+  ): Promise<ReadonlyArray<string> | null | undefined> => {
+    if (sizes === undefined) return undefined;
+    if (connector.multipleConnections !== true)
+      throw new OrbProviderFailure("INVALID_ORB_PROVIDER_REQUEST", 400);
+    const providerSizes = (
+      await runEffect(loadRunnerProfileCatalog(c.env))
+    ).configuration.profiles
+      .filter(
+        ({ adapter, runsAs }) =>
+          adapter === connector.providerId && runsAs === undefined,
+      )
+      .map(({ id }) => id as string);
+    if (!sizes.every((size) => providerSizes.includes(size)))
+      throw new OrbProviderFailure("INVALID_ORB_PROVIDER_REQUEST", 400);
+    return providerSizes.every((size) => sizes.includes(size))
+      ? null
+      : providerSizes.filter((size) => sizes.includes(size));
+  };
+
+  /** Two connections of one provider in a scope never share a name. */
+  const assertNameFree = (
+    scope: OrbScopeContext,
+    target: ScopeTarget,
+    connector: OrbProviderConnector,
+    name: string,
+    connectionId: string | undefined,
+  ) => {
+    const providerName = providerDisplayName(connector);
+    const taken = (
+      target.scope === "personal" ? scope.personal : scope.workspace
+    )
+      .filter(
+        (connection) =>
+          connection.providerId === connector.providerId &&
+          connection.connectionId !== connectionId,
+      )
+      .some(
+        (connection) =>
+          (connection.name ?? providerName).toLowerCase() ===
+          name.toLowerCase(),
+      );
+    if (taken)
+      throw new OrbProviderFailure("INVALID_ORB_PROVIDER_REQUEST", 400);
+  };
+
+  /** The connection a named-connection route addresses. */
+  const connectionParams = (c: Context<AppEnv>) => {
+    const params = Schema.decodeUnknownOption(
+      OrbProviderConnectionParamsSchema,
+    )({
+      providerId: c.req.param("providerId"),
+      connectionId: c.req.param("connectionId"),
+    });
+    if (Option.isNone(params))
+      throw new OrbProviderFailure("INVALID_ORB_PROVIDER_REQUEST", 400);
+    return params.value.connectionId;
+  };
+
+  /** Saves the scope's first connection (the one every scope had before names). */
   router.put("/:providerId/connection", (c) =>
     respond(c, async () => {
       const body = await decodeBody(c, SetOrbProviderConnectionRequestSchema);
       const db = await database(c);
-      const target = await resolveTarget(c, db);
+      const { target } = await mutationTarget(
+        c,
+        db,
+        "orb-provider.connection.set",
+      );
       const connector = await connectableProvider(c, connectors, true);
-      const userId = c.get("principal").userId;
-      await loadScope(db, userId, null, target);
-      if (!target.canUpdate) {
-        audit(c, target, "orb-provider.connection.set", "rejected");
-        throw new OrbProviderFailure("ORB_PROVIDER_SETTINGS_FORBIDDEN", 403);
-      }
-      // The provider's fields only, each required one filled in.
-      const fieldIds = connector.fields.map(({ id }) => id);
-      const submitted = Object.keys(body.credentials);
-      if (
-        !submitted.every((id) => fieldIds.includes(id)) ||
-        !connector.fields.every(
-          ({ id, optional }) => optional === true || submitted.includes(id),
-        )
-      )
-        throw new OrbProviderFailure("INVALID_ORB_PROVIDER_REQUEST", 400);
       const key: OrbConnectionKey = {
         scope: target.scope,
         targetId: target.targetId,
         providerId: connector.providerId,
       };
-      const keyring = await runEffect(loadConfigEncryptionKeyring(c.env));
       const existing = await findConnection(db, key);
-      const credentials = {
-        ...body.credentials,
-        ...(await generatedCredentials(keyring, existing, connector)),
-      };
-      const localRuntime = isLocalRuntime(c.env);
-      let preparation = unpreparedConnection;
-      const recipe = localRuntime ? null : await connector.recipe();
-      if (recipe !== null)
-        try {
-          preparation = await connector.start(credentials, recipe);
-        } catch (cause) {
-          if (cause instanceof OrbProviderCredentialsRejected) {
-            audit(c, target, "orb-provider.connection.set", "rejected");
-            throw new OrbProviderFailure(
-              "ORB_PROVIDER_CREDENTIALS_REJECTED",
-              400,
-              cause.detail,
-            );
-          }
-          orbProvidersLogger.warn("Orb provider verification failed.", {
-            event: "orb_connection_start_failed",
-            scope: target.scope,
-            provider: connector.providerId,
-            error:
-              cause instanceof Error ? cause.message.slice(0, 200) : "unknown",
-          });
-          throw new OrbProviderFailure(
-            "ORB_PROVIDER_SETTINGS_UNAVAILABLE",
-            503,
-          );
-        }
-      // New credentials for the same account keep the version new Threads
-      // use until these are ready (a token rotation stops nothing).
-      const served =
-        existing === undefined ||
-        preparation.status === "ready" ||
-        existing.connection.account === null ||
-        existing.connection.account !== preparation.account
-          ? null
-          : servedVersion(existing.connection, connector);
-      const envelope = await encryptOrbCredentials(keyring, key, credentials);
-      await putConnectionStatement(db, key, {
-        envelope,
-        configuredAt: new Date().toISOString(),
-        recipe,
-        preparation,
-        served,
-      }).run();
-      if (preparation.status === "preparing")
-        await schedulePreparation(c.env, key);
-      audit(c, target, "orb-provider.connection.set", "success");
-      return listData(
-        c.env,
-        target,
-        await loadScope(db, userId, null, target),
-        connectors,
-        await presentation(c.env),
-        await hiddenOrbProviders(c.env, c.get("principal")),
-        await closedOrbProviders(c.env, c.get("principal").userId),
-        await registeredOrbsUnavailableNotice(c.env, c.get("principal").userId),
+      // This route replaces the credentials: every field as submitted.
+      await saveConnection(c, db, target, connector, key, {
+        credentials: body.credentials,
+        keepSecrets: false,
+        existing,
+        name: existing?.connection.name ?? null,
+        sizes: existing?.connection.sizes ?? null,
+      });
+      return listAfter(c, db, target);
+    }),
+  );
+
+  /** Adds a connection of a provider a scope can connect more than once. */
+  router.post("/:providerId/connections", (c) =>
+    respond(c, async () => {
+      const body = await decodeBody(
+        c,
+        CreateOrbProviderConnectionRequestSchema,
       );
+      const db = await database(c);
+      const { target, scope } = await mutationTarget(
+        c,
+        db,
+        "orb-provider.connection.set",
+      );
+      const connector = await connectableProvider(c, connectors, true);
+      const own = (
+        target.scope === "personal" ? scope.personal : scope.workspace
+      ).filter(({ providerId }) => providerId === connector.providerId);
+      // Only a provider that takes several adds a second one; a scope's
+      // first connection keeps the provider's ID, as before names.
+      if (own.length > 0 && connector.multipleConnections !== true)
+        throw new OrbProviderFailure("INVALID_ORB_PROVIDER_REQUEST", 400);
+      const first = !own.some(
+        ({ connectionId }) => connectionId === connector.providerId,
+      );
+      const owner = {
+        scope: target.scope,
+        targetId: target.targetId,
+        providerId: connector.providerId,
+      };
+      const generated: OrbConnectionKey = {
+        ...owner,
+        connectionId: newConnectionId(),
+      };
+      const key: OrbConnectionKey = first
+        ? { ...owner, connectionId: connector.providerId }
+        : generated;
+      const name =
+        body.name ??
+        freeConnectionName(
+          own,
+          providerDisplayName(connector),
+          defaultConnectionName(connector, body.credentials),
+        );
+      assertNameFree(scope, target, connector, name, undefined);
+      await saveConnection(c, db, target, connector, key, {
+        credentials: body.credentials,
+        keepSecrets: false,
+        existing: undefined,
+        name,
+        sizes: (await offeredSizes(c, connector, body.sizes)) ?? null,
+        // Never replaces a connection: another first Add that won takes
+        // the provider's ID, and this one gets its own.
+        retryKey: generated,
+      });
+      return listAfter(c, db, target);
+    }),
+  );
+
+  /**
+   * Changes a connection: new credentials or sizes prepare it again, while
+   * its Threads keep the version they pinned; a new name alone does not.
+   */
+  router.put("/:providerId/connections/:connectionId", (c) =>
+    respond(c, async () => {
+      const body = await decodeBody(
+        c,
+        UpdateOrbProviderConnectionRequestSchema,
+      );
+      const db = await database(c);
+      const { target, scope } = await mutationTarget(
+        c,
+        db,
+        "orb-provider.connection.set",
+      );
+      const connector = await connectableProvider(c, connectors, true);
+      const key: OrbConnectionKey = {
+        scope: target.scope,
+        targetId: target.targetId,
+        providerId: connector.providerId,
+        connectionId: connectionParams(c),
+      };
+      const existing = await findConnection(db, key);
+      if (existing === undefined)
+        throw new OrbProviderFailure("INVALID_ORB_PROVIDER_REQUEST", 400);
+      if (body.name !== undefined)
+        assertNameFree(scope, target, connector, body.name, key.connectionId);
+      const name =
+        body.name === undefined ? existing.connection.name : body.name;
+      const sizes = await offeredSizes(c, connector, body.sizes);
+      const sameSizes =
+        sizes === undefined ||
+        JSON.stringify(sizes) === JSON.stringify(existing.connection.sizes);
+      if (body.credentials === undefined && sameSizes) {
+        await renameConnectionStatement(db, key, name).run();
+        audit(c, target, "orb-provider.connection.rename", "success");
+        return listAfter(c, db, target);
+      }
+      const keyring = await runEffect(loadConfigEncryptionKeyring(c.env));
+      // Without new credentials the saved ones prepare the new sizes.
+      const credentials =
+        body.credentials ??
+        (await decryptOrbCredentials(keyring, existing.stored).catch(() => {
+          throw new OrbProviderFailure("INVALID_ORB_PROVIDER_REQUEST", 400);
+        }));
+      await saveConnection(c, db, target, connector, key, {
+        credentials,
+        keepSecrets: true,
+        existing,
+        name,
+        sizes: sizes === undefined ? existing.connection.sizes : sizes,
+      });
+      return listAfter(c, db, target);
     }),
   );
 
   /** Prepares a failed connection again with the credentials it has. */
-  router.post("/:providerId/connection/retry", (c) =>
+  const retry = (c: Context<AppEnv>, connectionId: string | undefined) =>
     respond(c, async () => {
       const db = await database(c);
-      const target = await resolveTarget(c, db);
+      const { target } = await mutationTarget(
+        c,
+        db,
+        "orb-provider.connection.retry",
+      );
       const connector = await connectableProvider(c, connectors, true);
-      const userId = c.get("principal").userId;
-      await loadScope(db, userId, null, target);
-      if (!target.canUpdate) {
-        audit(c, target, "orb-provider.connection.retry", "rejected");
-        throw new OrbProviderFailure("ORB_PROVIDER_SETTINGS_FORBIDDEN", 403);
-      }
       const key: OrbConnectionKey = {
         scope: target.scope,
         targetId: target.targetId,
         providerId: connector.providerId,
+        ...(connectionId === undefined ? {} : { connectionId }),
       };
       // A failed connection prepares again; so does a ready one whose
       // account could not run every size (Check again after a plan
@@ -823,34 +1241,27 @@ const mount = (
       )
         await schedulePreparation(c.env, key);
       audit(c, target, "orb-provider.connection.retry", "success");
-      return listData(
-        c.env,
-        target,
-        await loadScope(db, userId, null, target),
-        connectors,
-        await presentation(c.env),
-        await hiddenOrbProviders(c.env, c.get("principal")),
-        await closedOrbProviders(c.env, c.get("principal").userId),
-        await registeredOrbsUnavailableNotice(c.env, c.get("principal").userId),
-      );
-    }),
+      return listAfter(c, db, target);
+    });
+  router.post("/:providerId/connection/retry", (c) => retry(c, undefined));
+  router.post("/:providerId/connections/:connectionId/retry", (c) =>
+    retry(c, connectionParams(c)),
   );
 
-  router.delete("/:providerId/connection", (c) =>
+  const remove = (c: Context<AppEnv>, connectionId: string | undefined) =>
     respond(c, async () => {
       const db = await database(c);
-      const target = await resolveTarget(c, db);
+      const { target } = await mutationTarget(
+        c,
+        db,
+        "orb-provider.connection.delete",
+      );
       const connector = await connectableProvider(c, connectors);
-      const userId = c.get("principal").userId;
-      await loadScope(db, userId, null, target);
-      if (!target.canUpdate) {
-        audit(c, target, "orb-provider.connection.delete", "rejected");
-        throw new OrbProviderFailure("ORB_PROVIDER_SETTINGS_FORBIDDEN", 403);
-      }
       const key: OrbConnectionKey = {
         scope: target.scope,
         targetId: target.targetId,
         providerId: connector.providerId,
+        ...(connectionId === undefined ? {} : { connectionId }),
       };
       // Orbs still running on this key are paused with it now: once it is
       // gone nothing can pause them, and the provider bills them on.
@@ -859,17 +1270,11 @@ const mount = (
       // operation; what preparation made stays in the owner's account.
       await deleteConnectionStatement(db, key).run();
       audit(c, target, "orb-provider.connection.delete", "success");
-      return listData(
-        c.env,
-        target,
-        await loadScope(db, userId, null, target),
-        connectors,
-        await presentation(c.env),
-        await hiddenOrbProviders(c.env, c.get("principal")),
-        await closedOrbProviders(c.env, c.get("principal").userId),
-        await registeredOrbsUnavailableNotice(c.env, c.get("principal").userId),
-      );
-    }),
+      return listAfter(c, db, target);
+    });
+  router.delete("/:providerId/connection", (c) => remove(c, undefined));
+  router.delete("/:providerId/connections/:connectionId", (c) =>
+    remove(c, connectionParams(c)),
   );
 };
 
@@ -935,6 +1340,7 @@ export const makeWorkspaceOrbProviderRoutes = (
       );
       return listData(
         c.env,
+        db,
         target,
         await loadScope(db, principal.userId, null, target),
         connectors,

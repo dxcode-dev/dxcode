@@ -173,14 +173,68 @@ export type ModelConnectionHeader = typeof ModelConnectionHeader.Type;
  * differs from the canonical catalog id. An empty list means the connection
  * serves its provider's whole catalog.
  */
+const SpecTokens = Schema.Number.check(
+  Schema.isInt(),
+  Schema.isBetween({ minimum: 1, maximum: 100_000_000 }),
+);
+const SpecPrice = Schema.Number.check(
+  Schema.isBetween({ minimum: 0, maximum: 1_000_000 }),
+);
+
+/**
+ * What a person says about a model their Custom URL serves: its limits,
+ * abilities, and list price in USD per 1M tokens (cached input and cache
+ * writes default to the input price). It replaces the catalog's entry, or
+ * dx's assumed limits for a model no catalog lists.
+ */
+export const ConnectionModelSpec = Schema.Struct({
+  contextWindow: SpecTokens,
+  maxTokens: SpecTokens,
+  reasoning: Schema.Boolean,
+  vision: Schema.Boolean,
+  price: Schema.Struct({
+    input: SpecPrice,
+    output: SpecPrice,
+    cacheRead: Schema.optional(SpecPrice),
+    cacheWrite: Schema.optional(SpecPrice),
+  }),
+}).check(
+  Schema.makeFilter((spec) => spec.maxTokens <= spec.contextWindow, {
+    identifier: "ConnectionModelSpecOutput",
+    description: "The output limit fits in the context window.",
+  }),
+);
+
+export type ConnectionModelSpec = typeof ConnectionModelSpec.Type;
+
 export const ConnectionModel = Schema.Struct({
   canonical: ModelId,
   upstream: Schema.optional(
     Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
   ),
+  /** Custom URL models only. */
+  spec: Schema.optional(ConnectionModelSpec),
 });
 
 export type ConnectionModel = typeof ConnectionModel.Type;
+
+/**
+ * Provider segment a Custom URL model gets when typed without one:
+ * `subq-savant-1.4` is stored as `custom/subq-savant-1.4`, and dx sends
+ * `subq-savant-1.4` to the endpoint.
+ */
+export const CUSTOM_MODEL_PROVIDER = "custom";
+
+/**
+ * Limits dx assumes for a model no catalog lists, such as one a self-hosted
+ * endpoint serves through a Custom URL connection.
+ */
+export const UNLISTED_MODEL_CAPABILITIES = {
+  contextWindow: 128_000,
+  maxOutputTokens: 16_384,
+  reasoning: false,
+  vision: false,
+} as const;
 
 export const PersonalModelConnectionTarget = Schema.Struct({
   scope: Schema.Literal("personal"),
@@ -268,6 +322,17 @@ export const StoredModelConnection = Schema.Struct({
         identifier: "ModelConnectionModelsKind",
         description:
           "Custom connections declare their served models and provider connections their model mapping; an empty provider mapping serves the provider's whole catalog.",
+      },
+    ),
+  )
+  .check(
+    Schema.makeFilter(
+      (connection) =>
+        connection.kind === "custom" ||
+        connection.models.every((model) => model.spec === undefined),
+      {
+        identifier: "ModelConnectionSpecKind",
+        description: "Only Custom URL models carry a person's model details.",
       },
     ),
   )

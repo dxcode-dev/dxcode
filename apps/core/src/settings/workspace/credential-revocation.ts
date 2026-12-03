@@ -1,6 +1,6 @@
 import {
   type EnvironmentVariableId,
-  type GitIntegrationProvider,
+  GitIntegrationProvider,
   type IntegrationOwner,
   integrationCredentialReferenceFor,
   type McpServerId,
@@ -9,6 +9,12 @@ import { Effect, Schema } from "effect";
 import type { Bindings } from "../../http/types.js";
 import { settingsAuditLogger } from "../../logging.js";
 import {
+  type GitProviderClient,
+  IntegrationProviderRequestFailed,
+  type SettingsConnection,
+  type SourceControlShape,
+} from "../../source-control/source-control.js";
+import {
   type ConfigEncryptionKeyring,
   loadConfigEncryptionKeyring,
 } from "../config-encryption.js";
@@ -16,11 +22,6 @@ import {
   IntegrationCredentialVault,
   IntegrationCredentialVaultD1,
 } from "../integrations/credential-vault.js";
-import {
-  type GitProviderClient,
-  IntegrationProviderRequestFailed,
-  loadIntegrationProviderRegistry,
-} from "../integrations/provider-registry.js";
 import {
   createMcpOAuthFetch,
   McpOAuthFailed,
@@ -46,16 +47,17 @@ export interface WorkspaceCredentialRevoker {
 }
 
 export const workspaceCredentialRevoker = async (
-  bindings: Bindings,
+  bindings: Pick<Bindings, "DX_CONFIG_ENCRYPTION_KEYS">,
+  sourceControl: Pick<SourceControlShape, "connections">,
 ): Promise<WorkspaceCredentialRevoker> => {
   const keyring = await Effect.runPromise(
     loadConfigEncryptionKeyring(bindings).pipe(
       Effect.orElseSucceed(() => undefined),
     ),
   );
-  let registry: ReturnType<typeof loadIntegrationProviderRegistry> = [];
+  let connections: ReadonlyArray<SettingsConnection> = [];
   try {
-    registry = loadIntegrationProviderRegistry(bindings);
+    connections = sourceControl.connections();
   } catch {
     // An unparsable provider configuration revokes nothing; each
     // connection's revocation is then audited as failed.
@@ -63,9 +65,8 @@ export const workspaceCredentialRevoker = async (
   return {
     keyring,
     integrationClient: (provider) =>
-      registry.find(
-        (registration) =>
-          registration.provider === provider && registration.available,
+      connections.find(
+        (connection) => connection.descriptor.provider === provider,
       )?.client,
     mcpFetch: createMcpOAuthFetch(),
   };
@@ -109,7 +110,7 @@ const failing = (subject: Subject, reason: FailureReason): Revocation => ({
 
 const IntegrationRow = Schema.Struct({
   id: Schema.String,
-  provider: Schema.Literals(["github", "gitlab", "forgejo"]),
+  provider: GitIntegrationProvider,
   access_token_reference_id: Schema.String,
   refresh_token_reference_id: Schema.NullOr(Schema.String),
 });

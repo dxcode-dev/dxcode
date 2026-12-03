@@ -243,7 +243,8 @@ export const ensureInstallPluginOrb = async (
       .prepare(
         `UPDATE execution_workspace
             SET provider = ?, runner_profile_id = ?, account_scope = ?,
-                account_owner_id = ?, provider_account = ?, provider_template = ?
+                account_owner_id = ?, provider_account = ?, provider_template = ?,
+                account_connection_id = ?
           WHERE thread_id = ? AND state = 'uninitialized' AND account_scope IS NULL`,
       )
       .bind(
@@ -253,6 +254,7 @@ export const ensureInstallPluginOrb = async (
         pin.credentialOwnerId,
         pin.credentialAccount,
         pin.providerTemplate,
+        pin.credentialConnectionId ?? null,
         id,
       ),
   ]);

@@ -1,12 +1,24 @@
-import type { OrbProviderId } from "@dx/api";
+import type {
+  CreateOrbProviderConnectionRequest,
+  OrbProviderId,
+  UpdateOrbProviderConnectionRequest,
+} from "@dx/api";
 import {
+  CreatePersonalOrbProviderConnectionEndpoint,
+  CreateWorkspaceOrbProviderConnectionEndpoint,
   DeletePersonalOrbProviderConnectionEndpoint,
+  DeletePersonalOrbProviderNamedConnectionEndpoint,
   DeleteWorkspaceOrbProviderConnectionEndpoint,
+  DeleteWorkspaceOrbProviderNamedConnectionEndpoint,
   RetryPersonalOrbProviderConnectionEndpoint,
+  RetryPersonalOrbProviderNamedConnectionEndpoint,
   RetryWorkspaceOrbProviderConnectionEndpoint,
+  RetryWorkspaceOrbProviderNamedConnectionEndpoint,
   SetPersonalOrbProviderConnectionEndpoint,
   SetWorkspaceOrbProviderConnectionEndpoint,
   SetWorkspaceOrbProviderPolicyEndpoint,
+  UpdatePersonalOrbProviderConnectionEndpoint,
+  UpdateWorkspaceOrbProviderConnectionEndpoint,
 } from "@dx/api";
 import type { OrbProviderCredentials, UserId, WorkspaceSlug } from "@dx/domain";
 import { mutationOptions, type QueryClient } from "@tanstack/react-query";
@@ -58,6 +70,79 @@ const deleteOrbProviderConnection = async (
       })
   ).data;
 
+const createOrbProviderConnection = async (
+  target: PluginsTarget,
+  providerId: OrbProviderId,
+  body: CreateOrbProviderConnectionRequest,
+) =>
+  (target.scope === "personal"
+    ? await dxClient.call(CreatePersonalOrbProviderConnectionEndpoint, {
+        params: { providerId },
+        body,
+      })
+    : await dxClient.call(CreateWorkspaceOrbProviderConnectionEndpoint, {
+        params: { workspaceSlug: target.workspaceSlug, providerId },
+        body,
+      })
+  ).data;
+
+const updateOrbProviderConnection = async (
+  target: PluginsTarget,
+  providerId: OrbProviderId,
+  connectionId: string,
+  body: UpdateOrbProviderConnectionRequest,
+) =>
+  (target.scope === "personal"
+    ? await dxClient.call(UpdatePersonalOrbProviderConnectionEndpoint, {
+        params: { providerId, connectionId },
+        body,
+      })
+    : await dxClient.call(UpdateWorkspaceOrbProviderConnectionEndpoint, {
+        params: {
+          workspaceSlug: target.workspaceSlug,
+          providerId,
+          connectionId,
+        },
+        body,
+      })
+  ).data;
+
+const retryNamedConnection = async (
+  target: PluginsTarget,
+  providerId: OrbProviderId,
+  connectionId: string,
+) =>
+  (target.scope === "personal"
+    ? await dxClient.call(RetryPersonalOrbProviderNamedConnectionEndpoint, {
+        params: { providerId, connectionId },
+      })
+    : await dxClient.call(RetryWorkspaceOrbProviderNamedConnectionEndpoint, {
+        params: {
+          workspaceSlug: target.workspaceSlug,
+          providerId,
+          connectionId,
+        },
+      })
+  ).data;
+
+const deleteNamedConnection = async (
+  target: PluginsTarget,
+  providerId: OrbProviderId,
+  connectionId: string,
+) =>
+  (target.scope === "personal"
+    ? await dxClient.call(DeletePersonalOrbProviderNamedConnectionEndpoint, {
+        params: { providerId, connectionId },
+      })
+    : await dxClient.call(DeleteWorkspaceOrbProviderNamedConnectionEndpoint, {
+        params: {
+          workspaceSlug: target.workspaceSlug,
+          providerId,
+          connectionId,
+        },
+      })
+  ).data;
+
 const setOrbProviderWorkspacePolicy = async (
   workspaceSlug: WorkspaceSlug,
   allowPersonalKeysOnWorkspaceProjects: boolean,
@@ -78,6 +163,22 @@ export type OrbProviderAction =
   | { readonly type: "retry"; readonly providerId: OrbProviderId }
   | { readonly type: "disconnect"; readonly providerId: OrbProviderId }
   | {
+      readonly type: "add-connection";
+      readonly providerId: OrbProviderId;
+      readonly body: CreateOrbProviderConnectionRequest;
+    }
+  | {
+      readonly type: "update-connection";
+      readonly providerId: OrbProviderId;
+      readonly connectionId: string;
+      readonly body: UpdateOrbProviderConnectionRequest;
+    }
+  | {
+      readonly type: "retry-connection" | "remove-connection";
+      readonly providerId: OrbProviderId;
+      readonly connectionId: string;
+    }
+  | {
       readonly type: "policy";
       readonly allowPersonalKeysOnWorkspaceProjects: boolean;
     };
@@ -94,6 +195,31 @@ const mutate = (target: PluginsTarget, action: OrbProviderAction) => {
       return retryOrbProviderConnection(target, action.providerId);
     case "disconnect":
       return deleteOrbProviderConnection(target, action.providerId);
+    case "add-connection":
+      return createOrbProviderConnection(
+        target,
+        action.providerId,
+        action.body,
+      );
+    case "update-connection":
+      return updateOrbProviderConnection(
+        target,
+        action.providerId,
+        action.connectionId,
+        action.body,
+      );
+    case "retry-connection":
+      return retryNamedConnection(
+        target,
+        action.providerId,
+        action.connectionId,
+      );
+    case "remove-connection":
+      return deleteNamedConnection(
+        target,
+        action.providerId,
+        action.connectionId,
+      );
     case "policy":
       if (target.scope !== "workspace")
         throw new Error("Orb provider policy requires a workspace target.");

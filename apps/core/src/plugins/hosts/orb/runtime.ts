@@ -16,6 +16,7 @@ import {
   type PluginHostDependencies,
   pluginCallMs,
 } from "../../worker-host/host.js";
+import { refusedFromAnswer } from "../../worker-host/refusal.js";
 import {
   COMMAND_TIMEOUT_MS,
   HANDLER_TIMEOUT_MS,
@@ -29,6 +30,7 @@ import {
   SHELL_RUNS_PER_CALL,
   shellCommandOf,
   shellProgramOf,
+  shellRunsRefusal,
   shellWorkdirOf,
 } from "../../worker-host/shell.js";
 import { withHost } from "../../worker-host/worker-calls.js";
@@ -146,10 +148,7 @@ export class OrbCapabilities extends RpcTarget implements OrbCapabilityTarget {
     ) as Record<string, unknown>;
     let command = shellCommandOf(request.command);
     if (++this.#shellRuns > SHELL_RUNS_PER_CALL)
-      throw new PluginShellRefused(
-        "limit_reached",
-        `A plugin call runs at most ${SHELL_RUNS_PER_CALL} commands.`,
-      );
+      throw new PluginShellRefused(shellRunsRefusal());
     this.#workspace ??= openThreadWorkspace(threadId);
     const sandbox = await this.#workspace;
     const checkout = sandbox.cwd.replace(/\/+$/, "");
@@ -219,8 +218,7 @@ export class OrbCapabilities extends RpcTarget implements OrbCapabilityTarget {
     // asks by this name and takes the admission itself, or an error.
     if (method === "shellAdmit") {
       const answer = await this.#admit(args[0]);
-      if ("refused" in answer)
-        throw new PluginShellRefused(answer.refused, answer.message);
+      if ("refused" in answer) throw refusedFromAnswer(answer);
       return answer.value;
     }
     if (method !== "call")

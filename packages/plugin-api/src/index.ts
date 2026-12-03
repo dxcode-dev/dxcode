@@ -6,6 +6,9 @@
 
 export { PLUGIN_HOOK_NAMES, type PluginHookName } from "./hook-names.js";
 export {
+  CONVERSATION_REPLY_REASONS,
+  ConversationReplyEvent,
+  type ConversationReplyReason,
   defineHook,
   PLUGIN_HOOKS,
   type PluginHookContext,
@@ -14,11 +17,18 @@ export {
   type PluginHookTimeout,
   pluginHook,
 } from "./hooks.js";
-export { PLUGIN_LIMITS, type PluginLimits } from "./limits.js";
+export {
+  type LimitRefusal,
+  limitRefusal,
+  PLUGIN_LIMITS,
+  type PluginLimit,
+  type PluginLimits,
+} from "./limits.js";
 export {
   DISPATCHER_REFUSALS,
   defineOperation,
   PLUGIN_REFUSALS,
+  type PlainRefusal,
   type PluginCallGrant,
   type PluginCallGrants,
   type PluginOperationArgument,

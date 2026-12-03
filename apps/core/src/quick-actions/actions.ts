@@ -1,7 +1,7 @@
 import { REPLY_OFFER_LIMIT, type ThreadQuickAction } from "@dx/api";
 import type { Bindings } from "../http/types.js";
 import { agentModelLogger } from "../logging.js";
-import { plainPreview } from "../notifications/plain-preview.js";
+import { plainPreview } from "../notifications/notifications.js";
 import {
   finalReplyText,
   type HistoryMessage,

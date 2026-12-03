@@ -22,6 +22,10 @@ import {
   bundledPluginsOffSql,
   decodeBundledPluginsOff,
 } from "../plugins/bundled-access.js";
+import {
+  bindingGrantLive,
+  memberGrantLive,
+} from "../source-control/source-control.js";
 
 const ThreadRow = Schema.Struct({
   id: Schema.String,
@@ -368,7 +372,8 @@ export const ThreadRepositoryD1 = Layer.effect(
                                account_scope = ${executionPin.credentialScope},
                                account_owner_id = ${executionPin.credentialOwnerId},
                                provider_account = ${executionPin.credentialAccount},
-                               provider_template = ${executionPin.providerTemplate}
+                               provider_template = ${executionPin.providerTemplate},
+                               account_connection_id = ${executionPin.credentialConnectionId ?? null}
                          WHERE thread_id = ${encoded.id}
                            AND state = 'uninitialized'
                            AND account_scope IS NULL
@@ -521,49 +526,11 @@ export const ThreadRepositoryD1 = Layer.effect(
                              AND binding.authorization_epoch = ${authority.authorizationEpoch}
                              AND binding.installation_epoch = ${authority.installationEpoch}
                              AND binding.policy_revision = ${authority.policyRevision}
-                             AND (binding.provider = 'bitbucket' OR COALESCE((SELECT epoch FROM github_authorization_epoch
-                               WHERE subject_kind = 'owner-grant'
-                                 AND subject_id = binding.owner_grant_id), 1)
-                               = binding.authorization_epoch)
-                             AND (binding.provider = 'bitbucket' OR COALESCE((SELECT epoch FROM github_authorization_epoch
-                               WHERE subject_kind = 'installation'
-                                 AND subject_id = binding.installation_id), 1)
-                               = binding.installation_epoch)
                              AND CASE WHEN binding.owner_scope = 'workspace'
                                THEN COALESCE((SELECT revision FROM workspace_policy
                                  WHERE workspace_id = binding.owner_id), 0) ELSE 0 END
                                = binding.policy_revision
-                             AND ((binding.provider = 'github' AND EXISTS (
-                               SELECT 1 FROM github_owner_grant AS grant_row
-                               JOIN github_installation AS installation
-                                 ON installation.installation_id = grant_row.installation_id
-                               JOIN github_installation_repository AS entitlement
-                                 ON entitlement.installation_id = grant_row.installation_id
-                                AND entitlement.provider_repository_id = binding.provider_repository_id
-                               WHERE grant_row.id = binding.owner_grant_id
-                                 AND grant_row.status = 'active'
-                                 AND installation.status = 'active'
-                                 AND entitlement.entitled = 1
-                                 AND (grant_row.repository_scope = 'installation' OR EXISTS (
-                                   SELECT 1 FROM github_owner_repository_selection AS selection
-                                    WHERE selection.owner_grant_id = grant_row.id
-                                      AND selection.provider_repository_id = entitlement.provider_repository_id))
-                             )) OR (binding.provider = 'bitbucket'
-                               AND binding.owner_scope = 'personal'
-                               AND binding.installation_id IS NULL
-                               AND binding.installation_epoch = 0
-                               AND binding.policy_revision = 0
-                               AND EXISTS (
-                                 SELECT 1 FROM bitbucket_connection AS connection
-                                 JOIN bitbucket_repository AS entitlement
-                                   ON entitlement.connection_id = connection.id
-                                  AND entitlement.repository_id = binding.provider_repository_id
-                                  AND entitlement.workspace_id = binding.provider_workspace_id
-                                WHERE connection.id = binding.owner_grant_id
-                                  AND connection.user_id = binding.owner_id
-                                  AND connection.status = 'active'
-                                  AND connection.authorization_epoch = binding.authorization_epoch
-                               )))
+                             AND ${bindingGrantLive(sql)}
                              ) OR (
                              -- Another member of a workspace Project's workspace
                              -- clones through their own live connection.
@@ -577,42 +544,13 @@ export const ThreadRepositoryD1 = Layer.effect(
                                  AND member.userId = ${encoded.ownerUserId}
                                  AND organization.lifecycleState = 'active')
                              AND ${authority.policyRevision} = 0
-                             AND ((binding.provider = 'github' AND EXISTS (
-                               SELECT 1 FROM github_owner_grant AS grant_row
-                               JOIN github_installation AS installation
-                                 ON installation.installation_id = grant_row.installation_id
-                               JOIN github_installation_repository AS entitlement
-                                 ON entitlement.installation_id = grant_row.installation_id
-                                AND entitlement.provider_repository_id = binding.provider_repository_id
-                               WHERE grant_row.id = ${authority.grantId}
-                                 AND grant_row.installation_id = ${authority.installationId ?? null}
-                                 AND grant_row.owner_scope = 'personal'
-                                 AND grant_row.owner_id = ${encoded.ownerUserId}
-                                 AND grant_row.status = 'active'
-                                 AND installation.status = 'active'
-                                 AND entitlement.entitled = 1
-                                 AND (grant_row.repository_scope = 'installation' OR EXISTS (
-                                   SELECT 1 FROM github_owner_repository_selection AS selection
-                                    WHERE selection.owner_grant_id = grant_row.id
-                                      AND selection.provider_repository_id = entitlement.provider_repository_id))
-                                 AND COALESCE((SELECT epoch FROM github_authorization_epoch
-                                   WHERE subject_kind = 'owner-grant'
-                                     AND subject_id = grant_row.id), 1)
-                                   = ${authority.authorizationEpoch}
-                                 AND COALESCE((SELECT epoch FROM github_authorization_epoch
-                                   WHERE subject_kind = 'installation'
-                                     AND subject_id = grant_row.installation_id), 1)
-                                   = ${authority.installationEpoch}
-                             )) OR (binding.provider = 'bitbucket'
-                               AND ${authority.installationId ?? null} IS NULL
-                               AND ${authority.installationEpoch} = 0
-                               AND EXISTS (
-                                 SELECT 1 FROM bitbucket_connection AS connection
-                                WHERE connection.id = ${authority.grantId}
-                                  AND connection.user_id = ${encoded.ownerUserId}
-                                  AND connection.status = 'active'
-                                  AND connection.authorization_epoch = ${authority.authorizationEpoch}
-                               )))
+                             AND ${memberGrantLive(sql, {
+                               grantId: authority.grantId,
+                               installationId: authority.installationId ?? null,
+                               userId: encoded.ownerUserId,
+                               authorizationEpoch: authority.authorizationEpoch,
+                               installationEpoch: authority.installationEpoch,
+                             })}
                              ))
                         ))
                       `,

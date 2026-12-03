@@ -231,6 +231,7 @@ describe("a URL-bound Project's Git Repository", () => {
         "icon_key",
         "id",
         "name",
+        "orb_connection_id",
         "owner_user_id",
         "public_code_enabled",
         "remote_aliases_json",

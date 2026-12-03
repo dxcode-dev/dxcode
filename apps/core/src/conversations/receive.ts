@@ -1,12 +1,49 @@
-import type { Principal, UserId } from "@dx/domain";
-import { PLUGIN_LIMITS, PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
-import { Effect, Option, Result, Schema } from "effect";
+import {
+  PluginOperationRefusal,
+  type Principal,
+  type UserId,
+} from "@dx/domain";
+import {
+  type ConversationReplyReason,
+  type LimitRefusal,
+  limitRefusal,
+  PLUGIN_LIMITS,
+  type PLUGIN_OPERATIONS,
+} from "@dxcode/plugin-api";
+import { Effect, Result } from "effect";
 import { conversationLogger } from "../logging.js";
 import type {
   LinkedAccountsShape,
   LinkedAccountsUnavailable,
-} from "../notifications/accounts.js";
+} from "../notifications/notifications.js";
 import type { ThreadsShape } from "../threads/threads.js";
+
+export {
+  deleteConversationsOfRemovedInstalls,
+  deleteConversationsOfThreads,
+  type RemovedInstalls,
+} from "./deletion.js";
+export {
+  type ConversationReply,
+  type ConversationReplyPayload,
+  deliverConversationReply,
+  REPLY_EXCERPT_CHARS,
+  REPLY_REASON_TEXT,
+  type ReplyDelivery,
+  type ReplyHandles,
+  recordConversationReply,
+  recordUnresolvedTurn,
+  sweepConversationReplies,
+  threadConversation,
+  type UnresolvedTurn,
+} from "./replies.js";
+
+import { forgetUnopenedConversation } from "./deletion.js";
+import {
+  deliverConversationReply,
+  messageReportStatements,
+  type ReplyHandles,
+} from "./replies.js";
 import { channelThreadWorkspace } from "./sharing.js";
 
 /**
@@ -53,6 +90,11 @@ export interface DeliveryHandles {
   /** The person acting for themselves, as Thread authorization reads them. */
   readonly actorOf: (userId: string) => Principal;
   /**
+   * dx's origin, for the Thread's link in the reply that reports a message
+   * dx could not deliver.
+   */
+  readonly origin: string;
+  /**
    * Shares a channel's new Thread with the install's workspace for
    * Contribute without end, through the sharing module; answers whether it
    * is shared so (false: the owner's workspace is no longer that one).
@@ -64,6 +106,11 @@ export interface DeliveryHandles {
   }) => Promise<boolean>;
   /** The workspace a person belongs to now, which sharing shares with. */
   readonly ownerWorkspace: (userId: string) => Promise<string | undefined>;
+  /**
+   * Runs the install's `conversation.reply` handler, for the report of an
+   * opening message dx could not deliver (`conversationReplyRunner`).
+   */
+  readonly runReply: ReplyHandles["runReply"];
 }
 
 /** What receiving a message needs besides delivering it. */
@@ -78,8 +125,6 @@ export interface ReceiveHandles extends DeliveryHandles {
     threadId: string,
     userId: string,
   ) => Promise<"contribute" | "view" | undefined>;
-  /** dx's origin, for the Thread's and the link page's URLs. */
-  readonly origin: string;
   /**
    * Keeps the delivery running after the answer; without it, the answer
    * waits for the delivery.
@@ -98,7 +143,7 @@ export interface ReceivingInstall {
   readonly kinds: ReadonlyArray<string>;
 }
 
-type ReceiveInput =
+export type ReceiveInput =
   (typeof PLUGIN_OPERATIONS)["conversations.receive"]["input"]["Type"];
 
 export type ReceiveAnswer =
@@ -108,12 +153,24 @@ export type ReceiveAnswer =
  * A refusal from the operation's closed list; Core's dispatcher reads
  * `refusal` and answers the plugin with it.
  */
-export class ConversationRefused extends Error {
+export class ConversationRefused extends PluginOperationRefusal {
+  readonly refusal: "not_granted" | "bad_input" | LimitRefusal;
+
+  /**
+   * A refusal for anything but a limit, or a limit's refusal as
+   * `limitRefusal` built it from `limits.ts`: only one of those carries
+   * `limit_reached` or `too_large`.
+   */
   constructor(
-    readonly refusal: "not_granted" | "bad_input" | "too_large",
-    message: string,
+    refused:
+      | {
+          readonly refusal: "not_granted" | "bad_input";
+          readonly message: string;
+        }
+      | LimitRefusal,
   ) {
-    super(message);
+    super(refused.message);
+    this.refusal = "limit" in refused ? refused : refused.refusal;
     this.name = "ConversationRefused";
   }
 }
@@ -133,43 +190,77 @@ export interface ConversationBinding {
 }
 
 /**
- * Whether a sender may post into a bound Thread, the one rule for every
- * message into one (wiki/plugin-api-design.md, "Decided: access follows the
- * conversation"). Its owner may. In a channel's Thread, so may whoever a
- * contributor's message in dx would be let in for: `sharedAccess` is the
- * sharing module's own answer, so a member the owner shares with for View
- * only, or who left the workspace, is refused here as in dx. A direct
- * message's Thread is its owner's alone. A member's message that arrives
- * before a channel's Thread is open and shared waits in the outbox instead,
- * and Threads.post applies the same rule when it is posted.
+ * Whether a sender may post into a bound Thread: the one place it is
+ * decided for a message from outside (wiki/plugin-api-design.md, "Decided:
+ * access follows the conversation"). It is the shared-Thread rule of dx:
+ * the owner may, and so may whoever holds Contribute on the Thread
+ * (`sharedAccess`, the sharing module's own answer), whatever the
+ * conversation's place. So a member the owner shares with for View only,
+ * or who left the workspace, is refused here as in dx, and a direct
+ * message's Thread its owner shares in dx takes a second sender.
+ *
+ * A channel's Thread still opening is shared with no one yet: a member's
+ * message `wait`s in the outbox, and when it is delivered, after the open
+ * and the share, Threads.post applies this same rule as it authorizes a
+ * contributor in dx. Example: Ben replies 100 ms after Arjun's mention; his
+ * message waits, the Thread opens shared with the workspace, and it is
+ * posted as Ben.
  */
 export const conversationAccess = (
-  binding: Pick<ConversationBinding, "owner_user_id" | "place">,
+  binding: Pick<ConversationBinding, "owner_user_id" | "shared_workspace_id">,
   senderUserId: string,
-  sharedAccess: "contribute" | "view" | undefined,
-): boolean =>
-  binding.owner_user_id === senderUserId ||
-  (binding.place === "channel" && sharedAccess === "contribute");
+  thread: {
+    /** The opening message is not delivered yet. */
+    readonly opening: boolean;
+    readonly sharedAccess: "contribute" | "view" | undefined;
+  },
+): "post" | "wait" | "refuse" =>
+  binding.owner_user_id === senderUserId
+    ? "post"
+    : thread.opening && binding.shared_workspace_id !== null
+      ? "wait"
+      : thread.sharedAccess === "contribute"
+        ? "post"
+        : "refuse";
 
-const LIMITS = PLUGIN_LIMITS["conversations.receive"];
-const decodeInput = Schema.decodeUnknownOption(
-  PLUGIN_OPERATIONS["conversations.receive"].input,
-);
+/** A sender's access to a bound Thread, as `conversationAccess` decides. */
+const accessOf = async (
+  handles: ReceiveHandles,
+  pluginId: string,
+  binding: ConversationBinding,
+  sender: string,
+) => {
+  if (sender === binding.owner_user_id)
+    return conversationAccess(binding, sender, {
+      opening: false,
+      sharedAccess: undefined,
+    });
+  const opening =
+    (await storedMessage(handles.db, pluginId, binding.first_key))?.state ===
+    "accepted";
+  return conversationAccess(binding, sender, {
+    opening,
+    sharedAccess:
+      opening && binding.shared_workspace_id !== null
+        ? undefined
+        : await handles.sharedAccess(binding.thread_id, sender),
+  });
+};
 
-/** The input, checked: the runtime passes what the plugin's code sent. */
-const checked = (install: ReceivingInstall, raw: unknown): ReceiveInput => {
-  const decoded = decodeInput(raw);
-  if (Option.isNone(decoded))
-    throw new ConversationRefused(
-      "bad_input",
-      'ctx.conversations.receive takes { kind, conversation, from, text, key, place: "direct" | "channel", start?, projectId? }.',
-    );
-  const input = decoded.value;
+/**
+ * The input, as Core's dispatcher checked it against the operation's
+ * schema, lengths included, with optional fields left out rather than null:
+ * what remains is what only this install's manifest and the text decide.
+ */
+const checked = (
+  install: ReceivingInstall,
+  input: ReceiveInput,
+): ReceiveInput => {
   if (!install.kinds.includes(input.kind))
-    throw new ConversationRefused(
-      "not_granted",
-      `This plugin does not declare the kind ${JSON.stringify(input.kind.slice(0, 32))} with receive: true.`,
-    );
+    throw new ConversationRefused({
+      refusal: "not_granted",
+      message: `This plugin does not declare the kind ${JSON.stringify(input.kind.slice(0, 32))} with receive: true.`,
+    });
   // The schema caps their lengths; an empty one names nothing.
   for (const [name, value] of [
     ["conversation", input.conversation],
@@ -177,14 +268,15 @@ const checked = (install: ReceivingInstall, raw: unknown): ReceiveInput => {
     ["key", input.key],
   ] as const)
     if (value.length === 0)
-      throw new ConversationRefused("bad_input", `${name} is empty.`);
+      throw new ConversationRefused({
+        refusal: "bad_input",
+        message: `${name} is empty.`,
+      });
   if (input.text.trim() === "")
-    throw new ConversationRefused("bad_input", "A message needs text.");
-  if (input.text.length > LIMITS.textChars)
-    throw new ConversationRefused(
-      "too_large",
-      `A message is at most ${LIMITS.textChars.toLocaleString("en-US")} characters.`,
-    );
+    throw new ConversationRefused({
+      refusal: "bad_input",
+      message: "A message needs text.",
+    });
   return input;
 };
 
@@ -205,12 +297,14 @@ export const conversationThreadId = async (
   pluginId: string,
   kind: string,
   conversation: string,
+  /** The deleted Thread this conversation was bound to before, if any. */
+  previous?: string,
 ) => {
   const digest = new Uint8Array(
     await crypto.subtle.digest(
       "SHA-256",
       new TextEncoder().encode(
-        `plugin-conversation:${pluginId}:${kind}:${conversation}`,
+        `plugin-conversation:${pluginId}:${kind}:${conversation}${previous === undefined ? "" : `:${previous}`}`,
       ),
     ),
   ).slice(0, 16);
@@ -220,6 +314,40 @@ export const conversationThreadId = async (
   return `thr_${hex.slice(0, 4).join("")}-${hex.slice(4, 6).join("")}-${hex
     .slice(6, 8)
     .join("")}-${hex.slice(8, 10).join("")}-${hex.slice(10).join("")}`;
+};
+
+/**
+ * The Thread id a conversation binds next. A deleted Thread keeps its id
+ * as a tombstone forever and its binding is gone, so a conversation bound
+ * before takes the next id in a chain each derived from the one before:
+ * two first messages at once still agree on one.
+ */
+const RECEIVE_LIMITS = PLUGIN_LIMITS["conversations.receive"];
+
+const nextConversationThreadId = async (
+  db: D1Database,
+  pluginId: string,
+  kind: string,
+  conversation: string,
+) => {
+  let threadId = await conversationThreadId(pluginId, kind, conversation);
+  for (let step = 0; step < RECEIVE_LIMITS.threadsPerConversation; step += 1) {
+    if ((await threadState(db, threadId)) === null) return threadId;
+    threadId = await conversationThreadId(
+      pluginId,
+      kind,
+      conversation,
+      threadId,
+    );
+  }
+  throw new ConversationRefused(
+    limitRefusal(
+      "limit_reached",
+      RECEIVE_LIMITS.threadsPerConversation,
+      (most) =>
+        `This conversation's Threads were deleted ${most} times; it opens no more. Start the conversation anew.`,
+    ),
+  );
 };
 
 const threadUrl = (origin: string, threadId: string) =>
@@ -254,6 +382,18 @@ const bindingOf = (
         WHERE plugin_id = ?1 AND kind = ?2 AND conversation = ?3`,
     )
     .bind(pluginId, kind, conversation)
+    .first<ConversationBinding>();
+
+/** The binding of a conversation's Thread, by the Thread. */
+const bindingOfThread = (db: D1Database, pluginId: string, threadId: string) =>
+  db
+    .prepare(
+      `SELECT thread_id, place, owner_user_id, first_key, project_id,
+              shared_workspace_id
+         FROM channel_thread
+        WHERE plugin_id = ?1 AND thread_id = ?2`,
+    )
+    .bind(pluginId, threadId)
     .first<ConversationBinding>();
 
 const threadState = (db: D1Database, threadId: string) =>
@@ -348,10 +488,10 @@ const afterAnswer = async (
 export const receiveConversationMessage = async (
   handles: ReceiveHandles,
   install: ReceivingInstall,
-  raw: unknown,
+  received: ReceiveInput,
   now = new Date(),
 ): Promise<ReceiveAnswer> => {
-  const input = checked(install, raw);
+  const input = checked(install, received);
   const { db, origin } = handles;
   const { pluginId } = install;
   const sender = await handles.accounts((accounts) =>
@@ -373,8 +513,17 @@ export const receiveConversationMessage = async (
   if (earlier !== null) {
     if (earlier.sender_user_id !== sender)
       return { declined: "sender_not_allowed" };
+    // A member learns the Thread only once they may post into it.
+    const bound = await bindingOfThread(db, pluginId, earlier.thread_id);
+    // Its binding is gone (the Thread was deleted): nothing to name.
+    const access =
+      bound === null
+        ? "refuse"
+        : await accessOf(handles, pluginId, bound, sender);
+    if (access === "refuse") return { declined: "sender_not_allowed" };
     if (earlier.state === "accepted")
       await afterAnswer(handles, pluginId, input.key);
+    if (access === "wait") return { accepted: "pending", repeated: true };
     return {
       threadId: earlier.thread_id,
       url: threadUrl(origin, earlier.thread_id),
@@ -393,7 +542,8 @@ export const receiveConversationMessage = async (
       !(await projectReachable(db, install, sender, input.projectId))
     )
       return { declined: "project_not_reachable" };
-    const threadId = await conversationThreadId(
+    const threadId = await nextConversationThreadId(
+      db,
       pluginId,
       input.kind,
       input.conversation,
@@ -451,35 +601,24 @@ export const receiveConversationMessage = async (
       throw new Error("The conversation's binding was not written.");
   }
   // Whether the sender may post comes first: someone who may not learns
-  // nothing of the Thread, not even that it is closed. A Thread still
-  // opening is shared with no one yet, so only its owner may post until it
-  // is open.
-  // A channel's Thread still opening, or not yet shared (its opening
-  // message is not delivered, by this call or the cron's retry): a
-  // member's message waits in the outbox, and Threads.post decides at
-  // delivery, once the share is done, as it does for a contributor in dx.
-  const pending =
-    sender !== binding.owner_user_id &&
-    binding.place === "channel" &&
-    binding.shared_workspace_id !== null &&
-    (await storedMessage(db, pluginId, binding.first_key))?.state ===
-      "accepted";
-  const shared =
-    sender === binding.owner_user_id || pending
-      ? undefined
-      : await handles.sharedAccess(binding.thread_id, sender);
-  if (!pending && !conversationAccess(binding, sender, shared))
-    return { declined: "sender_not_allowed" };
+  // nothing of the Thread, not even that it is closed.
+  const access = await accessOf(handles, pluginId, binding, sender);
+  if (access === "refuse") return { declined: "sender_not_allowed" };
+  // A message waiting for the Thread to open learns nothing of it, not
+  // even that it closed meanwhile: it is kept, and whether it is posted is
+  // decided when the Thread opens.
+  const waiting = access === "wait";
   const url = threadUrl(origin, binding.thread_id);
   if (
-    (await threadClosed(db, pluginId, binding)) ||
-    !(await handles.accounts((accounts) =>
-      accounts.reaches({
-        pluginId,
-        kind: input.kind,
-        userId: binding.owner_user_id as UserId,
-      }),
-    ))
+    !waiting &&
+    ((await threadClosed(db, pluginId, binding)) ||
+      !(await handles.accounts((accounts) =>
+        accounts.reaches({
+          pluginId,
+          kind: input.kind,
+          userId: binding.owner_user_id as UserId,
+        }),
+      )))
   )
     return { declined: "thread_closed", url };
   const stored = await db
@@ -503,6 +642,9 @@ export const receiveConversationMessage = async (
   // The same message, received at the same moment by another call.
   const repeated = stored.meta.changes === 0;
   await afterAnswer(handles, pluginId, input.key);
+  // A message waiting for its Thread to open says nothing of the Thread:
+  // whether it is posted is decided when it opens.
+  if (waiting) return { accepted: "pending", repeated };
   return { threadId: binding.thread_id, url, created: false, repeated };
 };
 
@@ -616,6 +758,8 @@ const openOnce = async (
         // shared Thread may. Opening shares with the owner's workspace,
         // which was just checked to be the install's.
         ...(workspaceId === null ? {} : { visibility: "workspace" as const }),
+        // The agent knows its reply goes back to the conversation.
+        attribution: { channel: { kind: row.kind } },
         message: { text },
       })
       .pipe(Effect.result),
@@ -701,9 +845,12 @@ export const deliverConversationMessage = async (
   // isolate dies waits its turn like one that could not deliver.
   await postpone(db, pluginId, key, now, row.attempts + 1);
   let outcome: Delivery;
-  if (key === row.first_key)
+  /** Why it failed, as its sender is told, when it does. */
+  let failure: ConversationReplyReason = "message_not_posted";
+  if (key === row.first_key) {
+    failure = "thread_not_opened";
     outcome = await openThread(handles, pluginId, row, row.text);
-  else {
+  } else {
     // A later message waits for the one that opens and shares the Thread,
     // so whoever the share lets in is let in when it posts.
     const opener = async () =>
@@ -726,16 +873,71 @@ export const deliverConversationMessage = async (
           : // The opening message is done with and opened nothing: the
             // Thread never will.
             "failed";
+    if ((await threadState(db, row.thread_id)) === null)
+      failure = "thread_not_opened";
   }
-  if (outcome !== "retry")
+  if (outcome === "delivered")
     await db
       .prepare(
-        `UPDATE channel_inbox SET state = ?3, text = NULL
+        `UPDATE channel_inbox SET state = 'delivered', text = NULL
           WHERE plugin_id = ?1 AND key = ?2 AND state = 'accepted'`,
       )
-      .bind(pluginId, key, outcome)
+      .bind(pluginId, key)
       .run();
+  if (outcome === "failed")
+    await failMessage(handles, pluginId, key, row, failure, now);
   return outcome;
+};
+
+/**
+ * Ends a message dx accepted but could not deliver, in one batch: settles
+ * it `failed`, writes its report (a `failed` reply, so its sender is told),
+ * and, when it was its conversation's opening message and opened nothing,
+ * writes the reports of the messages waiting on it and forgets the
+ * conversation, so the next mention starts it anew. Then it tries each
+ * report it wrote at once; one the handler does not take waits for the
+ * cron's sweep of replies, binding or not. A crash after the batch leaves
+ * nothing half done: the reports wait for the cron.
+ */
+const failMessage = async (
+  handles: Pick<DeliveryHandles, "db" | "origin" | "runReply">,
+  pluginId: string,
+  key: string,
+  row: { readonly thread_id: string; readonly first_key: string | null },
+  reason: ConversationReplyReason,
+  now = Date.now(),
+) => {
+  const { db } = handles;
+  const reports = messageReportStatements(
+    db,
+    {
+      pluginId,
+      threadId: row.thread_id,
+      key,
+      reason,
+      link: threadUrl(handles.origin, row.thread_id),
+    },
+    now,
+  );
+  const results = await db.batch<{ plugin_id: string; reply_id: string }>([
+    db
+      .prepare(
+        `UPDATE channel_inbox SET state = 'failed', text = NULL
+          WHERE plugin_id = ?1 AND key = ?2 AND state = 'accepted'`,
+      )
+      .bind(pluginId, key),
+    ...reports,
+    ...(key === row.first_key
+      ? forgetUnopenedConversation(db, pluginId, row.thread_id, key)
+      : []),
+  ]);
+  const written = results
+    .slice(1, 1 + reports.length)
+    .flatMap(({ results: rows }) => rows ?? []);
+  for (const report of written)
+    await deliverConversationReply(handles, report.plugin_id, report.reply_id, {
+      first: true,
+    });
 };
 
 /** Counts an attempt and sets when the cron tries the message next. */
@@ -756,8 +958,11 @@ const postpone = (
 
 /** How long dx keeps trying to deliver a message. */
 const GIVE_UP_AFTER_MS = 3_600_000;
-/** How long a finished message's key is kept, so a late retry repeats. */
-const KEEP_KEYS_MS = 7 * 24 * 3_600_000;
+/**
+ * How long a message's key is kept after dx received it, so a late retry
+ * repeats: the table's days, as the operation's description states them.
+ */
+const KEEP_KEYS_MS = RECEIVE_LIMITS.keyDays * 24 * 3_600_000;
 /** Messages one cron run delivers. */
 const SWEEP_BATCH = 50;
 
@@ -774,28 +979,51 @@ export const sweepConversationMessages = async (
 ) => {
   const { db } = handles;
   const before = (ms: number) => new Date(now - ms).toISOString();
-  const [failed] = await db.batch([
-    db
+  await db
+    .prepare(
+      `DELETE FROM channel_inbox
+        WHERE (plugin_id, key) IN
+              (SELECT plugin_id, key FROM channel_inbox
+                WHERE state IN ('delivered', 'failed')
+                  AND received_at < ?1 LIMIT 5000)`,
+    )
+    .bind(before(KEEP_KEYS_MS))
+    .run();
+  // The messages it gives up on, oldest first, each ended in its own batch
+  // with its report (and, for an opening message that opened nothing, the
+  // reports of those waiting on it and the conversation forgotten).
+  const givenUp = (
+    await db
       .prepare(
-        `UPDATE channel_inbox SET state = 'failed', text = NULL
-          WHERE state = 'accepted' AND received_at < ?1`,
+        `SELECT m.plugin_id, m.key, m.thread_id, b.first_key
+           FROM channel_inbox m
+           LEFT JOIN channel_thread b
+             ON b.plugin_id = m.plugin_id AND b.thread_id = m.thread_id
+          WHERE m.state = 'accepted' AND m.received_at < ?1
+          ORDER BY m.received_at LIMIT ?2`,
       )
-      .bind(before(GIVE_UP_AFTER_MS)),
-    db
-      .prepare(
-        `DELETE FROM channel_inbox
-          WHERE (plugin_id, key) IN
-                (SELECT plugin_id, key FROM channel_inbox
-                  WHERE state IN ('delivered', 'failed')
-                    AND received_at < ?1 LIMIT 5000)`,
-      )
-      .bind(before(KEEP_KEYS_MS)),
-  ]);
-  if ((failed?.meta.changes ?? 0) > 0)
+      .bind(before(GIVE_UP_AFTER_MS), SWEEP_BATCH)
+      .all<{
+        plugin_id: string;
+        key: string;
+        thread_id: string;
+        first_key: string | null;
+      }>()
+  ).results;
+  if (givenUp.length > 0)
     conversationLogger.warn("Conversation messages were not delivered.", {
       event: "conversation_messages_failed",
-      failed: failed?.meta.changes,
+      failed: givenUp.length,
     });
+  for (const message of givenUp)
+    await failMessage(
+      handles,
+      message.plugin_id,
+      message.key,
+      message,
+      "message_expired",
+      now,
+    );
   const due = (
     await db
       .prepare(

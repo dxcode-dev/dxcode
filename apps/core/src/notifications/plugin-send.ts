@@ -1,5 +1,10 @@
-import type { ThreadId, UserId } from "@dx/domain";
-import { PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
+import { PluginOperationRefusal, type ThreadId, type UserId } from "@dx/domain";
+import {
+  type LimitRefusal,
+  limitRefusal,
+  PLUGIN_OPERATIONS,
+  type PluginLimit,
+} from "@dxcode/plugin-api";
 import type { Bindings } from "../http/types.js";
 import { activeMemberSql } from "../settings/members/membership-sql.js";
 import {
@@ -61,15 +66,25 @@ export interface PluginSendResult extends PublishResult {
  * Why a plugin's send was refused, as a plugin operation's refusal code
  * (`refusal`), so the plugin dispatcher can answer it without this module.
  */
-export class PluginSendError extends Error {
+export class PluginSendError extends PluginOperationRefusal {
+  readonly refusal: "bad_input" | "thread_not_found" | LimitRefusal;
+  /**
+   * A refusal that is not for a limit, or a limit's, built only from
+   * `limitRefusal` so its sentence states the table's number.
+   */
+  constructor(message: string, refusal?: "bad_input" | "thread_not_found");
+  constructor(limit: LimitRefusal);
   constructor(
-    message: string,
-    readonly refusal:
-      | "bad_input"
-      | "too_large"
-      | "thread_not_found" = "bad_input",
+    first: string | LimitRefusal,
+    refusal: "bad_input" | "thread_not_found" = "bad_input",
   ) {
-    super(message);
+    super(typeof first === "string" ? first : first.message);
+    this.refusal = typeof first === "string" ? refusal : first;
+  }
+
+  /** A limit's refusal, built from the table with `limitRefusal`. */
+  static limit(limit: LimitRefusal) {
+    return new PluginSendError(limit);
   }
 }
 
@@ -93,14 +108,17 @@ export const readPluginSendInput = (raw: unknown): PluginSendInput => {
   const input = (raw ?? {}) as Record<string, unknown>;
   // Lengths with no limit here (threadId) are in the operation's input
   // schema, which Core's dispatcher checked.
-  const text = (name: string, max?: number) => {
+  const text = (name: string, max?: PluginLimit) => {
     const value = input[name];
     if (typeof value !== "string" || value.trim() === "")
       throw new PluginSendError(`${name} must be text.`);
     if (max !== undefined && value.length > max)
-      throw new PluginSendError(
-        `${name} is at most ${max} characters.`,
-        "too_large",
+      throw PluginSendError.limit(
+        limitRefusal(
+          "too_large",
+          max,
+          (most) => `${name} is at most ${most} characters.`,
+        ),
       );
     return value.trim();
   };

@@ -6,6 +6,7 @@ import {
   IntegrationCredentialVault,
   IntegrationCredentialVaultD1,
 } from "../../settings/integrations/credential-vault.js";
+import type { ContractTakesValues } from "../contract-takes-values.js";
 import {
   type ProviderTokenRenewal,
   sweepTokenRenewals,
@@ -76,10 +77,11 @@ const configured = (env: GitHubEnv) =>
 export const githubTokenRenewal = (
   env: GitHubEnv,
   db: D1Database,
-): ProviderTokenRenewal => ({
+  fetcher?: typeof fetch,
+): ContractTakesValues<ProviderTokenRenewal, "ProviderTokenRenewal"> => ({
   configured: configured(env),
   due: (scheduledTime, limit) => due(db, scheduledTime, limit),
-  renewal: async ({ journalFor, fetcher }) => {
+  renewal: async ({ journalFor }) => {
     const renewal = await renewalFor(
       env,
       db,
@@ -102,7 +104,7 @@ export const githubTokenRenewal = (
       outcome: "retryable",
       reason: "configuration",
     }),
-  sweep: (scheduledTime) => sweep(env, db, scheduledTime),
+  sweep: (scheduledTime) => sweep(env, db, scheduledTime, fetcher),
 });
 
 const toProviderRequest = (request: TokenRenewalRequest): RenewalRequest => ({
@@ -117,10 +119,7 @@ const renewerFor = (env: GitHubEnv, db: D1Database, fetcher?: typeof fetch) =>
     db,
     coordinator: env.SOURCE_CONTROL_TOKEN_COORDINATOR,
     renewHere: (journalFor) =>
-      githubTokenRenewal(env, db).renewal({
-        journalFor,
-        ...(fetcher === undefined ? {} : { fetcher }),
-      }),
+      githubTokenRenewal(env, db, fetcher).renewal({ journalFor }),
     isolated: fetcher !== undefined,
   });
 

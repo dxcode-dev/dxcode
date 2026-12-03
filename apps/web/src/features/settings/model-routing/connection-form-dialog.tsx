@@ -1,4 +1,5 @@
 import type { CatalogProviderData, ConnectionData } from "@dx/api";
+import type { ComponentProps } from "react";
 import {
   ConnectionDialog,
   type ConnectionDialogSubmit,
@@ -61,6 +62,7 @@ export const ConnectionFormDialog = ({
   submitError,
   onClose,
   onSubmit,
+  discover,
 }: {
   readonly dialog: FormDialog;
   readonly catalog:
@@ -72,6 +74,7 @@ export const ConnectionFormDialog = ({
   readonly submitError?: string;
   readonly onClose: () => void;
   readonly onSubmit: (input: ConnectionDialogSubmit) => void;
+  readonly discover?: ComponentProps<typeof ConnectionDialog>["discover"];
 }) => {
   const provider = formDialogProvider(dialog, catalog);
   if (
@@ -104,6 +107,7 @@ export const ConnectionFormDialog = ({
       submitError={submitError}
       onClose={onClose}
       onSubmit={onSubmit}
+      {...(discover === undefined ? {} : { discover })}
     />
   );
 };

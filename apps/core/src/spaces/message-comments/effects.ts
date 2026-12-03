@@ -6,7 +6,7 @@ import {
 import type { Principal, ThreadId, UserId } from "@dx/domain";
 import type { Bindings } from "../../http/types.js";
 import { spaceLogger } from "../../logging.js";
-import { publishNotification } from "../../notifications/publish.js";
+import { publishNotification } from "../../notifications/notifications.js";
 import { threadReaders } from "../../thread-artifacts/ask-effects.js";
 import { sha256Hex } from "../../threads/agent-tools.js";
 import { type ThreadsLayer, withThreads } from "../../threads/threads.js";

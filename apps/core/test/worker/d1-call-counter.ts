@@ -21,11 +21,22 @@ export interface D1Call {
    * undefined for `first`, whose result carries no meta.
    */
   rowsRead?: number;
+  /**
+   * Rows D1 wrote for the call (`meta.rows_written`, summed over a batch),
+   * each index entry and each row a trigger writes included; undefined for
+   * `first`.
+   */
+  rowsWritten?: number;
 }
 
-const rowsReadOf = (result: unknown): number | undefined => {
+const metaSum = (
+  result: unknown,
+  key: "rows_read" | "rows_written",
+): number | undefined => {
   const one = (item: unknown) =>
-    (item as { meta?: { rows_read?: number } } | null)?.meta?.rows_read;
+    (item as { meta?: Record<typeof key, number | undefined> } | null)?.meta?.[
+      key
+    ];
   if (Array.isArray(result)) {
     const counts = result.map(one);
     return counts.every((count) => typeof count === "number")
@@ -65,8 +76,10 @@ export const countD1Calls = (database: D1Database): D1CallCounter => {
     calls.push(call);
     try {
       const result = await run();
-      const rowsRead = rowsReadOf(result);
+      const rowsRead = metaSum(result, "rows_read");
       if (rowsRead !== undefined) call.rowsRead = rowsRead;
+      const rowsWritten = metaSum(result, "rows_written");
+      if (rowsWritten !== undefined) call.rowsWritten = rowsWritten;
       return result;
     } finally {
       call.endedAt = performance.now();

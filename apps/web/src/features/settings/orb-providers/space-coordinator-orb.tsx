@@ -2,6 +2,7 @@ import type { SpaceCoordinatorOrbData } from "@dx/api";
 import type { RunnerProfileId } from "@dx/domain";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuthenticatedIdentity } from "../../../shared/auth/auth-context.js";
+import { setUpOrbSizeGroups } from "../../../shared/orb-size-groups.js";
 import {
   SettingsCard,
   SettingsRow,
@@ -10,7 +11,6 @@ import {
 import type { PluginsTarget } from "../plugins/plugins-queries.js";
 import { projectDefaultsQueryOptions } from "../project-defaults/project-defaults-queries.js";
 import type { OrbProviderListData } from "./orb-providers-queries.js";
-import { setUpOrbSizeGroups } from "./orb-size-groups.js";
 import {
   spaceCoordinatorOrbErrorMessage,
   spaceCoordinatorOrbQueryOptions,

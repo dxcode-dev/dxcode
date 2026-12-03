@@ -13,12 +13,16 @@ import {
   pluginThreadGrants,
   type UserId,
 } from "@dx/domain";
-import { PLUGIN_OPERATIONS, type PluginCallGrants } from "@dxcode/plugin-api";
+import {
+  limitRefusal,
+  PLUGIN_OPERATIONS,
+  type PluginCallGrants,
+} from "@dxcode/plugin-api";
 import { D1Client } from "@effect/sql-d1";
 import { getLogger } from "@logtape/logtape";
 import { Effect, Layer, Option, Result, Schema } from "effect";
 import type { Bindings } from "../../http/types.js";
-import type { LinkedAccounts } from "../../notifications/accounts.js";
+import type { LinkedAccounts } from "../../notifications/notifications.js";
 import { egressFetch } from "../../off-cloudflare/egress.js";
 import {
   decryptEnvironmentVariable,
@@ -41,15 +45,12 @@ import {
   type ReasoningEffort,
   runsOnClaudePlan,
   selectionForModel,
-} from "../agents/definition.js";
-import { startAgentThread, waitForAgentAnswer } from "../agents/threads.js";
+  startAgentThread,
+  waitForAgentAnswer,
+} from "../agents/agents.js";
 import { insertPluginAudit } from "../audit/audit.js";
 import { pluginCallLimitMs } from "../limits.js";
 import { PluginStore } from "../store/store.js";
-import {
-  promptPollDelay,
-  waitForPromptAnswer,
-} from "../thread-ui/prompt-wake.js";
 import {
   deleteQuickAction,
   expirePrompt,
@@ -57,16 +58,16 @@ import {
   insertPrompt,
   insertQuickAction,
   invalidatePluginUi,
-  type PromptKind,
-  promptSeconds,
-  takePromptAnswer,
-} from "../thread-ui/store.js";
-import {
   noticeOf,
+  type PromptKind,
   promptAnswerOf,
+  promptPollDelay,
+  promptSeconds,
   promptSpecOf,
   quickActionOf,
-} from "../thread-ui/validate.js";
+  takePromptAnswer,
+  waitForPromptAnswer,
+} from "../thread-ui/thread-ui.js";
 import { callPlugin } from "../views/plugin-calls.js";
 import { type Audited, audited } from "./audited.js";
 import {
@@ -75,12 +76,13 @@ import {
 } from "./operations.js";
 import {
   PluginRefused,
-  refusalOfCode,
+  passOn,
+  plainRefusalOfCode,
   refusalOfHostReason,
   refusalOfModelCode,
   refusalOfThreadAccess,
   refused,
-  THREAD_OPEN_REFUSAL,
+  refusedThreadOpen,
 } from "./refusal.js";
 import {
   type PluginShellGate,
@@ -536,7 +538,7 @@ export class PluginHost extends RpcTarget {
     // A plugin that provides a channel is handed people's phone numbers;
     // none reaches a log, whatever it writes.
     const { receivesAddresses, redactNumbers } = await import(
-      "../../notifications/redact-numbers.js"
+      "../../notifications/notifications.js"
     );
     const personal = receivesAddresses(install.code)
       ? redactNumbers
@@ -1120,8 +1122,11 @@ export class PluginHost extends RpcTarget {
       throw refused("bad_input", "agent.run needs a message.");
     if (message.length > limits.agents.messageChars)
       throw refused(
-        "too_large",
-        `agent.run's message is at most ${limits.agents.messageChars.toLocaleString("en-US")} characters.`,
+        limitRefusal(
+          "too_large",
+          limits.agents.messageChars,
+          (most) => `agent.run's message is at most ${most} characters.`,
+        ),
       );
     if (
       options.title !== undefined &&
@@ -1264,8 +1269,11 @@ export class PluginHost extends RpcTarget {
     this.#threadsCreated += 1;
     if (this.#threadsCreated > limits.create.perDelivery)
       throw refused(
-        "limit_reached",
-        `A plugin call may start at most ${limits.create.perDelivery} Threads.`,
+        limitRefusal(
+          "limit_reached",
+          limits.create.perDelivery,
+          (most) => `A plugin call may start at most ${most} Threads.`,
+        ),
       );
     // A webhook delivery's Threads have IDs its retries derive again: a
     // retry finds the Thread an earlier attempt started and returns it. The
@@ -1322,8 +1330,8 @@ export class PluginHost extends RpcTarget {
         .pipe(Effect.result),
     );
     if (Result.isFailure(opened))
-      throw refused(
-        THREAD_OPEN_REFUSAL[opened.failure._tag],
+      throw refusedThreadOpen(
+        opened.failure._tag,
         `dx could not start the Thread (${openRefusalText(opened.failure)}).`,
       );
     // The first message's delivery runs after the response; with no request
@@ -1424,8 +1432,10 @@ export class PluginHost extends RpcTarget {
         );
       if (error instanceof PluginRefused) throw error;
       throw error instanceof Error
-        ? refused(
-            refusalOfCode((error as Error & { readonly code?: unknown }).code),
+        ? passOn(
+            plainRefusalOfCode(
+              (error as Error & { readonly code?: unknown }).code,
+            ),
             error.message,
             undefined,
             { reason: error.message.slice(0, 300) },
@@ -1515,9 +1525,14 @@ export class PluginHost extends RpcTarget {
       if (typeof body !== "string" || body.trim() === "")
         throw new ThreadAccessRefused("A post needs text.", "invalid_body");
       if (body.length > THREAD_POST_MAX_CHARS)
-        throw new ThreadAccessRefused(
-          `A post is at most ${THREAD_POST_MAX_CHARS.toLocaleString("en-US")} characters.`,
-          "too_long",
+        throw refused(
+          limitRefusal(
+            "too_large",
+            THREAD_POST_MAX_CHARS,
+            (most) => `A post is at most ${most} characters.`,
+          ),
+          undefined,
+          { reason: "too_long" },
         );
       if (!asNote && dependencies.turnStartedByPlugin === true)
         throw new ThreadAccessRefused(
@@ -1526,7 +1541,8 @@ export class PluginHost extends RpcTarget {
         );
       // Counted before any wait, so posts sent at once share the limit.
       const full = admission.inCall();
-      if (full !== undefined) throw new ThreadAccessRefused(full, "call_limit");
+      if (full !== undefined)
+        throw refused(full, undefined, { reason: "call_limit" });
       const reach = await this.#reach(target, "post");
       // The Thread's posts a minute, counted once the post is known good.
       const spent = await admission.windows();
@@ -1705,7 +1721,7 @@ export class PluginHost extends RpcTarget {
         "ctx.notifications.send runs for a personal or workspace install whose manifest sets permissions.notifications.",
       );
     const { readPluginSendInput, sendPluginNotification } = await import(
-      "../../notifications/plugin-send.js"
+      "../../notifications/notifications.js"
     );
     return sendPluginNotification(
       dependencies.bindings,
@@ -1734,7 +1750,7 @@ export class PluginHost extends RpcTarget {
       );
     const input = (options ?? {}) as Record<string, unknown>;
     const { readDeliveryOutcome, recordDeliveryOutcome } = await import(
-      "../../notifications/channels/plugin-channel.js"
+      "../../notifications/notifications.js"
     );
     const outcome = readDeliveryOutcome(input.outcome);
     if (outcome === undefined)
@@ -1788,7 +1804,7 @@ export class PluginHost extends RpcTarget {
     if (dependencies.accounts === undefined)
       throw new Error("This plugin call has no linked accounts.");
     const { askLinkedAccounts } = await import(
-      "../../notifications/accounts.js"
+      "../../notifications/notifications.js"
     );
     return askLinkedAccounts(dependencies.accounts, (accounts) =>
       accounts.complete({
@@ -1845,7 +1861,7 @@ export class PluginHost extends RpcTarget {
     )
       return { answered: false, state: null };
     const { pluginDelivery } = await import(
-      "../../notifications/channels/plugin-channel.js"
+      "../../notifications/notifications.js"
     );
     const delivery = await pluginDelivery(
       dependencies.db,

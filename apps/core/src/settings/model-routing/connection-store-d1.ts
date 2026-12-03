@@ -37,6 +37,7 @@ const ConnectionModelRow = Schema.Struct({
   connection_id: Schema.String,
   canonical: Schema.String,
   upstream: Schema.NullOr(Schema.String),
+  spec_json: Schema.optional(Schema.NullOr(Schema.String)),
   position: Schema.Number,
 });
 
@@ -62,7 +63,7 @@ const decode = async (
   const [models, headers] = await Promise.all([
     db
       .prepare(
-        `SELECT connection_id, canonical, upstream, position
+        `SELECT connection_id, canonical, upstream, spec_json, position
          FROM model_connection_model
          WHERE connection_id IN (${placeholders})
          ORDER BY position ASC, canonical`,
@@ -100,9 +101,10 @@ const decode = async (
         .map(({ name, value }) => ({ name, value })),
       models: modelRows
         .filter(({ connection_id }) => connection_id === row.id)
-        .map(({ canonical, upstream }) => ({
+        .map(({ canonical, upstream, spec_json }) => ({
           canonical,
           ...(upstream === null ? {} : { upstream }),
+          ...(spec_json == null ? {} : { spec: JSON.parse(spec_json) }),
         })),
       enabled: row.enabled === 1,
       priority: row.priority,

@@ -3,4 +3,8 @@
  * (`limits.ts`) and read here without the operation table, so the web app's
  * first load stays small.
  */
-export { PLUGIN_LIMITS, type PluginLimits } from "@dxcode/plugin-api/limits";
+export {
+  PLUGIN_LIMITS,
+  type PluginLimit,
+  type PluginLimits,
+} from "@dxcode/plugin-api/limits";

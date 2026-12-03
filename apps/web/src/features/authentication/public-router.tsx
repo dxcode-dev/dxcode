@@ -67,6 +67,17 @@ const joinRoute = createRoute({
   component: JoinSignInRoute,
 });
 
+// An account link's confirm URL, signed out: refused in a browser that did
+// not press Connect, else sign in and come back.
+const accountLinkRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/link-account/$token",
+  component: lazyRouteComponent(
+    () => import("../settings/notifications/account-link-confirm.js"),
+    "AccountLinkSignedOutPage",
+  ),
+});
+
 /**
  * Any other signed-out URL: a dx page asks for sign-in and comes back
  * afterwards; anything else is not a page, and says so.
@@ -95,6 +106,7 @@ const routeTree = rootRoute.addChildren([
   signInRoute,
   signUpRoute,
   joinRoute,
+  accountLinkRoute,
   anyRoute,
 ]);
 

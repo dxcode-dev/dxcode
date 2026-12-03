@@ -2,6 +2,7 @@ import type { PluginOrbData } from "@dx/api";
 import { orbSizeHourlyPrice, type RunnerProfileId } from "@dx/domain";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuthenticatedIdentity } from "../../../shared/auth/auth-context.js";
+import { setUpOrbSizeGroups } from "../../../shared/orb-size-groups.js";
 import { PackageBrowserSection } from "../../../shared/ui/package-browser.js";
 import {
   SettingsCard,
@@ -14,7 +15,6 @@ import {
   type OrbProviderListData,
   orbProvidersQueryOptions,
 } from "./orb-providers-queries.js";
-import { setUpOrbSizeGroups } from "./orb-size-groups.js";
 import {
   type PluginOrbTarget,
   pluginOrbErrorText,

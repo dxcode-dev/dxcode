@@ -13,8 +13,16 @@ import { answerPrompt } from "../../src/plugins/thread-ui/store.js";
 import { resolveThreadCodePlugins } from "../../src/plugins/worker-host/resolve.js";
 import { callPluginTool } from "../../src/plugins/worker-host/worker.js";
 import { createManageDxTool } from "../../src/settings/manage-dx/tool.js";
+import {
+  upstreamDns,
+  upstreamFetch,
+} from "../../src/settings/model-byok/invocation.js";
 import { readZipArchive } from "../../src/settings/plugins/bundles/zip.js";
 import { writeZip } from "../../src/settings/plugins/bundles/zip-writer.js";
+import {
+  SourceControl,
+  sourceControlOf,
+} from "../../src/source-control/source-control.js";
 import { TEST_CONFIG_ENCRYPTION_KEYS } from "../../src/testing/bindings.js";
 import { newThreadStorageFileId } from "../../src/thread-storage/store.js";
 import { project, thread } from "./fixtures.js";
@@ -148,7 +156,13 @@ const toolFor = (
   const tool = createManageDxTool(
     threadId,
     () =>
-      ({ db: env.DB, bindings: using, waitUntil: () => undefined }) as never,
+      ({
+        db: env.DB,
+        bindings: using,
+        waitUntil: () => undefined,
+        // As the agent's Durable Object builds it where it starts.
+        sourceControl: sourceControlOf(SourceControl.fromEnv(using)),
+      }) as never,
     requester,
   );
   return async (data: Record<string, unknown>) => {
@@ -683,6 +697,173 @@ describe("manage_dx", () => {
       await who.newThread(),
     );
     expect(JSON.stringify(kept)).not.toContain("example.com");
+  });
+
+  it("adds a model provider and its models from a key the owner typed, without the agent seeing it", async () => {
+    const who = await owner();
+    const routed = {
+      ...bindings,
+      BYOK_CREDENTIAL_COORDINATOR: env.BYOK_CREDENTIAL_COORDINATOR,
+    } as Bindings;
+    const tool = toolFor(who.threadId, who.userId, routed);
+    const key = "sk-subq-0123456789abcdef";
+    const realFetch = upstreamFetch.current;
+    const realDns = upstreamDns.current;
+    const listed: Array<string | null> = [];
+    upstreamDns.current = async () => ["8.8.8.8"];
+    upstreamFetch.current = (async (input: unknown, init?: RequestInit) => {
+      const request = new Request(input as never, init as never);
+      listed.push(request.headers.get("authorization"));
+      return Response.json({
+        data: [
+          {
+            id: "subq-savant-1.4",
+            context_length: 200_000,
+            pricing: { prompt: "0.000002", completion: "0.000008" },
+          },
+          { id: "subq-snap-1.2" },
+        ],
+      });
+    }) as never;
+    try {
+      await withCard(
+        who,
+        tool({
+          topic: "secrets",
+          operation: "request",
+          name: "SUBQ_API_KEY",
+          reason: "The SubQ API key.",
+        }),
+        key,
+      );
+
+      // discover reads the endpoint's list with the secret, never showing it.
+      const discovered = await tool({
+        topic: "models",
+        operation: "discover",
+        url: "https://api.subq.ai/v1",
+        auth_secret: "SUBQ_API_KEY",
+      });
+      expect(listed).toEqual([`Bearer ${key}`]);
+      expect(discovered).not.toContain(key);
+      expect(JSON.parse(discovered)).toMatchObject({
+        count: 2,
+        models: [
+          {
+            id: "subq-savant-1.4",
+            contextWindow: 200_000,
+            price: { input: 2, output: 8 },
+          },
+          { id: "subq-snap-1.2" },
+        ],
+      });
+
+      const added = await withCard(
+        who,
+        tool({
+          topic: "models",
+          operation: "create",
+          name: "SubQ",
+          url: "https://api.subq.ai/v1",
+          auth_secret: "SUBQ_API_KEY",
+          models: [
+            {
+              model: "subq-savant-1.4",
+              context_window: 200_000,
+              output_limit: 32_000,
+              reasoning: true,
+              input_price: 2,
+              output_price: 8,
+            },
+            { model: "subq-snap-1.2" },
+          ],
+        }),
+        true,
+        (prompt) => {
+          expect(prompt).toMatchObject({
+            kind: "change",
+            title: "Add the model provider SubQ",
+          });
+          expect(prompt.items).toEqual([
+            {
+              label: "Endpoint",
+              format: "text",
+              content:
+                "https://api.subq.ai/v1/chat/completions\nAPI key: the secret SUBQ_API_KEY",
+            },
+            {
+              label: "Models",
+              format: "text",
+              content:
+                "subq-savant-1.4: 200K context, 32K output, reasons, $2 in / $8 out per 1M\nsubq-snap-1.2: dx's limits for it, no price set",
+            },
+          ]);
+        },
+      );
+      expect(added.result).toContain("Added SubQ with 2 models");
+      expect(JSON.stringify(added)).not.toContain(key);
+
+      const connections = (
+        (await (
+          await who.request("/v1/settings/personal/model-routing/connections")
+        ).json()) as {
+          data: {
+            connections: ReadonlyArray<{
+              name: string;
+              credential?: { present: boolean };
+              models: ReadonlyArray<unknown>;
+            }>;
+          };
+        }
+      ).data.connections;
+      expect(connections).toMatchObject([
+        {
+          name: "SubQ",
+          credential: { present: true },
+          models: [
+            {
+              canonical: "custom/subq-savant-1.4",
+              spec: {
+                contextWindow: 200_000,
+                maxTokens: 32_000,
+                reasoning: true,
+                vision: false,
+                price: { input: 2, output: 8 },
+              },
+            },
+            { canonical: "custom/subq-snap-1.2" },
+          ],
+        },
+      ]);
+      // A saved connection lists with its stored key.
+      await tool({ topic: "models", operation: "discover", name: "SubQ" });
+      expect(listed.at(-1)).toBe(`Bearer ${key}`);
+
+      // The owner's own provider turns off at once; removing it asks.
+      expect(
+        await tool({ topic: "models", operation: "disable", name: "SubQ" }),
+      ).toContain("Turned off SubQ");
+      const removed = await withCard(
+        who,
+        tool({ topic: "models", operation: "delete", name: "SubQ" }),
+        true,
+        (prompt) =>
+          expect(prompt).toMatchObject({
+            title: "Remove the model provider SubQ",
+            destructive: true,
+          }),
+      );
+      expect(removed.result).toContain("Removed SubQ");
+      const rows = await env.DB.prepare(
+        "SELECT spec_json, answer_json, plan_json FROM plugin_ui_prompt WHERE thread_id = ?",
+      )
+        .bind(who.threadId)
+        .all();
+      expect(JSON.stringify(rows.results)).not.toContain(key);
+    } finally {
+      upstreamFetch.current = realFetch;
+      upstreamDns.current = realDns;
+    }
   });
 
   it("names who pays for a program's Orb on the install card, and the Orb once one is chosen", async () => {

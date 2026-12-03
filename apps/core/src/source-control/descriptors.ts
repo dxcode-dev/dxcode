@@ -5,8 +5,11 @@ import {
   type SourceControlProviderId,
 } from "@dx/domain";
 import { Schema } from "effect";
+import type { BitbucketBindings } from "./bitbucket/deployment.js";
 import { bitbucketFacts } from "./bitbucket/facts.js";
+import type { GitHubBindings } from "./github/deployment.js";
 import { githubFacts } from "./github/facts.js";
+import type { IssueToolProvider } from "./issue-events.js";
 import type { SourceControlProviderFacts } from "./provider.js";
 
 class SourceControlRegistryInvalid extends Schema.TaggedError<SourceControlRegistryInvalid>()(
@@ -104,6 +107,12 @@ const providerFacts: ReadonlyArray<SourceControlProviderFacts> = [
   bitbucketFacts,
 ];
 
+/**
+ * Each linked provider's own bindings (its secret, its retired token
+ * object), which the deployment's `Bindings` extends.
+ */
+export type SourceControlBindings = GitHubBindings & BitbucketBindings;
+
 export const sourceControlDescriptors = createSourceControlDescriptors([
   ...providerFacts.map((facts) => facts.descriptor),
   unavailable("gitlab", "GitLab"),
@@ -115,3 +124,66 @@ export const sourceControlFacts: ReadonlyArray<SourceControlProviderFacts> =
   providerFacts.filter((facts) =>
     sourceControlDescriptors.isEnabled(facts.descriptor.provider),
   );
+
+/**
+ * Every enabled provider that declares issue tools, in registry order: dx
+ * builds `create_<id>_subscription`, `link_<id>_issue`, and the rest for
+ * each. Example: GitHub; Bitbucket declares none.
+ */
+export const issueToolProviders: ReadonlyArray<IssueToolProvider> =
+  sourceControlFacts.flatMap(({ descriptor, issueTools }) =>
+    issueTools === undefined
+      ? []
+      : [
+          {
+            id: descriptor.provider,
+            displayName: descriptor.displayName,
+            facts: issueTools,
+          },
+        ],
+  );
+
+/**
+ * Every linked provider's facts, enabled or not, for what a deployment checks
+ * and shows whether or not a provider is on: `/readyz` and the admin's
+ * Config page.
+ */
+export const linkedSourceControlFacts: ReadonlyArray<SourceControlProviderFacts> =
+  providerFacts;
+
+/**
+ * The provider a Project request means when it names none: requests from
+ * before a second provider existed name none.
+ */
+export const defaultSourceControlProvider = githubFacts.descriptor.provider;
+
+/**
+ * The linked provider whose Project source kind is `kind` (a public API
+ * literal such as `github-url`), with its locator.
+ */
+export const repositoryUrlProvider = (kind: string) => {
+  const facts = providerFacts.find(
+    (candidate) => candidate.repositoryUrl?.sourceKind === kind,
+  );
+  return facts?.repositoryUrl === undefined
+    ? undefined
+    : {
+        provider: facts.descriptor.provider,
+        locator: facts.repositoryUrl.locator,
+      };
+};
+
+/**
+ * The linked provider that serves a public repository's files on `host`
+ * without credentials, when it serves `fullName`.
+ */
+export const publicFilesProvider = (host: string, fullName: string) => {
+  const facts = providerFacts.find(
+    (candidate) =>
+      candidate.publicFiles?.host === host &&
+      candidate.publicFiles.accepts(fullName),
+  );
+  return facts?.publicFiles === undefined
+    ? undefined
+    : { provider: facts.descriptor.provider, url: facts.publicFiles.url };
+};

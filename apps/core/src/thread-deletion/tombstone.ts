@@ -1,7 +1,9 @@
 import type { ThreadId, UserId } from "@dx/domain";
 import { deleteLinksOfThreads } from "../automations/links.js";
 import { deleteSchedulesOfThreads } from "../automations/schedules.js";
+import { deleteSubscriptionsOfThreads } from "../automations/subscriptions.js";
 import { deletePlanWaitsOfThreads } from "../claude-code/plan-wait.js";
+import { deleteConversationsOfThreads } from "../conversations/receive.js";
 import { deleteVisitsOfSpaces } from "../spaces/catch-up.js";
 import { deleteCommentsOfThreads } from "../spaces/message-comments/store.js";
 import { deleteOpenAsksOfThreads } from "../thread-artifacts/ask-effects.js";
@@ -30,7 +32,8 @@ const tombstoneOf = (column: string) =>
  * instructions, and snapshots are scrubbed. Their child Threads become
  * top-level Threads. Their notifications, sidebar placement, sharing
  * records, who saw them, attention rows, schedules, GitHub subscriptions,
- * GitHub issue links, and comments on a Space's messages are removed,
+ * GitHub issue links, outside conversations bound to them, and comments
+ * on a Space's messages are removed,
  * and each deletion is recorded for cleanup. With `ownerUserId`, only that
  * owner's Threads change. The first statement returns the Threads it
  * tombstoned.
@@ -127,16 +130,13 @@ export const tombstoneStatements = (
         `DELETE FROM thread_slot_draft WHERE ${tombstoneOf("thread_id")}`,
       )
       .bind(ids, ownerUserId),
-    // A deleted Thread's schedule and GitHub subscriptions must stop waking
+    // A deleted Thread's schedule and event subscriptions must stop waking
     // anything; a subscription's delivered events go with it.
     deleteSchedulesOfThreads(db, tombstoned),
     deletePlanWaitsOfThreads(db, tombstoned),
-    db
-      .prepare(
-        `DELETE FROM github_subscription WHERE ${tombstoneOf("thread_id")}`,
-      )
-      .bind(ids, ownerUserId),
+    deleteSubscriptionsOfThreads(db, tombstoned),
     deleteLinksOfThreads(db, tombstoned),
+    ...deleteConversationsOfThreads(db, tombstoned),
     deleteOpenAsksOfThreads(db, tombstoned),
     deleteVisitsOfSpaces(db, tombstoned),
     // What people wrote about a deleted Space's messages goes with them.

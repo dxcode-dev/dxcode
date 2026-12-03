@@ -1,5 +1,7 @@
 import type { DxChangeItem } from "@dx/api";
 import {
+  type ConnectionModelSpec,
+  customModelEndpoint,
   DEFAULT_MCP_TIMEOUT_MS,
   MAX_PROJECT_ORB_SCRIPT_BYTES,
   MAX_SKILL_RESOURCE_FILES,
@@ -11,6 +13,7 @@ import {
   PROJECTLESS_PROJECT_NAME,
   type ProjectId,
   type ProjectOrbScriptKind,
+  parseCustomModelLines,
   pluginCapabilities,
   pluginPermissionChangeText,
   type RunnerProfile,
@@ -35,11 +38,7 @@ import {
   readProjectOrbScripts,
   writeProjectOrbScript,
 } from "../../projects/orb-script-store.js";
-import {
-  SourceControl,
-  type SourceControlShape,
-  sourceControlOf,
-} from "../../source-control/source-control.js";
+import type { SourceControlShape } from "../../source-control/source-control.js";
 import type { ThreadToolsContext } from "../../threads/agent-tools.js";
 import { ownerRequest } from "../../threads/owner-request.js";
 import { readZipArchive } from "../plugins/bundles/zip.js";
@@ -94,6 +93,7 @@ const TOPICS = [
   "instructions",
   "mcp_servers",
   "project_scripts",
+  "models",
 ] as const;
 type Topic = (typeof TOPICS)[number];
 
@@ -109,6 +109,7 @@ const OPERATIONS = [
   "set",
   "propose",
   "docs",
+  "discover",
 ] as const;
 type Operation = (typeof OPERATIONS)[number];
 
@@ -139,6 +140,15 @@ const ALLOWED: Record<Topic, ReadonlyArray<Operation>> = {
   instructions: ["read", "set"],
   mcp_servers: ["list", "create", "enable", "disable", "delete"],
   project_scripts: ["list", "read", "set", "delete"],
+  models: [
+    "list",
+    "discover",
+    "create",
+    "update",
+    "enable",
+    "disable",
+    "delete",
+  ],
 };
 
 const SCOPES: Record<
@@ -152,6 +162,7 @@ const SCOPES: Record<
   instructions: ["personal", "workspace"],
   mcp_servers: ["personal", "workspace"],
   project_scripts: ["project"],
+  models: ["personal", "workspace"],
 };
 
 /** Plugin files the tool accepts: text only, like the settings import. */
@@ -171,13 +182,13 @@ const Input = v.object({
   topic: v.pipe(
     v.picklist(TOPICS),
     v.description(
-      "skills | plugins | secrets | variables (non-secret environment variables) | instructions (the agent's personal or workspace instructions) | mcp_servers | project_scripts (the Project's Orb setup scripts).",
+      "skills | plugins | secrets | variables (non-secret environment variables) | instructions (the agent's personal or workspace instructions) | mcp_servers | project_scripts (the Project's Orb setup scripts) | models (Custom URL model providers: an OpenAI- or Anthropic-compatible endpoint and the models it serves).",
     ),
   ),
   operation: v.pipe(
     v.picklist(OPERATIONS),
     v.description(
-      "skills, plugins: list, read, create, update, enable, disable, delete, propose (file it for review on the Settings page instead of a card; plugins: install from a public GitHub url or update a GitHub plugin to its latest commit). secrets: list, request (ask the owner to type it), delete. variables: list, set, delete. instructions: read, set. mcp_servers: list, create, enable, disable, delete. project_scripts: list, read, set, delete. plugins docs: the full @dxcode/plugin reference (README and types), or with query only the parts that mention it.",
+      "skills, plugins: list, read, create, update, enable, disable, delete, propose (file it for review on the Settings page instead of a card; plugins: install from a public GitHub url or update a GitHub plugin to its latest commit). secrets: list, request (ask the owner to type it), delete. variables: list, set, delete. instructions: read, set. mcp_servers: list, create, enable, disable, delete. project_scripts: list, read, set, delete. models: list, discover (the models an endpoint lists, with the limits and prices it reports), create, update, enable, disable, delete. plugins docs: the full @dxcode/plugin reference (README and types), or with query only the parts that mention it.",
     ),
   ),
   scope: v.optional(
@@ -193,7 +204,7 @@ const Input = v.object({
       v.string(),
       v.maxLength(200),
       v.description(
-        "The item's name: a skill's kebab-case name, a plugin's name from its plugin.json, a secret or variable such as OPENAI_API_KEY, an MCP server's name, or a project script's kind: pre-clone, setup, resume, or desktop-resume.",
+        "The item's name: a skill's kebab-case name, a plugin's name from its plugin.json, a secret or variable such as OPENAI_API_KEY, an MCP server's name, a model provider connection's name such as SubQ, or a project script's kind: pre-clone, setup, resume, or desktop-resume.",
       ),
     ),
   ),
@@ -263,7 +274,7 @@ const Input = v.object({
       v.string(),
       v.maxLength(2_048),
       v.description(
-        "mcp_servers create: the server's https URL. plugins propose: the plugin's public GitHub URL, a repository or a folder in one.",
+        "mcp_servers create: the server's https URL. models create/update/discover: the endpoint's base URL, such as https://api.subq.ai/v1. plugins propose: the plugin's public GitHub URL, a repository or a folder in one.",
       ),
     ),
   ),
@@ -272,7 +283,48 @@ const Input = v.object({
       v.string(),
       v.maxLength(128),
       v.description(
-        "mcp_servers create: the name of a secret in the same scope sent as its bearer token. Request the secret first.",
+        "mcp_servers create: the name of a secret in the same scope sent as its bearer token. models create/update/discover: the name of a secret in the same scope holding the endpoint's API key. Request the secret first.",
+      ),
+    ),
+  ),
+  format: v.optional(
+    v.pipe(
+      v.picklist([
+        "openai-completions",
+        "openai-responses",
+        "anthropic-messages",
+      ]),
+      v.description(
+        "models create/update/discover: the API the endpoint speaks: openai-completions (OpenAI Chat Completions, the default and what most compatible servers speak), openai-responses, or anthropic-messages.",
+      ),
+    ),
+  ),
+  models: v.optional(
+    v.pipe(
+      v.array(
+        v.object({
+          model: v.pipe(
+            v.string(),
+            v.minLength(1),
+            v.maxLength(385),
+            v.description(
+              "The model id the endpoint names, such as subq-savant-1.4 or meta-llama/Llama-3.1-70B.",
+            ),
+          ),
+          upstream: v.optional(v.pipe(v.string(), v.maxLength(256))),
+          context_window: v.optional(v.pipe(v.number(), v.integer())),
+          output_limit: v.optional(v.pipe(v.number(), v.integer())),
+          reasoning: v.optional(v.boolean()),
+          vision: v.optional(v.boolean()),
+          input_price: v.optional(v.number()),
+          output_price: v.optional(v.number()),
+          cached_input_price: v.optional(v.number()),
+          cache_write_price: v.optional(v.number()),
+        }),
+      ),
+      v.maxLength(100),
+      v.description(
+        "models create/update: every model the connection serves (update replaces the list, so start from list). upstream: the id sent to the endpoint when it differs from model. Details, all or none: context_window and output_limit (tokens), reasoning and vision (default false), input_price and output_price (USD per 1M tokens), cached_input_price and cache_write_price (default the input price). Without details dx uses its catalog's entry, or 128K context, 16K output and no price.",
       ),
     ),
   ),
@@ -352,11 +404,12 @@ const withSkillFolder = (input: InputData): InputData => {
 };
 
 const DESCRIPTION = [
-  "Manage the owner's dx settings for them: skills, plugins, secrets, environment variables, agent instructions, MCP servers, and the Project's Orb setup scripts. Use it when the owner asks you to add, change, or remove one, to build them a skill or plugin, or to set up the Project's Orbs.",
+  "Manage the owner's dx settings for them: skills, plugins, secrets, environment variables, agent instructions, MCP servers, model providers (Custom URL connections), and the Project's Orb setup scripts. Use it when the owner asks you to add, change, or remove one, to build them a skill or plugin, or to set up the Project's Orbs.",
   "Do what the owner asks without asking them to confirm in chat first. Reads (list, read) answer at once. A change to the owner's own personal settings applies at once: creating, updating, or turning on or off a skill; their personal instructions; updating a plugin without new permissions; turning a plugin or MCP server on or off. Its result says what changed; tell the owner in one line. Every other change shows the owner a card above the composer with exactly what changes and waits until they apply or cancel it, up to 10 minutes: anything at workspace scope (workspace admins only), setting a variable or secret, a new plugin, a plugin update that asks for new permissions, adding an MCP server, and every delete outside project scripts. The card is the confirmation. Once applied, a plugin change works in this Thread from your next tool call and in other Threads from their next message; a skill change reaches new Threads.",
   "Secrets: never put a secret value in any input or message. secrets request asks the owner to type it into a card above the composer; dx stores it directly (personal, project, or workspace) and you never see it. If the owner pastes a secret into chat, tell them to rotate it and use secrets request.",
   "Project scripts: the Project's Orb setup, saved in dx and run in the Orb of every Thread in the Project. Kinds: pre-clone runs in /home/user/workspace before dx clones the repository; setup runs once from the repository root when dx prepares a fresh Orb; resume runs from the repository root each time the Orb starts or wakes; desktop-resume runs when the Desktop starts. They replace the repository's .agents/setup, .agents/resume, and .agents/desktop/resume, which dx no longer runs, so change them here, not by committing those files. set and delete apply at once, with no card, in a turn the owner started when they may manage the Project (its creator or a workspace admin); otherwise they fail and the owner can only list and read. set replaces the whole script: read it first to edit it.",
   "Plugins: create one from the owner's description by writing its files. Load the building-plugins skill first for the format, permissions, and code API; plugins docs returns the full @dxcode/plugin reference (query narrows it) when the skill does not settle a detail. update: read the plugin, edit its files, and send all of them. Plugins installed from GitHub update from their source in Settings instead. A whole plugin as a ZIP: read with zip writes its ZIP into this workspace; create or update with zip (a workspace path, instead of files) installs that ZIP byte for byte, at once, without a card.",
+  "Models: add any model provider with an OpenAI- or Anthropic-compatible endpoint, such as a hosted API or a self-hosted server, as a Custom URL connection. Ask the owner for its key with secrets request first, then discover with url, format and auth_secret to see the models it lists and the limits and prices it reports. create with name, url, format, auth_secret and models: each model's id as the endpoint names it, and its details (context window, output limit, reasoning, vision, USD prices per 1M tokens) from discover or the provider's documentation, so dx compacts at the right size and shows usage cost. Its models then appear in the owner's model picker. update replaces the whole model list; list first. Adding, updating or deleting a connection waits on a card; enable and disable apply at once.",
   "Any turn can read. In a turn the owner did not start themselves (an automation, a GitHub or webhook event, an email, another Thread, or a teammate's message), every change waits on the owner's card, including the ones that would otherwise apply at once, and the card says what started the turn.",
 ].join("\n\n");
 
@@ -516,7 +569,9 @@ const target = (
           ? "mcp-servers"
           : topic === "plugins"
             ? "plugin-bundles"
-            : topic;
+            : topic === "models"
+              ? "model-routing"
+              : topic;
   // The Settings page's section for the topic.
   const section =
     topic === "secrets" || topic === "variables"
@@ -1865,6 +1920,319 @@ const instructions = async (run: RunContext, input: InputData) => {
   );
 };
 
+// ─── Models (Custom URL connections) ────────────────────────────────────────
+
+interface ModelConnectionItem {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: string;
+  readonly providerId: string;
+  readonly baseUrl?: string;
+  readonly format?: string;
+  readonly enabled: boolean;
+  readonly health: { readonly state: string; readonly code: string };
+  readonly models: ReadonlyArray<{
+    readonly canonical: string;
+    readonly upstream?: string;
+    readonly spec?: ConnectionModelSpec;
+  }>;
+}
+
+type ModelInput = NonNullable<InputData["models"]>[number];
+
+/** A model line as the connection stores it, with its details. */
+const connectionModelOf = (model: ModelInput) => {
+  const [parsed] = parseCustomModelLines(
+    model.upstream === undefined || model.upstream === ""
+      ? model.model
+      : `${model.model} -> ${model.upstream}`,
+  ).models;
+  if (parsed === undefined)
+    return fail(
+      `${model.model} is not a model id: no spaces, at most 385 characters.`,
+    );
+  const details = [
+    model.context_window,
+    model.output_limit,
+    model.input_price,
+    model.output_price,
+    model.cached_input_price,
+    model.cache_write_price,
+    model.reasoning,
+    model.vision,
+  ];
+  if (details.every((value) => value === undefined)) return parsed;
+  if (
+    model.context_window === undefined ||
+    model.output_limit === undefined ||
+    model.input_price === undefined ||
+    model.output_price === undefined
+  )
+    return fail(
+      `${model.model}: details need context_window, output_limit, input_price and output_price together.`,
+    );
+  return {
+    ...parsed,
+    spec: {
+      contextWindow: model.context_window,
+      maxTokens: model.output_limit,
+      reasoning: model.reasoning ?? false,
+      vision: model.vision ?? false,
+      price: {
+        input: model.input_price,
+        output: model.output_price,
+        ...(model.cached_input_price === undefined
+          ? {}
+          : { cacheRead: model.cached_input_price }),
+        ...(model.cache_write_price === undefined
+          ? {}
+          : { cacheWrite: model.cache_write_price }),
+      },
+    },
+  };
+};
+
+/** "subq-savant-1.4: 200K context, 32K output, reasons, $2 / $8 per 1M". */
+const modelLine = (model: {
+  readonly canonical: string;
+  readonly upstream?: string;
+  readonly spec?: ConnectionModelSpec;
+}) => {
+  const name = model.canonical.startsWith("custom/")
+    ? model.canonical.slice("custom/".length)
+    : model.canonical;
+  const sent =
+    model.upstream === undefined ? "" : ` (sent as ${model.upstream})`;
+  const spec = model.spec;
+  if (spec === undefined)
+    return `${name}${sent}: dx's limits for it, no price set`;
+  const tokens = (count: number) =>
+    count % 1_000 === 0 ? `${count / 1_000}K` : String(count);
+  return `${name}${sent}: ${tokens(spec.contextWindow)} context, ${tokens(spec.maxTokens)} output${spec.reasoning ? ", reasons" : ""}${spec.vision ? ", reads images" : ""}, $${spec.price.input} in / $${spec.price.output} out per 1M${spec.price.cacheRead === undefined ? "" : `, $${spec.price.cacheRead} cached`}`;
+};
+
+const modelConnections = async (run: RunContext, input: InputData) => {
+  const op = input.operation;
+  const scopes = (write: boolean) => [
+    target(run, "models", { ...input, scope: "personal" }, write),
+    ...(run.workspace === undefined
+      ? []
+      : [target(run, "models", { ...input, scope: "workspace" }, write)]),
+  ];
+  const connectionsIn = async (base: string) =>
+    ((await settings(run, "GET", `${base}/connections`)).data.connections ??
+      []) as ReadonlyArray<ModelConnectionItem>;
+  if (op === "list") {
+    const listed = await Promise.all(
+      scopes(false).map(async (where) => ({
+        scope: where.label,
+        connections: (await connectionsIn(where.base)).map((connection) => ({
+          name: connection.name,
+          kind:
+            connection.kind === "custom"
+              ? "Custom URL"
+              : `${connection.kind} (${connection.providerId}); manage it in Settings`,
+          ...(connection.baseUrl === undefined
+            ? {}
+            : { url: connection.baseUrl }),
+          ...(connection.format === undefined
+            ? {}
+            : { format: connection.format }),
+          enabled: connection.enabled,
+          health: connection.health.code,
+          models: connection.models.map(modelLine),
+        })),
+      })),
+    );
+    return JSON.stringify(listed);
+  }
+  const where = target(run, "models", input, op !== "discover");
+  const secretReference = async () => {
+    if (input.auth_secret === undefined) return undefined;
+    const secrets = target(run, "secrets", input, false);
+    const secret = (await listVariables(run, secrets)).find(
+      (item) => item.kind === "secret" && item.name === input.auth_secret,
+    );
+    return (
+      secret?.reference ??
+      fail(
+        `No secret named ${input.auth_secret} in ${where.label}. Ask the owner for the key with secrets request first.`,
+      )
+    );
+  };
+  const connections = await connectionsIn(where.base);
+  if (op === "discover") {
+    const saved =
+      input.name === undefined
+        ? undefined
+        : connections.find((connection) => connection.name === input.name);
+    const reference = await secretReference();
+    const body =
+      saved !== undefined && reference === undefined && input.url === undefined
+        ? { connectionId: saved.id }
+        : {
+            baseUrl: required(
+              input.url ?? saved?.baseUrl,
+              "the endpoint's url",
+            ),
+            format: input.format ?? saved?.format ?? "openai-completions",
+            apiKeySecret: required(reference, "auth_secret, the key's secret"),
+          };
+    const found = ((
+      await settings(run, "POST", `${where.base}/discover-models`, {
+        json: body,
+      })
+    ).data.models ?? []) as ReadonlyArray<Record<string, unknown>>;
+    return JSON.stringify({
+      count: found.length,
+      models: found.slice(0, 200),
+      note:
+        found.length > 200
+          ? "Showing the first 200 ids; the rest exist too."
+          : "Limits and prices appear only where the endpoint's list reports them; take the rest from the provider's documentation.",
+    });
+  }
+  const name = required(input.name, "the connection's name, such as SubQ");
+  const existing = connections.find((connection) => connection.name === name);
+  if (op === "create") {
+    if (existing !== undefined)
+      fail(`A model connection named ${name} exists here already; use update.`);
+    const url = required(input.url, "the endpoint's url");
+    const format = input.format ?? "openai-completions";
+    const reference = required(
+      await secretReference(),
+      "auth_secret, the name of the secret holding the API key",
+    );
+    const models = required(input.models, "the models it serves").map(
+      connectionModelOf,
+    );
+    if (models.length === 0) fail("Give at least one model.");
+    return confirm(
+      run,
+      changePrompt(run, input, {
+        title: `Add the model provider ${name}`,
+        scope: where.label,
+        confirmLabel: "Add provider",
+        items: [
+          text(
+            "Endpoint",
+            `${customModelEndpoint(format, url)}\nAPI key: the secret ${input.auth_secret}`,
+          ),
+          text("Models", models.map(modelLine).join("\n")),
+        ],
+        requests: [
+          {
+            method: "POST",
+            path: `${where.base}/connections`,
+            json: {
+              name,
+              kind: "custom",
+              providerId: "dx-custom",
+              baseUrl: url,
+              format,
+              apiKeySecret: reference,
+              models,
+              enabled: true,
+            },
+          },
+        ],
+      }),
+      () =>
+        `Added ${name} with ${models.length} model${models.length === 1 ? "" : "s"}. They appear in the owner's model picker for new messages.`,
+    );
+  }
+  const connection =
+    existing ??
+    fail(
+      `No model connection named ${name} in ${where.label}. Names: ${connections.map((item) => item.name).join(", ") || "none"}.`,
+    );
+  if (connection.kind !== "custom")
+    fail(
+      `${name} is a ${connection.kind} connection; manage_dx changes Custom URL connections only. The owner manages it in Settings → Models & Routing.`,
+    );
+  const path = `${where.base}/connections/${encodeURIComponent(connection.id)}`;
+  if (op === "enable" || op === "disable") {
+    const enabled = op === "enable";
+    if (connection.enabled === enabled)
+      return `${name} is already ${enabled ? "on" : "off"}.`;
+    return confirm(
+      run,
+      changePrompt(run, input, {
+        title: `Turn ${enabled ? "on" : "off"} the model provider ${name}`,
+        scope: where.label,
+        confirmLabel: enabled ? "Turn on" : "Turn off",
+        items: [text("Provider", connection.baseUrl ?? name)],
+        requests: [
+          { method: "POST", path: `${path}/enabled`, json: { enabled } },
+        ],
+      }),
+      () => `Turned ${enabled ? "on" : "off"} ${name}.`,
+      appliesAtOnce(where.scope),
+    );
+  }
+  if (op === "update") {
+    const reference = await secretReference();
+    const models = input.models?.map(connectionModelOf);
+    if (models !== undefined && models.length === 0)
+      fail("Give at least one model.");
+    const json = {
+      ...(input.url === undefined ? {} : { baseUrl: input.url }),
+      ...(input.format === undefined ? {} : { format: input.format }),
+      ...(reference === undefined ? {} : { apiKeySecret: reference }),
+      ...(models === undefined ? {} : { models }),
+    };
+    if (Object.keys(json).length === 0)
+      fail("Give what changes: url, format, auth_secret, or models.");
+    return confirm(
+      run,
+      changePrompt(run, input, {
+        title: `Change the model provider ${name}`,
+        scope: where.label,
+        confirmLabel: "Save changes",
+        items: [
+          ...(input.url === undefined && input.format === undefined
+            ? []
+            : diff(
+                "Endpoint",
+                `${connection.baseUrl ?? ""} (${connection.format ?? ""})\n`,
+                `${input.url ?? connection.baseUrl ?? ""} (${input.format ?? connection.format ?? ""})\n`,
+              )),
+          ...(reference === undefined
+            ? []
+            : [text("API key", `Replaced by the secret ${input.auth_secret}`)]),
+          ...(models === undefined
+            ? []
+            : diff(
+                "Models",
+                `${connection.models.map(modelLine).join("\n")}\n`,
+                `${models.map(modelLine).join("\n")}\n`,
+              )),
+        ],
+        requests: [{ method: "PATCH", path, json }],
+      }),
+      () => `Updated ${name}.`,
+    );
+  }
+  return confirm(
+    run,
+    changePrompt(run, input, {
+      title: `Remove the model provider ${name}`,
+      scope: where.label,
+      destructive: true,
+      confirmLabel: "Remove provider",
+      items: [
+        text(
+          "Provider",
+          `${connection.baseUrl ?? name}\n${connection.models.map(modelLine).join("\n")}`,
+        ),
+      ],
+      requests: [{ method: "DELETE", path }],
+    }),
+    () =>
+      `Removed ${name}. Threads and modes that used its models need another model.`,
+  );
+};
+
 // ─── MCP servers ─────────────────────────────────────────────────────────────
 
 interface ServerItem {
@@ -2227,6 +2595,16 @@ const propose = async (
   return typeof output === "string" ? output : JSON.stringify(output);
 };
 
+/**
+ * The source control the agent's Durable Object built where it started
+ * (`plugins/agent-context.ts`); a tool never builds its own.
+ */
+const requireSourceControl = (context: ThreadToolsContext) => {
+  if (context.sourceControl === undefined)
+    throw new Error("manage_dx needs the agent's source-control service.");
+  return context.sourceControl;
+};
+
 export const createManageDxTool = (
   threadId: string,
   getContext: () => ThreadToolsContext,
@@ -2267,7 +2645,7 @@ export const createManageDxTool = (
       const run: RunContext = {
         db,
         bindings,
-        sourceControl: sourceControlOf(SourceControl.fromEnv(bindings)),
+        sourceControl: requireSourceControl(getContext()),
         threadId,
         ...loaded,
         ...(signal === undefined ? {} : { signal }),
@@ -2288,6 +2666,8 @@ export const createManageDxTool = (
           return mcpServers(run, data);
         case "project_scripts":
           return projectScripts(run, data);
+        case "models":
+          return modelConnections(run, data);
       }
     },
   });

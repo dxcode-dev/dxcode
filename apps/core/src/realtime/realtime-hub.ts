@@ -20,12 +20,14 @@ import {
   sharedThreadAccessSql,
   sharedThreadVisibleSql,
 } from "../thread-sharing/access.js";
+import { markThreadOpened } from "../threads/threads.js";
 import {
   AUDIENCE_HEADER,
   type AudienceKey,
   CLIENT_HEADER,
   homeAudienceForUser,
   PARTICIPANT_HEADER,
+  publishRealtimeInvalidation,
   type RealtimeRecipients,
   type RealtimeThreadEventType,
   type WorkspaceStatus,
@@ -419,6 +421,31 @@ export class RealtimeHub extends DurableObject<Bindings> {
       if (previous !== undefined && previous !== topic)
         this.#broadcastPresence(previous);
       this.#broadcastPresence(topic);
+      // Joining presence means the viewer has this Thread open and visible
+      // (including returning to a backgrounded tab or reconnecting). Record
+      // any unread finished turn seen so leaving later does not flash a dot.
+      if (topic.startsWith("thread:") && this.env.DB !== undefined) {
+        const attachment = socket.deserializeAttachment() as
+          | SocketAttachment
+          | undefined;
+        if (attachment !== undefined) {
+          const threadId = topic.slice("thread:".length) as ThreadId;
+          const seen = await markThreadOpened(
+            this.env.DB,
+            threadId,
+            attachment.participant,
+            new Date(now).toISOString(),
+          ).catch(() => false);
+          if (seen)
+            this.ctx.waitUntil(
+              publishRealtimeInvalidation(
+                this.env,
+                threadId,
+                "thread.invalidated",
+              ),
+            );
+        }
+      }
       return;
     }
     const current = this.#presence.get(socket);

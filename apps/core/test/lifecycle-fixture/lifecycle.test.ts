@@ -1636,6 +1636,61 @@ describe("generated Flue Worker lifecycle", () => {
     });
   });
 
+  // thr_71d32d94: GitHub Copilot serving Gemini answered a 262,123-token
+  // request mid-loop with an empty reply that reported usage. Only zero-usage
+  // replies counted as empty, so the turn settled on it: the agent stopped
+  // mid-task, said nothing, and waited until the person woke it.
+  it("asks again after an empty reply that reports usage, and finishes the turn's work", async () => {
+    const threadId = await startScenarioThread(
+      "empty-reply-with-usage",
+      "Run the empty-reply scenario.",
+    );
+    const client = threadClient(threadId);
+    const commandRuns = async () =>
+      (await fixtureRequest(`/__fixture/command-runs/${threadId}`)).json<
+        Record<string, number>
+      >();
+    await waitUntil(
+      async () => (await client.history()).settlements.length > 0,
+      "the turn to settle",
+      60_000,
+    );
+    const history = await client.history();
+    const requests = await (
+      await fixtureRequest("/__fixture/model-requests")
+    ).json<unknown[]>();
+    const proof = {
+      threadId,
+      settlements: history.settlements,
+      assistantMessages: textsOf(history, "assistant"),
+      commandRuns: await commandRuns(),
+      modelRequests: requests.length,
+      modelTurns: await (
+        await fixtureRequest(`/__fixture/model-turns/${threadId}`)
+      ).json<
+        Array<{
+          isError: boolean;
+          outputBlocks: number;
+          usage?: { input: number; output: number };
+          error?: string;
+        }>
+      >(),
+    };
+    writeProof("empty-reply-with-usage", proof);
+    // The second call answered with nothing yet reported usage, the
+    // production reply's shape.
+    expect(proof.modelTurns[1]).toMatchObject({ outputBlocks: 0 });
+    expect(proof.modelTurns[1]?.usage?.input).toBeGreaterThan(0);
+    // Before the fix: settled "completed" with no assistant text, and the
+    // command after the empty reply never ran.
+    expect(proof.settlements.map(({ outcome }) => outcome)).toEqual([
+      "completed",
+    ]);
+    expect(proof.assistantMessages).toEqual(["empty-reply-recovered"]);
+    expect(proof.commandRuns).toEqual({ "before-empty": 1, "after-empty": 1 });
+    expect(proof.modelRequests).toBe(4);
+  }, 90_000);
+
   // #1934: after a storage reset, a turn whose attempts were used up kept
   // failing to write its ending, and every wake opened a full agent session
   // to retry it: about 35 wakes a minute for 3.5 hours, each reading the

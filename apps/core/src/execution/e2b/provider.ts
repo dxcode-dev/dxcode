@@ -7,6 +7,10 @@ import type { Bindings } from "../../http/types.js";
 import { executionWorkspaceLogger } from "../../logging.js";
 import { stepTiming } from "../../observability/step-timing.js";
 import { decodeD1Binding } from "../../persistence/d1-binding.js";
+import {
+  findConnection,
+  recordFullSize,
+} from "../../plugins/execution/connections-d1.js";
 import type {
   ExecutionContext,
   ExecutionProvider,
@@ -165,6 +169,62 @@ const missingTemplateRunError = (
 };
 
 /**
+ * The server had no room for the Thread's Orb, as the run's error. The
+ * connection works and stays offered: its size shows as full in the Orb
+ * picker for a few minutes (`recordFullSize`), and room frees up as Orbs
+ * pause.
+ */
+const fullRunError = async (
+  cause: unknown,
+  db: D1Database,
+  context: ExecutionContext,
+  size: string,
+) => {
+  if (!(cause instanceof ExecutionWorkspaceUnavailable) || cause.full !== true)
+    return undefined;
+  const account = context.account;
+  const owner =
+    account.scope === "personal"
+      ? { scope: "personal" as const, targetId: account.userId }
+      : account.scope === "workspace"
+        ? { scope: "workspace" as const, targetId: account.workspaceId }
+        : undefined;
+  const key =
+    owner === undefined
+      ? undefined
+      : {
+          ...owner,
+          providerId: "e2b" as const,
+          ...("connectionId" in account && account.connectionId !== undefined
+            ? { connectionId: account.connectionId }
+            : {}),
+        };
+  const name =
+    key === undefined
+      ? undefined
+      : await findConnection(db, key).then(
+          (found) => found?.connection.name ?? "E2B",
+          () => undefined,
+        );
+  if (key !== undefined)
+    await recordFullSize(db, key, size, new Date().toISOString())
+      .run()
+      .catch(() => undefined);
+  executionWorkspaceLogger.warn("The E2B server had no room for an Orb.", {
+    event: "e2b_orb_full",
+    credentialScope: account.scope,
+    size,
+  });
+  return new FlueError({
+    type: "orb_full",
+    message: `${name ?? "This Orb server"} is full for ${size}.`,
+    details: `${name ?? "The server"} has no room for another ${size} Orb right now. Pick a smaller size or another connection in the Orb picker, or try again once another Orb pauses.`,
+    dev: "",
+    meta: { code: "ORB_FULL", size },
+  });
+};
+
+/**
  * Creates (or, after the first activation, reconnects to) the Thread's
  * sandbox, or only reconnects. Every resolution records a `runner` usage row.
  */
@@ -284,9 +344,13 @@ const openE2BWorkspace = async (
       timing.log("ready");
       return resolved;
     },
-    (cause: unknown) => {
+    async (cause: unknown) => {
       timing.log("error");
-      throw missingTemplateRunError(cause, context.account.scope) ?? cause;
+      throw (
+        missingTemplateRunError(cause, context.account.scope) ??
+        (await fullRunError(cause, db, context, profile.id)) ??
+        cause
+      );
     },
   );
   // A sandbox paused under a running Thread (E2B's session limit, or a
