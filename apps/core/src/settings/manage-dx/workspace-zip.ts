@@ -1,7 +1,7 @@
 import { MAX_THREAD_STORAGE_FILE_BYTES } from "@dx/api";
 import { ThreadId } from "@dx/domain";
 import { Schema } from "effect";
-import type { DxdStorageExportResult } from "../../execution/dxd/protocol.js";
+import type { DxdStorageExportResult } from "../../execution/dxd/dxd.js";
 import {
   deleteThreadStorageFile,
   findThreadStorageFile,

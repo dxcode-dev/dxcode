@@ -3,7 +3,7 @@ import {
   DXD_PLUGIN_START_TIMEOUT_MS,
   type DxdPluginInvokeOperation,
   type DxdPluginResult,
-} from "../../execution/dxd/protocol.js";
+} from "../../execution/dxd/dxd.js";
 import type { OrbCapabilityTarget } from "../hosts/orb/capability-relay.js";
 import {
   decodeBytes,

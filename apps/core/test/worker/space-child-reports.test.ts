@@ -11,7 +11,6 @@ import type { FlueEventContext, FlueObservation } from "@flue/runtime";
 import { Effect, Schema } from "effect";
 import { Hono } from "hono";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { deliverGitHubWebhook } from "../../src/automations/deliver.js";
 import { createSubscription } from "../../src/automations/subscriptions.js";
 import { errorHandler } from "../../src/http/http-errors.js";
 import { requestId } from "../../src/http/request-id.js";
@@ -24,6 +23,7 @@ import { createThreadTools } from "../../src/threads/agent-tools.js";
 import { threadRoutes } from "../../src/threads/routes.js";
 import { Threads } from "../../src/threads/threads.js";
 import { project } from "./fixtures.js";
+import { deliverGitHubWebhook } from "./github-webhook-delivery.js";
 import { runRepositories } from "./runtime.js";
 import { seedSpaceUsers } from "./space-users.js";
 

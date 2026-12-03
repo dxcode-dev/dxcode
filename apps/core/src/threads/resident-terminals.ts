@@ -1,5 +1,5 @@
 import type { ThreadTerminalErrorCode, ThreadTerminalId } from "@dx/api";
-import type { DxdClientTerminalControl } from "../execution/dxd/protocol.js";
+import type { DxdClientTerminalControl } from "../execution/dxd/dxd.js";
 import {
   ResidentTerminalRelay,
   type ResidentTerminalSocket,

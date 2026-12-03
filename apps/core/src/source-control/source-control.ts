@@ -434,7 +434,6 @@ export type {
 } from "./deployments.js";
 export type { SourceControlBindings } from "./descriptors.js";
 export type {
-  CiArguments,
   CiDetail,
   FilterKind,
   Happening,

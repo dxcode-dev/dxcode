@@ -16,7 +16,7 @@ import {
   type CallingThread,
   readCallingThread,
 } from "../threads/calling-thread.js";
-import { type ThreadsLayer, threadsSourceControl } from "../threads/threads.js";
+import type { ThreadsLayer } from "../threads/threads.js";
 import { automationCreator } from "./creator.js";
 import {
   createProviderTools,
@@ -58,7 +58,7 @@ export interface AutomationToolScope {
   ) => void;
   /** The Threads service the tools' work runs with. */
   readonly threads: (context: ThreadToolsContext) => ThreadsLayer;
-  /** Source control: the agent's, else the one its Threads service carries. */
+  /** The source control the agent's Durable Object built; absent, it throws. */
   readonly sourceControl: (context: ThreadToolsContext) => SourceControlShape;
 }
 
@@ -163,12 +163,12 @@ export const createAutomationTools = (
     creator,
     checkAgentMode,
     threads: (context) => toolThreads(context),
+    // The agent's Durable Object builds it where it starts; a tool never
+    // builds its own.
     sourceControl: (context): SourceControlShape => {
-      if (context.sourceControl !== undefined) return context.sourceControl;
-      const carried = threadsSourceControl(scope.threads(context));
-      if (carried === undefined)
+      if (context.sourceControl === undefined)
         throw new Error("The agent's source-control service was not built.");
-      return carried;
+      return context.sourceControl;
     },
   };
 

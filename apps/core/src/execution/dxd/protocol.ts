@@ -35,7 +35,7 @@ import { utf8ExceedsBytes } from "../../encoding/utf8.js";
 import {
   ThreadChangesCandidateContentSchema,
   ThreadChangesFingerprint,
-} from "../../thread-changes/candidate.js";
+} from "./changes-candidate.js";
 
 export const DXD_PROTOCOL_MAJOR = 2;
 export const DXD_RELEASE = "0.16.0";

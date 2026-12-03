@@ -20,7 +20,7 @@ import {
   encodeDxdTerminalFrame,
   TerminalGeneration,
   type TerminalGeneration as TerminalGenerationType,
-} from "../execution/dxd/protocol.js";
+} from "../execution/dxd/dxd.js";
 
 type ResidentTerminalEvent = { readonly data?: unknown };
 

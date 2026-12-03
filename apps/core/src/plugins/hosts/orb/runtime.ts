@@ -7,7 +7,7 @@ import {
   DXD_PLUGIN_START_TIMEOUT_MS,
   type DxdPluginInvokeOperation,
   type DxdPluginResult,
-} from "../../../execution/dxd/protocol.js";
+} from "../../../execution/dxd/dxd.js";
 import { pluginPackageKey } from "../../../settings/plugins/bundles/plugin-package.js";
 import { insertPluginAudit } from "../../audit/audit.js";
 import {

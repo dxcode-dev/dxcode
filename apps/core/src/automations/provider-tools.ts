@@ -1,7 +1,6 @@
 import { defineTool, type ToolDefinition } from "@flue/runtime";
 import * as v from "valibot";
 import {
-  type CiArguments,
   FILTER_KINDS,
   type FilterKind,
   type IssueReader,
@@ -269,17 +268,6 @@ export const createProviderTools = (
     ),
   };
 
-  /** The provider's own CI fields, as given; the schema checked them. */
-  const ciArguments = (args: SubscriptionArgs): CiArguments => {
-    const given = args as Readonly<Record<string, unknown>>;
-    return Object.fromEntries(
-      facts.ci.fields.map(({ name }) => {
-        const value = given[name];
-        return [name, typeof value === "string" ? value : undefined];
-      }),
-    );
-  };
-
   /**
    * An issue or PR subscribed to after it opened missed its opening
    * webhook: read it once, so the header lists its title. Webhooks keep it
@@ -373,11 +361,10 @@ export const createProviderTools = (
     );
     const reader = await readerFor(threadId);
     if (reader === undefined) throw new Error(facts.texts.noCredentials);
-    const ci = ciArguments(args);
     if (kind === "ci") {
       if (args.commit_sha === undefined)
         throw new Error("ci needs commit_sha.");
-      facts.ci.check(ci);
+      facts.ci.check(args);
     }
     const repository = args.repository;
     const [reachable, hears, commit] = await Promise.allSettled([
@@ -400,7 +387,7 @@ export const createProviderTools = (
             commitSha: commit.value as string,
             ...(args.branch === undefined ? {} : { branch: args.branch }),
           },
-          ci,
+          args,
         );
         break;
       case "pr-comments":

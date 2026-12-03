@@ -10,7 +10,7 @@ import { attachmentOrigin } from "../attachments/store.js";
 import type {
   DxdStorageExportResult,
   DxdStorageImportOperation,
-} from "../execution/dxd/protocol.js";
+} from "../execution/dxd/dxd.js";
 import { decodeD1Binding } from "../persistence/d1-binding.js";
 import { loadThreadChangesIndex } from "../thread-changes/capture.js";
 import { makeThreadChangesRepository } from "../thread-changes/repository-d1.js";

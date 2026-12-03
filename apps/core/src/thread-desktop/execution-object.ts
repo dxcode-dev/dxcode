@@ -17,7 +17,7 @@ import { Option, Schema } from "effect";
 import {
   DxdDesktopWindowsResult,
   type DxdOperation,
-} from "../execution/dxd/protocol.js";
+} from "../execution/dxd/dxd.js";
 
 /** A listing or a focus answers within a few X11 round trips. */
 const WINDOWS_TIMEOUT_MS = 5_000;

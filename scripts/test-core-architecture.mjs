@@ -125,6 +125,12 @@ export const db = () => workers.env.DB;`,
     "spaces/kept-tools.ts",
     `export const kept = new Set(["create_thread", "post"]);`,
   ],
+  // settings/members/membership-sql.ts exports activeMemberSql.
+  "sql-exports-outside-owner": [
+    "mail/members.ts",
+    `import { activeMemberSql } from "../settings/members/membership-sql.js";
+export const members = activeMemberSql("m.workspace_id", "?1");`,
+  ],
 };
 const named = (path, entry) => entry ?? `apps/core/src/${path}`;
 
@@ -149,6 +155,10 @@ export const named = agentTool("create_thread");`,
   write(
     "threads/owner-request.ts",
     `export const ownerRequest = async () => ({});`,
+  );
+  write(
+    "settings/members/membership-sql.ts",
+    `export const activeMemberSql = (workspace, user) => \`EXISTS (SELECT 1 FROM member WHERE member.organizationId = \${workspace} AND member.userId = \${user})\`;`,
   );
   // Every folder a later fixture writes into exists from the start, so
   // folders-without-entry measures the same folders throughout.
@@ -269,6 +279,7 @@ export const read = (env: Pick<Bindings, "DB">) => env.DB;`,
       "service-built-outside-entry": {},
       "unread-plugin-limits": {},
       "plugin-limit-literals": {},
+      "sql-exports-outside-owner": {},
     },
     "A mounted Hono app's fetch and a wrapper's callers count; its forwarding call, comments, owners, tests, Copilot, logger names, type-only cycles, one folder's writes, SQL-like prose, and Bindings in types or a Pick do not",
   );
@@ -328,6 +339,7 @@ export const read = (env: Pick<Bindings, "DB">) => env.DB;`,
       "plugin-limit-literals": {
         "apps/core/src/plugins/worker-host/shell.ts": 1,
       },
+      "sql-exports-outside-owner": { "apps/core/src/mail/members.ts": 1 },
     }),
   );
   assert.equal(check().status, 0, "The baseline allows today's violations");
@@ -734,6 +746,150 @@ export const speak = () => host;`,
     "GitLab named outside source-control/ counts",
   );
   remove("automations/gitlab.ts");
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0, "The tree is clean again");
+
+  // A provider named in a string constant or in SQL text counts.
+  write(
+    "automations/default-provider.ts",
+    `export const DEFAULT_PROVIDER = "github";
+export const linked = \`SELECT 1 FROM thread_github_link AS link WHERE link.provider = 'bitbucket'\`;`,
+  );
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0);
+  assert.equal(
+    counts()["provider-names"]["apps/core/src/automations/default-provider.ts"],
+    2,
+    "A string constant and SQL text each name their provider",
+  );
+  remove("automations/default-provider.ts");
+
+  // A local holding context.env is the whole record, like a Bindings
+  // parameter: plain, cast, or with a fallback.
+  write(
+    "mail/env-alias.ts",
+    `export const a = (context) => { const bindings = context.env; return bindings.DB; };
+export const b = (context) => { const env = context.env as Bindings; return env.DB; };
+export const c = (context) => { const bindings = context.env ?? {}; return bindings.DB; };
+export const d = (context) => { const db = context.env.DB; return db; };`,
+  );
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0);
+  assert.equal(
+    counts()["bindings-parameter"]["apps/core/src/mail/env-alias.ts"],
+    3,
+    "Each local named bindings or env from context.env counts; one binding does not",
+  );
+  remove("mail/env-alias.ts");
+
+  // An export that hands out SQL text, imported from another folder:
+  // named …Sql, declared to return a Fragment, or returning { sql },
+  // followed through the owner's entry. Its own folder may import it.
+  write(
+    "ledger/ledger-sql.ts",
+    `import type { Fragment } from "effect/sql/Statement";
+export const personSql = (id) => \`SELECT name FROM user WHERE id = \${id}\`;
+export const grantLive = (sql): Fragment => sql\`1\`;
+export const columns = (user) => ({ sql: \`, \${user} AS viewer\`, access: () => 1 });
+export const plain = () => 1;`,
+  );
+  write(
+    "ledger/ledger.ts",
+    `export { columns, personSql } from "./ledger-sql.js";`,
+  );
+  write(
+    "ledger/report.ts",
+    `import { personSql } from "./ledger-sql.js";
+export const report = personSql("?1");`,
+  );
+  write(
+    "mail/digest.ts",
+    `import { columns, personSql } from "../ledger/ledger.js";
+import { grantLive, plain } from "../ledger/ledger-sql.js";
+export const digest = [columns, personSql, grantLive, plain];`,
+  );
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0);
+  const sqlImports = counts()["sql-exports-outside-owner"];
+  assert.equal(
+    sqlImports["apps/core/src/mail/digest.ts"],
+    3,
+    "personSql, grantLive, and columns count from another folder; plain does not",
+  );
+  assert.equal(
+    sqlImports["apps/core/src/ledger/report.ts"],
+    undefined,
+    "The owning folder may use its own SQL",
+  );
+  remove("mail/digest.ts");
+  remove("ledger/report.ts");
+  remove("ledger/ledger.ts");
+  remove("ledger/ledger-sql.ts");
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0, "The tree is clean again");
+
+  // GitHub's event words are GitHub's adapter's: "workflow_run" outside
+  // source-control/github/ counts; inside it, or as prose, it does not.
+  write(
+    "automations/ci.ts",
+    `export const ciEvent = (name) => name === "workflow_run";
+export const note = "a workflow_run finished";`,
+  );
+  write(
+    "source-control/github/events.ts",
+    `export const events = ["workflow_run", "check_run", "synchronize"];`,
+  );
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0);
+  assert.equal(
+    counts()["provider-names"]["apps/core/src/automations/ci.ts"],
+    1,
+    "A GitHub event word outside source-control/github/ counts",
+  );
+  assert.equal(
+    counts()["provider-names"]["apps/core/src/source-control/github/events.ts"],
+    undefined,
+    "GitHub's adapter reads its own event words",
+  );
+  remove("automations/ci.ts");
+  remove("source-control/github/events.ts");
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0, "The tree is clean again");
+
+  // Source control never imports automations/ or threads/, whatever the
+  // baseline: a type-only or lazy import fails too.
+  for (const [path, source, target] of [
+    [
+      "source-control/github/routes.ts",
+      `import { deliver } from "../../automations/deliver.js";
+export const route = () => deliver;`,
+      "automations/deliver.ts",
+    ],
+    [
+      "source-control/issue-links.ts",
+      `import type { Threads } from "../threads/threads.js";
+export type Link = Threads;`,
+      "threads/threads.ts",
+    ],
+    [
+      "source-control/pulls.ts",
+      `export const open = () => import("../threads/threads.js");`,
+      "threads/threads.ts",
+    ],
+  ]) {
+    const made = !existsSync(join(root, "apps/core/src", target));
+    if (made)
+      write(target, "export const deliver = 1; export type Threads = {};");
+    write(path, source);
+    const refused = check("--update");
+    assert.equal(refused.status, 1, `${path} may not import ${target}`);
+    assert.match(
+      refused.output,
+      new RegExp(`apps/core/src/${path} imports apps/core/src/${target}`),
+    );
+    remove(path);
+    if (made) remove(target);
+  }
   rmSync(baseline);
   assert.equal(check("--update").status, 0, "The tree is clean again");
 

@@ -18,6 +18,10 @@ import {
 } from "../../src/settings/integrations/credential-vault.js";
 import { readGitHubUserAccessToken } from "../../src/source-control/github/control-plane.js";
 import { threadToken } from "../../src/source-control/github/thread-token-cache.js";
+import {
+  SourceControl,
+  sourceControlOf,
+} from "../../src/source-control/source-control.js";
 import { createTestBindings } from "../../src/testing/bindings.js";
 import { countD1Calls, summarizeD1Calls } from "./d1-call-counter.js";
 import { project, thread } from "./fixtures.js";
@@ -206,12 +210,15 @@ const setVariable = async (cookie: string, body: Record<string, unknown>) => {
   expect(response.status).toBe(201);
 };
 
+/** As the agent's Durable Object builds it where it starts. */
+const sourceControl = sourceControlOf(SourceControl.fromEnv(bindings));
+
 /** One turn's tools: the same instance answers every call in the turn. */
 const turn = (threadId: string) => {
   const tools = Object.fromEntries(
     createAutomationTools(
       threadId,
-      () => ({ db: counter.db, bindings }),
+      () => ({ db: counter.db, bindings, sourceControl }),
       `sub_${threadId}`,
     ).map((tool) => [tool.name, tool]),
   );

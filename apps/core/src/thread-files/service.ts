@@ -13,7 +13,7 @@ import {
 import type { ThreadId } from "@dx/domain";
 import { Schema } from "effect";
 import { decodeBase64Url, encodeBase64Url } from "../encoding/base64.js";
-import type { DxdChangesRefresh } from "../execution/dxd/protocol.js";
+import type { DxdChangesRefresh } from "../execution/dxd/dxd.js";
 import type { Bindings } from "../http/types.js";
 import {
   DaemonUnavailable,

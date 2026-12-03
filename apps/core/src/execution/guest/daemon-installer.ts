@@ -5,7 +5,7 @@ import { SOURCE_WORKSPACE_CWD } from "../../source-control/source-workspace.js";
 import {
   DXD_PROTOCOL_MAJOR,
   type DxdRuntimeConfiguration,
-} from "../dxd/protocol.js";
+} from "../dxd/dxd.js";
 
 /**
  * Bootstrap of the resident daemon in a guest.

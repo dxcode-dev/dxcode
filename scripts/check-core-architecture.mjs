@@ -73,7 +73,9 @@ export const COUNTS = {
   "table-writes-outside-owner":
     "Writers of a table beyond its first: one for every top-level folder that writes (INSERT, REPLACE, UPDATE, DELETE) a table another folder also writes. Listed by table, with its writer folders less one. Call the owning module's function instead of writing its table.",
   "bindings-parameter":
-    'Functions that take the whole Bindings record as a parameter (typed Bindings, Readonly<Bindings>, Parameters<typeof X.fromEnv>[0], or a union or intersection with them). Take only what the function reads, such as Pick<Bindings, "DB"> or the one binding.',
+    'Functions that take the whole Bindings record as a parameter (typed Bindings, Readonly<Bindings>, Parameters<typeof X.fromEnv>[0], or a union or intersection with them), and locals named bindings or env assigned from a request context\'s env (const bindings = context.env), which hold the same record. Take only what the function reads, such as Pick<Bindings, "DB"> or the one binding.',
+  "sql-exports-outside-owner":
+    'Imports, from outside the top-level folder that defines it, of an exported member that hands out SQL text: one named …Sql, a function declared to return a Fragment, or a function that returns an object with an sql (or …Sql) member, followed through re-exports. Listed by importing file, one per imported member. Ask the owning module a question (a function that takes values and answers) instead of splicing its SQL into yours (wiki/architecture-direction.md, "An owner function takes values, not SQL text").',
   "contract-handles":
     'References to Bindings, D1Database, or D1PreparedStatement, and members whose name ends in Sql, in a contract a provider or plugin implements (CONTRACTS in this script, and every type passed to ContractTakesValues<…>, as a registry does) or any type it reaches in its own file or a relative import. A contract takes values: ids and plain data. Let the adapter build what it needs from handles it is given where the service is built, and replace an SQL fragment with a function that answers the question (wiki/architecture-direction.md, "An owner function takes values, not SQL text").',
   "service-built-outside-entry":
@@ -108,6 +110,17 @@ export const PROVIDER_OWNERS = [
       github: /github(?![-_ ]?copilot)/i,
       bitbucket: /bitbucket/i,
       gitlab: /gitlab/i,
+    },
+  },
+  {
+    // GitHub's own event and action names: a provider's words, so only its
+    // adapter reads them. Matched whole, so "status" in prose does not
+    // count. "status" and "pull_request" are left out: dx uses both as its
+    // own words (a Space's change kind, a SQL alias, every HTTP status).
+    owner: "source-control/github",
+    providers: {
+      githubEvents:
+        /^(?:workflow_run|workflow_job|check_run|check_suite|pull_request_review|pull_request_review_comment|pull_request_review_thread|issue_comment|merge_group|synchronize|reopened|ready_for_review)$/,
     },
   },
   {
@@ -764,8 +777,143 @@ const bindingsParameters = (ast) => {
       )
         count += 1;
     },
+    // `const bindings = context.env` holds the whole record as a parameter
+    // typed Bindings would (notifications/routes.ts, 12-03).
+    VariableDeclarator(node) {
+      const { id } = node.node;
+      // context.env as Bindings, context.env!, context.env ?? {}.
+      let init = node.node.init;
+      while (
+        init?.type === "TSAsExpression" ||
+        init?.type === "TSNonNullExpression" ||
+        init?.type === "TSSatisfiesExpression" ||
+        (init?.type === "LogicalExpression" && init.operator === "??")
+      )
+        init = init.type === "LogicalExpression" ? init.left : init.expression;
+      if (
+        id.type === "Identifier" &&
+        BINDINGS_ALIASES.has(id.name) &&
+        init?.type === "MemberExpression" &&
+        init.object.type === "Identifier" &&
+        REQUEST_CONTEXTS.has(init.object.name) &&
+        propertyName(init.property) === "env"
+      )
+        count += 1;
+    },
   });
   return count;
+};
+
+/** Local names that hold the whole Bindings record when read from context.env. */
+const BINDINGS_ALIASES = new Set(["bindings", "env"]);
+/** Names a Hono request context goes by in Core. */
+const REQUEST_CONTEXTS = new Set(["context", "c"]);
+
+/** Whether a type annotation names Fragment anywhere in it. */
+const namesFragment = (node) => {
+  if (node === null || typeof node !== "object") return false;
+  if (Array.isArray(node)) return node.some(namesFragment);
+  if (node.type === "Identifier" && node.name === "Fragment") return true;
+  return Object.entries(node).some(
+    ([key, value]) =>
+      !["loc", "start", "end", "leadingComments", "trailingComments"].includes(
+        key,
+      ) && namesFragment(value),
+  );
+};
+
+/** A key that holds SQL text: sql, or a name ending in Sql. */
+const SQL_KEY = /^sql$|Sql$/;
+
+/**
+ * Whether a function hands out SQL: declared to return a Fragment, or
+ * returning an object literal with an sql (or …Sql) member.
+ */
+const returnsSql = (path) => {
+  if (namesFragment(path.node.returnType)) return true;
+  const sqlObject = (node) =>
+    node?.type === "ObjectExpression" &&
+    node.properties.some(
+      (property) =>
+        property.type === "ObjectProperty" &&
+        SQL_KEY.test(propertyName(property.key) ?? ""),
+    );
+  if (sqlObject(path.node.body)) return true;
+  let found = false;
+  path.traverse({
+    Function(inner) {
+      inner.skip();
+    },
+    ReturnStatement(statement) {
+      if (sqlObject(statement.node.argument)) found = true;
+    },
+  });
+  return found;
+};
+
+/**
+ * A file's exports that hand out SQL text, and what it re-exports:
+ * `{ names, reExports: Map<name, { specifier, imported }>, stars }`.
+ */
+const sqlExports = (ast) => {
+  const names = new Set();
+  const reExports = new Map();
+  const stars = [];
+  const local = new Map();
+  traverse(ast, {
+    Program(program) {
+      for (const statement of program.get("body")) {
+        const declaration = statement.isExportNamedDeclaration()
+          ? statement.get("declaration")
+          : statement;
+        if (declaration.isFunctionDeclaration() && declaration.node.id)
+          local.set(declaration.node.id.name, returnsSql(declaration));
+        if (declaration.isVariableDeclaration())
+          for (const declarator of declaration.get("declarations")) {
+            const init = declarator.get("init");
+            if (declarator.node.id.type !== "Identifier") continue;
+            local.set(
+              declarator.node.id.name,
+              init.isFunction() ? returnsSql(init) : false,
+            );
+          }
+      }
+      program.stop();
+    },
+  });
+  traverse(ast, {
+    ExportNamedDeclaration(node) {
+      const { declaration, source, specifiers } = node.node;
+      if (declaration?.type === "FunctionDeclaration" && declaration.id)
+        if (SQL_KEY.test(declaration.id.name) || local.get(declaration.id.name))
+          names.add(declaration.id.name);
+      if (declaration?.type === "VariableDeclaration")
+        for (const { id } of declaration.declarations)
+          if (
+            id.type === "Identifier" &&
+            (SQL_KEY.test(id.name) || local.get(id.name))
+          )
+            names.add(id.name);
+      for (const specifier of specifiers ?? []) {
+        if (
+          specifier.type !== "ExportSpecifier" ||
+          specifier.exportKind === "type" ||
+          node.node.exportKind === "type"
+        )
+          continue;
+        const exported = propertyName(specifier.exported);
+        const inner = propertyName(specifier.local);
+        if (source)
+          reExports.set(exported, { specifier: source.value, imported: inner });
+        else if (SQL_KEY.test(exported) || local.get(inner))
+          names.add(exported);
+      }
+    },
+    ExportAllDeclaration(node) {
+      stars.push(node.node.source.value);
+    },
+  });
+  return { names, reExports, stars };
 };
 
 /**
@@ -1780,6 +1928,7 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
     return deepest ?? moduleOf(sourcePath);
   };
   const threadAgentUses = [];
+  const forbiddenImportUses = [];
   const rateCounts = [];
   // Folder import graph and the folders that write each table.
   const imports = new Map();
@@ -1812,6 +1961,7 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
       PROVIDER_OWNERS.filter(
         ({ owner, alsoAllowed = [] }) =>
           owner !== module &&
+          !sourcePath.startsWith(`${owner}/`) &&
           !alsoAllowed.some((prefix) => sourcePath.startsWith(prefix)),
       ).reduce((sum, { providers }) => sum + namedProviders(ast, providers), 0),
     );
@@ -1820,6 +1970,9 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
     ))
       counts["entry-bypass"][`${path} > ${CORE_SOURCE}/${folder}`] = count;
     record("bindings-parameter", bindingsParameters(ast));
+    forbiddenImportUses.push(
+      ...forbiddenImports(importSpecifiers(ast), absolutePath, sourceRoot),
+    );
     if (!COMPOSITION_ROOTS.includes(sourcePath) && readsWorkerEnv(ast))
       record("worker-env-imports", 1);
     const tableReader = readsOperationTable(ast);
@@ -1917,9 +2070,58 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
   ))
     if (folders.size > 1)
       counts["table-writes-outside-owner"][table] = folders.size - 1;
+  // sql-exports-outside-owner: imports of another folder's exports that hand
+  // out SQL text, followed through re-exports to the file that defines them.
+  const exportsByFile = new Map(
+    sources.map(({ absolutePath, ast }) => [absolutePath, sqlExports(ast)]),
+  );
+  const definingFile = (file, name, seen = new Set()) => {
+    const key = `${file}#${name}`;
+    const shape = exportsByFile.get(file);
+    if (shape === undefined || seen.has(key)) return undefined;
+    seen.add(key);
+    if (shape.names.has(name)) return file;
+    const reExport = shape.reExports.get(name);
+    if (reExport !== undefined) {
+      const target = resolveImport(file, reExport.specifier);
+      return target && definingFile(target, reExport.imported, seen);
+    }
+    for (const star of shape.stars) {
+      const target = resolveImport(file, star);
+      const found = target && definingFile(target, name, seen);
+      if (found) return found;
+    }
+    return undefined;
+  };
+  for (const { path, absolutePath, sourcePath, ast } of sources) {
+    let count = 0;
+    traverse(ast, {
+      ImportDeclaration(node) {
+        if (node.node.importKind === "type") return;
+        const target = resolveImport(absolutePath, node.node.source.value);
+        if (target === undefined) return;
+        for (const specifier of node.node.specifiers) {
+          if (
+            specifier.type !== "ImportSpecifier" ||
+            specifier.importKind === "type"
+          )
+            continue;
+          const owner = definingFile(target, propertyName(specifier.imported));
+          if (
+            owner !== undefined &&
+            moduleOf(normalized(relative(sourceRoot, owner))) !==
+              moduleOf(sourcePath)
+          )
+            count += 1;
+        }
+      },
+    });
+    if (count > 0) counts["sql-exports-outside-owner"][path] = count;
+  }
   return {
     counts,
     threadAgentUses,
+    forbiddenImportUses,
     rateCounts,
     modules: [...modules.keys()].map((folder) => `${CORE_SOURCE}/${folder}`),
   };
@@ -2025,6 +2227,36 @@ const ROUTE_FREE = [
   `${CORE_SOURCE}/threads/start.ts`,
 ];
 
+/**
+ * Imports that may never be: a folder and the modules it may not import,
+ * whatever the baseline. Source control hands its events to the features
+ * that follow them (automations/) and never calls them, and it does not
+ * reach the Threads module (wiki/architecture-direction.md, "Provider
+ * tools"; #2905's review). Type-only and lazy imports count.
+ */
+const FORBIDDEN_IMPORTS = [
+  { from: "source-control/", to: ["automations/", "threads/"] },
+];
+
+/** Imports a file makes that FORBIDDEN_IMPORTS refuses, as `from → to`. */
+const forbiddenImports = (specifiers, absolutePath, sourceRoot) => {
+  const from = normalized(relative(sourceRoot, absolutePath));
+  const rules = FORBIDDEN_IMPORTS.filter(({ from: prefix }) =>
+    from.startsWith(prefix),
+  );
+  if (rules.length === 0) return [];
+  return specifiers.flatMap((specifier) => {
+    const target = resolveImport(absolutePath, specifier);
+    if (target === undefined) return [];
+    const targetPath = normalized(relative(sourceRoot, target));
+    return rules.some(({ to }) =>
+      to.some((prefix) => targetPath.startsWith(prefix)),
+    )
+      ? [`${CORE_SOURCE}/${from} imports ${CORE_SOURCE}/${targetPath}`]
+      : [];
+  });
+};
+
 /** Route calls in files that may make none. */
 export const forbiddenRouteCalls = (counts) =>
   Object.keys(counts["route-calls"] ?? {})
@@ -2119,7 +2351,8 @@ const main = () => {
   // --root and --baseline let the test run the check on a fixture tree.
   const root = resolve(option("--root") ?? repositoryRoot);
   const baselinePath = resolve(root, option("--baseline") ?? BASELINE);
-  const { counts, threadAgentUses, rateCounts, modules } = measure({ root });
+  const { counts, threadAgentUses, rateCounts, modules, forbiddenImportUses } =
+    measure({ root });
   const baseline = existsSync(baselinePath)
     ? JSON.parse(readFileSync(baselinePath, "utf8"))
     : {};
@@ -2161,6 +2394,13 @@ const main = () => {
       for (const [path, count] of Object.entries(counts[key]))
         console.error(`    ${path}: ${count}`);
     }
+    process.exit(1);
+  }
+  if (forbiddenImportUses.length > 0) {
+    console.error(
+      "These imports may never be, whatever the baseline: source control hands its events to the features that follow them and never calls them or the Threads module (FORBIDDEN_IMPORTS, wiki/code-ownership.md):",
+    );
+    for (const line of forbiddenImportUses) console.error(`- ${line}`);
     process.exit(1);
   }
   if (threadAgentUses.length > 0) {

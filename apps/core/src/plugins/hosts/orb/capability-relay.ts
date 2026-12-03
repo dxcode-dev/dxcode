@@ -1,6 +1,6 @@
 import { getLogger } from "@logtape/logtape";
-import type { DxdPluginCapabilityMessage } from "../../../execution/dxd/protocol.js";
-import { DXD_MAX_PLUGIN_CAPABILITY_FRAME_BYTES } from "../../../execution/dxd/protocol.js";
+import type { DxdPluginCapabilityMessage } from "../../../execution/dxd/dxd.js";
+import { DXD_MAX_PLUGIN_CAPABILITY_FRAME_BYTES } from "../../../execution/dxd/dxd.js";
 
 /**
  * The Orb host's capability relay inside the Thread's execution object.

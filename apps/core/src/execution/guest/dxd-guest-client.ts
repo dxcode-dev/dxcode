@@ -14,7 +14,7 @@ import {
   DXD_SANDBOX_MAX_WRITE_BYTES,
   type DxdSandboxOperation,
   type DxdSandboxResult,
-} from "../dxd/protocol.js";
+} from "../dxd/dxd.js";
 import {
   type OrbExecOptions,
   type OrbExecResult,

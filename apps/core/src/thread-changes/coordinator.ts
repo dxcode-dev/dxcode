@@ -1,6 +1,6 @@
 import type { ThreadId } from "@dx/domain";
 import type { Sandbox } from "@flue/runtime";
-import type { DxdChangesRefresh } from "../execution/dxd/protocol.js";
+import type { DxdChangesRefresh } from "../execution/dxd/dxd.js";
 import { threadChangesLogger } from "../logging.js";
 import { recordDefaultBranchLanding } from "../spaces/progress/shipped.js";
 import {

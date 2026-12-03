@@ -15,7 +15,6 @@ import { Effect } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import app from "../../src/app.js";
 import { createAutomationTools } from "../../src/automations/agent-tools.js";
-import { deliverGitHubWebhook } from "../../src/automations/deliver.js";
 import { threadLinks } from "../../src/automations/links.js";
 import {
   SCHEDULE_WAKE_MESSAGE,
@@ -25,6 +24,10 @@ import worker from "../../src/cloudflare.js";
 import type { Bindings } from "../../src/http/types.js";
 import { THREAD_SWEEP_CRON } from "../../src/notifications/snooze-cron.js";
 import {
+  SourceControl,
+  sourceControlOf,
+} from "../../src/source-control/source-control.js";
+import {
   createTestBindings,
   TEST_CONFIG_ENCRYPTION_KEYS,
 } from "../../src/testing/bindings.js";
@@ -33,6 +36,7 @@ import { tombstoneThreads } from "../../src/thread-deletion/tombstone.js";
 import { searchThreads } from "../../src/thread-search/service.js";
 import { Threads } from "../../src/threads/threads.js";
 import { project, thread } from "./fixtures.js";
+import { deliverGitHubWebhook } from "./github-webhook-delivery.js";
 import { runRepositories } from "./runtime.js";
 
 /**
@@ -209,11 +213,14 @@ const bindings: Bindings = createTestBindings({
   DX_SIGN_IN_PROVIDERS: "email-password",
 });
 
+/** As the agent's Durable Object builds it where it starts. */
+const sourceControl = sourceControlOf(SourceControl.fromEnv(bindings));
+
 const tools = (threadId: string, requester?: UserId) =>
   Object.fromEntries(
     createAutomationTools(
       threadId,
-      () => ({ db: env.DB, bindings }),
+      () => ({ db: env.DB, bindings, sourceControl }),
       "sub_turn",
       requester,
     ).map((tool) => [tool.name, tool]),

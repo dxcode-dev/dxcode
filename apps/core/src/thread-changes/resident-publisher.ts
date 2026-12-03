@@ -1,8 +1,8 @@
 import { ThreadChangesCaptureId } from "@dx/api";
 import type { ThreadId } from "@dx/domain";
 import { Option, Schema } from "effect";
-import type { DxdChangesCandidateEvent } from "../execution/dxd/protocol.js";
-import { DxdChangesCandidateMessage } from "../execution/dxd/protocol.js";
+import type { DxdChangesCandidateEvent } from "../execution/dxd/dxd.js";
+import { DxdChangesCandidateMessage } from "../execution/dxd/dxd.js";
 import { threadChangesLogger } from "../logging.js";
 import { recordDefaultBranchLanding } from "../spaces/progress/shipped.js";
 import {

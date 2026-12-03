@@ -190,13 +190,6 @@ export interface ThreadsShape {
     threadId: string,
     options: AgentConversationObserveOptions,
   ) => Effect.Effect<AgentConversationObservation>;
-  /**
-   * The source-control service this layer's opens authorize through, built
-   * where the layer was (the entry's, else on first use). Work that a
-   * Threads service carries in, such as a webhook's delivery or an agent
-   * tool, reads providers through it instead of building its own.
-   */
-  readonly sourceControl?: () => SourceControlShape;
 }
 
 /** Keeps follow-up work running, as an ExecutionContext does. */
@@ -375,9 +368,8 @@ export class Threads extends Context.Service<Threads, ThreadsShape>()(
       ...(run.waitUntil === undefined ? {} : { waitUntil: run.waitUntil }),
       ...(run.origin === undefined ? {} : { origin: run.origin }),
     };
-    // One source-control service for every open this layer makes and every
-    // caller that asks for it, built at first use: a layer that only posts
-    // never needs one.
+    // One source-control service for every open this layer makes, built at
+    // the first open: a layer that only posts never needs one.
     let sourceControl = run.sourceControl;
     const sourceControlForOpens = () => {
       sourceControl ??= sourceControlOf(SourceControl.fromEnv(bindings));
@@ -406,7 +398,6 @@ export class Threads extends Context.Service<Threads, ThreadsShape>()(
           sourceControlForOpens,
           executionWorkspacesForOpens,
         ),
-        sourceControl: sourceControlForOpens,
         post: (input) =>
           posted(async () => (await postModule()).postThread(input, postRun)),
         resume: (input) =>
@@ -486,20 +477,6 @@ export const withThreads = <A, E>(
       return yield* question(yield* Threads);
     }).pipe(Effect.provide(threads)),
   );
-
-/**
- * The source-control service the Threads service carries (`sourceControl`),
- * for code a Threads service was handed instead of a source-control one.
- * Undefined for a stand-in service without it.
- */
-export const threadsSourceControl = (
-  threads: ThreadsLayer,
-): SourceControlShape | undefined =>
-  Effect.runSync(
-    Effect.gen(function* () {
-      return yield* Threads;
-    }).pipe(Effect.provide(threads)),
-  ).sourceControl?.();
 
 /**
  * An open as `POST /v1/threads` answers it, status and body: for callers

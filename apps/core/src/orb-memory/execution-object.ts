@@ -16,7 +16,7 @@ import {
   DxdMemoryStopResult,
   type DxdMemoryUsage,
   type DxdOperation,
-} from "../execution/dxd/protocol.js";
+} from "../execution/dxd/dxd.js";
 
 /** Viewers are told of new pressure at most this often. */
 export const ORB_MEMORY_HINT_INTERVAL_MS = 10_000;

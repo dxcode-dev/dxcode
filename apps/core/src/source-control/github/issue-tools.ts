@@ -1,9 +1,9 @@
 import { formatGitHubDelivery } from "@dx/api";
 import type {
-  CiArguments,
   FilterKind,
   Happening,
   IssueToolFacts,
+  IssueToolField,
   ItemSubject,
   SourceEvent,
   SubscriptionFilter,
@@ -293,7 +293,8 @@ const pullRequestOf = (
     return undefined;
   const author = pull.user?.login;
   return {
-    action,
+    // GitHub's `synchronize` is new commits on the head branch.
+    action: action === "synchronize" ? "pushed" : action,
     repository,
     number: pull.number,
     ...(author === undefined ? {} : { author }),
@@ -378,8 +379,9 @@ const mergedOf = (
 export const translateGitHubWebhook = (
   event: string,
   action: string,
-  payload: Payload,
+  body: unknown,
 ): WebhookChanges => {
+  const payload = object(body);
   const pull = event === "pull_request";
   const pullRequest = pull ? pullRequestOf(action, payload) : undefined;
   const subject = subjectOf(event, action, payload);
@@ -418,8 +420,24 @@ const targetUrl = (
   }
 };
 
+const CI_EVENTS = ["workflow_run", "check_run", "status"] as const;
+
+/**
+ * A GitHub CI subscription's filter: dx's commit and branch, and GitHub's
+ * own narrowing, which its tool takes as input (`ci_event`, `workflow_file`,
+ * …) and only GitHub's part reads.
+ */
+export interface GitHubCiFilter extends SubscriptionFilter {
+  readonly ciEvent?: (typeof CI_EVENTS)[number];
+  readonly workflowFile?: string;
+  readonly workflow?: string;
+  readonly checkName?: string;
+  readonly statusContext?: string;
+}
+
 /** What a subscription watches, in words. */
-const describeTarget = (kind: FilterKind, filter: SubscriptionFilter) => {
+const describeTarget = (kind: FilterKind, saved: SubscriptionFilter) => {
+  const filter = saved as GitHubCiFilter;
   switch (kind) {
     case "ci": {
       const what =
@@ -442,45 +460,71 @@ const describeTarget = (kind: FilterKind, filter: SubscriptionFilter) => {
   }
 };
 
-const CI_EVENTS = ["workflow_run", "check_run", "status"] as const;
+/** GitHub's CI input fields of its subscribe and update tools. */
+const CI_FIELDS = [
+  {
+    name: "ci_event",
+    kind: "choice",
+    options: CI_EVENTS,
+    description:
+      "Defaults to workflow_run. Without a workflow filter it watches the commit's whole check rollup: every check run and external status. check_run watches one named check; status one status context.",
+  },
+  {
+    name: "workflow_file",
+    kind: "text",
+    max: 200,
+    description:
+      "Workflow file under .github/workflows, such as ci.yml, to watch one workflow instead of the rollup.",
+  },
+  {
+    name: "workflow",
+    kind: "text",
+    max: 200,
+    description: "Exact workflow display name; prefer workflow_file.",
+  },
+  {
+    name: "check_name",
+    kind: "text",
+    max: 200,
+    description: "Exact check name, for ci_event check_run.",
+  },
+  {
+    name: "status_context",
+    kind: "text",
+    max: 200,
+    description: "Exact status context, for ci_event status.",
+  },
+] as const satisfies ReadonlyArray<IssueToolField>;
+
+/**
+ * GitHub's own CI input to its subscribe and update tools, read from the
+ * tool's input: its schema already checked each field.
+ */
+interface GitHubCiInput {
+  readonly ci_event?: (typeof CI_EVENTS)[number];
+  readonly workflow_file?: string;
+  readonly workflow?: string;
+  readonly check_name?: string;
+  readonly status_context?: string;
+}
+
+const githubCiInput = (input: unknown): GitHubCiInput => {
+  const given = object(input);
+  // Each field the tool takes (`CI_FIELDS`), as given: a field the schema
+  // gains reaches `check` and `filter` without another list to edit.
+  return Object.fromEntries(
+    CI_FIELDS.flatMap(({ name }) => {
+      const value = given[name];
+      return typeof value === "string" ? [[name, value]] : [];
+    }),
+  ) as GitHubCiInput;
+};
 
 /** A CI subscription's GitHub fields: its checks, and the filter they make. */
 const ci: IssueToolFacts["ci"] = {
-  fields: [
-    {
-      name: "ci_event",
-      kind: "choice",
-      options: CI_EVENTS,
-      description:
-        "Defaults to workflow_run. Without a workflow filter it watches the commit's whole check rollup: every check run and external status. check_run watches one named check; status one status context.",
-    },
-    {
-      name: "workflow_file",
-      kind: "text",
-      max: 200,
-      description:
-        "Workflow file under .github/workflows, such as ci.yml, to watch one workflow instead of the rollup.",
-    },
-    {
-      name: "workflow",
-      kind: "text",
-      max: 200,
-      description: "Exact workflow display name; prefer workflow_file.",
-    },
-    {
-      name: "check_name",
-      kind: "text",
-      max: 200,
-      description: "Exact check name, for ci_event check_run.",
-    },
-    {
-      name: "status_context",
-      kind: "text",
-      max: 200,
-      description: "Exact status context, for ci_event status.",
-    },
-  ],
-  check: (args: CiArguments) => {
+  fields: CI_FIELDS,
+  check: (input) => {
+    const args = githubCiInput(input);
     if (args.workflow_file !== undefined && args.workflow !== undefined)
       throw new Error("Use workflow_file or workflow, not both.");
     if (args.ci_event === "check_run" && args.check_name === undefined)
@@ -494,23 +538,26 @@ const ci: IssueToolFacts["ci"] = {
     )
       throw new Error("A workflow filter goes with ci_event workflow_run.");
   },
-  filter: (commit, args) => ({
-    commitSha: commit.commitSha,
-    ...(commit.branch === undefined ? {} : { branch: commit.branch }),
-    ...(args.ci_event === undefined
-      ? {}
-      : {
-          ciEvent: args.ci_event as (typeof CI_EVENTS)[number],
-        }),
-    ...(args.workflow_file === undefined
-      ? {}
-      : { workflowFile: args.workflow_file }),
-    ...(args.workflow === undefined ? {} : { workflow: args.workflow }),
-    ...(args.check_name === undefined ? {} : { checkName: args.check_name }),
-    ...(args.status_context === undefined
-      ? {}
-      : { statusContext: args.status_context }),
-  }),
+  filter: (commit, input): GitHubCiFilter => {
+    const args = githubCiInput(input);
+    return {
+      commitSha: commit.commitSha,
+      ...(commit.branch === undefined ? {} : { branch: commit.branch }),
+      ...(args.ci_event === undefined
+        ? {}
+        : {
+            ciEvent: args.ci_event,
+          }),
+      ...(args.workflow_file === undefined
+        ? {}
+        : { workflowFile: args.workflow_file }),
+      ...(args.workflow === undefined ? {} : { workflow: args.workflow }),
+      ...(args.check_name === undefined ? {} : { checkName: args.check_name }),
+      ...(args.status_context === undefined
+        ? {}
+        : { statusContext: args.status_context }),
+    };
+  },
 };
 
 /** GitHub's part of the issue tools dx builds under its name. */
@@ -533,6 +580,7 @@ export const githubIssueTools: IssueToolFacts = {
       `https://github.com/${repository}/${kind === "pull" ? "pull" : "issues"}/${number}`,
     checks: (repository, sha) =>
       `https://github.com/${repository}/commit/${sha}/checks`,
+    repository: (repository) => `https://github.com/${repository}`,
   },
   texts: {
     noCredentials:

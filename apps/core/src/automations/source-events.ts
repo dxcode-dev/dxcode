@@ -379,6 +379,70 @@ export const catchUpCi = async (
 /** The most automatic CI follow-ups one push moves (#2924). */
 const CI_MOVES_PER_PUSH = 100;
 
+/** How long after its last activity a Thread may still have opened a PR. */
+const OPENER_WINDOW_MS = 10 * 60_000;
+
+/**
+ * The Thread that opened a pull request: the one active Thread of the dx
+ * people whose login authored it (`loginUsers`), in a Project bound to its
+ * repository or naming it by a Git remote alias, working now or active
+ * within the window. A Thread's command-line tool runs as its owner, so
+ * nothing else names it. Ambiguous or none: no `thread`, with how many
+ * matched.
+ */
+const openingThread = async (
+  { db, provider }: Delivery,
+  repository: string,
+  owners: ReadonlyArray<string>,
+  now: Date,
+) => {
+  const rows =
+    owners.length === 0
+      ? []
+      : (
+          await db
+            .prepare(
+              `SELECT t.id, t.owner_user_id, t.activity_status
+                 FROM threads AS t
+                WHERE t.owner_user_id IN (SELECT value FROM json_each(?2))
+                  AND t.lifecycle_state = 'active'
+                  -- A Space's agent starts threads to do the work; it opens no
+                  -- PRs, so a working Space never hides which of its threads did.
+                  AND t.kind != 'space'
+                  AND (EXISTS (SELECT 1 FROM project_repository AS r
+                         WHERE r.project_id = t.project_id AND r.provider = ?4
+                           AND r.full_name = ?1 COLLATE NOCASE)
+                    -- A Git remote alias names the repository by another URL.
+                    OR EXISTS (SELECT 1 FROM project_remote_alias AS a
+                         WHERE a.project_id = t.project_id
+                           AND a.web_url = ?5 COLLATE NOCASE))
+                  AND (t.activity_status = 'working' OR t.last_activity_at >= ?3)
+                LIMIT 10`,
+            )
+            .bind(
+              repository,
+              JSON.stringify(owners),
+              new Date(now.getTime() - OPENER_WINDOW_MS).toISOString(),
+              provider.id,
+              provider.facts.urls.repository(repository),
+            )
+            .all<{
+              id: string;
+              owner_user_id: string;
+              activity_status: string;
+            }>()
+        ).results;
+  const working = rows.filter((row) => row.activity_status === "working");
+  const chosen =
+    working.length === 1 ? working[0] : rows.length === 1 ? rows[0] : undefined;
+  return {
+    ...(chosen === undefined
+      ? {}
+      : { thread: { id: chosen.id, ownerUserId: chosen.owner_user_id } }),
+    candidates: rows.length,
+  };
+};
+
 /**
  * A PR its Thread opened is followed without the agent asking: its
  * comments, reviews, and merge, and CI on its head, which each push to the
@@ -420,7 +484,7 @@ const followPullRequest = async (
       },
       now,
     );
-  if (pull.action === "synchronize") {
+  if (pull.action === "pushed") {
     if (!pull.sameRepository) return;
     // Each automatic CI follow-up on this branch moves to the new head.
     const { left } = await inTurns(
@@ -445,9 +509,10 @@ const followPullRequest = async (
     return;
   }
   if (pull.author === undefined) return;
-  const opener = await delivery.events.openingThread(
+  const opener = await openingThread(
+    delivery,
     repository,
-    pull.author,
+    await delivery.events.loginUsers(pull.author),
     now,
   );
   if (opener.thread === undefined) {

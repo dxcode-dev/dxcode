@@ -17,7 +17,7 @@ import {
 import { ThreadId } from "@dx/domain";
 import { Effect, Schema } from "effect";
 import { type Context, Hono } from "hono";
-import type { DxdChangesRefresh } from "../execution/dxd/protocol.js";
+import type { DxdChangesRefresh } from "../execution/dxd/dxd.js";
 import { readBoundedBody } from "../http/bounded-body.js";
 import { decodeJsonBody } from "../http/request-decoding.js";
 import { requestServerTiming } from "../http/server-timing.js";

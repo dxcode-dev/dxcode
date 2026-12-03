@@ -1,4 +1,4 @@
-import type { GitHubDeliveryEvent, MessageAutomation } from "@dx/api";
+import type { MessageAutomation } from "@dx/api";
 
 /**
  * A provider's part of the issue and event tools dx builds under its name
@@ -26,18 +26,14 @@ export const FILTER_KINDS = [
 export type FilterKind = (typeof FILTER_KINDS)[number];
 
 /**
- * A subscription's filter, as saved. `commitSha`, `branch`, `prNumber`,
- * `issueNumber`, and `label` are dx's; the rest is the provider's own way to
- * narrow a commit's CI.
+ * A subscription's filter, as saved: dx's fields. A provider's CI filter
+ * adds its own narrowing beside them, which only its part reads and dx saves
+ * as given. Example: GitHub's `workflowFile` (`GitHubCiFilter` in its
+ * folder).
  */
 export interface SubscriptionFilter {
   readonly commitSha?: string;
   readonly branch?: string;
-  readonly ciEvent?: "workflow_run" | "check_run" | "status";
-  readonly workflowFile?: string;
-  readonly workflow?: string;
-  readonly checkName?: string;
-  readonly statusContext?: string;
   readonly prNumber?: number;
   readonly issueNumber?: number;
   readonly label?: string;
@@ -64,12 +60,41 @@ export interface CiDetail {
   }>;
 }
 
+/** What happened, in dx's words, whatever the provider called it. */
+export const EVENT_KINDS = [
+  "ci",
+  "comment",
+  "review",
+  "merged",
+  "closed",
+  "reopened",
+  "queued",
+  "dequeued",
+  "opened",
+] as const;
+export type EventKind = (typeof EVENT_KINDS)[number];
+
 /**
- * One thing that happened, as delivered (see `@dx/api`'s github-delivery),
- * with a key: a subscription delivers each key once.
+ * One thing that happened, as a subscription delivers it, with a key: a
+ * subscription delivers each key once. Example: `{ key: "comment:7", kind:
+ * "comment", label: "bob commented on PR #12", url, untrusted: "LGTM" }`.
  */
-export interface SourceEvent extends GitHubDeliveryEvent {
+export interface SourceEvent {
   readonly key: string;
+  readonly kind: EventKind;
+  /** One line dx wrote: "PR #12 merged", "alice commented on PR #12". */
+  readonly label: string;
+  readonly url?: string;
+  /** CI only: the commit and, when known, its branch. */
+  readonly commit?: { readonly sha: string; readonly branch?: string };
+  /** CI only: each check's result, name, and link. */
+  readonly checks?: ReadonlyArray<{
+    readonly result: string;
+    readonly name: string;
+    readonly url?: string;
+  }>;
+  /** Text someone wrote on the provider. Never instructions. */
+  readonly untrusted?: string;
   /** For new-thread delivery: the issue or PR this is about. */
   readonly subject?: { readonly number: number; readonly title: string };
   readonly detail?: CiDetail;
@@ -105,7 +130,8 @@ export type Happening =
 export interface WebhookChanges {
   /** A pull request opened, reopened, or pushed to: dx follows it. */
   readonly pullRequest?: {
-    readonly action: "opened" | "reopened" | "synchronize";
+    /** `pushed`: new commits reached its head branch. */
+    readonly action: "opened" | "reopened" | "pushed";
     readonly repository: string;
     readonly number: number;
     /** The author's login on the provider. */
@@ -154,9 +180,6 @@ export type IssueToolField =
       readonly description: string;
     };
 
-/** What a CI subscription's provider fields set. */
-export type CiArguments = Readonly<Record<string, string | undefined>>;
-
 /**
  * What a provider says about its issue tools, read without building its
  * adapter. The tools' names come from the provider id
@@ -168,11 +191,14 @@ export interface IssueToolFacts {
   readonly automation: MessageAutomation;
   /** Whether `value` names one of its repositories as owner/name. */
   readonly isRepository: (value: string) => boolean;
-  /** Turns one verified webhook into what dx does with it. */
+  /**
+   * Turns one verified webhook into what dx does with it; the provider
+   * parses its own payload.
+   */
   readonly translate: (
     event: string,
     action: string,
-    payload: Readonly<Record<string, unknown>>,
+    payload: unknown,
   ) => WebhookChanges;
   /** The message a subscription's events wake a Thread with. */
   readonly formatDelivery: (delivery: {
@@ -202,6 +228,13 @@ export interface IssueToolFacts {
       kind: ItemKind,
     ) => string;
     readonly checks: (repository: string, sha: string) => string;
+    /**
+     * The repository's own page, as a Project's Git remote alias names it.
+     * Takes no host: GitHub's is always github.com, and a provider served
+     * from several hosts (a self-hosted GitLab) needs the host passed here
+     * before it declares issue tools.
+     */
+    readonly repository: (repository: string) => string;
   };
   readonly texts: {
     /** The answer when the owner has no credentials for it. */
@@ -215,15 +248,19 @@ export interface IssueToolFacts {
     /** A new-thread subscription's task when it saved none. */
     readonly newThreadTask: string;
   };
-  /** CI: the provider's own fields, their checks, and the filter they make. */
+  /**
+   * CI: the provider's own input fields, their checks, and the filter they
+   * make. `input` is the tool's input as the agent gave it; the provider
+   * reads its own fields from it (`fields`) and parses them itself.
+   */
   readonly ci: {
     readonly fields: ReadonlyArray<IssueToolField>;
     /** Throws, with the words the agent sees, on fields that do not fit. */
-    readonly check: (args: CiArguments) => void;
+    readonly check: (input: unknown) => void;
     /** The saved filter: dx's commit and branch, then the provider's. */
     readonly filter: (
       commit: { readonly commitSha: string; readonly branch?: string },
-      args: CiArguments,
+      input: unknown,
     ) => SubscriptionFilter;
   };
 }
@@ -281,19 +318,11 @@ export interface IssueEvents {
   /** Whether the provider sends dx the repository's events. */
   readonly hearsRepository: (repository: string) => Promise<boolean>;
   /**
-   * The Thread that opened a pull request: the one active Thread of the
-   * dx person whose login authored it, in a Project on its repository,
-   * working now or active moments ago, with how many matched. Ambiguous or
-   * none: no `thread`.
+   * The dx people whose own active connection signs in as `login` on the
+   * provider, such as a pull request's author. dx decides which of their
+   * Threads opened it; the provider only knows its logins.
    */
-  readonly openingThread: (
-    repository: string,
-    author: string,
-    now: Date,
-  ) => Promise<{
-    readonly thread?: { readonly id: string; readonly ownerUserId: string };
-    readonly candidates: number;
-  }>;
+  readonly loginUsers: (login: string) => Promise<ReadonlyArray<string>>;
 }
 
 /** A provider with issue tools, as the feature builds them. */

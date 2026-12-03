@@ -1,14 +1,9 @@
 import { Effect, Redacted, Result } from "effect";
 import { resolveExecutionEnvironment } from "../../settings/environment-variables/execution.js";
-import type {
-  IssueEvents,
-  IssueReader,
-  SourceEvent,
-  SubscriptionFilter,
-} from "../issue-events.js";
+import type { IssueEvents, IssueReader, SourceEvent } from "../issue-events.js";
 import type { GitHubEnv } from "./configuration.js";
 import { readGitHubUserAccessToken } from "./control-plane.js";
-import { pullSubject, short } from "./issue-tools.js";
+import { type GitHubCiFilter, pullSubject, short } from "./issue-tools.js";
 import { threadToken } from "./thread-token-cache.js";
 
 /**
@@ -212,7 +207,7 @@ const failing = new Set([
 const readCi = async (
   token: string,
   repository: string,
-  filter: SubscriptionFilter,
+  filter: GitHubCiFilter,
 ): Promise<CiState | undefined> => {
   const sha = filter.commitSha as string;
   // Without a workflow, workflow_run means the commit's whole rollup.
@@ -315,7 +310,7 @@ const digest = async (value: unknown) =>
  */
 const ciEvent = async (
   repository: string,
-  filter: SubscriptionFilter,
+  filter: GitHubCiFilter,
   state: CiState,
 ): Promise<SourceEvent> => {
   const sha = filter.commitSha as string;
@@ -374,7 +369,8 @@ const readerOf = (token: string): IssueReader => ({
       .sha,
   readItem: (repository, number) => readItemSubject(token, repository, number),
   readPull: (repository, number) => readPullSubject(token, repository, number),
-  ciResult: async (repository, filter) => {
+  ciResult: async (repository, saved) => {
+    const filter = saved as GitHubCiFilter;
     // One check settling says little: read the whole rollup.
     const state = await readCi(token, repository, filter);
     return state?.done === true
@@ -382,9 +378,6 @@ const readerOf = (token: string): IssueReader => ({
       : undefined;
   },
 });
-
-/** How long after its last activity a Thread may still have opened a PR. */
-const OPENER_WINDOW_MS = 10 * 60_000;
 
 /** GitHub's part of the issue tools on its adapter. */
 export const githubIssueEvents = (
@@ -415,53 +408,15 @@ export const githubIssueEvents = (
       .bind(repository)
       .first<number>("found")) !== null,
   // A Thread's `gh` runs as its owner, so only the author's login names it.
-  openingThread: async (repository, author, now) => {
-    const rows = (
+  loginUsers: async (login) =>
+    (
       await db
         .prepare(
-          `SELECT t.id, t.owner_user_id, t.project_id, t.activity_status
-             FROM threads AS t
-             JOIN github_user_authorization AS g
-               ON g.user_id = t.owner_user_id
-              AND g.provider_account_login = ?2 COLLATE NOCASE AND g.status = 'active'
-            WHERE t.lifecycle_state = 'active'
-              -- A Space's agent starts threads to do the work; it opens no PRs,
-              -- so a working Space never hides which of its threads did.
-              AND t.kind != 'space'
-              AND (EXISTS (SELECT 1 FROM project_repository AS r
-                     WHERE r.project_id = t.project_id AND r.provider = 'github'
-                       AND r.full_name = ?1 COLLATE NOCASE)
-                -- A Git remote alias names the repository by another URL.
-                OR EXISTS (SELECT 1 FROM project_remote_alias AS a
-                     WHERE a.project_id = t.project_id
-                       AND a.web_url = 'https://github.com/' || ?1 COLLATE NOCASE))
-              AND (t.activity_status = 'working' OR t.last_activity_at >= ?3)
-            LIMIT 10`,
+          `SELECT DISTINCT user_id FROM github_user_authorization
+            WHERE provider_account_login = ? COLLATE NOCASE
+              AND status = 'active'`,
         )
-        .bind(
-          repository,
-          author,
-          new Date(now.getTime() - OPENER_WINDOW_MS).toISOString(),
-        )
-        .all<{
-          id: string;
-          owner_user_id: string;
-          project_id: string;
-          activity_status: string;
-        }>()
-    ).results;
-    const working = rows.filter((row) => row.activity_status === "working");
-    const chosen =
-      working.length === 1
-        ? working[0]
-        : rows.length === 1
-          ? rows[0]
-          : undefined;
-    return {
-      ...(chosen === undefined
-        ? {}
-        : { thread: { id: chosen.id, ownerUserId: chosen.owner_user_id } }),
-      candidates: rows.length,
-    };
-  },
+        .bind(login)
+        .all<{ user_id: string }>()
+    ).results.map(({ user_id }) => user_id),
 });

@@ -17,7 +17,7 @@ import {
   DxdDiskSnapshotResult,
   type DxdDiskUsage,
   type DxdOperation,
-} from "../execution/dxd/protocol.js";
+} from "../execution/dxd/dxd.js";
 
 /** What the object tells the route; the route adds the public framing. */
 export type OrbDiskRelayResult =

@@ -114,7 +114,7 @@ import {
   environmentActivationDigest,
   isDxdProxyFrame,
   isDxdSandboxChunkFrame,
-} from "../execution/dxd/protocol.js";
+} from "../execution/dxd/dxd.js";
 import {
   ExecutionWorkspaces,
   type ExecutionWorkspacesLayer,

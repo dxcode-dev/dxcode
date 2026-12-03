@@ -7,7 +7,7 @@ import {
   DXD_ENVIRONMENT_MAX_VALUE_BYTES,
   type DxdEnvironmentActivateOperation,
   DxdEnvironmentActivateOperation as DxdEnvironmentActivateOperationSchema,
-} from "../../execution/dxd/protocol.js";
+} from "../../execution/dxd/dxd.js";
 import type { ExecutionEnvironmentSnapshot } from "./execution.js";
 
 export const MAX_EFFECTIVE_ENVIRONMENT_ENTRIES = DXD_ENVIRONMENT_MAX_ENTRIES;

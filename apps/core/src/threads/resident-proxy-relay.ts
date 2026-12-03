@@ -15,7 +15,7 @@ import {
   decodeDxdProxyFrame,
   dxdProxyOpenProblem,
   encodeDxdProxyFrame,
-} from "../execution/dxd/protocol.js";
+} from "../execution/dxd/dxd.js";
 
 /**
  * Relays Portal and Desktop traffic to a guest loopback port through the

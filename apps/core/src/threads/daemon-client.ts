@@ -29,7 +29,7 @@ import {
   type DxdStorageImportOperation,
   DxdStorageImportResult,
   DxdStorageOperation,
-} from "../execution/dxd/protocol.js";
+} from "../execution/dxd/dxd.js";
 import type { Bindings } from "../http/types.js";
 
 const ActivationMilestoneTimestamp = Schema.Int.check(
