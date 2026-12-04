@@ -51,6 +51,12 @@ import { getLogger } from "@logtape/logtape";
 import { DateTime, Effect, Layer, Option, Result, Schema } from "effect";
 import { type Context, Hono } from "hono";
 import { routePath } from "hono/route";
+import {
+  BrowserSessionRequired,
+  requireBrowserSession,
+} from "../../auth/browser-session.js";
+import { requestAuth } from "../../auth/request-auth.js";
+import { loadAuthenticationRequirements } from "../../auth/requirements.js";
 import { readBoundedBody } from "../../http/bounded-body.js";
 import {
   decodeJsonBody,
@@ -89,11 +95,6 @@ class InvalidTriggerRequest extends Schema.TaggedError<InvalidTriggerRequest>()(
       Schema.Struct({ field: Schema.String, message: Schema.String }),
     ),
   },
-) {}
-
-class BrowserSessionRequired extends Schema.TaggedError<BrowserSessionRequired>()(
-  "BrowserSessionRequired",
-  {},
 ) {}
 
 class TriggerDeliveryUnavailable extends Schema.TaggedError<TriggerDeliveryUnavailable>()(
@@ -419,6 +420,22 @@ const triggerTarget = Effect.fn("pluginTriggerTarget")(function* (
   } as PluginTarget;
 });
 
+/**
+ * A trigger's URL is its credential, so making, replacing, resuming, or
+ * revoking one
+ * needs a person signed in to the browser (#2422): an API key alone gets
+ * 403 `BROWSER_SESSION_REQUIRED`, and so does the agent calling settings as
+ * the owner. A `manage_dx` card's Apply runs inside the owner's own browser
+ * request (manage-dx/apply.ts), so pressing it counts.
+ */
+const browserSession = (context: Context<AppEnv>) =>
+  Effect.gen(function* () {
+    const requirements = yield* loadAuthenticationRequirements(
+      context.env,
+    ).pipe(Effect.mapError(() => new BrowserSessionRequired()));
+    yield* requireBrowserSession(context, requestAuth(context, requirements));
+  });
+
 const operation = <A, E, R>(
   context: Context<AppEnv>,
   mode: TriggerRouteMode,
@@ -483,6 +500,7 @@ const pluginTriggerRoutes = (mode: TriggerRouteMode) => {
       context,
       operation(context, mode, (target) =>
         Effect.gen(function* () {
+          yield* browserSession(context);
           const body = yield* decodeJsonBody(
             context.req,
             CreatePluginTriggerRequestSchema,
@@ -524,6 +542,9 @@ const pluginTriggerRoutes = (mode: TriggerRouteMode) => {
             UpdatePluginTriggerStateRequestSchema,
             () => invalid("status", "Choose active or paused."),
           );
+          // Resuming may reopen a URL paused after it leaked; pausing only
+          // stops one, so any credential may pause.
+          if (body.status === "active") yield* browserSession(context);
           const service = yield* PluginTriggerService;
           const trigger = yield* service.changeStatus(
             target,
@@ -555,6 +576,7 @@ const pluginTriggerRoutes = (mode: TriggerRouteMode) => {
       context,
       operation(context, mode, (target) =>
         Effect.gen(function* () {
+          yield* browserSession(context);
           const triggerId = yield* parseTriggerId(context);
           const service = yield* PluginTriggerService;
           const current = yield* service.list(target).pipe(
@@ -596,6 +618,7 @@ const pluginTriggerRoutes = (mode: TriggerRouteMode) => {
       context,
       operation(context, mode, (target) =>
         Effect.gen(function* () {
+          yield* browserSession(context);
           const triggerId = yield* parseTriggerId(context);
           const service = yield* PluginTriggerService;
           yield* service.revoke(target, triggerId, {

@@ -212,6 +212,36 @@ describe("Settings routes", routeLoading, () => {
     ).toEqual(["/v1/settings/workspaces/old-ws"]);
   });
 
+  // A channel's account is connected on Integrations & MCP now. Links sent
+  // before (a Slack DM to an unlinked sender, a sign-in's return) named
+  // Notifications; they land on the kind's card with every parameter kept.
+  it.each([
+    [
+      "/settings/notifications?connect=chat&plugin=plg_1",
+      "/settings/integrations?connect=chat&plugin=plg_1",
+    ],
+    [
+      "/settings/notifications?linked=chat",
+      "/settings/integrations?linked=chat",
+    ],
+    ["/settings/notifications", "/settings/notifications"],
+  ])("sends the former channel link %s to %s", async (path, expected) => {
+    vi.stubGlobal(
+      "fetch",
+      new FrontendNetworkHarness(() =>
+        Response.json({ status: "success", data: {} }),
+      ).fetch,
+    );
+    const router = createAppRouter(
+      { queryClient: createQueryClient(), userId },
+      createMemoryHistory({ initialEntries: [path] }),
+    );
+
+    await router.load();
+
+    expect(router.state.location.href).toBe(expected);
+  });
+
   it("leaves another load failure to the settings page's retry state", async () => {
     const router = await loadWorkspaceAt(
       "/workspaces/qa-ws/members",

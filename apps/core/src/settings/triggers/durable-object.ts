@@ -491,11 +491,22 @@ export class PluginTriggerDeliveryObject extends DurableObject<Bindings> {
     action: string,
     deliveryId: string,
   ): Promise<void> {
+    // One row a minute per trigger and outcome at most (#2422): anyone
+    // holding the URL decides how many deliveries run, audit rows are
+    // permanent, and each delivery's own state stays in this object.
+    const now = new Date();
     await this.env.DB?.prepare(
       `INSERT INTO plugin_trigger_audit (
          audit_id, trigger_id, owner_user_id, action, outcome, request_id,
          created_at
-       ) VALUES (?, ?, ?, ?, 'success', ?, ?)`,
+       )
+       SELECT ?1, ?2, ?3, ?4, 'success', ?5, ?6
+        WHERE NOT EXISTS (
+          SELECT 1 FROM plugin_trigger_audit recent
+           WHERE recent.owner_user_id = ?3
+             AND recent.trigger_id = ?2
+             AND recent.action = ?4
+             AND recent.created_at > ?7)`,
     )
       .bind(
         `taud_${crypto.randomUUID()}`,
@@ -503,7 +514,8 @@ export class PluginTriggerDeliveryObject extends DurableObject<Bindings> {
         ownerUserId,
         action,
         deliveryId,
-        new Date().toISOString(),
+        now.toISOString(),
+        new Date(now.getTime() - 60_000).toISOString(),
       )
       .run();
   }

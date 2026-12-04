@@ -7957,6 +7957,12 @@ img.orb-provider-logo {
 .notification-settings .settings-row-control {
   align-self: center;
 }
+/* Where a channel's address is set up now: Integrations & MCP. */
+.notification-settings-channels-note {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
+}
 /* The phone number's field and its buttons, or Change and Remove. */
 .notification-settings-phone-form,
 .notification-settings-phone-actions {

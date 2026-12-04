@@ -32,6 +32,11 @@ export interface DxRequest {
   readonly json?: unknown;
   /** A plugin archive, base64: sent as the ZIP request body. */
   readonly zip?: string;
+  /**
+   * The request answers with a trigger's URL (create or rotate), named by
+   * its trigger: dx shows it only to the person who applied the card.
+   */
+  readonly credential?: string;
 }
 
 /** What a `change` prompt's row keeps until it is applied or ends. */
@@ -39,6 +44,12 @@ export interface DxChangePlan {
   readonly topic: string;
   readonly operation: string;
   readonly requests: ReadonlyArray<DxRequest>;
+  /**
+   * Text the agent prepared with `{{trigger:<name>}}` where each credential
+   * goes, such as a Slack app manifest: filled in only for the person who
+   * applied the card.
+   */
+  readonly template?: string;
 }
 
 /** What a `secret` prompt's row keeps: where its answer is stored. */
@@ -55,6 +66,44 @@ export interface DxSecretPlan {
 }
 
 /** How a dx prompt ended, as the waiting tool call reads it. */
+/**
+ * What an applied change made that only the person who applied it sees, in
+ * their answer's response: never in the prompt's row, the agent's result,
+ * or a log, since a trigger's URL is its credential.
+ */
+export interface DxCredentialsShown {
+  readonly items: ReadonlyArray<{
+    readonly label: string;
+    readonly value: string;
+  }>;
+  readonly template?: string;
+}
+
+/** A template's credential placeholder: `{{trigger:<name>}}`. */
+export const CREDENTIAL_PLACEHOLDER = /\{\{trigger:([^{}]{1,160})\}\}/g;
+
+const fillTemplate = (template: string, items: DxCredentialsShown["items"]) =>
+  template.replace(
+    CREDENTIAL_PLACEHOLDER,
+    (placeholder, label: string) =>
+      items.find((item) => item.label === label)?.value ?? placeholder,
+  );
+
+/** A trigger's id and URL in a create or rotate answer. */
+const triggerCredential = (payload: unknown) => {
+  const data = (payload as { data?: unknown } | undefined)?.data as
+    | {
+        trigger?: { id?: unknown };
+        capability?: { capabilityUrl?: unknown };
+      }
+    | undefined;
+  const id = data?.trigger?.id;
+  const url = data?.capability?.capabilityUrl;
+  return typeof id === "string" && typeof url === "string"
+    ? { id, url }
+    : undefined;
+};
+
 export type DxOutcome =
   | { readonly approved: false }
   | {
@@ -166,8 +215,10 @@ const settingsClient = async (context: Context<AppEnv>) => {
     } catch {
       executionCtx = undefined;
     }
+    // On the page's own origin, so a route that answers with a URL of dx
+    // (a trigger's) names the address the person reached.
     const response = await app.request(
-      settingsPath(path),
+      new URL(settingsPath(path), context.req.url).href,
       { method, headers, ...(payload === undefined ? {} : { body: payload }) },
       context.env,
       executionCtx as never,
@@ -193,7 +244,17 @@ const summary = (payload: unknown) => {
   return Object.keys(kept).length === 0 ? undefined : kept;
 };
 
-const runChange = async (context: Context<AppEnv>, plan: DxChangePlan) => {
+type ApprovedOutcome = Extract<DxOutcome, { readonly approved: true }>;
+
+interface Applied<Outcome extends DxOutcome = DxOutcome> {
+  readonly outcome: Outcome;
+  readonly credentials?: DxCredentialsShown;
+}
+
+const runChange = async (
+  context: Context<AppEnv>,
+  plan: DxChangePlan,
+): Promise<Applied<ApprovedOutcome>> => {
   const send = await settingsClient(context);
   const results: Array<{
     method: string;
@@ -201,27 +262,86 @@ const runChange = async (context: Context<AppEnv>, plan: DxChangePlan) => {
     status: number;
     data?: unknown;
   }> = [];
+  const items: Array<{ label: string; value: string }> = [];
+  // A credential made before a later request failed still shows: its old
+  // URL may have stopped already.
+  // A partly applied change fills what it made and leaves the rest's
+  // placeholders in place.
+  const shown = (): DxCredentialsShown | undefined =>
+    items.length === 0
+      ? undefined
+      : {
+          items,
+          ...(plan.template === undefined
+            ? {}
+            : { template: fillTemplate(plan.template, items) }),
+        };
   for (const request of plan.requests) {
-    const response = await send(request.method, request.path, {
-      ...(request.json === undefined ? {} : { json: request.json }),
-      ...(request.zip === undefined ? {} : { zip: decodeBase64(request.zip) }),
-    });
-    const data = summary(response.payload);
+    let response: Awaited<ReturnType<typeof send>>;
+    try {
+      response = await send(request.method, request.path, {
+        ...(request.json === undefined ? {} : { json: request.json }),
+        ...(request.zip === undefined
+          ? {}
+          : { zip: decodeBase64(request.zip) }),
+      });
+    } catch (error) {
+      if (items.length === 0) throw error;
+      // URLs already made still reach the person: their old URLs stopped.
+      logger.error("A dx settings change failed partway.", {
+        event: "manage_dx_apply_failed",
+        topic: plan.topic,
+        operation: plan.operation,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      const credentials = shown();
+      return {
+        outcome: {
+          approved: true,
+          applied: false,
+          results,
+          error: "dx could not finish the change. Try again shortly.",
+        },
+        ...(credentials === undefined ? {} : { credentials }),
+      };
+    }
+    const credential =
+      request.credential === undefined || !response.ok
+        ? undefined
+        : triggerCredential(response.payload);
+    if (credential !== undefined && request.credential !== undefined)
+      items.push({ label: request.credential, value: credential.url });
+    // The agent learns which trigger changed, never its URL.
+    const data =
+      request.credential === undefined
+        ? summary(response.payload)
+        : credential === undefined
+          ? undefined
+          : { id: credential.id, name: request.credential };
     results.push({
       method: request.method,
       path: request.path.split("?")[0] ?? request.path,
       status: response.status,
       ...(data === undefined ? {} : { data }),
     });
-    if (!response.ok)
+    if (!response.ok) {
+      const credentials = shown();
       return {
-        approved: true,
-        applied: false,
-        results,
-        error: failureMessage(response.status, response.payload),
-      } satisfies DxOutcome;
+        outcome: {
+          approved: true,
+          applied: false,
+          results,
+          error: failureMessage(response.status, response.payload),
+        },
+        ...(credentials === undefined ? {} : { credentials }),
+      };
+    }
   }
-  return { approved: true, applied: true, results } satisfies DxOutcome;
+  const credentials = shown();
+  return {
+    outcome: { approved: true, applied: true, results },
+    ...(credentials === undefined ? {} : { credentials }),
+  };
 };
 
 /** Stores the secret: replaces one with the same name, or creates it. */
@@ -301,7 +421,9 @@ export class DxPromptInvalid extends Error {
 /**
  * Answers a dx prompt: `null` or `false` cancels it, `true` applies a
  * change, and text is a secret's value. Runs at most once per prompt.
- * Returns undefined when the prompt was answered or expired meanwhile.
+ * Returns undefined when the prompt was answered or expired meanwhile; the
+ * outcome is what the agent reads, and `credentials` go only to the person
+ * who answered.
  */
 export const answerDxPrompt = async (
   context: Context<AppEnv>,
@@ -312,7 +434,7 @@ export const answerDxPrompt = async (
     readonly prompt: PendingDxPrompt;
     readonly answer: unknown;
   },
-): Promise<DxOutcome | undefined> => {
+): Promise<Applied | undefined> => {
   const db = context.env.DB as D1Database;
   const { prompt, answer } = input;
   const plan = (prompt.plan as DxChangePlan | DxSecretPlan | null) ?? null;
@@ -348,15 +470,23 @@ export const answerDxPrompt = async (
         event: "manage_dx_declined",
         ...log,
       });
-    return settled ? outcome : undefined;
+    return settled ? { outcome } : undefined;
   }
   if (!(await claimDxPrompt(db, input))) return undefined;
-  let outcome: DxOutcome;
+  let outcome: ApprovedOutcome;
+  let credentials: DxCredentialsShown | undefined;
   try {
-    outcome =
-      prompt.kind === "secret"
-        ? await storeSecret(context, plan as DxSecretPlan, answer as string)
-        : await runChange(context, plan as DxChangePlan);
+    if (prompt.kind === "secret")
+      outcome = await storeSecret(
+        context,
+        plan as DxSecretPlan,
+        answer as string,
+      );
+    else
+      ({ outcome, credentials } = await runChange(
+        context,
+        plan as DxChangePlan,
+      ));
   } catch (error) {
     logger.error("A dx settings change failed to run.", {
       event: "manage_dx_apply_failed",
@@ -380,5 +510,5 @@ export const answerDxPrompt = async (
     ),
     ...(outcome.error === undefined ? {} : { error: outcome.error }),
   });
-  return outcome;
+  return { outcome, ...(credentials === undefined ? {} : { credentials }) };
 };

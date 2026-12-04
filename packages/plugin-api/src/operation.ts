@@ -338,6 +338,13 @@ export interface PluginOperationSpec<
    * lists that refusal (`generate-sdk.ts` checks).
    */
   readonly storageOnly?: true;
+  /**
+   * dx shows its input to the agent or to people: a Thread, a card, a
+   * view, a notification. Core masks anything shaped like a trigger
+   * capability in it first, since the code may hold its own trigger URLs
+   * (`triggers.url`), and only the owner's card shows one.
+   */
+  readonly shown?: true;
   /** Its row in the plugin audit; an operation without one writes none. */
   readonly audit?: PluginOperationAudit;
   /**

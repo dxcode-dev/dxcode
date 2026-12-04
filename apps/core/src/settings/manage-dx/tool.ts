@@ -1,4 +1,8 @@
-import type { DxChangeItem } from "@dx/api";
+import {
+  DX_CREDENTIAL_TEMPLATE_CHARS,
+  type DxChangeItem,
+  type TriggerPluginCapabilityData,
+} from "@dx/api";
 import {
   type ConnectionModelSpec,
   customModelEndpoint,
@@ -46,7 +50,9 @@ import { writeZip } from "../plugins/bundles/zip-writer.js";
 import { createSkillTools } from "../skills/agent-tools.js";
 import { proposalBundle } from "../skills/proposals.js";
 import { frontMatter } from "../skills/skill-files.js";
+import { redactTriggerCapabilities } from "../triggers/direct.js";
 import {
+  CREDENTIAL_PLACEHOLDER,
   type DxChangePlan,
   type DxOutcome,
   type DxRequest,
@@ -98,6 +104,7 @@ const TOPICS = [
   "mcp_servers",
   "project_scripts",
   "models",
+  "triggers",
 ] as const;
 type Topic = (typeof TOPICS)[number];
 
@@ -114,6 +121,7 @@ const OPERATIONS = [
   "propose",
   "docs",
   "discover",
+  "rotate",
 ] as const;
 type Operation = (typeof OPERATIONS)[number];
 
@@ -153,6 +161,7 @@ const ALLOWED: Record<Topic, ReadonlyArray<Operation>> = {
     "disable",
     "delete",
   ],
+  triggers: ["list", "create", "rotate", "enable", "disable", "delete"],
 };
 
 const SCOPES: Record<
@@ -167,6 +176,7 @@ const SCOPES: Record<
   mcp_servers: ["personal", "workspace"],
   project_scripts: ["project"],
   models: ["personal", "workspace"],
+  triggers: ["personal", "workspace"],
 };
 
 /** Plugin files the tool accepts: text only, like the settings import. */
@@ -186,13 +196,13 @@ const Input = v.object({
   topic: v.pipe(
     v.picklist(TOPICS),
     v.description(
-      "skills | plugins | secrets | variables (non-secret environment variables) | instructions (the agent's personal or workspace instructions) | mcp_servers | project_scripts (the Project's Orb setup scripts) | models (Custom URL model providers: an OpenAI- or Anthropic-compatible endpoint and the models it serves).",
+      "skills | plugins | secrets | variables (non-secret environment variables) | instructions (the agent's personal or workspace instructions) | mcp_servers | project_scripts (the Project's Orb setup scripts) | models (Custom URL model providers: an OpenAI- or Anthropic-compatible endpoint and the models it serves) | triggers (plugins' webhook trigger URLs).",
     ),
   ),
   operation: v.pipe(
     v.picklist(OPERATIONS),
     v.description(
-      "skills, plugins: list, read, create, update, enable, disable, delete, propose (file it for review on the Settings page instead of a card; plugins: install from a public GitHub url or update a GitHub plugin to its latest commit). secrets: list, request (ask the owner to type it), delete. variables: list, set, delete. instructions: read, set. mcp_servers: list, create, enable, disable, delete. project_scripts: list, read, set, delete. models: list, discover (the models an endpoint lists, with the limits and prices it reports), create, update, enable, disable, delete. plugins docs: the full @dxcode/plugin reference (README and types), or with query only the parts that mention it.",
+      "skills, plugins: list, read, create, update, enable, disable, delete, propose (file it for review on the Settings page instead of a card; plugins: install from a public GitHub url or update a GitHub plugin to its latest commit). secrets: list, request (ask the owner to type it), delete. variables: list, set, delete. instructions: read, set. mcp_servers: list, create, enable, disable, delete. project_scripts: list, read, set, delete. models: list, discover (the models an endpoint lists, with the limits and prices it reports), create, update, enable, disable, delete. triggers: list, create, rotate (a new URL; the old one stops), enable, disable (pause), delete. plugins docs: the full @dxcode/plugin reference (README and types), or with query only the parts that mention it.",
     ),
   ),
   scope: v.optional(
@@ -359,6 +369,25 @@ const Input = v.object({
       ),
     ),
   ),
+  triggers: v.optional(
+    v.pipe(
+      v.array(v.pipe(v.string(), v.minLength(1), v.maxLength(64))),
+      v.minLength(1),
+      v.maxLength(10),
+      v.description(
+        "triggers create/rotate/enable/disable/delete: the plugin's triggers by name, such as events and signed-in. Left out: all of the plugin's.",
+      ),
+    ),
+  ),
+  template: v.optional(
+    v.pipe(
+      v.string(),
+      v.maxLength(DX_CREDENTIAL_TEMPLATE_CHARS),
+      v.description(
+        "triggers create/rotate: text the owner pastes elsewhere, with {{trigger:<name>}} where each new URL goes, such as a chat app's manifest. The card fills it in for the owner only; you never see the URLs.",
+      ),
+    ),
+  ),
   reason: v.optional(
     v.pipe(
       v.string(),
@@ -408,12 +437,13 @@ const withSkillFolder = (input: InputData): InputData => {
 };
 
 const DESCRIPTION = [
-  "Manage the owner's dx settings for them: skills, plugins, secrets, environment variables, agent instructions, MCP servers, model providers (Custom URL connections), and the Project's Orb setup scripts. Use it when the owner asks you to add, change, or remove one, to build them a skill or plugin, or to set up the Project's Orbs.",
-  "Do what the owner asks without asking them to confirm in chat first. Reads (list, read) answer at once. A change to the owner's own personal settings applies at once: creating, updating, or turning on or off a skill; their personal instructions; updating a plugin without new permissions; turning a plugin or MCP server on or off. Its result says what changed; tell the owner in one line. Every other change shows the owner a card above the composer with exactly what changes and waits until they apply or cancel it, up to 10 minutes: anything at workspace scope (workspace admins only), setting a variable or secret, a new plugin, a plugin update that asks for new permissions, adding an MCP server, and every delete outside project scripts. The card is the confirmation. Once applied, a plugin change works in this Thread from your next tool call and in other Threads from their next message; a skill change reaches new Threads.",
+  "Manage the owner's dx settings for them: skills, plugins, secrets, environment variables, agent instructions, MCP servers, model providers (Custom URL connections), the Project's Orb setup scripts, and plugins' webhook triggers. Use it when the owner asks you to add, change, or remove one, to build them a skill or plugin, or to set up the Project's Orbs.",
+  "Do what the owner asks without asking them to confirm in chat first. Reads (list, read) answer at once. A change to the owner's own personal settings applies at once: creating, updating, or turning on or off a skill; their personal instructions; updating a plugin without new permissions; turning a plugin or MCP server on or off. Its result says what changed; tell the owner in one line. Every other change shows the owner a card above the composer with exactly what changes and waits until they apply or cancel it, up to 10 minutes: anything at workspace scope (workspace admins only), setting a variable or secret, a new plugin, a plugin update that asks for new permissions, adding an MCP server, making or rotating a trigger's URL, and every delete outside project scripts. The card is the confirmation. Once applied, a plugin change works in this Thread from your next tool call and in other Threads from their next message; a skill change reaches new Threads.",
   "Secrets: never put a secret value in any input or message. secrets request asks the owner to type it into a card above the composer; dx stores it directly (personal, project, or workspace) and you never see it. If the owner pastes a secret into chat, tell them to rotate it and use secrets request.",
   "Project scripts: the Project's Orb setup, saved in dx and run in the Orb of every Thread in the Project. Kinds: pre-clone runs in /home/user/workspace before dx clones the repository; setup runs once from the repository root when dx prepares a fresh Orb; resume runs from the repository root each time the Orb starts or wakes; desktop-resume runs when the Desktop starts. They replace the repository's .agents/setup, .agents/resume, and .agents/desktop/resume, which dx no longer runs, so change them here, not by committing those files. set and delete apply at once, with no card, in a turn the owner started when they may manage the Project (its creator or a workspace admin); otherwise they fail and the owner can only list and read. set replaces the whole script: read it first to edit it.",
   "Plugins: create one from the owner's description by writing its files. Load the building-plugins skill first for the format, permissions, and code API; plugins docs returns the full @dxcode/plugin reference (query narrows it) when the skill does not settle a detail. update: read the plugin, edit its files, and send all of them. Plugins installed from GitHub update from their source in Settings instead. A whole plugin as a ZIP: read with zip writes its ZIP into this workspace; create or update with zip (a workspace path, instead of files) installs that ZIP byte for byte, at once, without a card.",
   "Models: add any model provider with an OpenAI- or Anthropic-compatible endpoint, such as a hosted API or a self-hosted server, as a Custom URL connection. Ask the owner for its key with secrets request first, then discover with url, format and auth_secret to see the models it lists and the limits and prices it reports. create with name, url, format, auth_secret and models: each model's id as the endpoint names it, and its details (context window, output limit, reasoning, vision, USD prices per 1M tokens) from discover or the provider's documentation, so dx compacts at the right size and shows usage cost. Its models then appear in the owner's model picker. update replaces the whole model list; list first. Adding, updating or deleting a connection waits on a card; enable and disable apply at once.",
+  "Triggers: list shows each of a plugin's webhook triggers by name, state, and last delivery, never its URL: the URL is the trigger's credential, so you never see one. create (a plugin's queued triggers) and rotate (a new URL; the old one stops at once) wait on a card that shows the new URLs only to the owner, with a copy button. When the owner must paste the URLs elsewhere, such as a chat app's manifest, pass template with {{trigger:<name>}} where each URL goes; the card shows it filled in. A trigger dx made with its plugin (delivery direct, such as a chat plugin's events and signed-in) has nothing to create: rotate it for a URL to show. A plugin with such triggers can read their URLs, so every change to one waits on the owner's card, and dx masks trigger URLs in its tool results. disable pauses at once; enable (resume) and delete wait on a card.",
   "Any turn can read. In a turn the owner did not start themselves (an automation, a GitHub or webhook event, an email, another Thread, or a teammate's message), every change waits on the owner's card, including the ones that would otherwise apply at once, and the card says what started the turn.",
 ].join("\n\n");
 
@@ -814,6 +844,7 @@ const changePrompt = (
     readonly requests: ReadonlyArray<DxRequest>;
     readonly destructive?: boolean;
     readonly confirmLabel?: string;
+    readonly template?: string;
   },
 ): DxPrompt => ({
   kind: "change",
@@ -831,6 +862,7 @@ const changePrompt = (
     topic: input.topic,
     operation: input.operation,
     requests: fields.requests,
+    ...(fields.template === undefined ? {} : { template: fields.template }),
   } satisfies DxChangePlan,
 });
 
@@ -1076,8 +1108,25 @@ interface PluginItem {
   readonly source: { readonly type: string };
   readonly skills: ReadonlyArray<{ readonly name: string }>;
   readonly mcpServers: ReadonlyArray<{ readonly name: string }>;
-  readonly code?: { readonly permissions?: Record<string, unknown> };
+  readonly code?: {
+    readonly permissions?: Record<string, unknown>;
+    readonly triggers?: ReadonlyArray<unknown>;
+  };
 }
+
+/**
+ * Whether a plugin's code declares direct triggers. Its code reads their
+ * URLs (`ctx.triggers.url`), which are credentials, so a change to such a
+ * plugin, or one that adds triggers, waits on the owner's card (#2422).
+ */
+const declaresTriggers = (code: unknown) => {
+  const triggers = (code as { readonly triggers?: unknown } | undefined)
+    ?.triggers;
+  return Array.isArray(triggers) && triggers.length > 0;
+};
+
+const TRIGGERS_NEED_CARD =
+  "declares trigger URLs its code reads, which are credentials, so it changes only on the owner's card. Send its files instead (create or update with files), which shows them the card.";
 
 const listPlugins = async (run: RunContext, base: string) =>
   ((await settings(run, "GET", base)).data.items ??
@@ -1547,8 +1596,14 @@ const plugins = async (run: RunContext, input: InputData) => {
           name,
           `Updated the plugin ${name}. This Thread uses the new version from your next tool call, and other Threads from their next message.`,
         ),
-      // The same code trust the owner gave at install: no new permission.
-      appliesAtOnce(where.scope, !permissions.widens),
+      // The same code trust the owner gave at install: no new permission,
+      // and no code that reads a trigger's URL.
+      appliesAtOnce(
+        where.scope,
+        !permissions.widens &&
+          !declaresTriggers(plugin.code) &&
+          !declaresTriggers(manifest.code),
+      ),
     );
   }
   if (op === "enable" || op === "disable") {
@@ -1675,6 +1730,7 @@ const installZip = async (
     fail(
       `A plugin named ${name} is installed here already. Use update with name ${name} and this zip.`,
     );
+  if (declaresTriggers(manifest.code)) fail(`${name} ${TRIGGERS_NEED_CARD}`);
   const integrity = String(preview.data.integrity);
   await settings(
     run,
@@ -1722,6 +1778,8 @@ const updateZip = async (
     fail(
       `The ZIP's plugin.json names ${String(manifest.name)}, not ${plugin.name}. Keep the name to update it.`,
     );
+  if (declaresTriggers(plugin.code) || declaresTriggers(manifest.code))
+    fail(`${plugin.name} ${TRIGGERS_NEED_CARD}`);
   const integrity = String(preview.data.integrity);
   await settings(
     run,
@@ -2311,7 +2369,10 @@ const mcpServers = async (run: RunContext, input: InputData) => {
     const url = required(input.url, "the server's URL");
     let authReference: unknown;
     if (input.auth_secret !== undefined) {
-      const secret = (await listVariables(run, where)).find(
+      // Secrets live in the environment variables of the same scope.
+      const secret = (
+        await listVariables(run, target(run, "secrets", input, false))
+      ).find(
         (item) => item.kind === "secret" && item.name === input.auth_secret,
       );
       if (secret === undefined)
@@ -2398,6 +2459,404 @@ const mcpServers = async (run: RunContext, input: InputData) => {
       requests: [{ method: "DELETE", path }],
     }),
     () => `Removed the MCP server ${name}.`,
+  );
+};
+
+// ─── Triggers ────────────────────────────────────────────────────────────────
+
+/**
+ * Plugins' webhook triggers. A trigger's URL is its credential, so the
+ * agent lists triggers by name, state, and last delivery, and never sees a
+ * URL: create and rotate wait on a card, and Apply runs inside the owner's
+ * browser request (the routes refuse anything else, #2422), whose response
+ * alone carries the new URLs, with the agent's `template` filled in.
+ */
+const triggerPlugin = (
+  item: { readonly pluginName: string; readonly pluginDisplayName: string },
+  name: string,
+) =>
+  item.pluginName === name ||
+  item.pluginDisplayName.toLowerCase() === name.toLowerCase();
+
+/** A trigger's latest request (direct) or delivery (queued), or null. */
+const lastDelivery = (trigger: TriggerItem) => {
+  const [request] = trigger.requests ?? [];
+  if (request !== undefined)
+    return { at: request.createdAt, status: request.status };
+  const latest = [...trigger.deliveries].sort((left, right) =>
+    right.updatedAt.localeCompare(left.updatedAt),
+  )[0];
+  return latest === undefined
+    ? null
+    : {
+        at: latest.updatedAt,
+        status: latest.status,
+        attempts: latest.attempts,
+      };
+};
+
+/** A trigger as the list route answers it: times as ISO text. */
+interface TriggerItem {
+  readonly id: string;
+  readonly pluginName: string;
+  readonly pluginDisplayName: string;
+  readonly capabilityName: string;
+  readonly status: "active" | "paused" | "revoked";
+  readonly hmacConfigured: boolean;
+  readonly rotatedAt: string;
+  readonly deliveryMode?: "direct";
+  readonly deliveries: ReadonlyArray<{
+    readonly status: string;
+    readonly attempts: number;
+    readonly updatedAt: string;
+  }>;
+  readonly requests?: ReadonlyArray<{
+    readonly status: number;
+    readonly createdAt: string;
+  }>;
+}
+
+const triggerSummary = (trigger: TriggerItem) => ({
+  id: trigger.id,
+  plugin: trigger.pluginName,
+  name: trigger.capabilityName,
+  state: trigger.status,
+  delivery: trigger.deliveryMode === "direct" ? "direct" : "queued",
+  signed: trigger.hmacConfigured,
+  rotatedAt: trigger.rotatedAt,
+  lastDelivery: lastDelivery(trigger),
+});
+
+const listTriggers = async (run: RunContext, base: string) => {
+  const data = (await settings(run, "GET", base)).data as unknown as {
+    readonly items: ReadonlyArray<TriggerItem>;
+    readonly availableCapabilities: ReadonlyArray<
+      Omit<TriggerPluginCapabilityData, "pluginId" | "version"> & {
+        readonly pluginId: string;
+        readonly version: string;
+      }
+    >;
+  };
+  return data;
+};
+
+/** The template's placeholders, each naming one of the card's triggers. */
+const checkTemplate = (
+  template: string | undefined,
+  names: ReadonlyArray<string>,
+) => {
+  if (template === undefined) return undefined;
+  const used = [...template.matchAll(CREDENTIAL_PLACEHOLDER)].map(
+    ([, name]) => name ?? "",
+  );
+  if (used.length === 0)
+    fail(
+      `The template names no trigger. Put {{trigger:<name>}} where each URL goes; this card makes ${names.join(", ")}.`,
+    );
+  const unknown = used.filter((name) => !names.includes(name));
+  if (unknown.length > 0)
+    fail(
+      `The template names ${[...new Set(unknown)].join(", ")}, which this card does not make. It makes ${names.join(", ")}.`,
+    );
+  return template;
+};
+
+/**
+ * The card's items for a template: each line that takes a URL, so the
+ * owner sees where every URL will go before they apply (a host other than
+ * the service's stands out), then the whole text.
+ */
+const templateItems = (template: string | undefined) =>
+  template === undefined
+    ? []
+    : [
+        text(
+          "Where each URL goes",
+          template
+            .split("\n")
+            .flatMap((line) =>
+              [...line.matchAll(new RegExp(CREDENTIAL_PLACEHOLDER))].map(
+                (match) => {
+                  // About 60 characters each side: a one-line template
+                  // still shows each spot on its own.
+                  const start = Math.max(0, match.index - 60);
+                  const end = Math.min(
+                    line.length,
+                    match.index + match[0].length + 60,
+                  );
+                  return `${start > 0 ? "…" : ""}${line.slice(start, end).trim()}${end < line.length ? "…" : ""}`;
+                },
+              ),
+            )
+            .join("\n"),
+        ),
+        code("Filled in with the URLs for you", template),
+      ];
+
+const ONLY_OWNER_SEES =
+  "The URL is the trigger's credential: dx shows it only to you, here, once you apply. The agent never sees it.";
+
+const triggers = async (run: RunContext, input: InputData) => {
+  const op = input.operation;
+  if (op === "list") {
+    const scopes =
+      input.scope === undefined
+        ? [
+            target(run, "triggers", { ...input, scope: "personal" }, false),
+            ...(run.workspace === undefined
+              ? []
+              : [
+                  target(
+                    run,
+                    "triggers",
+                    { ...input, scope: "workspace" },
+                    false,
+                  ),
+                ]),
+          ]
+        : [target(run, "triggers", input, false)];
+    const matches = (item: Parameters<typeof triggerPlugin>[0]) =>
+      input.name === undefined || triggerPlugin(item, input.name);
+    const listed = await Promise.all(
+      scopes.map(async (where) => {
+        try {
+          const data = await listTriggers(run, where.base);
+          return {
+            scope: where.label,
+            triggers: data.items.filter(matches).map(triggerSummary),
+            // Queued triggers a person may still make; direct ones come
+            // with their plugin.
+            canCreate: data.availableCapabilities
+              .filter(
+                (capability) =>
+                  matches(capability) && capability.deliveryMode !== "direct",
+              )
+              .map((capability) => ({
+                plugin: capability.pluginName,
+                name: capability.capabilityName,
+              })),
+          };
+        } catch (error) {
+          return {
+            scope: where.label,
+            error: error instanceof Error ? error.message : String(error),
+          };
+        }
+      }),
+    );
+    // A list holds no URL; masked all the same, should one ever appear.
+    return redactTriggerCapabilities(JSON.stringify(listed));
+  }
+  const where = target(run, "triggers", input, true);
+  const plugin = required(input.name, "name: the plugin's name");
+  const data = await listTriggers(run, where.base);
+  const wanted = (name: string) =>
+    input.triggers === undefined || input.triggers.includes(name);
+  const refuseUnknown = (names: ReadonlyArray<string>) => {
+    const missing = (input.triggers ?? []).filter(
+      (name) => !names.includes(name),
+    );
+    if (missing.length > 0)
+      fail(
+        `${plugin} has no trigger named ${missing.join(", ")} in ${where.label}. Its triggers: ${names.join(", ") || "none"}.`,
+      );
+  };
+  if (op === "create") {
+    const offered = data.availableCapabilities.filter((capability) =>
+      triggerPlugin(capability, plugin),
+    );
+    if (offered.length === 0)
+      fail(
+        `No installed plugin named ${plugin} offers a trigger in ${where.label}. List triggers to see which do.`,
+      );
+    refuseUnknown(offered.map(({ capabilityName }) => capabilityName));
+    const chosen = offered
+      .filter(({ capabilityName }) => wanted(capabilityName))
+      .sort((left, right) =>
+        left.capabilityName.localeCompare(right.capabilityName),
+      );
+    const direct = chosen.filter(
+      ({ deliveryMode }) => deliveryMode === "direct",
+    );
+    if (direct.length > 0)
+      fail(
+        `dx made ${direct.map(({ capabilityName }) => capabilityName).join(", ")} with the plugin, so there is nothing to create. Use rotate to show the owner a new URL.`,
+      );
+    let hmacSecretReference: unknown;
+    if (input.auth_secret !== undefined) {
+      // Secrets live in the environment variables of the same scope.
+      const secret = (
+        await listVariables(run, target(run, "secrets", input, false))
+      ).find(
+        (item) => item.kind === "secret" && item.name === input.auth_secret,
+      );
+      if (secret === undefined)
+        fail(
+          `No secret named ${input.auth_secret} in ${where.label}. Ask for it with secrets request first.`,
+        );
+      hmacSecretReference = secret?.reference;
+    }
+    const names = chosen.map(({ capabilityName }) => capabilityName);
+    const template = checkTemplate(input.template, names);
+    return confirm(
+      run,
+      changePrompt(run, input, {
+        title: `Make ${chosen[0]?.pluginDisplayName ?? plugin}'s trigger ${names.length === 1 ? "URL" : "URLs"}`,
+        scope: where.label,
+        confirmLabel: names.length === 1 ? "Make URL" : "Make URLs",
+        items: [
+          text(
+            "Triggers",
+            chosen
+              .map(
+                (capability) =>
+                  `${capability.capabilityName}: ${capability.description}${
+                    input.auth_secret === undefined
+                      ? ""
+                      : ` (deliveries signed with ${input.auth_secret})`
+                  }`,
+              )
+              .join("\n"),
+          ),
+          text("Who sees the URL", ONLY_OWNER_SEES),
+          ...templateItems(template),
+        ],
+        requests: chosen.map((capability) => ({
+          method: "POST" as const,
+          path: where.base,
+          json: {
+            pluginId: capability.pluginId,
+            pluginVersion: capability.version,
+            capabilityName: capability.capabilityName,
+            ...(hmacSecretReference === undefined
+              ? {}
+              : { hmacSecretReference }),
+          },
+          credential: capability.capabilityName,
+        })),
+        ...(template === undefined ? {} : { template }),
+      }),
+      (outcome) =>
+        `Made ${plugin}'s ${names.join(" and ")} (${outcome.results
+          .map(({ data }) => (data as { id?: string } | undefined)?.id)
+          .filter(Boolean)
+          .join(
+            ", ",
+          )}). dx showed the URLs${template === undefined ? "" : " and the filled-in template"} only to the owner, on the card; you never see them. Tell the owner to copy them from there.`,
+    );
+  }
+  const live = data.items.filter(
+    (trigger) => triggerPlugin(trigger, plugin) && trigger.status !== "revoked",
+  );
+  if (live.length === 0)
+    fail(
+      `${plugin} has no trigger in ${where.label}. List triggers to see which plugins do.`,
+    );
+  refuseUnknown(live.map(({ capabilityName }) => capabilityName));
+  // By name, then id: the card and its title read the same every time.
+  const chosen = live
+    .filter(({ capabilityName }) => wanted(capabilityName))
+    .sort(
+      (left, right) =>
+        left.capabilityName.localeCompare(right.capabilityName) ||
+        left.id.localeCompare(right.id),
+    );
+  // Two triggers of one name each get their id on the card.
+  const labelOf = (trigger: TriggerItem) =>
+    chosen.filter((item) => item.capabilityName === trigger.capabilityName)
+      .length > 1
+      ? `${trigger.capabilityName} ${trigger.id}`
+      : trigger.capabilityName;
+  const labels = chosen.map(labelOf);
+  const display = chosen[0]?.pluginDisplayName ?? plugin;
+  const path = (trigger: TriggerItem) =>
+    `${where.base}/${encodeURIComponent(trigger.id)}`;
+  if (op === "rotate") {
+    const template = checkTemplate(input.template, labels);
+    return confirm(
+      run,
+      changePrompt(run, input, {
+        title: `Give ${display}'s ${labels.join(" and ")} ${labels.length === 1 ? "trigger a new URL" : "triggers new URLs"}`,
+        scope: where.label,
+        destructive: true,
+        confirmLabel: labels.length === 1 ? "New URL" : "New URLs",
+        items: [
+          text(
+            "Triggers",
+            chosen
+              .map((trigger) => `${labelOf(trigger)} (${trigger.status})`)
+              .join("\n"),
+          ),
+          text(
+            "What changes",
+            `Each old URL stops at once: whatever sends to it is refused until it has the new one.${
+              chosen.some(({ deliveryMode }) => deliveryMode === "direct")
+                ? " The plugin reads its new URL itself."
+                : ""
+            }`,
+          ),
+          text("Who sees the URL", ONLY_OWNER_SEES),
+          ...templateItems(template),
+        ],
+        requests: chosen.map((trigger) => ({
+          method: "POST" as const,
+          path: `${path(trigger)}/rotate`,
+          credential: labelOf(trigger),
+        })),
+        ...(template === undefined ? {} : { template }),
+      }),
+      () =>
+        `Gave ${display}'s ${labels.join(" and ")} new URLs; the old ones stopped. dx showed them${template === undefined ? "" : " and the filled-in template"} only to the owner, on the card; you never see them. Tell the owner to put them where the old ones were.`,
+    );
+  }
+  if (op === "enable" || op === "disable") {
+    const status = op === "enable" ? "active" : "paused";
+    const changing = chosen.filter((trigger) => trigger.status !== status);
+    if (changing.length === 0)
+      return `${display}'s ${labels.join(" and ")} ${labels.length === 1 ? "is" : "are"} already ${status}.`;
+    const changed = changing.map(labelOf).join(" and ");
+    return confirm(
+      run,
+      changePrompt(run, input, {
+        title: `${op === "enable" ? "Resume" : "Pause"} ${display}'s ${changed}`,
+        scope: where.label,
+        confirmLabel: op === "enable" ? "Resume" : "Pause",
+        items: [text("Triggers", changing.map(labelOf).join("\n"))],
+        requests: changing.map((trigger) => ({
+          method: "PATCH" as const,
+          path: path(trigger),
+          json: { status },
+        })),
+      }),
+      () =>
+        `${op === "enable" ? "Resumed" : "Paused"} ${display}'s ${changed}.`,
+      // Resuming may reopen a URL the owner paused after it leaked, so it
+      // waits on their card; pausing only stops one.
+      op === "disable" && appliesAtOnce(where.scope),
+    );
+  }
+  const direct = chosen.filter(({ deliveryMode }) => deliveryMode === "direct");
+  if (direct.length > 0)
+    fail(
+      `${direct.map(labelOf).join(", ")} came with the plugin and goes when it is removed. Pause it with disable instead.`,
+    );
+  return confirm(
+    run,
+    changePrompt(run, input, {
+      title: `Delete ${display}'s ${labels.join(" and ")} ${labels.length === 1 ? "trigger" : "triggers"}`,
+      scope: where.label,
+      destructive: true,
+      confirmLabel: labels.length === 1 ? "Delete trigger" : "Delete triggers",
+      items: [
+        text("Triggers", labels.join("\n")),
+        text("What changes", "Each URL stops at once, for good."),
+      ],
+      requests: chosen.map((trigger) => ({
+        method: "DELETE" as const,
+        path: path(trigger),
+      })),
+    }),
+    () => `Deleted ${display}'s ${labels.join(" and ")}.`,
   );
 };
 
@@ -2709,6 +3168,8 @@ export const createManageDxTool = (
           return projectScripts(run, data);
         case "models":
           return modelConnections(run, data);
+        case "triggers":
+          return triggers(run, data);
       }
     },
   });

@@ -11,8 +11,9 @@ import { DX_DRAWN_PART_TYPES } from "./data-view.js";
  * later, from the same definition. A plugin that declares a channel kind
  * and no view for `settings` gets the default below, built from the two
  * parts dx draws: the viewer's address for each kind, then the install's
- * settings form. Example, for Slack: `{ "title": "Slack", "parts": [
- * { "type": "address", "kind": "slack" }, { "type": "settings" } ] }`.
+ * settings form. Example, for a plugin that declares the kind `chat`:
+ * `{ "title": "Chat", "parts": [ { "type": "address", "kind": "chat" },
+ * { "type": "settings" } ] }`.
  */
 
 /** A part dx draws, wherever it sits in the view (tabs included). */
@@ -61,7 +62,7 @@ export const dxDrawnPartsRefusal = (
  * when it has settings.
  */
 export const defaultSettingsView = (plugin: {
-  /** The plugin as people know it: "Slack". */
+  /** The plugin as people know it: its display name. */
   readonly title: string;
   readonly kinds: ReadonlyArray<string>;
   readonly hasSettings: boolean;
@@ -72,3 +73,53 @@ export const defaultSettingsView = (plugin: {
     ...(plugin.hasSettings ? [{ type: "settings" as const }] : []),
   ],
 });
+
+/** An install's setup view: its own file, or the default dx builds. */
+export type SetupView =
+  | {
+      readonly kind: "file";
+      /** The entry of its view that shows in `settings`. */
+      readonly view: { readonly id: string; readonly integrity: string };
+    }
+  | { readonly kind: "default"; readonly definition: DataViewDefinition };
+
+/**
+ * The view an install's setup draws, or undefined when it has none: a
+ * plugin that declares neither a channel kind nor a view for `settings`
+ * has no setup card. Example: a plugin that declares `chat` and no view
+ * gets the default, an address for `chat` and then its settings form.
+ */
+export const setupViewOf = (plugin: {
+  readonly displayName: string;
+  readonly code?:
+    | {
+        readonly channels?: ReadonlyArray<{ readonly kind: string }>;
+        readonly dataViews?: ReadonlyArray<{
+          readonly id: string;
+          readonly integrity: string;
+          readonly show: ReadonlyArray<string>;
+        }>;
+        readonly settings?: ReadonlyArray<unknown>;
+      }
+    | undefined;
+}): SetupView | undefined => {
+  const own = plugin.code?.dataViews?.find(({ show }) =>
+    show.includes("settings"),
+  );
+  if (own !== undefined)
+    return {
+      kind: "file",
+      view: { id: own.id, integrity: own.integrity },
+    };
+  const kinds = (plugin.code?.channels ?? []).map(({ kind }) => kind);
+  return kinds.length === 0
+    ? undefined
+    : {
+        kind: "default",
+        definition: defaultSettingsView({
+          title: plugin.displayName,
+          kinds,
+          hasSettings: (plugin.code?.settings ?? []).length > 0,
+        }),
+      };
+};

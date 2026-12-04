@@ -493,7 +493,7 @@ const partRules = (depth: number): Record<DataViewPartType, Rule> => ({
       kind: req((kind, kindAt, kindErrors) => {
         if (!Schema.is(PluginChannelKind)(kind))
           kindErrors.push(
-            `${kindAt} is ${quote(kind)}; it must be a channel kind the plugin declares in channels, such as slack or phone.`,
+            `${kindAt} is ${quote(kind)}; it must be a channel kind the plugin declares in channels, such as phone.`,
           );
       }),
     },

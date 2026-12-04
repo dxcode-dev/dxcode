@@ -1551,8 +1551,8 @@ export type ConversationsReceiveOutput =
   | {
       readonly declined: "sender_not_linked";
       /**
-       * Where the sender links their account in dx (Settings → Notifications); the
-       * same for everyone, since dx does not know who they are.
+       * Where the sender links their account in dx (Settings → Integrations &
+       * MCP); the same for everyone, since dx does not know who they are.
        */
       readonly linkUrl: string;
     }
@@ -3209,8 +3209,8 @@ export interface PluginConversations {
     | {
         readonly declined: "sender_not_linked";
         /**
-         * Where the sender links their account in dx (Settings → Notifications);
-         * the same for everyone, since dx does not know who they are.
+         * Where the sender links their account in dx (Settings → Integrations &
+         * MCP); the same for everyone, since dx does not know who they are.
          */
         readonly linkUrl: string;
       }

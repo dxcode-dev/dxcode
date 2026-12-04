@@ -35,7 +35,7 @@ import {
  * only to them. Nothing rings it until a test call reached it and they
  * confirmed that here, so a mistyped number never rings a stranger again.
  */
-export function PhoneCard() {
+function PhoneCard() {
   const { identity } = useAuthenticatedIdentity();
   const queryClient = useQueryClient();
   const inputId = useId();
@@ -66,14 +66,15 @@ export function PhoneCard() {
           ? `${state.number} · Confirm below once the test call reached you.`
           : `${state.number} · Not confirmed: place a test call.`;
   return (
-    <SettingsCard
-      title="Phone calls"
-      description={
-        provider === undefined
-          ? "No plugin installed for you or your workspace places calls yet."
-          : `Urgent alerts can call you through ${provider.name}${provider.workspaceName === undefined ? "" : ` (${provider.workspaceName})`}.`
-      }
-    >
+    <SettingsCard>
+      <SettingsRow
+        title="Who calls"
+        description={
+          provider === undefined
+            ? "No plugin installed for you or your workspace places calls yet."
+            : `Urgent alerts can call you through ${provider.name}${provider.workspaceName === undefined ? "" : ` (${provider.workspaceName})`}.`
+        }
+      />
       {failed?.isError ? (
         <SettingsBackgroundError onRetry={() => failed.reset()}>
           {phoneRefusal(failed.error, "That did not work. Try again.")}
@@ -205,10 +206,25 @@ const installPlace = (provider: DeclaredChannelData["providers"][number]) =>
  * install no longer runs for them stays listed to remove.
  */
 export function AccountChannelCard({
-  channel,
+  channel: declared,
+  pluginIds,
 }: {
   readonly channel: DeclaredChannelData;
+  /** Only these installs' rows, such as one workspace install's card. */
+  readonly pluginIds?: ReadonlyArray<string>;
 }) {
+  const kept = pluginIds === undefined ? undefined : new Set(pluginIds);
+  const only = <T extends { readonly pluginId: string }>(
+    items: ReadonlyArray<T>,
+  ) =>
+    kept === undefined
+      ? items
+      : items.filter(({ pluginId }) => kept.has(pluginId));
+  const channel = {
+    ...declared,
+    providers: only(declared.providers),
+    accounts: only(declared.accounts ?? []),
+  };
   const { identity } = useAuthenticatedIdentity();
   const queryClient = useQueryClient();
   const [code, setCode] = useState<
@@ -256,14 +272,7 @@ export function AccountChannelCard({
       !channel.providers.some(({ pluginId }) => pluginId === account.pluginId),
   );
   return (
-    <SettingsCard
-      title={channel.title}
-      description={
-        channel.providers.length === 0
-          ? undefined
-          : `A notification you turn on above, about a workspace's Thread, reaches the ${channel.title} account you linked through that workspace, else through your own plugin. One about your own Project's Thread reaches the first account listed.`
-      }
-    >
+    <SettingsCard>
       {failed?.isError ? (
         <SettingsBackgroundError onRetry={() => failed.reset()}>
           {phoneRefusal(failed.error, "That did not work. Try again.")}
@@ -335,9 +344,16 @@ export function AccountChannelCard({
  * The viewer's address for one channel kind, as a plugin's `address` part
  * draws it: the phone card for `phone`, the account card for a kind on
  * `account`. Nothing while no install declares the kind for them and they
- * keep nothing for it.
+ * keep nothing for it. `pluginIds` keeps one install's rows, as that
+ * install's own card shows them.
  */
-export function ChannelAddress({ kind }: { readonly kind: string }) {
+export function ChannelAddress({
+  kind,
+  pluginIds,
+}: {
+  readonly kind: string;
+  readonly pluginIds?: ReadonlyArray<string>;
+}) {
   const { identity } = useAuthenticatedIdentity();
   const channels = useQuery(notificationChannelsQueryOptions(identity.id));
   const phone = useQuery({
@@ -352,6 +368,9 @@ export function ChannelAddress({ kind }: { readonly kind: string }) {
       <PhoneCard />
     ) : null;
   return channel?.address === "account" ? (
-    <AccountChannelCard channel={channel} />
+    <AccountChannelCard
+      channel={channel}
+      {...(pluginIds === undefined ? {} : { pluginIds })}
+    />
   ) : null;
 }

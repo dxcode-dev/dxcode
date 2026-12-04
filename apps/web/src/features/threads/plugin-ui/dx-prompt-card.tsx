@@ -1,4 +1,4 @@
-import type { DxChangeItem, PluginPrompt } from "@dx/api";
+import type { DxChangeItem, DxCredentials, PluginPrompt } from "@dx/api";
 import type { ThreadId } from "@dx/domain";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -26,11 +26,18 @@ export function DxPromptCard({
   prompt,
   queued,
   isOwner,
+  onCredentials,
 }: {
   readonly threadId: ThreadId;
   readonly prompt: DxPrompt;
   readonly queued: number;
   readonly isOwner: boolean;
+  /**
+   * What the applied change made that only this person sees, such as a
+   * trigger's new URL. The card leaves once answered, so its parent shows
+   * them.
+   */
+  readonly onCredentials: (shown: ShownCredentials) => void;
 }) {
   const client = useQueryClient();
   const answer = useMutation({
@@ -39,6 +46,12 @@ export function DxPromptCard({
     onSuccess: (data, value) => {
       // Drop the typed secret from the mutation's state at once.
       answer.reset();
+      if (data?.credentials !== undefined && prompt.kind === "change")
+        onCredentials({
+          ...data.credentials,
+          title: prompt.title,
+          scope: prompt.scope,
+        });
       if (data?.applied === false && data.error !== undefined)
         toast.error("dx could not apply it", { description: data.error });
       else if (data?.applied === true)
@@ -170,6 +183,11 @@ export function DxPromptCard({
     </div>
   );
 }
+
+export type ShownCredentials = DxCredentials & {
+  readonly title: string;
+  readonly scope: string;
+};
 
 /**
  * What a change does, item by item. Text shows in full; files and diffs

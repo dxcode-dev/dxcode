@@ -15,6 +15,7 @@ import type { AppEnv } from "../../http/types.js";
 import { primaryDatabase } from "../../persistence/d1-session.js";
 import {
   answerDxPrompt,
+  type DxCredentialsShown,
   type DxOutcome,
   DxPromptInvalid,
 } from "../../settings/manage-dx/apply.js";
@@ -466,23 +467,26 @@ export const pluginThreadUiRoutes = new Hono<AppEnv>()
     if (result === "owner-only")
       return refuse(context, "PLUGIN_PROMPT_OWNER_ONLY");
     let outcome: DxOutcome | undefined;
+    let credentials: DxCredentialsShown | undefined;
     if (typeof result === "object") {
       // dx's own prompt: applying it is the answer (manage-dx/apply.ts).
       try {
-        outcome = await answerDxPrompt(context, {
+        const applied = await answerDxPrompt(context, {
           threadId,
           promptId,
           userId,
           prompt: result,
           answer: input.answer,
         });
+        if (applied === undefined)
+          return refuse(context, "PLUGIN_PROMPT_NOT_FOUND");
+        outcome = applied.outcome;
+        credentials = applied.credentials;
       } catch (error) {
         if (error instanceof DxPromptInvalid)
           return refuse(context, "INVALID_REQUEST", error.message);
         throw error;
       }
-      if (outcome === undefined)
-        return refuse(context, "PLUGIN_PROMPT_NOT_FOUND");
     }
     wakePromptWaiter(promptId);
     keepAlive(context, invalidatePluginUi(context.env, threadId));
@@ -501,6 +505,8 @@ export const pluginThreadUiRoutes = new Hono<AppEnv>()
                   : { error: outcome.error }),
               }
             : { applied: false }),
+        // Only this response, to the person who applied it, carries them.
+        ...(credentials === undefined ? {} : { credentials }),
       },
     });
   })

@@ -27,8 +27,8 @@ import { PluginBundleSourceLine } from "./plugin-bundle-source.js";
 import { PluginBundleUpdate } from "./plugin-bundle-update.js";
 import type { EditedPluginFile } from "./plugin-files-queries.js";
 import { PluginRunsOn } from "./plugin-runs-on.js";
-import type { PluginsTarget } from "./plugins-queries.js";
 import { PluginSecretsSection } from "./plugin-secrets-section.js";
+import type { PluginsTarget } from "./plugins-queries.js";
 
 /** A dialog the details open over the page. */
 export type Panel =

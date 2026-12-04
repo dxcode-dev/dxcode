@@ -215,6 +215,30 @@ function SourceControlSection({
   );
 }
 
+/**
+ * A card per channel plugin's setup: one column, since a card may hold a
+ * table (Slack's Channels).
+ */
+function ChannelsSection({
+  entries,
+}: {
+  readonly entries: ReadonlyArray<IntegrationEntry>;
+}) {
+  return (
+    <section
+      className="integrations-section"
+      aria-labelledby="integrations-section-channels"
+    >
+      <header className="integrations-section-header">
+        <h2 id="integrations-section-channels">Channels</h2>
+      </header>
+      <div className="integration-channels">
+        {entries.map((entry) => entry.node)}
+      </div>
+    </section>
+  );
+}
+
 /** MCP servers by state, and templates to add, once the servers read answers. */
 function McpServersSection({
   canAdd,
@@ -426,6 +450,7 @@ export function McpIntegrations({
   description,
   scopeLink,
   integrations,
+  channels = [],
   onDirtyChange,
 }: {
   readonly target: McpServersTarget;
@@ -434,6 +459,8 @@ export function McpIntegrations({
   readonly scopeLink?: React.ReactNode;
   /** Source control cards, in the order they always show. */
   readonly integrations: ReadonlyArray<IntegrationEntry>;
+  /** A setup card per channel plugin, after source control. */
+  readonly channels?: ReadonlyArray<IntegrationEntry>;
   readonly onDirtyChange: (dirty: boolean) => void;
 }) {
   const { identity } = useAuthenticatedIdentity();
@@ -585,6 +612,7 @@ export function McpIntegrations({
       : undefined;
   const visible = (entry: IntegrationEntry) => matches(entry, query);
   const sourceControl = integrations.filter(visible);
+  const channelCards = channels.filter(visible);
   // MCP placement depends only on the MCP servers read.
   const mcpPlaced = resource.data !== undefined;
   const enabled = [
@@ -644,6 +672,9 @@ export function McpIntegrations({
       )}
       {sourceControl.length === 0 ? null : (
         <SourceControlSection entries={sourceControl} />
+      )}
+      {channelCards.length === 0 ? null : (
+        <ChannelsSection entries={channelCards} />
       )}
       <McpServersSection
         canAdd={canMutate}

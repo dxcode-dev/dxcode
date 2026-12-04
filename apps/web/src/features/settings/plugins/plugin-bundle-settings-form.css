@@ -48,3 +48,12 @@
   font-size: var(--text-sm);
   white-space: nowrap;
 }
+
+/* Outside a dialog too: the form's note sits inside its section's padding. */
+.plugin-bundle-settings > p.plugin-bundle-help {
+  margin: 0;
+  padding: var(--space-2) var(--space-3-5) 0;
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+  line-height: var(--leading-normal);
+}

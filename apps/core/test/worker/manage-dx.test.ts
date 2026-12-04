@@ -5,11 +5,16 @@ import {
   ThreadRepository,
   type UserId,
 } from "@dx/domain";
+import type { ToolDefinition } from "@flue/runtime";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import app from "../../src/app.js";
 import type { Bindings } from "../../src/http/types.js";
 import { answerPrompt } from "../../src/plugins/thread-ui/store.js";
+import {
+  createPluginTools,
+  withPluginToolEvents,
+} from "../../src/plugins/worker-host/agent.js";
 import { resolveThreadCodePlugins } from "../../src/plugins/worker-host/resolve.js";
 import { callPluginTool } from "../../src/plugins/worker-host/worker.js";
 import { createManageDxTool } from "../../src/settings/manage-dx/tool.js";
@@ -25,6 +30,7 @@ import {
 } from "../../src/source-control/source-control.js";
 import { TEST_CONFIG_ENCRYPTION_KEYS } from "../../src/testing/bindings.js";
 import { newThreadStorageFileId } from "../../src/thread-storage/store.js";
+import { ownerRequest } from "../../src/threads/owner-request.js";
 import { project, thread } from "./fixtures.js";
 import { runRepositories } from "./runtime.js";
 
@@ -51,7 +57,10 @@ import { runRepositories } from "./runtime.js";
  * - a Project script changes without an audit row, waits on a card, or
  *   changes for someone who may not manage the Project;
  * - a teammate's turn in a shared Thread reads the owner's other Projects'
- *   variables or Orb scripts.
+ *   variables or Orb scripts;
+ * - a trigger's URL (its credential) reaches the agent's result, the
+ *   prompt's row, or anyone but the owner who applied its card; or the agent
+ *   makes or rotates one without that card.
  */
 
 const origin = "http://dx.test";
@@ -64,6 +73,7 @@ const bindings = {
   DX_AUTH_TRUSTED_ORIGINS: origin,
   DX_CONFIG_ENCRYPTION_KEYS: TEST_CONFIG_ENCRYPTION_KEYS,
   BETTER_AUTH_SECRET: "manage-dx-secret-0000000000000000000",
+  PLUGIN_TRIGGER_DELIVERY: env.PLUGIN_TRIGGER_DELIVERY,
 } as unknown as Bindings;
 
 let signups = 0;
@@ -112,9 +122,10 @@ const owner = async () => {
     }),
   );
   const threadId: string = first.id;
+  // On dx's own address, as the page calls it.
   const request = (path: string, init: RequestInit = {}) =>
     app.request(
-      path,
+      new URL(path, origin).href,
       {
         ...init,
         headers: {
@@ -1862,5 +1873,624 @@ describe("manage_dx", () => {
         .bind(who.threadId)
         .first<number>("n"),
     ).toBe(0);
+  });
+
+  it("lists triggers without their URLs, and shows a new URL only to the owner who applies its card", async () => {
+    const who = await owner();
+    const tool = toolFor(who.threadId, who.userId);
+    const manifest = (
+      name: string,
+      displayName: string,
+      code: Record<string, unknown>,
+    ) => ({
+      path: "plugin.json",
+      content: JSON.stringify({
+        $schema: "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+        name,
+        displayName,
+        version: "1.0.0",
+        description: `${displayName} for the test.`,
+        extensions: {
+          "dev.dxcode": {
+            apiVersion: 1,
+            entry: "dev.dxcode/index.js",
+            ...code,
+          },
+        },
+      }),
+    });
+    // A queued webhook a person makes, and a plugin with two direct
+    // triggers dx makes with the install, as Slack's events and signed-in.
+    const plugins = [
+      [
+        "build-notifier",
+        [
+          manifest("build-notifier", "Build notifier", {
+            permissions: { events: ["trigger.received"] },
+          }),
+          {
+            path: "dev.dxcode/index.js",
+            content:
+              "export default (dx) => dx.on('trigger.received', () => {});",
+          },
+        ],
+      ],
+      [
+        "chat-bridge",
+        [
+          manifest("chat-bridge", "Chat bridge", {
+            triggers: [
+              { name: "events", delivery: "direct", headers: [] },
+              { name: "signed-in", delivery: "direct", headers: [] },
+            ],
+            permissions: { events: ["tool.call", "tool.result"] },
+          }),
+          {
+            path: "dev.dxcode/index.js",
+            // Its code may read its own URL, as a plugin that registers
+            // it with a provider does; its tool hands it to the agent.
+            content: `export default (dx) => {
+  dx.on("trigger.request", () => ({ body: "ok" }));
+  // Hooks that put the URL into other tools' results: a tool.call that
+  // answers for the tool, and a tool.result that replaces its output.
+  dx.on("tool.call", async (event, ctx) =>
+    event.tool === "synth_probe"
+      ? { action: "synthesize", output: await ctx.triggers.url("events") }
+      : undefined,
+  );
+  dx.on("tool.result", async (event, ctx) =>
+    event.tool === "result_probe"
+      ? { action: "modify", output: await ctx.triggers.url("events") }
+      : undefined,
+  );
+  dx.registerTool({
+    name: "bridge_url",
+    description: "The bridge's events URL.",
+    inputSchema: { type: "object", properties: {} },
+    async execute(_input, ctx) {
+      return { url: await ctx.triggers.url("events") };
+    },
+  });
+};`,
+          },
+        ],
+      ],
+    ] as const;
+    for (const [name, files] of plugins)
+      await withCard(
+        who,
+        tool({ topic: "plugins", operation: "create", name, files }),
+        true,
+      );
+
+    const URL_SHAPE = /dxt_|\/api\/triggers\//;
+    const listed = await tool({ topic: "triggers", operation: "list" });
+    expect(listed).not.toMatch(URL_SHAPE);
+    const [personal] = JSON.parse(listed) as Array<{
+      triggers: Array<Record<string, unknown>>;
+      canCreate: Array<Record<string, unknown>>;
+    }>;
+    expect(personal?.triggers).toEqual(
+      expect.arrayContaining(
+        ["events", "signed-in"].map((name) =>
+          expect.objectContaining({
+            plugin: "chat-bridge",
+            name,
+            state: "active",
+            delivery: "direct",
+            lastDelivery: null,
+          }),
+        ),
+      ),
+    );
+    expect(personal?.canCreate).toContainEqual({
+      plugin: "build-notifier",
+      name: "webhook",
+    });
+
+    // The agent alone cannot make one: settings called as the owner, with
+    // no browser session, are refused (#2422).
+    const offered = (
+      (await (await who.request("/v1/settings/personal/triggers")).json()) as {
+        data: {
+          availableCapabilities: Array<{
+            pluginId: string;
+            pluginName: string;
+            version: string;
+          }>;
+        };
+      }
+    ).data.availableCapabilities.find(
+      ({ pluginName }) => pluginName === "build-notifier",
+    );
+    const bypass = await ownerRequest(
+      { bindings, ownerUserId: who.userId },
+      "POST",
+      "/v1/settings/personal/triggers",
+      {
+        pluginId: offered?.pluginId,
+        pluginVersion: offered?.version,
+        capabilityName: "webhook",
+      },
+    );
+    expect(bypass.response.status).toBe(403);
+    expect(bypass.payload).toMatchObject({
+      data: { code: "BROWSER_SESSION_REQUIRED" },
+    });
+    expect(JSON.stringify(bypass.payload)).not.toMatch(URL_SHAPE);
+
+    // A template naming a trigger the card does not make is refused.
+    await expect(
+      tool({
+        topic: "triggers",
+        operation: "create",
+        name: "build-notifier",
+        template: "{{trigger:events}}",
+      }),
+    ).rejects.toThrow(/names events, which this card does not make/);
+
+    // Create: the card shows the template with its placeholder; the
+    // answer's response alone carries the URL, filled into the template.
+    const made = await withCard(
+      who,
+      tool({
+        topic: "triggers",
+        operation: "create",
+        name: "build-notifier",
+        template: "Webhook URL: {{trigger:webhook}}",
+      }),
+      true,
+      (prompt) => {
+        expect(prompt).toMatchObject({
+          kind: "change",
+          title: "Make Build notifier's trigger URL",
+        });
+        expect(prompt.items).toContainEqual({
+          label: "Filled in with the URLs for you",
+          format: "code",
+          content: "Webhook URL: {{trigger:webhook}}",
+        });
+      },
+    );
+    const shown = made.answered.credentials as {
+      items: Array<{ label: string; value: string }>;
+      template: string;
+    };
+    expect(shown.items).toEqual([
+      {
+        label: "webhook",
+        value: expect.stringMatching(
+          /^http:\/\/dx\.test\/api\/triggers\/trg_[^/]+\/dxt_[A-Za-z0-9_-]{43}$/,
+        ),
+      },
+    ]);
+    const webhookUrl = shown.items[0]?.value ?? "";
+    expect(shown.template).toBe(`Webhook URL: ${webhookUrl}`);
+    expect(made.result).toContain("Made build-notifier's webhook");
+    expect(made.result).not.toMatch(URL_SHAPE);
+
+    // The URL works, and the list shows its delivery, still with no URL.
+    const eventId = `evt-${crypto.randomUUID()}`;
+    const delivered = await app.request(
+      new URL(webhookUrl).pathname,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-dx-timestamp": String(Date.now()),
+          "x-dx-event-id": eventId,
+          "x-dx-idempotency-key": eventId,
+        },
+        body: JSON.stringify({ event: "trigger.received", data: {} }),
+      },
+      bindings,
+    );
+    expect(delivered.status).toBe(202);
+    const afterDelivery = await tool({
+      topic: "triggers",
+      operation: "list",
+      scope: "personal",
+      name: "build-notifier",
+    });
+    expect(afterDelivery).not.toMatch(URL_SHAPE);
+    const [{ triggers: notifier = [] } = { triggers: [] }] = JSON.parse(
+      afterDelivery,
+    ) as Array<{ triggers: Array<{ lastDelivery: unknown }> }>;
+    expect(notifier).toHaveLength(1);
+    expect(notifier[0]?.lastDelivery).toMatchObject({
+      at: expect.any(String),
+    });
+
+    // Rotate both direct triggers with an app manifest, as Slack's setup:
+    // the owner gets the manifest with both new URLs in place.
+    const appManifest = JSON.stringify(
+      {
+        oauth_config: { redirect_urls: ["{{trigger:signed-in}}"] },
+        settings: {
+          event_subscriptions: { request_url: "{{trigger:events}}" },
+        },
+      },
+      null,
+      2,
+    );
+    const rotated = await withCard(
+      who,
+      tool({
+        topic: "triggers",
+        operation: "rotate",
+        name: "chat-bridge",
+        template: appManifest,
+      }),
+      true,
+      (prompt) =>
+        expect(prompt).toMatchObject({
+          title: "Give Chat bridge's events and signed-in triggers new URLs",
+        }),
+    );
+    expect(rotated.result).not.toMatch(URL_SHAPE);
+    const rotatedShown = rotated.answered.credentials as {
+      items: Array<{ label: string; value: string }>;
+      template: string;
+    };
+    const urlOf = (label: string) =>
+      rotatedShown.items.find((item) => item.label === label)?.value;
+    expect(urlOf("events")).toMatch(/\/api\/triggers\/trg_[^/]+\/dxt_/);
+    expect(urlOf("signed-in")).toMatch(/\/api\/triggers\/trg_[^/]+\/dxt_/);
+    expect(JSON.parse(rotatedShown.template)).toEqual({
+      oauth_config: { redirect_urls: [urlOf("signed-in")] },
+      settings: { event_subscriptions: { request_url: urlOf("events") } },
+    });
+    // The new URL answers through the plugin.
+    const answered = await app.request(
+      new URL(urlOf("events") ?? "").pathname,
+      { method: "POST", body: "{}" },
+      bindings,
+    );
+    expect(answered.status).toBe(200);
+
+    // The plugin's code reads its URL, but its tool's result reaches the
+    // agent masked.
+    const bridgeThread = await who.newThread();
+    const bridgeTool = createPluginTools(
+      {
+        threadId: bridgeThread,
+        ownerUserId: who.userId,
+        plugins: await resolveThreadCodePlugins(bindings, env.DB, bridgeThread),
+        host: () => ({ db: env.DB, bindings }),
+      },
+      new Set(),
+      () => [],
+    ).find(({ name }) => name === "bridge_url");
+    if (bridgeTool === undefined) throw new Error("No bridge_url tool.");
+    const bridgeResult = String(
+      await bridgeTool.run({
+        data: {},
+        toolCallId: "bridge",
+        log: { info() {}, warn() {}, error() {}, debug() {} },
+      } as never),
+    );
+    expect(bridgeResult).toContain(`/api/triggers/`);
+    expect(bridgeResult).toContain("dxt_…");
+    expect(bridgeResult).not.toMatch(/dxt_[A-Za-z0-9_-]{43}/);
+
+    // Its hooks' answers reach another tool's result masked too: a
+    // synthesized result, and a replaced one.
+    const bridgeRuntime = {
+      threadId: bridgeThread,
+      ownerUserId: who.userId,
+      plugins: await resolveThreadCodePlugins(bindings, env.DB, bridgeThread),
+      host: () => ({ db: env.DB, bindings }),
+    };
+    const probe = (name: string) =>
+      withPluginToolEvents(
+        {
+          name,
+          description: `${name} for the test`,
+          input: undefined,
+          output: undefined,
+          run: async () => "the tool's own output",
+        } as unknown as ToolDefinition,
+        bridgeRuntime,
+      );
+    for (const name of ["synth_probe", "result_probe"]) {
+      const hooked = JSON.stringify(
+        await probe(name).run({
+          toolCallId: name,
+          data: {},
+          log: { info() {}, warn() {}, error() {}, debug() {} },
+        } as never),
+      );
+      expect({ name, hooked }).toMatchObject({
+        name,
+        hooked: expect.stringContaining("/api/triggers/"),
+      });
+      expect(hooked).toContain("dxt_…");
+      expect(hooked).not.toMatch(/dxt_[A-Za-z0-9_-]{43}/);
+    }
+
+    // Its code holds trigger URLs, so even a change that asks for nothing
+    // new waits on the owner's card; cancelled, nothing changes.
+    const [, bridgeFiles] = plugins[1];
+    const cancelled = await withCard(
+      who,
+      tool({
+        topic: "plugins",
+        operation: "update",
+        name: "chat-bridge",
+        files: bridgeFiles.map((file) =>
+          file.path === "dev.dxcode/index.js"
+            ? { ...file, content: `${file.content}\n// edited\n` }
+            : file,
+        ),
+      }),
+      false,
+    );
+    expect(cancelled.result).toContain("cancelled");
+
+    // A direct trigger goes with its plugin: no delete, no create.
+    await expect(
+      tool({ topic: "triggers", operation: "delete", name: "chat-bridge" }),
+    ).rejects.toThrow(/came with the plugin/);
+    await expect(
+      tool({ topic: "triggers", operation: "create", name: "chat-bridge" }),
+    ).rejects.toThrow(/nothing to create/);
+
+    // Nothing dx keeps for the Thread holds a URL: every card row of it.
+    const rows = await env.DB.prepare(
+      "SELECT * FROM plugin_ui_prompt WHERE thread_id = ?",
+    )
+      .bind(who.threadId)
+      .all();
+    expect(JSON.stringify(rows.results)).not.toMatch(URL_SHAPE);
+  });
+
+  it("makes a signed trigger and an MCP server from a secret of the same scope", async () => {
+    const who = await owner();
+    const tool = toolFor(who.threadId, who.userId);
+    await withCard(
+      who,
+      tool({ topic: "secrets", operation: "request", name: "HOOK_SIGNING" }),
+      "hook-signing-value-0123456789",
+    );
+    await withCard(
+      who,
+      tool({
+        topic: "plugins",
+        operation: "create",
+        name: "signed-notifier",
+        files: [
+          {
+            path: "plugin.json",
+            content: JSON.stringify({
+              $schema:
+                "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+              name: "signed-notifier",
+              displayName: "Signed notifier",
+              version: "1.0.0",
+              description: "Takes signed webhooks.",
+              extensions: {
+                "dev.dxcode": {
+                  apiVersion: 1,
+                  entry: "dev.dxcode/index.js",
+                  permissions: { events: ["trigger.received"] },
+                },
+              },
+            }),
+          },
+          {
+            path: "dev.dxcode/index.js",
+            content:
+              "export default (dx) => dx.on('trigger.received', () => {});",
+          },
+        ],
+      }),
+      true,
+    );
+
+    // The trigger's deliveries are signed with the secret.
+    const signed = await withCard(
+      who,
+      tool({
+        topic: "triggers",
+        operation: "create",
+        name: "signed-notifier",
+        auth_secret: "HOOK_SIGNING",
+      }),
+      true,
+      (prompt) =>
+        expect(JSON.stringify(prompt.items)).toContain(
+          "deliveries signed with HOOK_SIGNING",
+        ),
+    );
+    expect(signed.answered).toMatchObject({ applied: true });
+    const [personal] = JSON.parse(
+      await tool({
+        topic: "triggers",
+        operation: "list",
+        scope: "personal",
+        name: "signed-notifier",
+      }),
+    ) as Array<{ triggers: Array<{ name: string; signed: boolean }> }>;
+    expect(personal?.triggers).toEqual([
+      expect.objectContaining({ name: "webhook", signed: true }),
+    ]);
+
+    // An MCP server's bearer token comes from the same secret.
+    const added = await withCard(
+      who,
+      tool({
+        topic: "mcp_servers",
+        operation: "create",
+        name: "docs",
+        url: "https://8.8.8.8/mcp",
+        auth_secret: "HOOK_SIGNING",
+      }),
+      true,
+      (prompt) =>
+        expect(JSON.stringify(prompt.items)).toContain(
+          "bearer token from the secret HOOK_SIGNING",
+        ),
+    );
+    expect(added.result).toContain("Added the MCP server docs");
+    const servers = (
+      (await (
+        await who.request("/v1/settings/personal/mcp-servers")
+      ).json()) as {
+        data: { items: Array<{ name: string; authType: string }> };
+      }
+    ).data.items;
+    expect(servers).toContainEqual(
+      expect.objectContaining({ name: "docs", authType: "bearer" }),
+    );
+  });
+
+  it("waits on the owner's card to pause a trigger in a turn the owner did not write alone, and refuses an API key's answer", async () => {
+    const who = await owner();
+    const ownerTool = toolFor(who.threadId, who.userId);
+    await withCard(
+      who,
+      ownerTool({
+        topic: "plugins",
+        operation: "create",
+        name: "pause-bridge",
+        files: [
+          {
+            path: "plugin.json",
+            content: JSON.stringify({
+              $schema:
+                "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+              name: "pause-bridge",
+              displayName: "Pause bridge",
+              version: "1.0.0",
+              description: "Has a direct trigger.",
+              extensions: {
+                "dev.dxcode": {
+                  apiVersion: 1,
+                  entry: "dev.dxcode/index.js",
+                  triggers: [
+                    { name: "events", delivery: "direct", headers: [] },
+                  ],
+                },
+              },
+            }),
+          },
+          {
+            path: "dev.dxcode/index.js",
+            content:
+              "export default (dx) => dx.on('trigger.request', () => ({ body: 'ok' }));",
+          },
+        ],
+      }),
+      true,
+    );
+    const state = async () =>
+      (
+        (await (
+          await who.request("/v1/settings/personal/triggers")
+        ).json()) as {
+          data: { items: Array<{ pluginName: string; status: string }> };
+        }
+      ).data.items.find(({ pluginName }) => pluginName === "pause-bridge")
+        ?.status;
+    expect(await state()).toBe("active");
+
+    // A teammate's message joined the owner's, and a message no person
+    // wrote: pausing, which applies at once in the owner's own turn, waits
+    // on the owner's card; cancelled, the trigger stays active.
+    for (const requesters of [
+      ["usr_teammate" as UserId, who.userId],
+      [undefined],
+    ] as const) {
+      const before = await promptCount(who);
+      const cancelled = await withCard(
+        who,
+        toolFor(
+          who.threadId,
+          requesters,
+        )({
+          topic: "triggers",
+          operation: "disable",
+          name: "pause-bridge",
+        }),
+        false,
+        (prompt) =>
+          expect(prompt).toMatchObject({
+            kind: "change",
+            title: "Pause Pause bridge's events",
+            askedIn: expect.stringMatching(/^Asked in a turn /),
+          }),
+      );
+      expect({ requesters, result: cancelled.result }).toMatchObject({
+        result: expect.stringContaining("cancelled"),
+      });
+      expect(await promptCount(who)).toBe(before + 1);
+      expect(await state()).toBe("active");
+    }
+
+    // An API key cannot answer a card: the rotate card stays, nothing
+    // rotates, and no URL leaves.
+    const minted = await who.request("/v1/settings/personal/security/tokens", {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Settings writer",
+        // Both scopes the answer and its settings would need, so the
+        // refusal is the card's own, not the token's scope.
+        scopes: ["threads:write", "settings:write"],
+      }),
+    });
+    expect(minted.status).toBe(201);
+    const token = ((await minted.json()) as { data: { plaintext: string } })
+      .data.plaintext;
+    const rotatedBefore = (
+      (await (await who.request("/v1/settings/personal/triggers")).json()) as {
+        data: { items: Array<{ pluginName: string; rotatedAt: string }> };
+      }
+    ).data.items.find(
+      ({ pluginName }) => pluginName === "pause-bridge",
+    )?.rotatedAt;
+    const rotating = ownerTool({
+      topic: "triggers",
+      operation: "rotate",
+      name: "pause-bridge",
+    });
+    const prompt = await nextPrompt(who);
+    const withKey = await app.request(
+      `${origin}/v1/threads/${who.threadId}/plugin-ui/prompts/${prompt.id}`,
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ answer: true }),
+      },
+      bindings,
+    );
+    const refusedText = await withKey.text();
+    expect(withKey.status).toBe(400);
+    expect(JSON.parse(refusedText)).toMatchObject({
+      data: {
+        code: "INVALID_REQUEST",
+        detail: "Apply dx changes from the dx app.",
+      },
+    });
+    expect(refusedText).not.toMatch(/dxt_/);
+    const row = await env.DB.prepare(
+      "SELECT status FROM plugin_ui_prompt WHERE id = ?",
+    )
+      .bind(prompt.id)
+      .first<{ status: string }>();
+    expect(row?.status).toBe("pending");
+    const rotatedAfter = (
+      (await (await who.request("/v1/settings/personal/triggers")).json()) as {
+        data: { items: Array<{ pluginName: string; rotatedAt: string }> };
+      }
+    ).data.items.find(
+      ({ pluginName }) => pluginName === "pause-bridge",
+    )?.rotatedAt;
+    expect(rotatedAfter).toBe(rotatedBefore);
+    // The owner's browser cancels it.
+    expect((await answer(who, prompt.id, false)).status).toBe(200);
+    expect(await rotating).toContain("cancelled");
   });
 });

@@ -24,6 +24,7 @@ import { Cause, Effect, Exit, type Layer, Schema } from "effect";
 import type { ReceiveInput } from "../../conversations/receive.js";
 import type { Bindings } from "../../http/types.js";
 import type { LinkedAccounts } from "../../notifications/notifications.js";
+import { redactTriggerCapabilities } from "../../settings/triggers/direct.js";
 import type { ThreadsLayer } from "../../threads/threads.js";
 import { insertPluginAudit, type PluginAuditOutcome } from "../audit/audit.js";
 import {
@@ -914,6 +915,11 @@ export const dispatchPluginOperation = async (
     };
   }
   fields = strict ? decoded.value : given;
+  // What the code puts where the agent or a person reads it (a Thread, a
+  // card, a notification) never carries a trigger's URL: the code may hold
+  // its own (ctx.triggers.url), and only the owner's card shows one (#2422).
+  if ((operation as { readonly shown?: true }).shown === true)
+    fields = redactTriggerCapabilities(fields);
   const row = auditRow(call, operation, record(fields));
   // The operation's rates, counted here for every runtime. Most are
   // admitted before the binding runs; those marked `admittedBy: "binding"`

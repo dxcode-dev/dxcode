@@ -114,7 +114,6 @@ export {
 export * from "./plugins/data-view.js";
 export * from "./plugins/data-view-state.js";
 export * from "./plugins/data-view-validate.js";
-export * from "./plugins/settings-view.js";
 export {
   EXECUTION_CAPABILITY_IDS,
   ExecutionCapabilityId,
@@ -148,6 +147,7 @@ export {
   ResolvedPluginProvider,
 } from "./plugins/plugin.js";
 export * from "./plugins/refusal.js";
+export * from "./plugins/settings-view.js";
 export {
   DICTATION_VOCABULARY_MAX_TERM_LENGTH,
   DICTATION_VOCABULARY_MAX_TERMS,
@@ -683,6 +683,7 @@ export {
   MAX_PLUGIN_CODE_TOTAL_BYTES,
   MAX_PLUGIN_EXPORTS,
   MAX_PLUGIN_ICON_BYTES,
+  MAX_PLUGIN_INSTALL_SECRET_CHARS,
   MAX_PLUGIN_ITEM_ICONS,
   MAX_PLUGIN_PACKAGE_BYTES,
   MAX_PLUGIN_PACKAGE_FILES,
@@ -698,6 +699,7 @@ export {
   PLUGIN_HOOKS_OLD_KEY,
   PLUGIN_LUCIDE_ICON_PATTERN,
   PLUGIN_PERMISSIONS,
+  PLUGIN_SECRET_SOURCES,
   PluginAgentMode,
   PluginArchivedMode,
   PluginBundleCode,
@@ -732,12 +734,10 @@ export {
   PluginIconRef,
   PluginIconSet,
   type PluginPermission,
-  MAX_PLUGIN_INSTALL_SECRET_CHARS,
-  PLUGIN_SECRET_SOURCES,
   PluginSecretSource,
-  pluginSecretSource,
   PluginViewId,
   pluginRebuildMessage,
+  pluginSecretSource,
   pluginThreadGrants,
   RETIRED_PLUGIN_UI_GRANT,
   removedPluginFeatures,
@@ -857,7 +857,6 @@ export {
   pluginMcpServerPath,
   pluginServiceGrants,
 } from "./settings/plugin-service.js";
-export { PluginThreadTypeRef } from "./settings/plugin-thread-type.js";
 export {
   MAX_PLUGIN_SETTING_COLUMNS,
   MAX_PLUGIN_SETTING_JSON,
@@ -873,6 +872,7 @@ export {
   pluginSettingTypeList,
   withoutUnreachedProjects,
 } from "./settings/plugin-setting-types.js";
+export { PluginThreadTypeRef } from "./settings/plugin-thread-type.js";
 export {
   MAX_PLUGIN_TRIGGERS_PER_USER,
   MAX_TRIGGER_DELIVERY_ATTEMPTS,

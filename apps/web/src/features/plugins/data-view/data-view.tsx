@@ -58,11 +58,39 @@ export function PluginDataView({
   disabledReason,
   showTitle = false,
   className,
+  definition: built,
+  drawn,
 }: DataViewProps) {
-  const definition = useQuery(dataViewDefinitionQueryOptions(address));
-  const stateQuery = useQuery(dataViewStateQueryOptions(address));
+  // A view dx built has no file and no state of its own to read.
+  const fromFile = built === undefined;
+  const definition = useQuery({
+    ...dataViewDefinitionQueryOptions(address),
+    enabled: fromFile,
+  });
+  const stateQuery = useQuery({
+    ...dataViewStateQueryOptions(address),
+    enabled: fromFile,
+  });
   useLiveState(address, stateQuery.data);
   const actions = useDataViewActions(address, disabledReason);
+  if (built !== undefined)
+    return (
+      <div className={`data-view ${className ?? ""}`}>
+        <div className="data-view-parts">
+          <DataViewParts
+            parts={built.parts}
+            path="parts"
+            context={{
+              state: built.state ?? {},
+              run: actions.run,
+              busy: actions.busy,
+              disabledReason,
+              ...(drawn === undefined ? {} : { drawn }),
+            }}
+          />
+        </div>
+      </div>
+    );
   if (definition.isError || stateQuery.isError)
     return (
       <EmptyState
@@ -99,6 +127,7 @@ export function PluginDataView({
             run: actions.run,
             busy: actions.busy,
             disabledReason,
+            ...(drawn === undefined ? {} : { drawn }),
           }}
         />
       </div>

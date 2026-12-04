@@ -22,8 +22,8 @@ import {
 } from "./plugin-bundle-mutations.js";
 import { errorMessage } from "./plugin-bundle-presentation.js";
 import { PluginBundleSourceLine } from "./plugin-bundle-source.js";
-import type { PluginsTarget } from "./plugins-queries.js";
 import { MovingSecretsNote } from "./plugin-bundle-update.js";
+import type { PluginsTarget } from "./plugins-queries.js";
 
 function PluginProposalDialog({
   proposal,

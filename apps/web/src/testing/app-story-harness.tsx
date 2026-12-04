@@ -10,10 +10,12 @@ import {
   useParams,
 } from "@tanstack/react-router";
 import * as React from "react";
+import { LazyDataView } from "../features/plugins/lazy-data-view.js";
 import { NewThreadProvider } from "../features/threads/new-thread-provider.js";
 import { ThreadSessionRegistryContext } from "../features/threads/thread-session-context.js";
 import { ThreadSessionRegistry } from "../features/threads/thread-session-registry.js";
 import { AuthContext } from "../shared/auth/auth-context.js";
+import { DataViewSlot } from "../shared/realtime/live.js";
 import { Toaster } from "../shared/ui/sonner.js";
 import { StoryQueryProvider } from "./story-query-provider.js";
 
@@ -46,7 +48,9 @@ function Providers({ children }: { readonly children: React.ReactNode }) {
       }}
     >
       <ThreadSessionRegistryContext.Provider value={registry}>
-        <NewThreadProvider>{children}</NewThreadProvider>
+        <DataViewSlot value={LazyDataView}>
+          <NewThreadProvider>{children}</NewThreadProvider>
+        </DataViewSlot>
       </ThreadSessionRegistryContext.Provider>
     </AuthContext.Provider>
   );
@@ -54,13 +58,16 @@ function Providers({ children }: { readonly children: React.ReactNode }) {
 
 /**
  * The app's providers around a story: the signed-in person, the Thread
- * session registry, and the New Thread surface (the same composer the app
+ * session registry, plugin views' renderer, and the New Thread surface (the same composer the app
  * opens), under a router whose `/threads/$threadId` says which Thread opened.
  */
 export function AppStoryHarness({
   children,
+  initialPath = "/",
 }: {
   readonly children: React.ReactNode;
+  /** Where the story starts, such as `/settings/integrations?connect=slack`. */
+  readonly initialPath?: string;
 }) {
   const [router] = React.useState(() => {
     const root = createRootRoute({
@@ -84,7 +91,7 @@ export function AppStoryHarness({
     const home = createRoute({ getParentRoute: () => root, path: "/" });
     return createRouter({
       routeTree: root.addChildren([home, thread, settings]),
-      history: createMemoryHistory({ initialEntries: ["/"] }),
+      history: createMemoryHistory({ initialEntries: [initialPath] }),
     });
   });
   return (

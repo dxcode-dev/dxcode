@@ -11,6 +11,7 @@ import {
 } from "@flue/runtime";
 import * as v from "valibot";
 import type { Bindings } from "../../http/types.js";
+import { redactTriggerCapabilities } from "../../settings/triggers/direct.js";
 import type { PluginHostDependencies, PluginInstallRecord } from "./host.js";
 import { refused } from "./refusal.js";
 import type { ResolvedCodePlugin } from "./resolve.js";
@@ -33,6 +34,24 @@ import {
  * handler that fails rejects the call (fail closed); every other event
  * fails open and the failure is logged into the Thread.
  */
+
+/**
+ * A hook's answer, and a failed handler's message, with trigger
+ * capabilities masked: what a handler returns reaches the agent (a
+ * `tool.call` decision, a `tool.result` output, `agent.start` context), and
+ * its code may hold its own trigger URLs (#2422).
+ */
+const maskedPluginEvent = async (
+  ...args: Parameters<typeof dispatchPluginEvent>
+) => {
+  try {
+    return redactTriggerCapabilities(await dispatchPluginEvent(...args));
+  } catch (error) {
+    if (error instanceof Error)
+      error.message = redactTriggerCapabilities(error.message);
+    throw error;
+  }
+};
 
 export const PLUGIN_SIGNAL = "plugin";
 export const MAX_AGENT_END_CONTINUATIONS = 5;
@@ -236,7 +255,8 @@ const decide = async (
 ): Promise<PluginToolDecision> => {
   let input = call.input;
   let modified = false;
-  const reject = (text: string) => ({ kind: "reject", message: text }) as const;
+  const reject = (text: string) =>
+    ({ kind: "reject", message: redactTriggerCapabilities(text) }) as const;
   for (const plugin of gates) {
     if (plugin.loadError !== undefined)
       return reject(
@@ -244,7 +264,7 @@ const decide = async (
       );
     let decision: unknown;
     try {
-      decision = await dispatchPluginEvent(
+      decision = await maskedPluginEvent(
         dependencies(runtime, plugin, undefined, !nested),
         "tool.call",
         {
@@ -315,7 +335,7 @@ const notifyToolResult = async (
   let modified = false;
   for (const plugin of observers) {
     try {
-      const answer = await dispatchPluginEvent(
+      const answer = await maskedPluginEvent(
         dependencies(runtime, plugin),
         "tool.result",
         {
@@ -693,14 +713,23 @@ export const createPluginTools = (
             }
           };
           const data = (context as { readonly data?: unknown }).data;
+          // The code may hold its own trigger URLs (ctx.triggers.url), which
+          // are credentials the agent never sees (#2422): masked here, in
+          // the result and in a failure's message.
           const output = await callPluginTool(
             dependencies(runtime, plugin, callTool),
             registered.name,
             isRecord(data) ? data : {},
+          ).catch((error: unknown) => {
+            if (error instanceof Error)
+              error.message = redactTriggerCapabilities(error.message);
+            throw error;
+          });
+          return redactTriggerCapabilities(
+            typeof output === "string"
+              ? output
+              : JSON.stringify(output ?? null, null, 2),
           );
-          return typeof output === "string"
-            ? output
-            : JSON.stringify(output ?? null, null, 2);
         },
       } as unknown as ToolDefinition);
     }
@@ -746,7 +775,7 @@ export const usePluginCodeLifecycle = (
     log: AgentStartContext["log"],
   ) => {
     try {
-      return await dispatchPluginEvent(
+      return await maskedPluginEvent(
         dependencies(runtime, plugin),
         event,
         payload,

@@ -32,7 +32,7 @@ export const accountLinkDone = (
   linked: Extract<ConfirmAccountLinkData, { state: "linked" }>,
 ) => `Your ${linked.service} account ${linked.label} is linked.`;
 
-const AGAIN = "Press Connect in Settings → Notifications to start again.";
+const AGAIN = "Press Connect in Settings → Integrations & MCP to start again.";
 
 /**
  * Why the request links nothing, and what to do. `account` and `minutes`

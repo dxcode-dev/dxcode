@@ -573,7 +573,7 @@ export const receiveConversationMessage = async (
   if (sender === undefined)
     return {
       declined: "sender_not_linked",
-      linkUrl: `${origin}/settings/notifications?connect=${encodeURIComponent(input.kind)}&plugin=${encodeURIComponent(pluginId)}`,
+      linkUrl: `${origin}/settings/integrations?connect=${encodeURIComponent(input.kind)}&plugin=${encodeURIComponent(pluginId)}`,
     };
   // The same outside message again: the answer it had, and its delivery
   // again if it is still waiting for one. Only its own sender learns its

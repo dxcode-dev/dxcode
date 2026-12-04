@@ -55,7 +55,7 @@ export function AccountLinkConfirm({
   /** Confirm could not reach dx. */
   readonly confirmFailed?: boolean;
   readonly onConfirm: () => void;
-  /** Cancel, or done: back to Settings → Notifications. */
+  /** Cancel, or done: back to the kind's card on Integrations & MCP. */
   readonly onLeave: () => void;
   /** Signed out, in the browser that pressed Connect: sign in, then back. */
   readonly onSignIn?: () => void;
@@ -68,7 +68,7 @@ export function AccountLinkConfirm({
           <strong>Could not open this link</strong>
           <p className="auth-local-error" role="alert">
             dx did not answer. Nothing was linked. Press Connect in Settings →
-            Notifications to start again.
+            Integrations &amp; MCP to start again.
           </p>
           <Button variant="outline" onClick={onLeave}>
             Open Settings
@@ -153,10 +153,18 @@ export function AccountLinkPage() {
           confirming={confirm.isPending}
           confirmFailed={confirm.isError}
           onConfirm={() => confirm.mutate()}
+          // Back to the kind's card on Integrations & MCP, where the
+          // account shows once linked.
           onLeave={() =>
             void navigate({
               to: "/settings/$section",
-              params: { section: "notifications" },
+              params: { section: "integrations" },
+              search:
+                confirm.data?.state === "linked"
+                  ? { linked: confirm.data.kind }
+                  : screen.data?.state === "confirm"
+                    ? { connect: screen.data.kind }
+                    : {},
             })
           }
         />

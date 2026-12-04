@@ -120,6 +120,27 @@
 }
 
 /* dx's own cards (manage_dx): a settings change to apply, or a secret. */
+/* What an applied card made, shown once to the person who applied it. */
+.dx-credentials {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  max-height: min(48vh, 420px);
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  overscroll-behavior: contain;
+}
+.dx-credentials > li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dx-credentials-template > code {
+  max-height: 260px;
+  overflow-y: auto;
+}
 .dx-prompt-card[data-destructive="true"] {
   border-color: color-mix(in srgb, var(--destructive) 35%, var(--border));
 }

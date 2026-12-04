@@ -3,6 +3,8 @@ import type {
   NotificationSubscriptionData,
 } from "@dx/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import type * as React from "react";
 import { useId } from "react";
 import { useAuthenticatedIdentity } from "../../../shared/auth/auth-context.js";
 import { DxLoading } from "../../../shared/brand/dx-loading.js";
@@ -14,16 +16,11 @@ import {
   notificationChannelsQueryOptions,
   notificationPreferencesQueryOptions,
   PushPermissionDenied,
-  phoneStateQueryOptions,
   pushStateQueryOptions,
   removePushDeviceMutationOptions,
   testPushMutationOptions,
   updateNotificationPreferenceMutationOptions,
 } from "../../notifications/notification-settings-queries.js";
-import {
-  AccountChannelCard,
-  PhoneCard,
-} from "../channels/channel-addresses.js";
 import {
   SettingsBackgroundError,
   SettingsCard,
@@ -32,17 +29,31 @@ import {
   SettingsToggle,
 } from "../settings-primitives.js";
 
+/**
+ * Why a row cannot turn on. A kind a plugin declares is set up on
+ * Integrations & MCP, so its hint links to that kind's card there:
+ * "Connect Slack first" opens /settings/integrations?connect=slack.
+ */
 const unavailableHint = (
   subscription: NotificationSubscriptionData,
   channels: ReadonlyArray<DeclaredChannelData>,
-) => {
+): React.ReactNode => {
   if (subscription.channel === "email") return "Email not set up";
   if (subscription.channel === "push") return "Push not set up";
-  if (subscription.channel === "phone") return "No phone plugin";
   const declared = channels.find(({ kind }) => kind === subscription.channel);
-  return declared?.address === "account"
-    ? `Connect ${declared.title} first`
-    : "Unavailable";
+  if (declared === undefined)
+    return subscription.channel === "phone" ? "No phone plugin" : "Unavailable";
+  return (
+    <Link
+      to="/settings/$section"
+      params={{ section: "integrations" }}
+      search={{ connect: declared.kind }}
+    >
+      {declared.address === "phone"
+        ? "Add your number first"
+        : `Connect ${declared.title} first`}
+    </Link>
+  );
 };
 
 const sameRow = (
@@ -202,20 +213,13 @@ export function NotificationSettings() {
   // preferences card, makes the screen jump.
   const push = useQuery(pushStateQueryOptions(identity.id));
   const browser = useQuery(browserPushStateQueryOptions(identity.id));
-  const phone = useQuery(phoneStateQueryOptions(identity.id));
   const channels = useQuery(notificationChannelsQueryOptions(identity.id));
   const loading =
     preferences.isPending ||
     push.isPending ||
     browser.isPending ||
-    phone.isPending ||
     channels.isPending;
   const declared = channels.data?.channels ?? [];
-  // The phone card shows when a plugin places calls for them, or while they
-  // still keep a number to remove.
-  const showPhone =
-    declared.some(({ address }) => address === "phone") ||
-    phone.data?.number !== undefined;
   const update = useMutation(
     updateNotificationPreferenceMutationOptions(queryClient, identity.id),
   );
@@ -299,11 +303,14 @@ export function NotificationSettings() {
         </SettingsCard>
       )}
       <PushDeviceCard />
-      {showPhone ? <PhoneCard /> : null}
-      {declared.flatMap((channel) =>
-        channel.address === "account"
-          ? [<AccountChannelCard key={channel.kind} channel={channel} />]
-          : [],
+      {declared.length === 0 ? null : (
+        <p className="notification-settings-channels-note">
+          Phone numbers and accounts on other services are set up in{" "}
+          <Link to="/settings/$section" params={{ section: "integrations" }}>
+            Integrations &amp; MCP
+          </Link>
+          .
+        </p>
       )}
     </div>
   );

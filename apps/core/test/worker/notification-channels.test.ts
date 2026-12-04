@@ -1644,7 +1644,7 @@ describe("linked accounts on a plugin's channel", () => {
     expect(asked[0]).toMatchObject({
       kind: "chat",
       person: { name: "ada" },
-      returnUrl: `${origin}/settings/notifications?linked=chat`,
+      returnUrl: `${origin}/settings/integrations?linked=chat`,
     });
     expect(JSON.stringify(asked)).not.toContain(ada.userId);
 

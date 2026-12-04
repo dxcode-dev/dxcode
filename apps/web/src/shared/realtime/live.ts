@@ -1,5 +1,6 @@
 import type { BoardLivePayload } from "@dx/api";
 import type { BoardLiveEvent, PresenceScope } from "@dx/client";
+import type { DataViewDefinition } from "@dx/domain";
 import * as React from "react";
 
 /**
@@ -86,6 +87,17 @@ export interface DataViewAddress {
   readonly integrity: string;
 }
 
+/**
+ * Draws the parts dx fills from its own data: `address` (the viewer's own
+ * address for a channel kind) and `settings` (the install's settings form).
+ * Only the place that shows a `settings` view knows the install and the
+ * viewer, so it passes them; elsewhere these parts draw nothing.
+ */
+export interface DxDrawnParts {
+  readonly address: (kind: string) => React.ReactNode;
+  readonly settings: () => React.ReactNode;
+}
+
 export interface DataViewSlotProps {
   readonly address: DataViewAddress;
   /** Why actions are off here, such as a member viewing the owner's plugin. */
@@ -93,6 +105,12 @@ export interface DataViewSlotProps {
   /** Draws the view's own title above its parts. */
   readonly showTitle?: boolean;
   readonly className?: string;
+  /**
+   * A view dx built instead of a file, such as a channel plugin's default
+   * setup: drawn as given, with no file or state to read.
+   */
+  readonly definition?: DataViewDefinition;
+  readonly drawn?: DxDrawnParts;
 }
 
 export const DataViewSlot = React.createContext<

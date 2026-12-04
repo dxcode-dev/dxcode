@@ -229,6 +229,52 @@ describe("the dispatcher", () => {
     expect(seen.filter(({ nulls }) => nulls.length > 0)).toEqual([]);
   });
 
+  // #2422: plugin code may hold its own trigger URLs. The table marks the
+  // operations whose input dx shows to the agent or people (`shown`); the
+  // dispatcher masks capabilities in exactly those.
+  it("masks trigger capabilities in the input of every operation the table marks shown, and only those", async () => {
+    const capability = `dxt_${"A".repeat(43)}`;
+    const reachedWith = new Map<string, Array<string>>();
+    for (const [name, operation] of Object.entries(PLUGIN_OPERATIONS)) {
+      const input = JSON.parse(
+        JSON.stringify(
+          withNulls(operation.input.ast as Ast, false, 0) ?? {},
+        ).replaceAll('"x"', JSON.stringify(`see ${capability}`)),
+      ) as unknown;
+      const runtime = (operation.runtimes as ReadonlyArray<PluginRuntime>)[0];
+      if (runtime === undefined) continue;
+      await dispatchPluginOperation(
+        callIn(runtime),
+        name,
+        input,
+        () => async (bound, given) => {
+          bound.admitInCall?.();
+          await bound.admitRates?.();
+          const text = JSON.stringify(given);
+          if (text.includes("dxt_"))
+            reachedWith.set(name, [
+              ...(reachedWith.get(name) ?? []),
+              text.includes(capability) ? "raw" : "masked",
+            ]);
+          return undefined;
+        },
+      ).catch(() => undefined);
+    }
+    const shown = Object.entries(PLUGIN_OPERATIONS)
+      .filter(([, operation]) => (operation as { shown?: true }).shown)
+      .map(([name]) => name);
+    expect(shown.length).toBeGreaterThan(0);
+    for (const [name, seen] of reachedWith)
+      expect({ name, seen }).toEqual({
+        name,
+        seen: seen.map(() => (shown.includes(name) ? "masked" : "raw")),
+      });
+    // Most shown operations take free text, so the check reached them.
+    expect(
+      shown.filter((name) => reachedWith.has(name)).length,
+    ).toBeGreaterThanOrEqual(Math.ceil(shown.length / 2));
+  });
+
   it("answers a refusal only from dx's refusal classes, never from any thrown object's refusal field", async () => {
     const thrown = async (error: unknown) =>
       dispatchPluginOperation(

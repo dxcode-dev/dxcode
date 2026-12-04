@@ -469,4 +469,78 @@ describe("plugin trigger durable delivery", () => {
       undefined,
     );
   });
+
+  // #2422: whoever holds a URL decides how many deliveries run, and audit
+  // rows are permanent, so deliveries write at most one row a minute per
+  // trigger and outcome.
+  it("audits a burst of deliveries with one row a minute, however many run", async () => {
+    const { triggerId, stub } = await setup();
+    for (const eventId of ["burst-1", "burst-2", "burst-3", "burst-4"]) {
+      const accepted = await enqueue(stub, triggerId, eventId);
+      expect(accepted.status).toBe(202);
+    }
+    await vi.waitFor(
+      async () => {
+        await makeDue(stub);
+        await runDurableObjectAlarm(stub);
+        expect((await status(stub)).deliverySummary.succeeded).toBe(4);
+      },
+      { timeout: 20_000, interval: 50 },
+    );
+    const audited = await env.DB.prepare(
+      `SELECT COUNT(*) AS rows FROM plugin_trigger_audit
+        WHERE trigger_id = ? AND action = 'plugin_trigger.delivery_succeeded'`,
+    )
+      .bind(triggerId)
+      .first<{ rows: number }>();
+    expect(audited?.rows).toBe(1);
+  });
+
+  // The cap is one row a minute, not one row ever: a row means "at least
+  // one delivery with this outcome in this minute".
+  it("writes another audit row for a delivery after the minute, and none for a second in the same minute", async () => {
+    const { triggerId, stub } = await setup();
+    const rows = async () =>
+      (
+        await env.DB.prepare(
+          `SELECT COUNT(*) AS rows FROM plugin_trigger_audit
+            WHERE trigger_id = ? AND action = 'plugin_trigger.delivery_succeeded'`,
+        )
+          .bind(triggerId)
+          .first<{ rows: number }>()
+      )?.rows;
+    // A row from two minutes ago, as an earlier delivery wrote it.
+    await env.DB.prepare(
+      `INSERT INTO plugin_trigger_audit (
+         audit_id, trigger_id, owner_user_id, action, outcome, request_id,
+         created_at
+       ) VALUES (?, ?, ?, 'plugin_trigger.delivery_succeeded', 'success', ?, ?)`,
+    )
+      .bind(
+        `taud_${crypto.randomUUID()}`,
+        triggerId,
+        pluginTriggerOwner,
+        "earlier-delivery",
+        new Date(Date.now() - 120_000).toISOString(),
+      )
+      .run();
+    expect(await rows()).toBe(1);
+    const deliver = async (eventId: string, succeeded: number) => {
+      expect((await enqueue(stub, triggerId, eventId)).status).toBe(202);
+      await vi.waitFor(
+        async () => {
+          await makeDue(stub);
+          await runDurableObjectAlarm(stub);
+          expect((await status(stub)).deliverySummary.succeeded).toBe(
+            succeeded,
+          );
+        },
+        { timeout: 20_000, interval: 50 },
+      );
+    };
+    await deliver("after-the-minute", 1);
+    expect(await rows()).toBe(2);
+    await deliver("same-minute", 2);
+    expect(await rows()).toBe(2);
+  });
 });

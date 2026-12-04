@@ -199,10 +199,14 @@ const NotFoundPage = lazyRouteComponent(
 
 const rootRoute = createRootRouteWithContext<RouterContext>()({
   notFoundComponent: NotFoundPage,
+  // Plugin views draw in the product shell and in Settings (a channel
+  // plugin's setup on Integrations & MCP).
   component: () => (
     <NewProjectSurfaceContext.Provider value={NewProjectOnDemand}>
       <NewThreadProvider>
-        <Outlet />
+        <DataViewSlot value={LazyDataView}>
+          <Outlet />
+        </DataViewSlot>
       </NewThreadProvider>
     </NewProjectSurfaceContext.Provider>
   ),
@@ -228,13 +232,11 @@ const productRoute = createRoute({
     <ThreadArchiveProvider>
       <ThreadSnoozeProvider>
         <ThreadEditingProvider>
-          <DataViewSlot value={LazyDataView}>
-            <ProductShell
-              notices={productNotices}
-              spacesSection={productSpacesSection}
-              accountMenuItems={DeploymentAccountMenuItems}
-            />
-          </DataViewSlot>
+          <ProductShell
+            notices={productNotices}
+            spacesSection={productSpacesSection}
+            accountMenuItems={DeploymentAccountMenuItems}
+          />
         </ThreadEditingProvider>
       </ThreadSnoozeProvider>
     </ThreadArchiveProvider>
@@ -520,6 +522,28 @@ const takeMcpOAuthReturnFromUrl = ({
 }) => {
   const href = takeMcpOAuthReturn(location, preload);
   if (href !== undefined) throw redirect({ href, replace: true });
+};
+
+/**
+ * A channel's account is connected on Integrations & MCP. Links already
+ * sent named Notifications: `?connect=<kind>` (a DM to an unlinked sender)
+ * and `?linked=<kind>` (a sign-in's return). They go to the kind's card
+ * there, every parameter kept.
+ */
+const channelLinkToIntegrations = ({
+  params,
+  location,
+}: {
+  readonly params: { readonly section: string };
+  readonly location: { readonly searchStr: string; readonly hash: string };
+}) => {
+  if (params.section !== "notifications") return;
+  const search = new URLSearchParams(location.searchStr);
+  if (!search.has("connect") && !search.has("linked")) return;
+  throw redirect({
+    href: `/settings/integrations${location.searchStr}${location.hash === "" ? "" : `#${location.hash}`}`,
+    replace: true,
+  });
 };
 
 const seeOpenedThread = ({
@@ -815,8 +839,12 @@ const personalAdvancedSettingsRedirectRoute = createRoute({
 const personalSettingsSectionRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/settings/$section",
-  // Core's MCP sign-in callback returns here with its outcome in the URL.
-  beforeLoad: takeMcpOAuthReturnFromUrl,
+  // Core's MCP sign-in callback returns here with its outcome in the URL,
+  // and a channel link sent before its card moved arrives at Notifications.
+  beforeLoad: (route) => {
+    channelLinkToIntegrations(route);
+    takeMcpOAuthReturnFromUrl(route);
+  },
   onLeave: forgetMcpOAuthReturn,
   loader: ({ params }) => registeredSettingsSection("personal", params.section),
   component: settingsPage("PersonalSettingsSection"),

@@ -363,8 +363,9 @@ person's choices, addresses, and limits apply.
   `"channels": [{ "kind": "slack", "title": "Slack", "address": "account" }]`.
   The kind is dx's noun: people's choices belong to it, and another plugin
   can provide it later without anyone choosing again. A person presses
-  Connect in Settings → Notifications; the code hears `account.link`
-  `{ linkId, kind, person: { name }, returnUrl, expiresAt }` and answers
+  Connect on the plugin's card in Settings → Integrations & MCP; the code
+  hears `account.link` `{ linkId, kind, person: { name }, returnUrl,
+  expiresAt }` and answers
   `{ redirect }` (an https sign-in page) or `{ code, instructions }` ("Send
   4821 to @dx in Slack"; only for a kind without `"receive": true`, since
   a bot can name the dx account only by a display name). Once the service says who they are, usually on a

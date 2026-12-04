@@ -472,6 +472,7 @@ export const PLUGIN_OPERATIONS = {
 
   // ─── Views described as data ───
   "views.set": defineOperation({
+    shown: true,
     ...experimental,
     summary:
       "Sets the value at a path in a declared view's state; open browsers redraw. Resolves the state's new version.",
@@ -523,6 +524,7 @@ export const PLUGIN_OPERATIONS = {
 
   // ─── Threads ───
   "threads.create": defineOperation({
+    shown: true,
     ...experimental,
     summary:
       "Starts a Thread as the trigger's owner, at most five per delivery. Only a call outside any Thread, such as a webhook delivery, may start Threads.",
@@ -561,6 +563,7 @@ export const PLUGIN_OPERATIONS = {
     limits: PLUGIN_LIMITS["threads.create"],
   }),
   "threads.open": defineOperation({
+    shown: true,
     ...experimental,
     summary:
       "Opens a Thread as the install's person (a workspace install's installer), from any call. With `key`, the Thread already open for that key comes back with `created: false`, so repeated incidents open one Thread.",
@@ -609,6 +612,7 @@ export const PLUGIN_OPERATIONS = {
     limits: PLUGIN_LIMITS["threads.open"],
   }),
   "threads.post": defineOperation({
+    shown: true,
     ...experimental,
     summary:
       "Posts into an open Thread this install opened with `open`: a note (no model call) by default, or with `wake: true` and the `post` grant, a message the agent answers.",
@@ -712,6 +716,7 @@ export const PLUGIN_OPERATIONS = {
     limits: PLUGIN_LIMITS["threads.messages"],
   }),
   "threads.append": defineOperation({
+    shown: true,
     ...experimental,
     summary:
       "Posts into a Thread in reach as this plugin: append and appendUserMessage post messages the agent answers; note posts one it reads with the next.",
@@ -763,6 +768,7 @@ export const PLUGIN_OPERATIONS = {
     limits: PLUGIN_LIMITS["threads.append"],
   }),
   "thread.createQuickAction": defineOperation({
+    shown: true,
     ...experimental,
     summary:
       "Adds a button above the composer of the call's Thread, kept until removed or the plugin is uninstalled. Resolves its id.",
@@ -801,6 +807,7 @@ export const PLUGIN_OPERATIONS = {
 
   // ─── The person in the Thread ───
   "ui.prompt": defineOperation({
+    shown: true,
     ...experimental,
     summary:
       "Asks the person a question above the composer: ctx.ui.confirm, input, and select. Resolves null when nobody answered in time.",
@@ -837,6 +844,7 @@ export const PLUGIN_OPERATIONS = {
     waitsOnPeople: true,
   }),
   "ui.notify": defineOperation({
+    shown: true,
     ...experimental,
     summary:
       "Shows a toast to everyone who has the Thread open, and to anyone who opens it within a minute.",
@@ -1065,6 +1073,7 @@ export const PLUGIN_OPERATIONS = {
 
   // ─── Agents ───
   "agents.run": defineOperation({
+    shown: true,
     ...experimental,
     summary:
       "Runs one of the plugin's agents as a child Thread of the calling Thread and waits for its answer: agent.run.",
@@ -1132,6 +1141,7 @@ export const PLUGIN_OPERATIONS = {
 
   // ─── Notifying people ───
   "notifications.send": defineOperation({
+    shown: true,
     ...experimental,
     summary:
       "Alerts people about a Thread through dx, as each of them chose: a workspace install reaches its workspace's members about its workspace's Threads, a personal install only its person. `urgent` may ring a confirmed phone. The same `key` again notifies nobody twice.",
@@ -1246,6 +1256,7 @@ export const PLUGIN_OPERATIONS = {
     refusals: ["wrong_context", "not_granted", "bad_input", "call_ended"],
   }),
   "asks.update": defineOperation({
+    shown: true,
     ...experimental,
     summary: "Moves an ask's deadline (ISO 8601), or clears it with null.",
     form: "derived",
@@ -1266,6 +1277,7 @@ export const PLUGIN_OPERATIONS = {
     refusals: ["wrong_context", "not_granted", "bad_input", "call_ended"],
   }),
   "asks.answer": defineOperation({
+    shown: true,
     ...experimental,
     summary:
       "Answers for a person the ask names: `userId` defaults to `ctx.caller`, the person who pressed the plugin's own button. `answered` is false when it was no longer open or they may not answer.",
@@ -1353,6 +1365,7 @@ export const PLUGIN_OPERATIONS = {
 
   // ─── Conversations ───
   "conversations.receive": defineOperation({
+    shown: true,
     since: 2,
     stability: "experimental",
     summary:
@@ -1430,7 +1443,7 @@ export const PLUGIN_OPERATIONS = {
         declined: Schema.Literal("sender_not_linked"),
         linkUrl: described(
           Str,
-          "Where the sender links their account in dx (Settings → Notifications); the same for everyone, since dx does not know who they are.",
+          "Where the sender links their account in dx (Settings → Integrations & MCP); the same for everyone, since dx does not know who they are.",
         ),
       }),
       Struct({

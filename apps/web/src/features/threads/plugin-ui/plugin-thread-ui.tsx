@@ -7,13 +7,15 @@ import type {
 import type { ThreadId } from "@dx/domain";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { PanelsTopLeft } from "lucide-react";
+import { Suspense, useState } from "react";
 import { toast } from "sonner";
+import { lazyComponent } from "../../../shared/stale-chunk.js";
 import { Button } from "../../../shared/ui/button.js";
 import { Input } from "../../../shared/ui/input.js";
 import { PluginIcon } from "../../../shared/ui/plugin-icon.js";
 import { Textarea } from "../../../shared/ui/textarea.js";
 import { pluginUiQueryOptions } from "../thread-queries.js";
-import { DxPromptCard } from "./dx-prompt-card.js";
+import { DxPromptCard, type ShownCredentials } from "./dx-prompt-card.js";
 import { iconForItem } from "./plugin-ui-icon-lookup.js";
 import { answerPluginPrompt, runPluginCommand } from "./plugin-ui-mutations.js";
 import "./plugin-ui.css";
@@ -25,6 +27,11 @@ type Answer = null | boolean | string | Readonly<Record<string, string>>;
  * plugin is waiting on, and the plugins' quick actions. Loaded lazily after
  * the composer paints; renders nothing until a plugin shows something.
  */
+/** Shown only after a card's Apply made credentials: not on first load. */
+const DxCredentialsCard = lazyComponent(
+  () => import("./dx-credentials-card.js"),
+);
+
 export function PluginThreadUi({
   threadId,
   isOwner,
@@ -35,10 +42,24 @@ export function PluginThreadUi({
   readonly onSend: (message: string) => void;
 }) {
   const { data } = useQuery(pluginUiQueryOptions(threadId));
+  // Held only in this page's memory until dismissed (dx-prompt-card.tsx).
+  // Kept with its Thread, so another Thread on this page never shows them.
+  const [credentials, setCredentials] = useState<{
+    readonly threadId: ThreadId;
+    readonly shown: ShownCredentials;
+  }>();
   if (data === undefined) return null;
   const prompt = data.prompts[0];
   return (
     <>
+      {credentials?.threadId !== threadId ? null : (
+        <Suspense fallback={null}>
+          <DxCredentialsCard
+            shown={credentials.shown}
+            onDone={() => setCredentials(undefined)}
+          />
+        </Suspense>
+      )}
       {data.threadType === undefined || data.threadType.available ? null : (
         <ThreadTypeUnavailable title={data.threadType.title} />
       )}
@@ -50,6 +71,7 @@ export function PluginThreadUi({
           prompt={prompt}
           queued={data.prompts.length - 1}
           isOwner={isOwner}
+          onCredentials={(shown) => setCredentials({ threadId, shown })}
         />
       ) : (
         <PluginPromptCard

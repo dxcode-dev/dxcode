@@ -82,6 +82,19 @@ export const DxChangeItem = Schema.Struct({
 
 export type DxChangeItem = typeof DxChangeItem.Type;
 
+/** Most text a card's credentials template holds. */
+export const DX_CREDENTIAL_TEMPLATE_CHARS = 20_000;
+
+/** What an applied dx change made that only its applier sees, once. */
+export const DxCredentials = Schema.Struct({
+  items: Schema.Array(
+    Schema.Struct({ label: Text(160), value: Text(2_048) }),
+  ).check(Schema.isMaxLength(20)),
+  template: OptionalText(DX_CREDENTIAL_TEMPLATE_CHARS),
+});
+
+export type DxCredentials = typeof DxCredentials.Type;
+
 /** A question a plugin's code is waiting on, as the Thread page draws it. */
 export const PluginPrompt = Schema.Union([
   Schema.Struct({
@@ -294,6 +307,13 @@ export const AnswerPluginPromptResponseSchema = successResponse(
      */
     applied: Schema.optional(Schema.Boolean),
     error: OptionalText(1_000),
+    /**
+     * Credentials the applied change made, such as a trigger's new URL,
+     * shown once to the person who applied it and kept nowhere else: not
+     * on the card, in the agent's result, or in a log. `template` is text
+     * the agent prepared with them in place, such as a Slack app manifest.
+     */
+    credentials: Schema.optional(DxCredentials),
   }),
 );
 

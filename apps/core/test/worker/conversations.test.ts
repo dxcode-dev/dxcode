@@ -679,7 +679,7 @@ describe("conversations.receive", () => {
       status: 200,
       body: {
         declined: "sender_not_linked",
-        linkUrl: `${origin}/settings/notifications?connect=chat&plugin=${encodeURIComponent(pluginId)}`,
+        linkUrl: `${origin}/settings/integrations?connect=chat&plugin=${encodeURIComponent(pluginId)}`,
       },
     });
     expect(await rows(pluginId)).toEqual([]);

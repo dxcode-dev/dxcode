@@ -19,6 +19,7 @@ import {
   bitbucketDisconnectMutationOptions,
   bitbucketRefreshMutationOptions,
 } from "./bitbucket-queries.js";
+import { useChannelSetupEntries } from "./channel-setup.js";
 import { IntegrationCard } from "./integration-card.js";
 import {
   beginPersonalGitHubAuthorization,
@@ -291,6 +292,7 @@ export function IntegrationsSettings({
     workspaceSlug === undefined
       ? { scope: "personal" }
       : { scope: "workspace", workspaceSlug };
+  const channels = useChannelSetupEntries(target);
   // Fixed order; each card reads and shows its own connection status.
   const integrations: ReadonlyArray<IntegrationEntry> =
     workspaceSlug === undefined
@@ -357,6 +359,7 @@ export function IntegrationsSettings({
         )
       }
       integrations={integrations}
+      channels={channels}
       onDirtyChange={onDirtyChange}
     />
   );

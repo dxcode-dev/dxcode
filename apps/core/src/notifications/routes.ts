@@ -463,7 +463,7 @@ export const notificationRoutes = new Hono<AppEnv>()
             title: "dx",
             body: "This is a test call from dx. If you can hear it, go back to Settings and confirm your number.",
           },
-          link: `${origin}/settings/notifications`,
+          link: `${origin}/settings/integrations?connect=phone`,
         });
       } catch {
         return failure(
@@ -527,7 +527,7 @@ export const notificationRoutes = new Hono<AppEnv>()
             kind: link.value.kind,
             pluginId: link.value.pluginId,
             name,
-            returnUrl: `${origin}/settings/notifications?linked=${encodeURIComponent(link.value.kind)}`,
+            returnUrl: `${origin}/settings/integrations?linked=${encodeURIComponent(link.value.kind)}`,
           }),
       );
       if (!started.ok)

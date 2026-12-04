@@ -7,7 +7,7 @@ const common = {
   group: "top-level",
   label: "Integrations & MCP",
   title: "Integrations & MCP",
-  description: "Connect source control and MCP servers.",
+  description: "Connect source control, channels, and MCP servers.",
   icon: PlugZap,
   component: IntegrationsSettings,
 } as const;

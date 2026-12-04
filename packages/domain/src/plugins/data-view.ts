@@ -305,9 +305,13 @@ export type DataViewPart =
     })
   | (PartBase & {
       /**
-       * The install's settings form, drawn by dx only for those who may
-       * change the plugin: a workspace admin, or a personal install's
-       * owner. Others see nothing here.
+       * The install's settings form, for those who may change the plugin:
+       * a workspace admin, or a personal install's owner. Core decides it
+       * in one step (`authorizePluginBundles`, apps/core/src/settings/
+       * plugins/bundles/access.ts): the list's `canMutate`, which is when
+       * the part draws, and the `InstallManager` proof, without which the
+       * settings read returns no values, places, or Project choices. Others
+       * see nothing here.
        */
       readonly type: "settings";
     });
