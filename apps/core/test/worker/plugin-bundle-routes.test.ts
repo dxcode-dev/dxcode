@@ -1015,6 +1015,142 @@ describe("plugin bundle routes with D1", () => {
     const other = await signup("bundle-settings-other@example.com");
     expect((await call(settings, other.cookie)).status).toBe(404);
   });
+
+  it("offers a Project setting the Projects the install reaches, saves only one of them, and reads it as unset once deleted", async () => {
+    const { cookie, userId } = await signup(
+      "bundle-project-setting@example.com",
+    );
+    const other = await signup("bundle-project-setting-other@example.com");
+    const at = "2026-12-04T00:00:00.000Z";
+    const project = (suffix: string) =>
+      `prj_7a3c1e2b-4d5f-4a6b-8c9d-${suffix.padStart(12, "0")}`;
+    const web = project("1");
+    const api = project("2");
+    const theirs = project("3");
+    const inWorkspace = project("4");
+    // dx's own placeholder for Threads with no Project is never offered.
+    const projectless = project("5");
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO organization (id, name, slug, createdAt) VALUES ('ws_project_setting', 'Project Setting Team', 'project-setting-team', 1)",
+      ),
+      env.DB.prepare(
+        "INSERT INTO projects (id, owner_user_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+      ).bind(web, userId, "web", at, at),
+      env.DB.prepare(
+        "INSERT INTO projects (id, owner_user_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+      ).bind(api, userId, "api-server", at, at),
+      env.DB.prepare(
+        "INSERT INTO projects (id, owner_user_id, name, created_at, updated_at) VALUES (?, ?, 'No Project', ?, ?)",
+      ).bind(projectless, userId, at, at),
+      env.DB.prepare(
+        "INSERT INTO projects (id, owner_user_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+      ).bind(theirs, other.userId, "theirs", at, at),
+      // The person's own, but a workspace's: a personal install does not
+      // reach it.
+      env.DB.prepare(
+        "INSERT INTO projects (id, owner_user_id, workspace_id, name, created_at, updated_at) VALUES (?, ?, 'ws_project_setting', ?, ?, ?)",
+      ).bind(inWorkspace, userId, "team", at, at),
+    ]);
+    const manifest = (settings: unknown) =>
+      buildZip([
+        {
+          name: "plugin.json",
+          content: JSON.stringify({
+            $schema:
+              "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+            name: "com.acme.project-setting",
+            version: "1.0.0",
+            extensions: {
+              "dev.dxcode": {
+                apiVersion: 1,
+                entry: "dev.dxcode/index.js",
+                settings,
+              },
+            },
+          }),
+        },
+        { name: "dev.dxcode/index.js", content: "export default () => {};" },
+      ]);
+
+    // A Project setting takes no default: one Project id means nothing to
+    // another install.
+    const withDefault = await call(`${endpoint}/preview?name=p.zip`, cookie, {
+      zip: await manifest([
+        { key: "home", label: "Home", type: "project", default: web },
+      ]),
+    });
+    expect(withDefault.status).toBe(400);
+
+    const archive = await manifest([
+      { key: "home", label: "Project for new Threads", type: "project" },
+    ]);
+    const preview = await call(`${endpoint}/preview?name=p.zip`, cookie, {
+      zip: archive,
+    });
+    const reviewed = await preview.json<PreviewBody>();
+    const installed = await call(
+      `${endpoint}?name=p.zip&integrity=${reviewed.data.integrity}`,
+      cookie,
+      { zip: archive },
+    );
+    expect(installed.status).toBe(201);
+    const { data } = await installed.json<{ data: { id: string } }>();
+    const settings = `${endpoint}/${data.id}/settings`;
+    type Settings = {
+      data: {
+        settings: Array<{
+          value?: unknown;
+          options?: Array<{ value: string; label: string }>;
+        }>;
+      };
+    };
+
+    const read = await (await call(settings, cookie)).json<Settings>();
+    expect(read.data.settings[0]).toEqual({
+      key: "home",
+      label: "Project for new Threads",
+      type: "project",
+      required: false,
+      options: [
+        { value: api, label: "api-server" },
+        { value: web, label: "web" },
+      ],
+    });
+
+    // Another person's Project, a workspace's, and text that is no Project
+    // id are refused, and nothing is stored.
+    for (const value of [theirs, inWorkspace, projectless, "web"]) {
+      const refused = await call(settings, cookie, {
+        method: "PUT",
+        json: { values: { home: value } },
+      });
+      expect(refused.status).toBe(400);
+    }
+    expect(
+      await env.DB.prepare(
+        "SELECT count(*) AS n FROM plugin_install_setting WHERE plugin_id = ?",
+      )
+        .bind(data.id)
+        .first<{ n: number }>(),
+    ).toEqual({ n: 0 });
+
+    const saved = await call(settings, cookie, {
+      method: "PUT",
+      json: { values: { home: web } },
+    });
+    expect(saved.status).toBe(200);
+    expect((await saved.json<Settings>()).data.settings[0]?.value).toBe(web);
+
+    // Deleted: the setting reads as unset, and the picker no longer offers it.
+    await env.DB.prepare("UPDATE projects SET deleted_at = ? WHERE id = ?")
+      .bind(at, web)
+      .run();
+    const after = (await (await call(settings, cookie)).json<Settings>()).data
+      .settings[0];
+    expect(after?.value).toBeUndefined();
+    expect(after?.options).toEqual([{ value: api, label: "api-server" }]);
+  });
 });
 
 afterEach(() => {

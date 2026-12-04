@@ -27,6 +27,7 @@ import {
   PLUGIN_HOOKS_OLD_KEY,
   PLUGIN_HOST_KINDS,
   PLUGIN_SERVICE_APP_PATH,
+  PLUGIN_SETTING_TYPES,
   PluginAgentMode,
   type PluginArchivedMode,
   type PluginChannel,
@@ -47,6 +48,8 @@ import {
   type PluginServiceMcp,
   PluginServiceSchedule,
   pluginRebuildMessage,
+  pluginSettingAccepts,
+  pluginSettingTypeList,
   RESERVED_CHANNEL_KINDS,
   RETIRED_PLUGIN_UI_GRANT,
 } from "@dx/domain";
@@ -620,16 +623,18 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
     );
     if (Option.isNone(setting))
       return off(
-        "Each setting needs a key, a label, and a type of string, number, or boolean.",
+        `Each setting needs a key, a label, and a type of ${pluginSettingTypeList()}.`,
       );
     if (settings.some(({ key }) => key === setting.value.key))
       return off(`Two settings share the key ${setting.value.key}.`);
-    if (
-      setting.value.default !== undefined &&
-      typeof setting.value.default !==
-        (setting.value.type === "string" ? "string" : setting.value.type)
-    )
-      return off(`The default for ${setting.value.key} is not its type.`);
+    if (setting.value.default !== undefined) {
+      if (!PLUGIN_SETTING_TYPES[setting.value.type].takesDefault)
+        return off(
+          `A ${setting.value.type} setting takes no default (${setting.value.key}).`,
+        );
+      if (!pluginSettingAccepts(setting.value.type, setting.value.default))
+        return off(`The default for ${setting.value.key} is not its type.`);
+    }
     settings.push(setting.value);
   }
 

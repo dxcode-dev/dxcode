@@ -84,8 +84,14 @@ describe("SourceRuntimeBroker against real D1 audit", () => {
     const result = await Effect.runPromise(
       Effect.gen(function* () {
         return yield* (yield* SourceRuntimeBroker).withCommandEnvironment(
-          authority.threadId,
-          authority.actorUserId,
+          {
+            thread: {
+              threadId: authority.threadId,
+              ownerUserId: authority.actorUserId,
+              projectId: authority.projectId,
+            },
+            active: true,
+          },
           {
             operation: "provider-auth-read",
             invocationSource: "agent-command",

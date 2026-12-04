@@ -23,7 +23,7 @@ import type {
   AuthorizedSource,
   LiveSourceGrant,
   ReadFilesRequest,
-  SourceThread,
+  SourceThreadRead,
 } from "../provider.js";
 import {
   type BitbucketEnv,
@@ -647,30 +647,22 @@ export interface BitbucketThreadAuthority {
 }
 
 /**
- * The Thread as `actorUserId`'s own, and its Bitbucket authority when every
- * part of it still holds, in one round trip. `thread` is undefined unless
- * the actor owns the Thread; `active` is whether it is active now, which
- * decides whether a refused command may heal. `authority` is undefined
- * unless the Thread is active and its snapshot, authority, binding, and
- * connection agree. The authority's own statement reads no `threads` row:
- * the actor stands in for the owner, and the snapshot names the Project.
+ * The Thread's Bitbucket authority when every part of it still holds:
+ * its snapshot, captured authority, Project binding, and the connection.
+ * `read` is the caller's read of the Thread (owner, Project, active); a
+ * Thread read inactive, or a snapshot of another Project, is refused. Source
+ * control reads no `threads` row: the owner acts, and the caller's Project
+ * names the binding. Example: the broker passes its command's preflight
+ * read; run start passes activation's target read.
  */
-export const readBitbucketThreadSource = async (
+export const readBitbucketThreadAuthority = async (
   db: D1Database,
-  threadId: string,
-  actorUserId: string,
-): Promise<{
-  readonly thread?: { readonly thread: SourceThread; readonly active: boolean };
-  readonly authority?: BitbucketThreadAuthority;
-}> => {
-  const [facts, matched] = await db.batch([
-    db
-      .prepare(
-        "SELECT project_id, lifecycle_state = 'active' AS active FROM threads WHERE id = ? AND owner_user_id = ?",
-      )
-      .bind(threadId, actorUserId),
-    db
-      .prepare(`SELECT s.project_id, s.repository_full_name, s.default_branch, s.binding_revision,
+  read: SourceThreadRead,
+): Promise<BitbucketThreadAuthority> => {
+  const { threadId, ownerUserId: actorUserId, projectId } = read.thread;
+  if (!read.active) throw sourceAccessDenied("stale-snapshot", "rebind");
+  const row = await db
+    .prepare(`SELECT s.project_id, s.repository_full_name, s.default_branch, s.binding_revision,
     a.owner_grant_id, a.provider_repository_id, a.provider_workspace_id, a.authorization_epoch, c.provider_account_id
     FROM thread_source_snapshot s JOIN projects p ON p.id = s.project_id
     JOIN thread_source_authority a ON a.thread_id = s.thread_id JOIN project_repository r ON r.project_id = p.id
@@ -696,72 +688,38 @@ export const readBitbucketThreadSource = async (
       AND b.installation_id IS NULL AND a.installation_epoch = 0 AND b.installation_epoch = 0
       AND a.policy_revision = 0 AND b.policy_revision = 0
     LIMIT 1`)
-      .bind(
-        threadId,
-        actorUserId,
-        actorUserId,
-        actorUserId,
-        actorUserId,
-        actorUserId,
-      ),
-  ]);
-  const owned = facts?.results[0] as
-    | { readonly project_id: string; readonly active: number }
-    | undefined;
-  if (owned === undefined) return {};
-  const thread = {
-    thread: { threadId, ownerUserId: actorUserId, projectId: owned.project_id },
-    active: owned.active === 1,
-  };
-  const row = matched?.results[0] as
-    | {
-        project_id: string;
-        repository_full_name: string;
-        default_branch: string;
-        binding_revision: number;
-        owner_grant_id: string;
-        provider_repository_id: string;
-        provider_workspace_id: string;
-        authorization_epoch: number;
-        provider_account_id: string;
-      }
-    | undefined;
-  if (
-    row === undefined ||
-    !thread.active ||
-    row.project_id !== owned.project_id
-  )
-    return { thread };
-  return {
-    thread,
-    authority: {
+    .bind(
       threadId,
       actorUserId,
-      projectId: row.project_id,
-      repositoryName: row.repository_full_name,
-      defaultBranch: row.default_branch,
-      bindingRevision: row.binding_revision,
-      grantId: row.owner_grant_id,
-      providerRepositoryId: row.provider_repository_id,
-      providerWorkspaceId: row.provider_workspace_id,
-      authorizationEpoch: row.authorization_epoch,
-      providerAccountId: row.provider_account_id,
-    },
-  };
-};
-
-/** The Thread's Bitbucket authority; refused unless every part holds. */
-export const readBitbucketThreadAuthority = async (
-  db: D1Database,
-  threadId: string,
-  actorUserId: string,
-): Promise<BitbucketThreadAuthority> => {
-  const { authority } = await readBitbucketThreadSource(
-    db,
+      actorUserId,
+      actorUserId,
+      actorUserId,
+      actorUserId,
+    )
+    .first<{
+      project_id: string;
+      repository_full_name: string;
+      default_branch: string;
+      binding_revision: number;
+      owner_grant_id: string;
+      provider_repository_id: string;
+      provider_workspace_id: string;
+      authorization_epoch: number;
+      provider_account_id: string;
+    }>();
+  if (row === null || row.project_id !== projectId)
+    throw sourceAccessDenied("stale-snapshot", "rebind");
+  return {
     threadId,
     actorUserId,
-  );
-  if (authority === undefined)
-    throw sourceAccessDenied("stale-snapshot", "rebind");
-  return authority;
+    projectId: row.project_id,
+    repositoryName: row.repository_full_name,
+    defaultBranch: row.default_branch,
+    bindingRevision: row.binding_revision,
+    grantId: row.owner_grant_id,
+    providerRepositoryId: row.provider_repository_id,
+    providerWorkspaceId: row.provider_workspace_id,
+    authorizationEpoch: row.authorization_epoch,
+    providerAccountId: row.provider_account_id,
+  };
 };

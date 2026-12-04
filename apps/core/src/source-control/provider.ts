@@ -300,6 +300,18 @@ export interface SourceThread {
   readonly projectId: string;
 }
 
+/**
+ * A Thread as its caller read it in this request: its values and whether it
+ * was active then. Source control reads no `threads` row; it refuses a
+ * credential, and heals nothing, for a Thread read inactive. Example: an
+ * agent command's preflight read, `{ thread: { threadId: "thr_1",
+ * ownerUserId: "usr_1", projectId: "prj_1" }, active: true }`.
+ */
+export interface SourceThreadRead {
+  readonly thread: SourceThread;
+  readonly active: boolean;
+}
+
 /** What a person's own connection reaches, as `viewerReaches` answers it. */
 export interface ViewerReach {
   /** The repositories, by provider repository id, it reaches. */
@@ -399,6 +411,8 @@ export interface ReadRepositoryInput {
 export interface RunStartAuthority {
   readonly threadId: string;
   readonly ownerUserId: string;
+  /** The Thread's Project, as its caller read it. */
+  readonly projectId: string;
   readonly grantId: string;
   readonly installationId: string | null;
   readonly providerRepositoryId: string;

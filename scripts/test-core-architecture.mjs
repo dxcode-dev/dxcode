@@ -935,6 +935,38 @@ export const check = (sql) => grantLive(sql);`,
     );
   }
   remove("projects/forge.ts");
+  // A SourceThreadRead is a Thread read only threads/ builds (#3042): a
+  // source-control provider forging one fails; threads/ building one passes.
+  write(
+    "threads/source-thread.ts",
+    `export type SourceThreadRead = { readonly thread: string; readonly active: boolean } & { readonly brand: "SourceThreadRead" };
+export const sourceThreadRead = (thread: string) => ({ thread, active: true }) as SourceThreadRead;`,
+  );
+  assert.equal(
+    check("--update").status,
+    0,
+    "threads/ may build a SourceThreadRead",
+  );
+  for (const forged of [
+    "export const a = (thread) => ({ thread, active: true }) as SourceThreadRead;",
+    "export const b = (thread) => ({ thread, active: true }) satisfies SourceThreadRead;",
+    "export const c = (t) => { const r: SourceThreadRead = JSON.parse(t); return r; };",
+  ]) {
+    write("source-control/forge.ts", forged);
+    const refused = check("--update");
+    assert.equal(
+      refused.status,
+      1,
+      `A forged SourceThreadRead fails: ${forged}`,
+    );
+    assert.match(
+      refused.output,
+      /apps\/core\/src\/source-control\/forge\.ts:1: SourceThreadRead/,
+    );
+    assert.match(refused.output, /only threads\/ builds one/);
+  }
+  remove("source-control/forge.ts");
+  remove("threads/source-thread.ts");
   remove("projects/grant-check.ts");
   remove("source-control/grants.ts");
   remove("source-control/authority-sql.ts");

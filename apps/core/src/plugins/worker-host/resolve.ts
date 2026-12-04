@@ -1,3 +1,4 @@
+import { getLogger } from "@logtape/logtape";
 import { Option } from "effect";
 import type { Bindings } from "../../http/types.js";
 import { activeMemberSql } from "../../settings/members/membership-sql.js";
@@ -23,6 +24,7 @@ import {
  * Each install's worker is started (or reused) and describes its code. A
  * plugin whose code fails to start is kept with `loadError`, so a plugin
  * that gates tool calls still fails closed instead of silently vanishing.
+ * The same holds past the Thread's cap (`capThreadCodePlugins`).
  */
 
 export interface ResolvedCodePlugin extends PluginInstallRecord {
@@ -33,10 +35,74 @@ export interface ResolvedCodePlugin extends PluginInstallRecord {
   readonly exports: PluginCodeDescription["exports"];
   readonly agentModes: PluginCodeDescription["agentModes"];
   readonly loadError?: string;
+  /** Past the Thread's cap: its code does not run (`loadError` says so). */
+  readonly overThreadCap?: true;
 }
 
 /** At most this many plugins with code run in one Thread. */
 export const MAX_CODE_PLUGINS_PER_THREAD = 16;
+
+const logger = getLogger(["dx", "plugins", "worker-host"]);
+
+/** Its manifest grants `tool.call`: its code may decide on every tool call. */
+const gatesToolCalls = (install: Pick<PluginInstallRecord, "code">) =>
+  install.code.permissions.hooks.includes("tool.call");
+
+/**
+ * Which installs take a Thread's `room` places, in their own order. Those
+ * that gate tool calls take places first, so installs that come before a
+ * gate (a workspace's, before a person's own; installed ones, before the
+ * repository's) never push it out (issue #2395).
+ */
+const placesFor = <T extends Pick<PluginInstallRecord, "code">>(
+  installs: ReadonlyArray<T>,
+  room: number,
+) => {
+  const gates = installs.filter(gatesToolCalls).slice(0, Math.max(room, 0));
+  const rest = installs
+    .filter((install) => !gatesToolCalls(install))
+    .slice(0, Math.max(room - gates.length, 0));
+  const placed = new Set<T>([...gates, ...rest]);
+  return {
+    placed: installs.filter((install) => placed.has(install)),
+    over: installs.filter((install) => !placed.has(install)),
+  };
+};
+
+/**
+ * A gate with no place: its code never starts, and it refuses every tool
+ * call (agent.ts `decide`), so the cap never lets a call through ungated.
+ */
+const overCapGate = (install: PluginInstallRecord): ResolvedCodePlugin => ({
+  ...install,
+  events: install.code.permissions.hooks,
+  tools: [],
+  commands: [],
+  linkPatterns: [],
+  exports: [],
+  agentModes: [],
+  overThreadCap: true,
+  loadError: `a Thread runs at most ${MAX_CODE_PLUGINS_PER_THREAD} plugins with code, and other plugins that check tool calls took every place. Turn off plugins this Thread does not need in Settings → Plugins, or ask a workspace admin or the repository to.`,
+});
+
+const logOverCap = (
+  threadId: string,
+  over: ReadonlyArray<PluginInstallRecord>,
+) => {
+  if (over.length === 0) return;
+  logger.warn("Plugins past the Thread's cap did not run.", {
+    event: "code_plugins_over_thread_cap",
+    threadId,
+    most: MAX_CODE_PLUGINS_PER_THREAD,
+    plugins: over.map((install) => ({
+      pluginId: install.pluginId,
+      name: install.name,
+      scope: install.scope,
+      // A gate with no place refuses every tool call in the Thread.
+      refusesToolCalls: gatesToolCalls(install),
+    })),
+  });
+};
 
 interface InstallRow {
   readonly id: string;
@@ -65,12 +131,16 @@ export const listOwnerCodePluginInstalls = (
 ): Promise<ReadonlyArray<PluginInstallRecord>> =>
   listCodePluginInstalls(db, "SELECT ?1 AS id", ownerUserId);
 
+/** The installs that take the Thread's places; resolving them logs the rest. */
 const listCodePluginInstalls = async (
   db: D1Database,
   ownerSql: string,
   key: string,
 ): Promise<ReadonlyArray<PluginInstallRecord>> =>
-  (await listCodePluginInstallsOwned(db, ownerSql, key)).installs;
+  placesFor(
+    (await listCodePluginInstallsOwned(db, ownerSql, key)).installs,
+    MAX_CODE_PLUGINS_PER_THREAD,
+  ).placed;
 
 const listCodePluginInstallsOwned = async (
   db: D1Database,
@@ -149,7 +219,7 @@ export const listPrincipalCodePluginInstalls = async (
     .bind(principal.scope, principal.targetId)
     .all<InstallRow & { readonly trusted_by_user_id: string | null }>();
   // Every one: a Thread's cap of 16 is not a principal's.
-  return installRecords(db, rows.results, rows.results.length);
+  return installRecords(db, rows.results);
 };
 
 const installRecords = async (
@@ -157,7 +227,6 @@ const installRecords = async (
   rows: ReadonlyArray<
     InstallRow & { readonly trusted_by_user_id: string | null }
   >,
-  most: number = MAX_CODE_PLUGINS_PER_THREAD,
 ): Promise<ReadonlyArray<PluginInstallRecord>> => {
   const installs: Array<PluginInstallRecord> = [];
   const names = new Set<string>();
@@ -208,7 +277,6 @@ const installRecords = async (
           }
         : {}),
     });
-    if (installs.length >= most) break;
   }
   return installs;
 };
@@ -225,7 +293,55 @@ export const resolveThreadCodePlugins = async (
     "SELECT owner_user_id AS id FROM threads WHERE id = ?1",
     threadId,
   );
-  return describeCodePlugins(bindings, db, installs);
+  const { placed, over } = placesFor(installs, MAX_CODE_PLUGINS_PER_THREAD);
+  logOverCap(threadId, over);
+  return [
+    ...(await describeCodePlugins(bindings, db, placed)),
+    ...over.filter(gatesToolCalls).map(overCapGate),
+  ];
+};
+
+/**
+ * The repository's installs that fit beside `taken` installed ones, to
+ * start, and the gates with no place, kept to refuse tool calls.
+ */
+export const repositoryCodePluginPlaces = (
+  threadId: string,
+  installs: ReadonlyArray<PluginInstallRecord>,
+  taken: number,
+) => {
+  const { placed, over } = placesFor(
+    installs,
+    MAX_CODE_PLUGINS_PER_THREAD - taken,
+  );
+  logOverCap(threadId, over);
+  return { placed, refusing: over.filter(gatesToolCalls).map(overCapGate) };
+};
+
+/**
+ * One Thread's installed and repository plugins together, under the cap:
+ * gates take places first, a gate with no place is kept to refuse tool
+ * calls, and every other install with no place is left out and logged.
+ * Gates already past the cap keep no place and stay as they are.
+ */
+export const capThreadCodePlugins = (
+  threadId: string,
+  plugins: ReadonlyArray<ResolvedCodePlugin>,
+): ReadonlyArray<ResolvedCodePlugin> => {
+  const { over } = placesFor(
+    plugins.filter(({ overThreadCap }) => overThreadCap !== true),
+    MAX_CODE_PLUGINS_PER_THREAD,
+  );
+  if (over.length === 0) return plugins;
+  logOverCap(threadId, over);
+  const left = new Set(over);
+  return plugins.flatMap((plugin) =>
+    !left.has(plugin)
+      ? [plugin]
+      : gatesToolCalls(plugin)
+        ? [overCapGate(plugin)]
+        : [],
+  );
 };
 
 /** Starts (or reuses) each install's worker and asks what its code handles. */

@@ -5,6 +5,11 @@ import type {
 } from "@dx/domain";
 import type { Sandbox, SandboxFactory } from "@flue/runtime";
 import { describe, expect, it, vi } from "vitest";
+import type { SourceThreadRead } from "../../source-control/source-control.js";
+import {
+  recordCommandThread,
+  runWithCommandThread,
+} from "../command-thread.js";
 import {
   executeTrustedLocalCommand,
   executeTrustedSourceCommand,
@@ -43,6 +48,32 @@ const factory = (exec: Sandbox["exec"]): SandboxFactory => ({
     }) as Sandbox,
 });
 
+/** The Thread as an agent command's preflight read it. */
+const preflightRead: SourceThreadRead = {
+  thread: {
+    threadId: "thread-117",
+    ownerUserId: "user-117",
+    projectId: "project-117",
+  },
+  active: true,
+};
+
+/**
+ * Runs each command as `withCommandActivity` does: inside its own command
+ * scope, after a preflight that read the Thread.
+ */
+const asAuthorizedCommands = (
+  sandbox: Sandbox,
+  read: SourceThreadRead | undefined = preflightRead,
+): Sandbox => ({
+  ...sandbox,
+  exec: (command, options) =>
+    runWithCommandThread(async () => {
+      if (read !== undefined) recordCommandThread(read);
+      return sandbox.exec(command, options);
+    }),
+});
+
 describe("source command admission", () => {
   it.each([
     "",
@@ -72,10 +103,44 @@ describe("source command admission", () => {
     const sandbox = await withSourceCommandAdmission(
       factory(exec),
       async () => source,
-      async (_thread, _source, _request, callback) => callback({}),
-    ).createSandbox({ id: "thread-117" });
+      async (_read, _request, callback) => callback({}),
+    )
+      .createSandbox({ id: "thread-117" })
+      .then(asAuthorizedCommands);
     await executeTrustedSourceCommand(sandbox, "gh repo view", repositoryRead);
     expect(checked).toBe(true);
+  });
+
+  // Ways handing the preflight's read to source admission could go wrong:
+  // a trusted source command run outside an authorized command, or after a
+  // preflight that read the Thread inactive, still gets a credential.
+  it.each([
+    ["outside an authorized command", undefined],
+    [
+      "for a Thread its preflight read inactive",
+      { ...preflightRead, active: false },
+    ],
+    [
+      "with another Thread's read",
+      {
+        ...preflightRead,
+        thread: { ...preflightRead.thread, threadId: "thread-other" },
+      },
+    ],
+  ] as const)("gives a source command no lease %s", async (_case, read) => {
+    const exec = vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 0 }));
+    const withLease = vi.fn();
+    const inner = await withSourceCommandAdmission(
+      factory(exec),
+      async () => source,
+      withLease,
+    ).createSandbox({ id: "thread-117" });
+    const sandbox =
+      read === undefined ? inner : asAuthorizedCommands(inner, read);
+    await expect(
+      executeTrustedSourceCommand(sandbox, "gh repo view", repositoryRead),
+    ).rejects.toThrow(/not active|another Thread/);
+    expect(withLease).not.toHaveBeenCalled();
   });
 
   it("runs every agent command natively without parsing, authority, or a lease", async () => {
@@ -86,7 +151,9 @@ describe("source command admission", () => {
       factory(exec),
       resolveSource,
       withLease,
-    ).createSandbox({ id: "thread-117" });
+    )
+      .createSandbox({ id: "thread-117" })
+      .then(asAuthorizedCommands);
 
     const commands = [
       "git push -u origin feature",
@@ -120,7 +187,9 @@ describe("source command admission", () => {
       factory(exec),
       async () => projectlessSource,
       vi.fn(),
-    ).createSandbox({ id: "thread-117" });
+    )
+      .createSandbox({ id: "thread-117" })
+      .then(asAuthorizedCommands);
     const options = {
       cwd: "/home/user/workspace/repo",
       env: {
@@ -147,7 +216,9 @@ describe("source command admission", () => {
       factory(exec),
       async () => source,
       withLease,
-    ).createSandbox({ id: "thread-117" });
+    )
+      .createSandbox({ id: "thread-117" })
+      .then(asAuthorizedCommands);
 
     await executeTrustedLocalCommand(sandbox, "git rev-parse HEAD");
     await executeTrustedLocalCommand(sandbox, "test -d .git");
@@ -173,7 +244,9 @@ describe("source command admission", () => {
       factory(exec),
       async () => projectlessSource,
       vi.fn(),
-    ).createSandbox({ id: "thread-117" });
+    )
+      .createSandbox({ id: "thread-117" })
+      .then(asAuthorizedCommands);
 
     await expect(
       executeTrustedSourceCommand(sandbox, "gh repo view", repositoryRead),
@@ -183,7 +256,7 @@ describe("source command admission", () => {
 
   it("merges protected lease variables after caller environment for trusted provider commands", async () => {
     const exec = vi.fn(async () => ({ stdout: "{}", stderr: "", exitCode: 0 }));
-    const withLease = vi.fn(async (_thread, _source, request, callback) => {
+    const withLease = vi.fn(async (_read, request, callback) => {
       expect(request).toEqual(repositoryRead);
       return callback({
         GH_TOKEN: "lease-token",
@@ -195,7 +268,9 @@ describe("source command admission", () => {
       factory(exec),
       async () => source,
       withLease,
-    ).createSandbox({ id: "thread-117" });
+    )
+      .createSandbox({ id: "thread-117" })
+      .then(asAuthorizedCommands);
 
     await executeTrustedSourceCommand(sandbox, "gh repo view", repositoryRead, {
       env: {
@@ -237,7 +312,9 @@ describe("source command admission", () => {
       factory(exec),
       async () => source,
       vi.fn(),
-    ).createSandbox({ id: "thread-117" });
+    )
+      .createSandbox({ id: "thread-117" })
+      .then(asAuthorizedCommands);
     const rewriting = {
       ...inner,
       exec: (command: string, options?: Parameters<Sandbox["exec"]>[1]) =>
@@ -253,17 +330,14 @@ describe("source command admission", () => {
   it("redacts the callback credential from results and failures and always finalizes", async () => {
     const token = "lease-token-echoed-by-process";
     const lease = async <A>(
-      _thread: string,
-      _source: SourceWorkspaceRecord,
+      _read: SourceThreadRead,
       _request: unknown,
       callback: (environment: Readonly<Record<string, string>>) => Promise<A>,
     ) => callback({ GH_TOKEN: token });
     const admitted = async (exec: Sandbox["exec"]) =>
-      withSourceCommandAdmission(
-        factory(exec),
-        async () => source,
-        lease,
-      ).createSandbox({ id: "thread-117" });
+      withSourceCommandAdmission(factory(exec), async () => source, lease)
+        .createSandbox({ id: "thread-117" })
+        .then(asAuthorizedCommands);
 
     const successExec = vi.fn(async (command: string) =>
       command.startsWith(reset("node -e"))

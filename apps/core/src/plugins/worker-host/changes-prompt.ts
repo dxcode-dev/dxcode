@@ -15,8 +15,9 @@ import { dispatchPluginEvent, logPluginFailure } from "./worker.js";
  * last one returned. The pane shows a rewritten prompt, and names the
  * plugins that changed it, before the person sends it as their own message.
  *
- * Asking for the plan has no side effects to speak of: the event's context
- * has no model calls, UI, network, secrets, dx tools, or Threads; one
+ * Asking for the plan has no side effects to speak of: a handler reaches
+ * its own storage and settings and nothing else, whatever its manifest
+ * grants (#2392); it runs as the person who asked (`ctx.caller`); one
  * deadline bounds every plugin together; and a plugin that fails or runs out
  * of time is skipped (fail open), as is the whole step when it cannot run.
  * Repository plugins are not asked: reading them needs the Orb, and showing
@@ -30,19 +31,26 @@ export const MAX_CHANGES_PROMPT_CHARACTERS = MAX_SHIP_PROMPT_LENGTH;
 /** Every plugin together, so asking for the plan stays quick. */
 export const CHANGES_PROMPT_DEADLINE_MS = 8_000;
 
-/** The install as this event sees it: nothing beyond its own storage. */
+/**
+ * The install as this event sees it: its code and settings, and only the
+ * `changes.prompt` hook. Built from an allowlist, so a grant the manifest
+ * gains later stays off here too; the call is also `storageOnly`, which
+ * turns off every grant and refuses every operation beyond its storage.
+ */
 const pure = (install: PluginInstallRecord): PluginInstallRecord => ({
   ...install,
   code: {
-    ...install.code,
+    apiVersion: install.code.apiVersion,
+    host: install.code.host,
+    ...(install.code.entry === undefined ? {} : { entry: install.code.entry }),
+    modules: install.code.modules,
+    settings: install.code.settings,
     permissions: {
-      ...install.code.permissions,
+      hooks: ["changes.prompt"],
       network: [],
       secrets: [],
       tools: [],
       ai: false,
-      threads: false,
-      ...("ui" in install.code.permissions ? { ui: [] } : {}),
     },
   },
 });
@@ -63,6 +71,8 @@ export const applyChangesPromptPlugins = async (
   input: {
     readonly threadId: string;
     readonly ownerUserId: string;
+    /** Who asked for the plan, when it was not the owner: `ctx.caller`. */
+    readonly actorUserId?: string;
     readonly action: string;
     readonly baseBranch?: string;
     readonly prompt: string;
@@ -96,6 +106,10 @@ export const applyChangesPromptPlugins = async (
             install: pure(plugin),
             threadId: input.threadId,
             ownerUserId: input.ownerUserId,
+            ...(input.actorUserId === undefined
+              ? {}
+              : { actorUserId: input.actorUserId }),
+            storageOnly: true,
           },
           "changes.prompt",
           {

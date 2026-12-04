@@ -26,13 +26,13 @@ export const sourceRuntimeBroker = (input: {
   const brokers = new Map<string, SourceRuntimeBrokerShape>();
   return SourceRuntimeBroker.of({
     withCommandEnvironment: (
-      threadId,
-      actorUserId,
+      read,
       request,
       callback,
       targetProviderRepositoryId,
     ) =>
       Effect.gen(function* () {
+        const { threadId, ownerUserId: actorUserId } = read.thread;
         const source = yield* Effect.tryPromise({
           try: () =>
             input.db
@@ -90,8 +90,7 @@ export const sourceRuntimeBroker = (input: {
           brokers.set(adapter.descriptor.provider, broker);
         }
         return yield* broker.withCommandEnvironment(
-          threadId,
-          actorUserId,
+          read,
           request,
           callback,
           targetProviderRepositoryId,

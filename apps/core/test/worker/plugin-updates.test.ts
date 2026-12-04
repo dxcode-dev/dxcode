@@ -221,7 +221,7 @@ describe("plugin updates", () => {
       { permission: "network", added: ["api.other.com"], removed: [] },
       { permission: "secrets", added: [], removed: ["OLD_TOKEN"] },
       { permission: "ai", added: ["model calls"], removed: [] },
-      { permission: "settings", added: ["Region"], removed: [] },
+      { permission: "settings", added: ["Region (text)"], removed: [] },
     ]);
 
     // Without accepting the wider grants, nothing changes.

@@ -14,8 +14,13 @@ import { Effect, Schema } from "effect";
 import { Hono } from "hono";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useAgentAdmission } from "../../src/agents/admission.js";
-import { makeExecutionActivation } from "../../src/execution/activation.js";
+import {
+  makeExecutionActivation,
+  withCommandActivity,
+} from "../../src/execution/activation.js";
 import { authorizeActiveThread } from "../../src/execution/command-preflight.js";
+import { executeTrustedSourceCommand } from "../../src/execution/guest/source-command-admission.js";
+import { withSourceRuntimeAdmission } from "../../src/execution/source-preparation.js";
 import { errorHandler } from "../../src/http/http-errors.js";
 import { requestId } from "../../src/http/request-id.js";
 import type { AppEnv, Bindings } from "../../src/http/types.js";
@@ -28,7 +33,11 @@ import {
   SourceAuthorityRepository,
   SourceAuthorityRepositoryD1,
 } from "../../src/source-control/runtime-authority.js";
-import { githubToken } from "../../src/source-control/source-control.js";
+import {
+  githubToken,
+  SourceControl,
+  sourceControlOf,
+} from "../../src/source-control/source-control.js";
 import { TEST_RUNNER_PROFILE_CATALOG } from "../../src/testing/bindings.js";
 import { markThreadRewound } from "../../src/threads/message-rewind-flag.js";
 import {
@@ -38,7 +47,11 @@ import {
 } from "../../src/threads/source-thread.js";
 import { countD1Calls, summarizeD1Calls } from "./d1-call-counter.js";
 import { project, thread } from "./fixtures.js";
-import { activationDeployment, runRepositories } from "./runtime.js";
+import {
+  activationDeployment,
+  preflightRead,
+  runRepositories,
+} from "./runtime.js";
 
 /**
  * Before a message is durable, only authentication, Thread access,
@@ -140,8 +153,7 @@ const sourceAuthority = () =>
   Effect.runPromise(
     Effect.gen(function* () {
       return yield* (yield* SourceAuthorityRepository).resolve(
-        sourceThread.id,
-        owner,
+        yield* Effect.promise(() => preflightRead(env.DB, sourceThread.id)),
         { operation: "fetch", invocationSource: "agent-command" },
       );
     }).pipe(Effect.provide(SourceAuthorityRepositoryD1(env.DB))),
@@ -448,6 +460,117 @@ describe("Agent admission, in workerd with real D1", () => {
         .some((sql) => sql.includes("FROM thread_source_snapshot AS snapshot")),
     ).toBe(true);
   });
+
+  // One agent source command, as production wraps it: the command's
+  // preflight (`withCommandActivity` running `authorizeActiveThread`), then
+  // its source admission and the broker, up to the provider call (GitHub is
+  // unreachable here). The broker takes the Thread from the preflight's read
+  // and reads no `threads` row, so the chain stays as long.
+  it("admits a source command's credential in the same serial D1 round trips", async () => {
+    const counter = countD1Calls(env.DB);
+    const real = env.DB;
+    (env as { DB: D1Database }).DB = counter.db;
+    try {
+      const sourceControl = sourceControlOf(
+        SourceControl.fromEnv(env as unknown as Bindings),
+      );
+      const exec = vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 0 }));
+      const sandbox = await withCommandActivity(
+        withSourceRuntimeAdmission(
+          {
+            createSandbox: async () =>
+              ({ exec, cwd: "/workspace" }) as unknown as Sandbox,
+          },
+          sourceControl,
+        ),
+        () =>
+          ({
+            runCommand: (_timeoutMs: number, run: () => Promise<unknown>) =>
+              run(),
+          }) as unknown as ReturnType<
+            Parameters<typeof withCommandActivity>[1]
+          >,
+        60_000,
+        async () => {
+          await authorizeActiveThread(counter.db, sourceThread.id);
+        },
+      ).createSandbox({ id: sourceThread.id });
+      counter.reset();
+      // It fails at the provider (GitHub is unreachable here), past the
+      // source admission that takes the preflight's read.
+      const failure = await executeTrustedSourceCommand(
+        sandbox,
+        "gh repo view",
+        { operation: "repository-read", invocationSource: "agent-command" },
+      ).then(
+        () => undefined,
+        (cause: unknown) => cause,
+      );
+      expect(failure).toBeDefined();
+      expect(String(failure)).not.toMatch(/not active|another Thread/);
+    } finally {
+      (env as { DB: D1Database }).DB = real;
+    }
+    // Measured on main before this change (with #3016): 6 serial round
+    // trips, 6 calls, 7 statements. Lower these when they fall.
+    const summary = summarizeD1Calls(counter.calls);
+    expect(summary.sequential).toBeLessThanOrEqual(6);
+    expect(summary.statements).toBeLessThanOrEqual(7);
+    // The preflight's read carries the Thread; the authority reads no
+    // `threads` row.
+    expect(
+      counter.calls
+        .flatMap((call) => call.sql)
+        .filter((sql) => /\b(FROM|JOIN) threads\b/i.test(sql)),
+    ).toEqual([
+      expect.stringContaining(
+        "SELECT lifecycle_state, owner_user_id, project_id FROM threads",
+      ),
+      expect.stringContaining("WITH thread AS"),
+      expect.stringContaining("snapshot.thread_id AS snapshot_thread_id"),
+    ]);
+  });
+
+  // Ways moving the active check to the callers could go wrong: an archived
+  // or deleted Thread whose source is healthy still gets a credential from
+  // the broker, now that it reads no `threads` row. Its caller's read (the
+  // agent command's preflight) says it is not active; the broker refuses
+  // before asking GitHub.
+  it.each(["archived", "deleted"])(
+    "gives a %s Thread with a healthy source no credential from the broker",
+    async (state) => {
+      // Control: active, the same healthy source resolves.
+      await expect(sourceAuthority()).resolves.toMatchObject({
+        grantId: "grant-admission",
+      });
+      await env.DB.prepare(
+        "UPDATE threads SET lifecycle_state = ? WHERE id = ?",
+      )
+        .bind(state, sourceThread.id)
+        .run();
+      const read = await preflightRead(env.DB, sourceThread.id);
+      expect(read.active).toBe(false);
+      const broker = activationDeployment().sourceControl().runtimeBroker();
+      const callback = vi.fn(() => Effect.void);
+      expect(
+        await githubRequests(async () => {
+          await expect(
+            Effect.runPromise(
+              broker.withCommandEnvironment(
+                read,
+                { operation: "fetch", invocationSource: "agent-command" },
+                callback,
+              ),
+            ),
+          ).rejects.toMatchObject({ reason: "source-not-found" });
+          await expect(sourceAuthority()).rejects.toMatchObject({
+            reason: "source-not-found",
+          });
+        }),
+      ).toEqual([]);
+      expect(callback).not.toHaveBeenCalled();
+    },
+  );
 
   // Ways moving the active check to the callers could go wrong: an archived
   // or deleted Thread's refused run start, or its refused credentialed

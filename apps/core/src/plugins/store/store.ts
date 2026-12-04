@@ -1,10 +1,18 @@
-import type { PluginCodeSetting } from "@dx/domain";
+import {
+  PLUGIN_SETTING_TYPES,
+  type PluginCodeSetting,
+  pluginSettingAccepts,
+} from "@dx/domain";
 import {
   type LimitRefusal,
   limitRefusal,
   PLUGIN_OPERATIONS,
 } from "@dxcode/plugin-api";
 import { Context, Effect, Layer, Schema } from "effect";
+import {
+  type InstallReach,
+  installReachedProjects,
+} from "../../projects/reach/reach.js";
 
 /**
  * A plugin install's key-value storage and its settings: the one
@@ -23,6 +31,11 @@ export interface StoreOwner {
 export interface SettingsOwner {
   readonly pluginId: string;
   readonly settings: ReadonlyArray<PluginCodeSetting>;
+  /**
+   * Where the install acts, for a setting that names a Project; a
+   * repository's plugin reaches none, so such a setting reads as unset.
+   */
+  readonly reach?: InstallReach;
 }
 
 /**
@@ -161,10 +174,17 @@ export class PluginStore extends Context.Service<
           ).pipe(Effect.asVoid),
         list: (owner, prefix) =>
           Effect.promise(async () => {
+            // A key range, so the (plugin_id, key) primary key reads only the
+            // keys under the prefix. Text compares as UTF-8 bytes (BINARY),
+            // and no valid UTF-8 character starts with byte F5, so
+            // `prefix || x'F5'` is above every key that starts with the
+            // prefix, U+10FFFF included, and below every other key above it.
+            // The empty prefix spans every key.
             const rows = await db
               .prepare(
                 `SELECT key FROM ${tableOf(owner)}
-                  WHERE plugin_id = ? AND substr(key, 1, length(?2)) = ?2
+                  WHERE plugin_id = ?1 AND key >= ?2
+                    AND key < ?2 || CAST(x'F5' AS TEXT)
                   ORDER BY key LIMIT ?3`,
               )
               .bind(owner.pluginId, prefix, listLimits.keys)
@@ -188,15 +208,32 @@ export class PluginStore extends Context.Service<
             const values: Record<string, string | number | boolean> = {};
             for (const setting of owner.settings) {
               const matches = (value: unknown) =>
-                value !== undefined &&
-                typeof value ===
-                  (setting.type === "string" ? "string" : setting.type);
+                pluginSettingAccepts(setting.type, value);
               // A value saved for an older version's type falls back to the
               // default.
               const saved = stored.get(setting.key);
               const value = matches(saved) ? saved : setting.default;
               if (matches(value))
                 values[setting.key] = value as string | number | boolean;
+            }
+            // A Project the install no longer reaches (deleted, or moved
+            // out of its workspace) reads as unset.
+            const projects = owner.settings.filter(
+              ({ key, type }) =>
+                PLUGIN_SETTING_TYPES[type].reference === "project" &&
+                values[key] !== undefined,
+            );
+            if (projects.length > 0) {
+              const reached =
+                owner.reach === undefined
+                  ? new Set<string>()
+                  : await installReachedProjects(
+                      db,
+                      owner.reach,
+                      projects.map(({ key }) => String(values[key])),
+                    );
+              for (const { key } of projects)
+                if (!reached.has(String(values[key]))) delete values[key];
             }
             return values;
           }),

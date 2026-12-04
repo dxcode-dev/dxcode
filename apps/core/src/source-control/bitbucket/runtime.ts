@@ -4,7 +4,7 @@ import { threadDaemonLogger } from "../../logging.js";
 import { sourceAccessDenied } from "../authority.js";
 import { githubCommandEnvironment } from "../github/runtime-adapter.js";
 import { healThreadSourceAuthority, withHealedSource } from "../heal.js";
-import type { SourceControlProvider, SourceThread } from "../provider.js";
+import type { SourceControlProvider } from "../provider.js";
 import {
   SourceRuntimeBroker,
   type SourceRuntimeBrokerShape,
@@ -15,7 +15,6 @@ import {
   bitbucketLiveGrant,
   mapBitbucketSourceError,
   readBitbucketThreadAuthority,
-  readBitbucketThreadSource,
 } from "./control-plane.js";
 import { BitbucketProviderError } from "./provider-http.js";
 
@@ -64,13 +63,8 @@ const brokerOf = (
   nativeLease: boolean,
 ): SourceRuntimeBrokerShape =>
   SourceRuntimeBroker.of({
-    withCommandEnvironment: (
-      threadId,
-      actorUserId,
-      request,
-      callback,
-      targetRepositoryId,
-    ) => {
+    withCommandEnvironment: (read, request, callback, targetRepositoryId) => {
+      const { threadId, ownerUserId: actorUserId } = read.thread;
       const acquire = Effect.tryPromise({
         try: async () => {
           if (
@@ -85,16 +79,14 @@ const brokerOf = (
           const native = request.invocationSource === "git-helper";
           if (native && !nativeLease)
             throw sourceAccessDenied("unsupported-capability", "reconfigure");
-          // The Thread as the check's own read found it: a refused check
-          // heals only a Thread that read is for, active.
-          let seen:
-            | { readonly thread: SourceThread; readonly active: boolean }
-            | undefined;
+          // No credential for a Thread its caller read inactive, native or
+          // not; a refused check heals only a Thread read active.
+          if (!read.active)
+            throw sourceAccessDenied("stale-snapshot", "rebind");
           const authority = native
             ? undefined
             : await withHealedSource(
-                async () =>
-                  seen !== undefined &&
+                () =>
                   healThreadSourceAuthority(
                     db,
                     (provider) =>
@@ -104,19 +96,9 @@ const brokerOf = (
                             liveGrant: (input) => bitbucketLiveGrant(db, input),
                           }
                         : undefined,
-                    seen,
+                    read,
                   ),
-                async () => {
-                  const read = await readBitbucketThreadSource(
-                    db,
-                    threadId,
-                    actorUserId,
-                  );
-                  seen = read.thread;
-                  if (read.authority === undefined)
-                    throw sourceAccessDenied("stale-snapshot", "rebind");
-                  return read.authority;
-                },
+                () => readBitbucketThreadAuthority(db, read),
               );
           if (
             authority !== undefined &&
@@ -152,9 +134,8 @@ const brokerOf = (
           );
           if (
             authority !== undefined &&
-            JSON.stringify(
-              await readBitbucketThreadAuthority(db, threadId, actorUserId),
-            ) !== JSON.stringify(authority)
+            JSON.stringify(await readBitbucketThreadAuthority(db, read)) !==
+              JSON.stringify(authority)
           )
             throw sourceAccessDenied("stale-authorization-epoch", "retry");
           const token = crypto.randomUUID() + crypto.randomUUID();
@@ -244,9 +225,9 @@ export const bitbucketNativeGitCredential =
       return { username: "x-token-auth", password };
     }
     const environment = await Effect.runPromise(
+      // The caller checked, in this same call, that the Thread is active.
       brokerOf(db, bindings, true).withCommandEnvironment(
-        thread.threadId,
-        thread.ownerUserId,
+        { thread, active: true },
         { operation: "contents-push", invocationSource: "git-helper" },
         (value) => Effect.succeed(value),
       ),

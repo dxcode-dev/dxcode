@@ -261,6 +261,7 @@ const checkRunStart = async (
   await adapterOf(registry, row.provider).checkRunStart({
     threadId,
     ownerUserId: active.ownerUserId,
+    projectId: active.projectId,
     grantId: String(row.owner_grant_id),
     installationId:
       row.installation_id === null ? null : String(row.installation_id),

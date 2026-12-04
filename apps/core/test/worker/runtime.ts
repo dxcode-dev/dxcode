@@ -21,6 +21,7 @@ import { WorkspaceRepositoryD1 } from "../../src/settings/workspace/repository-d
 import {
   SourceControl,
   type SourceControlShape,
+  type SourceThreadRead,
   sourceControlOf,
 } from "../../src/source-control/source-control.js";
 import { ThreadRepositoryD1 } from "../../src/threads/repository-d1.js";
@@ -75,5 +76,35 @@ export const activationDeployment = () => {
       );
       return built;
     },
+  };
+};
+
+/**
+ * The Thread as an agent command's preflight reads it in this request
+ * (execution/command-preflight.ts): owner, Project, and whether it is
+ * active. Source control reads no `threads` row; its callers hand this in.
+ */
+export const preflightRead = async (
+  db: D1Database,
+  threadId: string,
+): Promise<SourceThreadRead> => {
+  const row = await db
+    .prepare(
+      "SELECT lifecycle_state, owner_user_id, project_id FROM threads WHERE id = ?",
+    )
+    .bind(threadId)
+    .first<{
+      lifecycle_state: string;
+      owner_user_id: string;
+      project_id: string;
+    }>();
+  if (row === null) throw new Error(`No Thread ${threadId}.`);
+  return {
+    thread: {
+      threadId,
+      ownerUserId: row.owner_user_id,
+      projectId: row.project_id,
+    },
+    active: row.lifecycle_state === "active",
   };
 };

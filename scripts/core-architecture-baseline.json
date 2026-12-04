@@ -471,7 +471,6 @@
     "apps/core/src/plugins/worker-host/agent.ts": 1,
     "apps/core/src/plugins/worker-host/concurrency.ts": 1,
     "apps/core/src/plugins/worker-host/host.ts": 4,
-    "apps/core/src/plugins/worker-host/resolve.ts": 1,
     "apps/core/src/plugins/worker-host/thread-access.ts": 2
   },
   "folders-without-entry": {
@@ -539,8 +538,6 @@
     "apps/core/src/runtime/wait-until.ts": 1
   },
   "source-control-thread-reads": {
-    "apps/core/src/source-control/bitbucket/control-plane.ts": 1,
-    "apps/core/src/source-control/runtime-authority.ts": 1,
     "apps/core/src/source-control/source-workspace-repository-d1.ts": 1
   },
   "tool-name-literals": {
@@ -584,6 +581,7 @@
     "apps/core/src/plugins/store",
     "apps/core/src/plugins/thread-ui",
     "apps/core/src/plugins/web",
+    "apps/core/src/projects/reach",
     "apps/core/src/readiness",
     "apps/core/src/shell",
     "apps/core/src/sidebar-layout",

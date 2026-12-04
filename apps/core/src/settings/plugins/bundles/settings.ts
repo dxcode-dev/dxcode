@@ -1,5 +1,14 @@
 import type { PluginBundleSettingData } from "@dx/api";
-import type { PluginCodeSetting, StoredPluginBundle } from "@dx/domain";
+import {
+  PLUGIN_SETTING_TYPES,
+  type PluginCodeSetting,
+  pluginSettingAccepts,
+  type StoredPluginBundle,
+} from "@dx/domain";
+import {
+  installProjects,
+  installReachedProjects,
+} from "../../../projects/reach/reach.js";
 import { PluginBundleRejected } from "./errors.js";
 
 /**
@@ -7,17 +16,21 @@ import { PluginBundleRejected } from "./errors.js";
  * (`extensions["dev.dxcode"].settings`), and the install's owner, or a
  * workspace admin for a workspace install, fills them on the Plugins page.
  * Values live in `plugin_install_setting`, keyed by install; the code reads
- * them with `ctx.settings.get()`, each declared default filled in.
+ * them with `ctx.settings.get()`, each declared default filled in. Each
+ * type's rules are `PLUGIN_SETTING_TYPES` in @dx/domain.
  */
 
 type SettingValue = string | number | boolean;
 
+/** The stored JSON's own limit. */
+const MAX_VALUE_JSON = 2_048;
+
 const ofType = (setting: PluginCodeSetting, value: unknown) =>
-  typeof value === (setting.type === "string" ? "string" : setting.type) &&
-  (typeof value !== "number" || Number.isFinite(value)) &&
-  (typeof value !== "string" || value.length <= 1_024) &&
-  // The stored JSON's own limit.
-  JSON.stringify(value).length <= 2_048;
+  pluginSettingAccepts(setting.type, value) &&
+  JSON.stringify(value).length <= MAX_VALUE_JSON;
+
+const referencesProject = (setting: PluginCodeSetting) =>
+  PLUGIN_SETTING_TYPES[setting.type].reference === "project";
 
 export const readPluginSettings = async (
   db: D1Database,
@@ -37,25 +50,35 @@ export const readPluginSettings = async (
       JSON.parse(value_json) as unknown,
     ]),
   );
+  // A Project setting offers the Projects the install reaches; a saved one
+  // it no longer reaches (deleted, or moved out) reads as unset.
+  const projects = declared.some(referencesProject)
+    ? await installProjects(db, bundle.target)
+    : [];
+  const options = projects.map(({ id, name }) => ({ value: id, label: name }));
+  const reached = new Set(projects.map(({ id }) => id));
   return declared.map((setting) => {
     const value = stored.get(setting.key);
+    const kept =
+      value !== undefined &&
+      ofType(setting, value) &&
+      (!referencesProject(setting) || reached.has(value as string));
     return {
       key: setting.key,
       label: setting.label,
       type: setting.type,
       required: setting.required,
       ...(setting.default === undefined ? {} : { default: setting.default }),
-      ...(value !== undefined && ofType(setting, value)
-        ? { value: value as SettingValue }
-        : {}),
+      ...(kept ? { value: value as SettingValue } : {}),
+      ...(referencesProject(setting) ? { options } : {}),
     };
   });
 };
 
 /**
  * Saves the given values; null clears one back to its default. Every key
- * must be declared and every value of its type, and a required setting
- * with no default cannot be cleared.
+ * must be declared and every value of its type, a Project one the install
+ * reaches, and a required setting with no default cannot be cleared.
  */
 export const writePluginSettings = async (
   db: D1Database,
@@ -70,6 +93,7 @@ export const writePluginSettings = async (
     ]),
   );
   const statements: Array<D1PreparedStatement> = [];
+  const projectValues: Array<{ setting: PluginCodeSetting; id: string }> = [];
   const now = new Date().toISOString();
   for (const [key, value] of Object.entries(values)) {
     const setting = declared.get(key);
@@ -93,12 +117,10 @@ export const writePluginSettings = async (
     }
     if (!ofType(setting, value))
       throw new PluginBundleRejected({
-        reason: `${setting.label} must be ${
-          setting.type === "string"
-            ? "text of at most 1,024 characters"
-            : `a ${setting.type}`
-        }.`,
+        reason: `${setting.label} must be ${PLUGIN_SETTING_TYPES[setting.type].sentence}.`,
       });
+    if (referencesProject(setting))
+      projectValues.push({ setting, id: value as string });
     statements.push(
       db
         .prepare(
@@ -112,6 +134,18 @@ export const writePluginSettings = async (
         )
         .bind(bundle.id, key, JSON.stringify(value), now, userId),
     );
+  }
+  if (projectValues.length > 0) {
+    const reached = await installReachedProjects(
+      db,
+      bundle.target,
+      projectValues.map(({ id }) => id),
+    );
+    const outside = projectValues.find(({ id }) => !reached.has(id));
+    if (outside !== undefined)
+      throw new PluginBundleRejected({
+        reason: `${outside.setting.label} must be ${PLUGIN_SETTING_TYPES.project.sentence}.`,
+      });
   }
   if (statements.length > 0) await db.batch(statements);
 };

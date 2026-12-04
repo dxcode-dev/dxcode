@@ -1,9 +1,10 @@
 import type { PluginBundleSettingData } from "@dx/api";
-import type { PluginId } from "@dx/domain";
+import type { PluginId, PluginSettingType } from "@dx/domain";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Settings2 } from "lucide-react";
 import * as React from "react";
 import { Input } from "../../../shared/ui/input.js";
+import { Select } from "../../../shared/ui/select.js";
 import {
   SettingsFormActions,
   SettingsRow,
@@ -83,6 +84,74 @@ const fieldsOf = (from: ReadonlyArray<PluginBundleSettingData>) =>
     }),
   ) as Record<string, string | boolean>;
 
+interface FieldProps {
+  readonly setting: PluginBundleSettingData;
+  readonly value: string | boolean;
+  readonly disabled: boolean;
+  readonly set: (next: string | boolean) => void;
+  readonly setInvalid: (bad: boolean) => void;
+}
+
+function TextField({ setting, value, disabled, set, setInvalid }: FieldProps) {
+  return (
+    <Input
+      aria-label={setting.label}
+      className="plugin-bundle-setting-input"
+      type={setting.type === "number" ? "number" : "text"}
+      value={String(value)}
+      required={setting.required && setting.default === undefined}
+      placeholder={
+        setting.default === undefined ? undefined : String(setting.default)
+      }
+      disabled={disabled}
+      onChange={(event) => {
+        // A half-typed number reads as empty; it must not save as "use the
+        // default".
+        setInvalid(event.currentTarget.validity.badInput);
+        set(event.currentTarget.value);
+      }}
+    />
+  );
+}
+
+/**
+ * One control per setting type (`PLUGIN_SETTING_TYPES` in @dx/domain): a
+ * type added there does not compile here until it has one.
+ */
+const FIELDS: Record<
+  PluginSettingType,
+  (props: FieldProps) => React.ReactNode
+> = {
+  string: TextField,
+  number: TextField,
+  boolean: ({ setting, value, disabled, set }) => (
+    <SettingsToggle
+      label={setting.label}
+      checked={value === true}
+      disabled={disabled}
+      onCheckedChange={set}
+    />
+  ),
+  // The Projects this install reaches, as dx listed them; a saved one it
+  // no longer reaches already reads as unset.
+  project: ({ setting, value, disabled, set }) => (
+    <Select
+      aria-label={setting.label}
+      className="plugin-bundle-setting-input"
+      value={String(value)}
+      required={setting.required}
+      disabled={disabled}
+      onValueChange={set}
+      options={[
+        ["", "No Project"],
+        ...(setting.options ?? []).map(
+          ({ value: id, label }) => [id, label] as const,
+        ),
+      ]}
+    />
+  ),
+};
+
 function SettingsFields({
   target,
   pluginId,
@@ -148,6 +217,7 @@ function SettingsFields({
       >
         {settings.map((setting) => {
           const value = draft[setting.key] ?? "";
+          const Field = FIELDS[setting.type];
           const set = (next: string | boolean) => {
             setSaved(false);
             setDraft((current) => ({ ...current, [setting.key]: next }));
@@ -161,40 +231,20 @@ function SettingsFields({
                 ? {}
                 : { description: `Default: ${String(setting.default)}` })}
               control={
-                setting.type === "boolean" ? (
-                  <SettingsToggle
-                    label={setting.label}
-                    checked={value === true}
-                    disabled={!canMutate}
-                    onCheckedChange={set}
-                  />
-                ) : (
-                  <Input
-                    aria-label={setting.label}
-                    className="plugin-bundle-setting-input"
-                    type={setting.type === "number" ? "number" : "text"}
-                    value={String(value)}
-                    required={setting.required && setting.default === undefined}
-                    placeholder={
-                      setting.default === undefined
-                        ? undefined
-                        : String(setting.default)
-                    }
-                    disabled={!canMutate}
-                    onChange={(event) => {
-                      // A half-typed number reads as empty; it must not save
-                      // as "use the default".
-                      const bad = event.currentTarget.validity.badInput;
-                      setInvalid((current) => {
-                        const next = new Set(current);
-                        if (bad) next.add(setting.key);
-                        else next.delete(setting.key);
-                        return next;
-                      });
-                      set(event.currentTarget.value);
-                    }}
-                  />
-                )
+                <Field
+                  setting={setting}
+                  value={value}
+                  disabled={!canMutate}
+                  set={set}
+                  setInvalid={(bad) =>
+                    setInvalid((current) => {
+                      const next = new Set(current);
+                      if (bad) next.add(setting.key);
+                      else next.delete(setting.key);
+                      return next;
+                    })
+                  }
+                />
               }
             />
           );

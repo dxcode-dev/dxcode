@@ -16,6 +16,10 @@ import {
   MAX_DATA_VIEWS,
 } from "../plugins/data-view.js";
 import { UserId } from "../users/user-id.js";
+import {
+  MAX_PLUGIN_SETTING_TEXT,
+  PLUGIN_SETTING_TYPE_NAMES,
+} from "./plugin-setting-names.js";
 import { McpServerEndpoint, McpServerName } from "./mcp-server.js";
 import {
   PluginId,
@@ -630,11 +634,12 @@ export const PluginCodeSetting = Schema.Struct({
     Schema.isPattern(/^[A-Za-z][A-Za-z0-9_.-]*$/),
   ),
   label: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(96)),
-  type: Schema.Literals(["string", "number", "boolean"]),
+  type: Schema.Literals(PLUGIN_SETTING_TYPE_NAMES),
   required: Schema.Boolean,
+  /** Only for a type that takes one (`PLUGIN_SETTING_TYPES`). */
   default: Schema.optional(
     Schema.Union([
-      Schema.String.check(Schema.isMaxLength(1_024)),
+      Schema.String.check(Schema.isMaxLength(MAX_PLUGIN_SETTING_TEXT)),
       Schema.Finite,
       Schema.Boolean,
     ]),

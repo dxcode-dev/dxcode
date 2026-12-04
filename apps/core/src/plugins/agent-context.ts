@@ -45,7 +45,7 @@ import {
 import { resolveSubmissionPluginTools } from "./submission-tools.js";
 import {
   describeCodePlugins,
-  MAX_CODE_PLUGINS_PER_THREAD,
+  repositoryCodePluginPlaces,
   resolveThreadCodePlugins,
 } from "./worker-host/resolve.js";
 
@@ -368,16 +368,19 @@ export const resolveAgentRepositoryPlugins = async (
       await forgetServers();
       return undefined;
     }
-    // Only as many as a Thread runs start a worker.
-    const code = await describeCodePlugins(
-      bindings,
-      db,
-      resolution.plugins
-        .flatMap(({ code: install }) =>
-          install === undefined ? [] : [install],
-        )
-        .slice(0, MAX_CODE_PLUGINS_PER_THREAD - installedCodePlugins),
+    // Only as many as a Thread runs start a worker; a gate past them
+    // stays to refuse tool calls.
+    const places = repositoryCodePluginPlaces(
+      threadId,
+      resolution.plugins.flatMap(({ code: install }) =>
+        install === undefined ? [] : [install],
+      ),
+      installedCodePlugins,
     );
+    const code = [
+      ...(await describeCodePlugins(bindings, db, places.placed)),
+      ...places.refusing,
+    ];
     const mcp = await discoverRepositoryMcpServers(
       db,
       threadId,

@@ -139,8 +139,13 @@ export const listOwnerSubscriptions = async (
            s.subject_json
            FROM github_subscription AS s
            JOIN threads AS t ON t.id = s.thread_id
-          WHERE s.owner_user_id = ?1 AND t.lifecycle_state != 'deleted'
-            ${threadId === undefined ? "" : "AND s.thread_id = ?2"}
+          WHERE ${
+            // With a Thread, its index finds the few rows; the owner's index
+            // (unary + leaves it unused) would walk all they ever had.
+            threadId === undefined
+              ? "s.owner_user_id = ?1"
+              : "+s.owner_user_id = ?1 AND s.thread_id = ?2"
+          } AND t.lifecycle_state != 'deleted'
           ORDER BY s.created_at DESC
           LIMIT 200`,
       )
@@ -682,6 +687,10 @@ export const recordCappedEvent = async (
   now: Date,
 ) => {
   const caps = DELIVERIES_PER_HOUR[row.destination];
+  // CROSS JOIN fixes the order: the last hour's events through
+  // github_subscription_event_recent_idx, then each one's subscription.
+  // Starting from the owner's subscriptions read every event of every
+  // subscription they ever had (17,142 rows a run in production).
   const recorded = await db
     .prepare(
       `INSERT INTO github_subscription_event
@@ -693,9 +702,9 @@ export const recordCappedEvent = async (
               ?5, ?6
          FROM (SELECT COUNT(*) AS owner,
                       COALESCE(SUM(e.subscription_id = ?1), 0) AS subscription
-                 FROM github_subscription AS s
-                 JOIN github_subscription_event AS e
-                   ON e.subscription_id = s.id
+                 FROM github_subscription_event AS e
+                 CROSS JOIN github_subscription AS s
+                   ON s.id = e.subscription_id
                 WHERE s.owner_user_id = ?7 AND s.destination = ?11
                   AND e.status != 'failed' AND e.created_at > ?10) AS sent
         WHERE true

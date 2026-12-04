@@ -29,6 +29,7 @@ import {
 } from "../orb-disk/read-only.js";
 import { classifyRunFailure, markRunFailure } from "../runtime/run-failure.js";
 import { sourceControlFacts } from "./descriptors.js";
+import type { SourceThreadRead } from "./provider.js";
 import {
   SourceRuntimeBroker,
   type SourceRuntimeBrokerShape,
@@ -203,7 +204,7 @@ export interface SourceWorkspaceActivationOptions {
 
 export interface SourceWorkspaceServiceShape {
   readonly activate: (
-    threadId: string,
+    read: SourceThreadRead,
     preparation: WorkspacePreparation,
     onPreparationPhase?: (
       phase: SourceWorkspacePreparationPhase,
@@ -217,7 +218,7 @@ export interface SourceWorkspaceServiceShape {
     | unknown
   >;
   readonly prepare: (
-    threadId: string,
+    read: SourceThreadRead,
     preparation: WorkspacePreparation,
     disk?: SourceWorkspaceDiskOptions,
   ) => Effect.Effect<
@@ -228,7 +229,7 @@ export interface SourceWorkspaceServiceShape {
     | unknown
   >;
   readonly unshallow: (
-    threadId: string,
+    read: SourceThreadRead,
     preparation: WorkspacePreparation,
   ) => Effect.Effect<string, SourceWorkspaceHistoryUnavailable | unknown>;
   /**
@@ -862,6 +863,7 @@ const makeSourceWorkspaceService = (
     });
   const unshallowSource = (
     threadId: ThreadId,
+    read: SourceThreadRead,
     source: SourceWorkspaceRecord,
     snapshot: ThreadSourceSnapshot,
     preparation: WorkspacePreparation,
@@ -881,8 +883,7 @@ const makeSourceWorkspaceService = (
         Effect.flatMap(requireSuccess),
       );
     return broker.withCommandEnvironment(
-      threadId,
-      source.actorUserId,
+      read,
       { operation: "fetch", invocationSource },
       (credential) =>
         run(preparation, "unshallow", {
@@ -892,12 +893,13 @@ const makeSourceWorkspaceService = (
     );
   };
   const unshallow = (
-    unsafeThreadId: string,
+    read: SourceThreadRead,
     preparation: WorkspacePreparation,
   ) =>
     Effect.gen(function* () {
-      const threadId =
-        yield* Schema.decodeUnknownEffect(ThreadId)(unsafeThreadId);
+      const threadId = yield* Schema.decodeUnknownEffect(ThreadId)(
+        read.thread.threadId,
+      );
       const source = yield* repository.findByThreadId(threadId);
       if (source.snapshot === undefined)
         return yield* new SourceWorkspaceHistoryUnavailable();
@@ -914,6 +916,7 @@ const makeSourceWorkspaceService = (
         yield* installPrograms(preparation, invocationId, program);
       yield* unshallowSource(
         threadId,
+        read,
         source,
         source.snapshot,
         preparation,
@@ -924,7 +927,7 @@ const makeSourceWorkspaceService = (
       return SOURCE_WORKSPACE_CWD;
     });
   const activate = (
-    unsafeThreadId: string,
+    read: SourceThreadRead,
     preparation: WorkspacePreparation,
     runThreadHooks: boolean,
     onPreparationPhase?: (
@@ -932,6 +935,7 @@ const makeSourceWorkspaceService = (
     ) => Effect.Effect<void>,
     options?: SourceWorkspaceActivationOptions,
   ): Effect.Effect<string, unknown> => {
+    const unsafeThreadId = read.thread.threadId;
     let stage = "load-source";
     const timing = stepTiming(sourceControlLogger, "source_activation_timing", {
       threadId: unsafeThreadId,
@@ -1157,8 +1161,7 @@ const makeSourceWorkspaceService = (
             : yield* timing.stepEffect(
                 "checkoutBroker",
                 broker.withCommandEnvironment(
-                  threadId,
-                  source.actorUserId,
+                  read,
                   { operation: "checkout", invocationSource: "checkout" },
                   (credential) =>
                     timing.stepEffect(
@@ -1196,8 +1199,7 @@ const makeSourceWorkspaceService = (
         if (selected === undefined || source.authority === undefined) continue;
         stage = "initialize-submodule";
         yield* broker.withCommandEnvironment(
-          threadId,
-          source.actorUserId,
+          read,
           { operation: "checkout", invocationSource: "checkout" },
           (credential) =>
             run(preparation, "submodule", {
@@ -1216,8 +1218,7 @@ const makeSourceWorkspaceService = (
       if (checkout.lfsNeeded && source.authority !== undefined) {
         stage = "initialize-lfs";
         yield* broker.withCommandEnvironment(
-          threadId,
-          source.actorUserId,
+          read,
           { operation: "fetch", invocationSource: "checkout" },
           (credential) =>
             run(preparation, "lfs", { ...base, ...credential }).pipe(
@@ -1230,6 +1231,7 @@ const makeSourceWorkspaceService = (
           stage = "unshallow";
           yield* unshallowSource(
             threadId,
+            read,
             source,
             snapshot,
             preparation,
@@ -1319,11 +1321,11 @@ const makeSourceWorkspaceService = (
     );
   };
   return SourceWorkspaceService.of({
-    activate: (threadId, preparation, onPreparationPhase, options) =>
-      activate(threadId, preparation, true, onPreparationPhase, options),
-    prepare: (threadId, preparation, disk) =>
+    activate: (read, preparation, onPreparationPhase, options) =>
+      activate(read, preparation, true, onPreparationPhase, options),
+    prepare: (read, preparation, disk) =>
       activate(
-        threadId,
+        read,
         preparation,
         false,
         undefined,

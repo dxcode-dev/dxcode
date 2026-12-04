@@ -15,7 +15,7 @@ import {
   healThreadSourceAuthority,
   withHealedSource,
 } from "./heal.js";
-import type { SourceThread } from "./provider.js";
+import type { SourceThreadRead } from "./provider.js";
 
 export interface RuntimeSourceAuthority {
   readonly threadId: string;
@@ -40,9 +40,12 @@ export interface RuntimeSourceAuthority {
 }
 
 export interface SourceAuthorityRepositoryShape {
+  /**
+   * The runtime authority of the Thread `read` names, acting as its owner.
+   * A Thread its caller read inactive is refused before anything is read.
+   */
   readonly resolve: (
-    threadId: string,
-    actorUserId: string,
+    read: SourceThreadRead,
     request: SourceOperationRequestType,
     targetProviderRepositoryId?: string,
   ) => Effect.Effect<
@@ -80,25 +83,20 @@ export const SourceAuthorityRepositoryD1 = (
   Layer.succeed(
     SourceAuthorityRepository,
     SourceAuthorityRepository.of({
-      resolve: (threadId, actorUserId, _request, targetProviderRepositoryId) =>
+      resolve: (read, _request, targetProviderRepositoryId) =>
         Effect.tryPromise({
           try: () => {
-            // The Thread as the check's own row read found it: the actor is
-            // its owner (the row requires it), and whether it is active
-            // decides whether a refused check may heal.
-            let seen:
-              | { readonly thread: SourceThread; readonly active: boolean }
-              | undefined;
+            const { threadId, ownerUserId: actorUserId } = read.thread;
+            // No credential for a Thread its caller read inactive; source
+            // control reads no `threads` row of its own.
+            if (!read.active)
+              throw sourceAccessDenied("source-not-found", "retry");
             return withHealedSource(
-              async () =>
-                seen !== undefined &&
-                healThreadSourceAuthority(db, adapterFor, seen),
+              () => healThreadSourceAuthority(db, adapterFor, read),
               async (): Promise<RuntimeSourceAuthority> => {
-                seen = undefined;
                 const row = await db
                   .prepare(`
-                SELECT thread.project_id, project.owner_user_id,
-                       thread.lifecycle_state = 'active' AS thread_active,
+                SELECT project.id AS project_id, project.owner_user_id,
                        project.workspace_id,
                        snapshot.provider AS snapshot_provider,
                        snapshot.binding_revision AS snapshot_binding_revision,
@@ -131,11 +129,11 @@ export const SourceAuthorityRepositoryD1 = (
                        thread_installation.repository_selection AS thread_repository_selection,
                        organization.lifecycleState AS workspace_lifecycle,
                        member.userId AS member_user_id
-                  FROM threads AS thread
-                  JOIN projects AS project ON project.id = thread.project_id
-                  LEFT JOIN thread_source_snapshot AS snapshot ON snapshot.thread_id = thread.id
+                  FROM projects AS project
+                  LEFT JOIN thread_source_snapshot AS snapshot
+                    ON snapshot.thread_id = ?2 AND snapshot.project_id = project.id
                   LEFT JOIN thread_source_authority AS thread_authority
-                    ON thread_authority.thread_id = thread.id
+                    ON thread_authority.thread_id = ?2
                   LEFT JOIN project_repository AS binding ON binding.project_id = project.id
                   LEFT JOIN project_source_authority AS project_authority
                     ON project_authority.project_id = binding.project_id
@@ -150,20 +148,15 @@ export const SourceAuthorityRepositoryD1 = (
                     ON thread_installation.installation_id = thread_authority.installation_id
                   LEFT JOIN organization ON organization.id = project.workspace_id
                   LEFT JOIN member ON member.organizationId = project.workspace_id
-                    AND member.userId = ?
-                 WHERE thread.id = ? AND thread.owner_user_id = ?
+                    AND member.userId = ?1
+                 WHERE project.id = ?3
                  LIMIT 1
               `)
-                  .bind(actorUserId, threadId, actorUserId)
+                  .bind(actorUserId, threadId, read.thread.projectId)
                   .first<Record<string, unknown>>();
                 if (row === null)
                   throw sourceAccessDenied("source-not-found", "retry");
                 const projectId = string(row.project_id);
-                if (projectId !== undefined)
-                  seen = {
-                    thread: { threadId, ownerUserId: actorUserId, projectId },
-                    active: row.thread_active === 1,
-                  };
                 const provider = string(row.snapshot_provider);
                 // Another member of a workspace Project's workspace works through
                 // the personal grant captured for their own Thread, not the

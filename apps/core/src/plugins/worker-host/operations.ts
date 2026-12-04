@@ -299,6 +299,14 @@ const BINDINGS: { readonly [Name in PluginOperationName]: Binding<Name> } = {
       plugins.settings({
         pluginId: call.install.pluginId,
         settings: call.install.code.settings,
+        ...(call.install.scope === "repository"
+          ? {}
+          : {
+              reach: {
+                scope: call.install.scope,
+                id: call.install.targetId,
+              },
+            }),
       }),
     ),
   fetch: (call, { url, init }) =>

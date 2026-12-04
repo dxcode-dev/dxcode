@@ -3,7 +3,7 @@ import type {
   GrantLookup,
   LiveSourceGrant,
   SourceControlProvider,
-  SourceThread,
+  SourceThreadRead,
 } from "./provider.js";
 
 /** The adapter a stored provider id names, as far as healing asks it. */
@@ -111,10 +111,7 @@ export const healProjectSourceAuthority = async (
 export const healThreadSourceAuthority = async (
   db: D1Database,
   adapterFor: HealingAdapterFor,
-  {
-    thread,
-    active,
-  }: { readonly thread: SourceThread; readonly active: boolean },
+  { thread, active }: SourceThreadRead,
 ) => {
   if (!active) return false;
   const { threadId } = thread;

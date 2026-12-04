@@ -14,6 +14,7 @@ import { SourceAudit } from "./audit.js";
 import { sourceAccessDenied } from "./authority.js";
 import { sourceControlDescriptors } from "./descriptors.js";
 import { GitHubRuntimeAdapter } from "./github/runtime-adapter.js";
+import type { SourceThreadRead } from "./provider.js";
 import {
   type RuntimeSourceAuthority,
   SourceAuthorityRepository,
@@ -83,9 +84,15 @@ type RuntimeFailure =
   | Schema.SchemaError;
 
 export interface SourceRuntimeBrokerShape {
+  /**
+   * Runs `callback` with a credential for one source operation of the
+   * Thread `read` names, acting as its owner. `read` is the caller's read of
+   * the Thread in this request (an agent command's preflight, activation's
+   * target read, the terminal's native credential check): a Thread read
+   * inactive gets no credential, and source control reads no `threads` row.
+   */
   readonly withCommandEnvironment: <A, E, R>(
-    threadId: string,
-    actorUserId: string,
+    read: SourceThreadRead,
     request: SourceOperationRequestType,
     callback: (
       environment: Readonly<Record<string, string>>,
@@ -112,13 +119,13 @@ export const SourceRuntimeBrokerLive = (input?: {
       const clock = input?.clock ?? (() => new Date());
       return SourceRuntimeBroker.of({
         withCommandEnvironment: (
-          threadId,
-          actorUserId,
+          read,
           unsafeRequest,
           callback,
           targetProviderRepositoryId,
         ) =>
           Effect.suspend(() => {
+            const { threadId, ownerUserId: actorUserId } = read.thread;
             const operationId = `sco_${crypto.randomUUID()}`;
             const startedAt = clock();
             const timing = stepTiming(
@@ -143,12 +150,7 @@ export const SourceRuntimeBrokerLive = (input?: {
               )(unsafeRequest);
               authority = yield* timing.stepEffect(
                 "authority",
-                authorities.resolve(
-                  threadId,
-                  actorUserId,
-                  request,
-                  targetProviderRepositoryId,
-                ),
+                authorities.resolve(read, request, targetProviderRepositoryId),
               );
               decision = yield* timing.stepEffect(
                 "policy",
@@ -172,8 +174,7 @@ export const SourceRuntimeBrokerLive = (input?: {
                     const after = yield* timing.stepEffect(
                       "reauthority",
                       authorities.resolve(
-                        threadId,
-                        actorUserId,
+                        read,
                         request,
                         targetProviderRepositoryId,
                       ),

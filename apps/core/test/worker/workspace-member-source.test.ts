@@ -21,7 +21,7 @@ import {
 import { createTestBindings } from "../../src/testing/bindings.js";
 import { countD1Calls, summarizeD1Calls } from "./d1-call-counter.js";
 import { project, thread } from "./fixtures.js";
-import { runRepositories } from "./runtime.js";
+import { preflightRead, runRepositories } from "./runtime.js";
 
 const now = "2026-10-07T12:00:00.000Z";
 const creator = Schema.decodeUnknownSync(UserId)("source-member-creator");
@@ -204,17 +204,16 @@ describe("workspace member source access", () => {
       member,
       "grant-member",
     );
-    const resolve = (actor: UserId) =>
+    const resolve = () =>
       Effect.runPromise(
         Effect.gen(function* () {
           return yield* (yield* SourceAuthorityRepository).resolve(
-            memberThread.id,
-            actor,
+            yield* Effect.promise(() => preflightRead(env.DB, memberThread.id)),
             { operation: "fetch", invocationSource: "agent-command" },
           );
         }).pipe(Effect.provide(SourceAuthorityRepositoryD1(env.DB))),
       );
-    await expect(resolve(member)).resolves.toMatchObject({
+    await expect(resolve()).resolves.toMatchObject({
       ownerScope: "personal",
       ownerId: member,
       grantId: "grant-member",
@@ -225,6 +224,6 @@ describe("workspace member source access", () => {
     await env.DB.prepare("DELETE FROM member WHERE userId = ?")
       .bind(member)
       .run();
-    await expect(resolve(member)).rejects.toBeDefined();
+    await expect(resolve()).rejects.toBeDefined();
   });
 });

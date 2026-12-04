@@ -53,16 +53,14 @@ export const githubRuntimeBroker =
     );
     return SourceRuntimeBroker.of({
       withCommandEnvironment: (
-        threadId,
-        actorUserId,
+        read,
         request,
         callback,
         targetProviderRepositoryId,
       ) =>
         Effect.gen(function* () {
           return yield* (yield* SourceRuntimeBroker).withCommandEnvironment(
-            threadId,
-            actorUserId,
+            read,
             request,
             callback,
             targetProviderRepositoryId,

@@ -165,8 +165,12 @@ export const callPlugin = async (
         ? `${plugin} is already in this call chain (${chain.join(" → ")}).`
         : `A plugin call chain is at most ${MAX_PLUGIN_CALL_DEPTH} plugins deep (${chain.join(" → ")}).`,
     );
+  // A plugin past the Thread's cap runs no code, called or not.
   const callee = (await peersOf(dependencies)).find(
-    (install) => install.name === plugin && install.scope !== "repository",
+    (install) =>
+      install.name === plugin &&
+      install.scope !== "repository" &&
+      !("overThreadCap" in install),
   );
   if (callee === undefined)
     return refuse(

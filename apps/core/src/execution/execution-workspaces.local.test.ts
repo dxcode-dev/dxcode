@@ -32,7 +32,11 @@ const mocks = vi.hoisted(() => {
     policy_revision: null,
     private_submodule_repository_ids_json: null,
   };
-  const firstLifecycle = vi.fn(async () => ({ lifecycle_state: "active" }));
+  const firstLifecycle = vi.fn(async () => ({
+    lifecycle_state: "active",
+    owner_user_id: "user-1",
+    project_id: "project-1",
+  }));
   const firstSource = vi.fn(async () => source);
   const db = {
     prepare: vi.fn((sql: string) => ({

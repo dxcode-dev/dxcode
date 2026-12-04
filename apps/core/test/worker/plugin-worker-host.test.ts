@@ -21,10 +21,14 @@ import {
 import {
   type CodePluginRuntime,
   createPluginTools,
+  decidePluginToolCall,
   pluginRuntimeForTurn,
   withPluginToolEvents,
 } from "../../src/plugins/worker-host/agent.js";
-import { resolveThreadCodePlugins } from "../../src/plugins/worker-host/resolve.js";
+import {
+  capThreadCodePlugins,
+  resolveThreadCodePlugins,
+} from "../../src/plugins/worker-host/resolve.js";
 import { listCodePluginTriggerCapabilities } from "../../src/plugins/worker-host/triggers.js";
 import {
   dispatchPluginEvent,
@@ -161,6 +165,7 @@ const guardFiles = (prefix = ""): ReadonlyArray<FixtureEntry> => [
       settings: [
         { key: "team", label: "Team", type: "string", default: "core" },
         { key: "limit", label: "Limit", type: "number" },
+        { key: "home", label: "Home Project", type: "project" },
       ],
     }),
   },
@@ -399,13 +404,37 @@ const toolsCase = async () => {
   )
     .bind(runtime.plugins[0]?.pluginId, userId)
     .run();
+  // A Project setting reads the Project's id while the install reaches it,
+  // and nothing once the Project is deleted.
+  const home = "prj_5d0c6a1e-8f4b-4c3a-9d2e-1b7f0a9c4e21";
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO projects (id, owner_user_id, name, created_at, updated_at) VALUES (?, ?, 'Home', ?, ?)",
+    ).bind(
+      home,
+      userId,
+      "2026-11-10T12:00:00.000Z",
+      "2026-11-10T12:00:00.000Z",
+    ),
+    env.DB.prepare(
+      `INSERT INTO plugin_install_setting (plugin_id, key, value_json, updated_at, updated_by_user_id)
+         VALUES (?, 'home', ?, '2026-11-10T12:00:00.000Z', ?)`,
+    ).bind(runtime.plugins[0]?.pluginId, JSON.stringify(home), userId),
+  ]);
   const second = JSON.parse(
     String(await call(byName("count_visits"), { label: "b" })),
   );
   expect(second).toMatchObject({
     count: 2,
-    settings: { team: "core", limit: 7 },
+    settings: { team: "core", limit: 7, home },
   });
+  await env.DB.prepare("UPDATE projects SET deleted_at = ? WHERE id = ?")
+    .bind("2026-11-11T12:00:00.000Z", home)
+    .run();
+  const third = JSON.parse(
+    String(await call(byName("count_visits"), { label: "c" })),
+  );
+  expect(third.settings).toEqual({ team: "core", limit: 7 });
 
   network.use(
     http.get("https://api.example.com/status", () =>
@@ -698,6 +727,143 @@ export default (dx) => {
   });
 };
 
+/** A plugin with code; `gate` makes it refuse `shell_command` "rm". */
+const codePlugin = (
+  name: string,
+  gate: boolean,
+): ReadonlyArray<FixtureEntry> => [
+  {
+    name: "plugin.json",
+    content: manifest(name, {
+      apiVersion: 1,
+      entry: "dev.dxcode/index.js",
+      ...(gate ? { permissions: { events: ["tool.call"] } } : {}),
+    }),
+  },
+  {
+    name: "dev.dxcode/index.js",
+    content: gate
+      ? `export default (dx) => dx.on("tool.call", (event) => event.input.command === "rm" ? { action: "reject-and-continue", message: "${name} blocks rm." } : undefined);`
+      : "export default (dx) => dx.registerTool({ name: 'noop', description: 'Nothing.', execute: () => 'ok' });",
+  },
+];
+
+/**
+ * Issue #2395: a Thread runs at most 16 plugins with code. A workspace's
+ * 16 installs, which come before a person's own, must not push the
+ * person's gate out; and when gates alone are past the cap, the gate left
+ * without a place refuses every call instead of vanishing.
+ */
+const overCapCase = async () => {
+  const { userId, threadId } = await person();
+  const workspace = {
+    scope: "workspace",
+    id: `org_crowd_${people}`,
+  } as PluginTarget;
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO organization (id, name, slug, createdAt) VALUES (?, 'Crowd', ?, 1)",
+    ).bind(workspace.id, `crowd-${people}`),
+    env.DB.prepare(
+      "INSERT INTO member (id, organizationId, userId, role, createdAt) VALUES (?, ?, ?, 'member', 1)",
+    ).bind(`${workspace.id}-1`, workspace.id, userId),
+  ]);
+  await install(
+    { scope: "personal", id: userId } as PluginTarget,
+    userId,
+    codePlugin("zz.policy", true),
+  );
+  for (let index = 0; index < 16; index += 1)
+    await install(
+      workspace,
+      userId,
+      codePlugin(`aa.filler-${String(index).padStart(2, "0")}`, false),
+    );
+
+  const runtime = await runtimeFor(threadId, userId);
+  expect(runtime.plugins).toHaveLength(16);
+  expect(runtime.plugins.map(({ name }) => name)).toContain("zz.policy");
+  const shell = fakeTool("shell_command", () => "ran");
+  const gated = withPluginToolEvents(shell.tool, runtime);
+  await expect(call(gated, { command: "rm" })).rejects.toThrow(
+    "zz.policy blocks rm.",
+  );
+  expect(await call(gated, { command: "ls" })).toBe("ran");
+  expect(shell.runs).toEqual([{ command: "ls" }]);
+
+  // Seventeen gates: the one past the cap starts no code and refuses
+  // every call, naming the cap.
+  for (let index = 0; index < 16; index += 1)
+    await install(
+      workspace,
+      userId,
+      codePlugin(`ab.gate-${String(index).padStart(2, "0")}`, true),
+    );
+  const crowded = await runtimeFor(threadId, userId);
+  const running = crowded.plugins.filter(
+    ({ loadError }) => loadError === undefined,
+  );
+  expect(running).toHaveLength(16);
+  expect(running.every(({ events }) => events.includes("tool.call"))).toBe(
+    true,
+  );
+  const left = crowded.plugins.filter(
+    ({ loadError }) => loadError !== undefined,
+  );
+  expect(left.map(({ name }) => name)).toEqual(["zz.policy"]);
+  const blocked = fakeTool("shell_command", () => "ran");
+  await expect(
+    call(withPluginToolEvents(blocked.tool, crowded), { command: "ls" }),
+  ).rejects.toThrow(/at most 16 plugins with code/);
+  expect(blocked.runs).toEqual([]);
+
+  // The repository's plugins join the installed ones under the same cap:
+  // here the first runtime's 16, then 16 more gates.
+  const merged = capThreadCodePlugins(threadId, [
+    ...runtime.plugins,
+    ...running.filter(({ name }) => name.startsWith("ab.gate-")),
+  ]);
+  expect(
+    merged
+      .filter(({ loadError }) => loadError === undefined)
+      .map(({ name }) => name),
+  ).toEqual([
+    "zz.policy",
+    ...Array.from(
+      { length: 15 },
+      (_, index) => `ab.gate-${String(index).padStart(2, "0")}`,
+    ),
+  ]);
+  expect(
+    merged
+      .filter(({ overThreadCap }) => overThreadCap === true)
+      .map(({ name }) => name),
+  ).toEqual(["ab.gate-15"]);
+  expect(merged.some(({ name }) => name.startsWith("aa.filler-"))).toBe(false);
+  const mergedShell = fakeTool("shell_command", () => "ran");
+  await expect(
+    call(
+      withPluginToolEvents(mergedShell.tool, { ...runtime, plugins: merged }),
+      {
+        command: "ls",
+      },
+    ),
+  ).rejects.toThrow(/at most 16 plugins with code/);
+  expect(mergedShell.runs).toEqual([]);
+
+  // Claude Code's own tools ask the same gates.
+  expect(
+    await decidePluginToolCall(crowded, {
+      tool: "Bash",
+      callId: "claude-1",
+      input: { command: "ls" },
+    }),
+  ).toMatchObject({
+    kind: "reject",
+    message: expect.stringMatching(/at most 16 plugins with code/),
+  });
+};
+
 describe("plugin code on Dynamic Workers", () => {
   it("gives plugin code each refusal's code", refusalsCase);
   it("hands plugin code one door into dx, call(name, input)", doorsCase);
@@ -822,6 +988,12 @@ describe("plugin code on Dynamic Workers", () => {
   it(
     "runs registered tools with install storage, settings, granted network, and no other way out",
     toolsCase,
+  );
+
+  it(
+    "keeps every tool.call gate past the Thread's cap of 16, and refuses calls when gates alone are past it",
+    { timeout: 120_000 },
+    overCapCase,
   );
 
   it("runs only the workspace copy of a plugin both scopes install, on per-owner workers", async () => {

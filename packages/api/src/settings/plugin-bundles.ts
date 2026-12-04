@@ -1,7 +1,9 @@
 import {
   McpServerEndpoint,
   McpServerId,
+  MAX_PLUGIN_SETTING_TEXT,
   PLUGIN_PERMISSIONS,
+  PLUGIN_SETTING_TYPE_NAMES,
   PluginBundleCode,
   PluginBundleManifest,
   PluginBundleSkipped,
@@ -318,20 +320,34 @@ export const UpdatePluginBundleResponseSchema = successResponse(
 );
 
 const PluginSettingValue = Schema.Union([
-  Schema.String.check(Schema.isMaxLength(1_024)),
+  Schema.String.check(Schema.isMaxLength(MAX_PLUGIN_SETTING_TEXT)),
   Schema.Finite,
   Schema.Boolean,
 ]);
 
-/** One install-time setting a plugin's code declares, with its value. */
+/** A value a setting may take, as Settings offers it: a Project and its name. */
+export const PluginSettingOptionSchema = Schema.Struct({
+  value: Schema.String,
+  label: Schema.String,
+});
+
+/**
+ * One install-time setting a plugin's code declares, with its value. Its
+ * type's rules are `PLUGIN_SETTING_TYPES` in @dx/domain.
+ */
 export const PluginBundleSettingDataSchema = Schema.Struct({
   key: Schema.String,
   label: Schema.String,
-  type: Schema.Literals(["string", "number", "boolean"]),
+  type: Schema.Literals(PLUGIN_SETTING_TYPE_NAMES),
   required: Schema.Boolean,
   default: Schema.optional(PluginSettingValue),
   /** The value the install saved; absent when it uses the default. */
   value: Schema.optional(PluginSettingValue),
+  /**
+   * For a type that names a dx object (`project`): the values the install
+   * can reach today, each with what Settings shows for it.
+   */
+  options: Schema.optional(Schema.Array(PluginSettingOptionSchema)),
 });
 
 export type PluginBundleSettingData = typeof PluginBundleSettingDataSchema.Type;

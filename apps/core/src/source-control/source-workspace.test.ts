@@ -351,8 +351,7 @@ const serviceLayer = (input: {
           SourceRuntimeBroker,
           SourceRuntimeBroker.of({
             withCommandEnvironment: (
-              _threadId,
-              _actorUserId,
+              _read,
               _request,
               callback,
               targetProviderRepositoryId,
@@ -369,6 +368,12 @@ const serviceLayer = (input: {
   );
 };
 
+/** The Thread as activation's target read found it. */
+const activationRead = {
+  thread: { threadId, ownerUserId: "user-1", projectId: "project-1" },
+  active: true,
+};
+
 const activate = (
   preparation: WorkspacePreparation,
   layer: ReturnType<typeof serviceLayer>,
@@ -378,7 +383,7 @@ const activate = (
   Effect.runPromise(
     Effect.gen(function* () {
       return yield* (yield* SourceWorkspaceService).activate(
-        threadId,
+        activationRead,
         preparation,
         onPreparationPhase,
         options,
@@ -393,7 +398,7 @@ const prepare = (
   Effect.runPromise(
     Effect.gen(function* () {
       return yield* (yield* SourceWorkspaceService).prepare(
-        threadId,
+        activationRead,
         preparation,
       );
     }).pipe(Effect.provide(layer)),

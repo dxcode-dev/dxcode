@@ -182,6 +182,16 @@ const brokerLayer = (input?: {
   }).pipe(Layer.provide(dependencies));
 };
 
+/** The Thread as an agent command's preflight read it: active. */
+const commandRead = {
+  thread: {
+    threadId: authority.threadId,
+    ownerUserId: authority.actorUserId,
+    projectId: authority.projectId,
+  },
+  active: true,
+};
+
 describe("SourceRuntimeBroker", () => {
   it("audits a pre-mint authority denial without acquiring a credential", async () => {
     const records: SourceAuditRecord[] = [];
@@ -190,8 +200,7 @@ describe("SourceRuntimeBroker", () => {
       Effect.runPromise(
         Effect.gen(function* () {
           return yield* (yield* SourceRuntimeBroker).withCommandEnvironment(
-            authority.threadId,
-            authority.actorUserId,
+            commandRead,
             { operation: "fetch", invocationSource: "agent-command" },
             () => Effect.void,
           );
@@ -232,8 +241,7 @@ describe("SourceRuntimeBroker", () => {
     const result = await Effect.runPromise(
       Effect.gen(function* () {
         return yield* (yield* SourceRuntimeBroker).withCommandEnvironment(
-          authority.threadId,
-          authority.actorUserId,
+          commandRead,
           { operation: "issue-write", invocationSource: "agent-command" },
           callback,
         );
@@ -265,8 +273,7 @@ describe("SourceRuntimeBroker", () => {
       Effect.runPromise(
         Effect.gen(function* () {
           return yield* (yield* SourceRuntimeBroker).withCommandEnvironment(
-            authority.threadId,
-            authority.actorUserId,
+            commandRead,
             { operation: "fetch", invocationSource: "agent-command" },
             callback,
           );
@@ -299,8 +306,7 @@ describe("SourceRuntimeBroker", () => {
       Effect.runPromise(
         Effect.gen(function* () {
           return yield* (yield* SourceRuntimeBroker).withCommandEnvironment(
-            authority.threadId,
-            authority.actorUserId,
+            commandRead,
             { operation: "fetch", invocationSource: "setup-hook" },
             () => Effect.fail(callbackFailure),
           );
@@ -318,8 +324,7 @@ describe("SourceRuntimeBroker", () => {
     const revoke = vi.fn();
     const effect = Effect.gen(function* () {
       return yield* (yield* SourceRuntimeBroker).withCommandEnvironment(
-        authority.threadId,
-        authority.actorUserId,
+        commandRead,
         { operation: "fetch", invocationSource: "resume-hook" },
         () => Effect.never,
       );

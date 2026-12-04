@@ -3,6 +3,7 @@ import {
   channelTakesReplies,
   isStdioMcpServer,
   PLUGIN_PERMISSIONS,
+  PLUGIN_SETTING_TYPES,
   type PluginBundleCode,
   type PluginBundleManifest,
   type PluginCodePermissions,
@@ -165,8 +166,8 @@ const lists = (manifest: Grants) => {
     shell: permissions?.shell === true ? ["run commands in the Orb"] : [],
     // A new required setting asks the installer for something; an optional
     // one does not change what the code may reach.
-    settings: (code?.settings ?? []).flatMap(({ label, required }) =>
-      required ? [label] : [],
+    settings: (code?.settings ?? []).flatMap(({ label, required, type }) =>
+      required ? [`${label} (${PLUGIN_SETTING_TYPES[type].review})`] : [],
     ),
     mcp: [
       ...new Set(

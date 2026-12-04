@@ -21,7 +21,7 @@ import {
 } from "../../src/source-control/runtime-authority.js";
 import { SourceWorkspaceRepositoryD1 } from "../../src/source-control/source-workspace-repository-d1.js";
 import { project, thread } from "./fixtures.js";
-import { runRepositories } from "./runtime.js";
+import { preflightRead, runRepositories } from "./runtime.js";
 
 const now = "2026-08-25T12:00:00.000Z";
 const owner = Schema.decodeUnknownSync(UserId)("source-snapshot-owner");
@@ -212,8 +212,9 @@ describe("immutable Thread source snapshots", () => {
       Effect.runPromise(
         Effect.gen(function* () {
           return yield* (yield* SourceAuthorityRepository).resolve(
-            anonymousThread.id,
-            anonymousOwner,
+            yield* Effect.promise(() =>
+              preflightRead(env.DB, anonymousThread.id),
+            ),
             { operation: "fetch", invocationSource: "agent-command" },
           );
         }).pipe(Effect.provide(SourceAuthorityRepositoryD1(env.DB))),
@@ -374,17 +375,26 @@ describe("immutable Thread source snapshots", () => {
       }),
     );
 
-    const resolveAuthority = (actorUserId: string) =>
+    // `actorUserId` stands for a caller that hands in someone else as the
+    // Thread's owner; the preflight's own read always carries its owner.
+    const resolveAuthority = (actorUserId?: string) =>
       Effect.runPromise(
         Effect.gen(function* () {
+          const read = yield* Effect.promise(() =>
+            preflightRead(env.DB, threadEntity.id),
+          );
           return yield* (yield* SourceAuthorityRepository).resolve(
-            threadEntity.id,
-            actorUserId,
+            actorUserId === undefined
+              ? read
+              : {
+                  ...read,
+                  thread: { ...read.thread, ownerUserId: actorUserId },
+                },
             { operation: "fetch", invocationSource: "agent-command" },
           );
         }).pipe(Effect.provide(SourceAuthorityRepositoryD1(env.DB))),
       );
-    await expect(resolveAuthority(owner)).resolves.toMatchObject({
+    await expect(resolveAuthority()).resolves.toMatchObject({
       provider: "github",
       ownerScope: "personal",
       grantId: "grant-114",
@@ -396,7 +406,7 @@ describe("immutable Thread source snapshots", () => {
     )
       .bind(projectEntity.id)
       .run();
-    await expect(resolveAuthority(owner)).rejects.toMatchObject({
+    await expect(resolveAuthority()).rejects.toMatchObject({
       reason: "stale-snapshot",
     });
     await env.DB.prepare(
@@ -597,7 +607,7 @@ describe("immutable Thread source snapshots", () => {
         "UPDATE github_owner_grant SET status = 'disconnected' WHERE id = 'grant-114'",
       ),
     ]);
-    await expect(resolveAuthority(owner)).rejects.toMatchObject({
+    await expect(resolveAuthority()).rejects.toMatchObject({
       reason: "grant-disconnected",
     });
     const rejectedThread = thread(
@@ -670,7 +680,7 @@ describe("immutable Thread source snapshots", () => {
     ]);
     // A workspace Project may bind its member's personal grant; the lease
     // stays the member's own.
-    await expect(resolveAuthority(owner)).resolves.toMatchObject({
+    await expect(resolveAuthority()).resolves.toMatchObject({
       ownerScope: "personal",
       ownerId: owner,
     });
@@ -682,7 +692,7 @@ describe("immutable Thread source snapshots", () => {
         "UPDATE project_source_authority SET owner_scope = 'workspace', owner_id = 'workspace-115' WHERE project_id = ?",
       ).bind(projectEntity.id),
     ]);
-    await expect(resolveAuthority(owner)).resolves.toMatchObject({
+    await expect(resolveAuthority()).resolves.toMatchObject({
       ownerScope: "workspace",
       ownerId: "workspace-115",
       policyRevision: 0,
@@ -692,7 +702,7 @@ describe("immutable Thread source snapshots", () => {
     )
       .bind(owner)
       .run();
-    await expect(resolveAuthority(owner)).rejects.toMatchObject({
+    await expect(resolveAuthority()).rejects.toMatchObject({
       reason: "policy-denied",
     });
     await env.DB.batch([
@@ -704,7 +714,7 @@ describe("immutable Thread source snapshots", () => {
       ).bind(owner, projectEntity.id),
     ]);
     // A former member's personal grant no longer reaches the workspace Project.
-    await expect(resolveAuthority(owner)).rejects.toMatchObject({
+    await expect(resolveAuthority()).rejects.toMatchObject({
       reason: "source-not-found",
     });
   });

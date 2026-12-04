@@ -427,7 +427,7 @@ Workers AI's OpenAI-compatible endpoint is `https://api.cloudflare.com/client/v4
 
 ## Settings
 
-Values the owner sets after install go in `"settings": [{ "key": "account", "label": "Account ID", "type": "string", "required": true }]` beside `permissions`; code reads them with `await ctx.settings.get()`. Never put a secret in a setting: use `secrets`.
+Values the owner sets after install go in `"settings": [{ "key": "account", "label": "Account ID", "type": "string", "required": true }]` beside `permissions`; code reads them with `await ctx.settings.get()`. A type is `string`, `number`, `boolean`, or `project`: Settings offers a `project` setting the Projects the install reaches (a workspace install, its workspace's), and the code reads the Project's id, or nothing once that Project is deleted, so pass it on as `projectId` when opening a Thread. A `project` setting takes no default. Never put a secret in a setting: use `secrets`.
 
 ## Try it as a draft
 

@@ -898,17 +898,28 @@ const namesFragment = (node) => namesType(node, "Fragment");
 
 /**
  * Branded types only their owner may put on a value: the brand exists only
- * in types, so a cast anywhere else would forge one. A WriteGuard is a grant
- * check source-control/ built (#2967: a branded value only source-control/
- * can build).
+ * in types, so a cast anywhere else would forge one. Each says why only its
+ * owner builds it.
  */
-const BRAND_OWNERS = [{ type: "WriteGuard", owner: "source-control/" }];
+const BRAND_OWNERS = [
+  {
+    type: "WriteGuard",
+    owner: "source-control/",
+    why: "a grant check only source-control/ builds (#2967)",
+  },
+  {
+    type: "SourceThreadRead",
+    owner: "threads/",
+    why: "a Thread read only threads/source-thread.ts builds, so a source-control provider cannot write { thread, active: true } itself (#3042)",
+  },
+];
 
 /**
  * Casts that forge a brand outside its owner: `x as WriteGuard` (also
  * through `unknown`), `<WriteGuard>x`, `x satisfies WriteGuard`, and a value
  * typed WriteGuard straight from `as never`, `as any`, `as unknown`, or
- * `JSON.parse(…)`. Listed as `file:line: type`.
+ * `JSON.parse(…)`; the same for every type in BRAND_OWNERS. Listed as
+ * `file:line: type`.
  */
 const brandForgeries = (ast, sourcePath, path) => {
   const brands = BRAND_OWNERS.filter(
@@ -2811,9 +2822,12 @@ const main = () => {
   }
   if (brandForgeryUses.length > 0) {
     console.error(
-      "These casts forge a brand only its owner may put on a value, whatever the baseline: a WriteGuard is a grant check only source-control/ builds. Call the source-control function that returns one (BRAND_OWNERS, wiki/code-ownership.md):",
+      "These casts forge a brand only its owner may put on a value, whatever the baseline. Call the owner's function that returns one (BRAND_OWNERS, wiki/code-ownership.md):",
     );
     for (const line of brandForgeryUses) console.error(`- ${line}`);
+    for (const { type, owner, why } of BRAND_OWNERS)
+      if (brandForgeryUses.some((line) => line.endsWith(`: ${type}`)))
+        console.error(`A ${type} is ${why}; only ${owner} builds one.`);
     process.exit(1);
   }
   if (forbiddenNameUses.length > 0) {

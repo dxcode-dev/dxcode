@@ -286,7 +286,41 @@ export interface PluginHostDependencies {
    * where the call's dependencies are, from the environment's D1.
    */
   readonly store?: Layer.Layer<PluginStore>;
+  /**
+   * The call reaches only the install's own storage and settings, whatever
+   * its manifest grants: every grant is off, and dx refuses every other
+   * operation (`STORAGE_ONLY_OPERATIONS`). A hook whose run must have no
+   * side effects sets it, such as `changes.prompt`, which a GET runs.
+   */
+  readonly storageOnly?: boolean;
 }
+
+/** The operations a `storageOnly` call may make. */
+const STORAGE_ONLY_OPERATIONS: ReadonlySet<unknown> = new Set([
+  "storage.get",
+  "storage.set",
+  "storage.delete",
+  "storage.list",
+  "settings.get",
+  // Core's own log lines about the call; nothing leaves dx.
+  "log",
+]);
+
+/** No grant: a `storageOnly` call's. */
+const NO_GRANTS: PluginCallGrants = {
+  network: false,
+  secrets: false,
+  tools: false,
+  ai: false,
+  prompt: false,
+  notify: false,
+  quickActions: false,
+  threads: false,
+  shell: false,
+  threadRead: false,
+  threadPost: false,
+  agents: false,
+};
 
 /**
  * The Threads service a plugin call uses: its caller's, or one for it.
@@ -315,6 +349,17 @@ export const pluginCallMs = (
 ): number => pluginCallLimitMs(dependencies.install.scope);
 
 export const pluginCallInfo = (
+  dependencies: PluginHostDependencies,
+): PluginCallInfo => {
+  const info = grantedCallInfo(dependencies);
+  if (dependencies.storageOnly !== true) return info;
+  // Nothing beyond its own storage and settings, so no other host either.
+  const { hosts: _hosts, ...rest } = info;
+  return { ...rest, grants: NO_GRANTS };
+};
+
+/** What the manifest grants the call, where it runs. */
+const grantedCallInfo = (
   dependencies: PluginHostDependencies,
 ): PluginCallInfo => {
   const { permissions } = dependencies.install.code;
@@ -477,6 +522,8 @@ export class PluginHost extends RpcTarget {
   readonly #waiting = new Set<string>();
   /** Set from the moment a prompt is asked until it resolves. */
   #asking = false;
+  /** A `storageOnly` call's refusal is audited, once. */
+  #refusedBeyondStorage = false;
 
   /**
    * Every operation the plugin's code calls, by its name in the operation
@@ -495,6 +542,23 @@ export class PluginHost extends RpcTarget {
         message: "This plugin call has ended; dx no longer serves it.",
       } as const;
     const dependencies = this.#check();
+    if (
+      dependencies.storageOnly === true &&
+      !STORAGE_ONLY_OPERATIONS.has(name)
+    ) {
+      // One row per call, so a handler that loops writes one.
+      if (!this.#refusedBeyondStorage) {
+        this.#refusedBeyondStorage = true;
+        await this.#audit(String(name).slice(0, 64), "rejected", {
+          reason: "storage only",
+        });
+      }
+      return {
+        refused: "wrong_context",
+        message:
+          "This call reaches only the plugin's own storage and settings, whatever its manifest grants.",
+      } as const;
+    }
     return dispatchPluginOperation(
       {
         // QuickJS and the Orb host say where the code runs; a Dynamic

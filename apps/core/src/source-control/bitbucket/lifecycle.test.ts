@@ -272,6 +272,27 @@ const seedThread = (sqlite: DatabaseSync, connectionId: string) => {
 };
 
 /**
+ * The Thread as an agent command's preflight reads it in this request
+ * (execution/command-preflight.ts): its owner, Project, and whether it is
+ * active. Source control reads no `threads` row; the caller hands this in.
+ */
+const preflight = (sqlite: DatabaseSync) => {
+  const row = sqlite
+    .prepare(
+      "SELECT lifecycle_state, owner_user_id, project_id FROM threads WHERE id = ?",
+    )
+    .get(threadId);
+  return {
+    thread: {
+      threadId,
+      ownerUserId: String(row?.owner_user_id ?? userId),
+      projectId: String(row?.project_id ?? projectId),
+    },
+    active: row?.lifecycle_state === "active",
+  };
+};
+
+/**
  * A run start as activation makes it: the Thread's owner and Project when it
  * is active, read beside source control's own read.
  */
@@ -870,7 +891,7 @@ describe("Bitbucket OAuth and source lifecycle with migrated SQLite", () => {
     seedThread(f.sqlite, row.id);
     vi.stubGlobal("fetch", f.fetcher);
     expect(
-      await readBitbucketThreadAuthority(f.db, threadId, userId),
+      await readBitbucketThreadAuthority(f.db, preflight(f.sqlite)),
     ).toMatchObject({ grantId: row.id });
     const app = new Hono<AppEnv>();
     app.route("/api/source/bitbucket/git", bitbucketGitGatewayRoutes);
@@ -878,8 +899,7 @@ describe("Bitbucket OAuth and source lifecycle with migrated SQLite", () => {
       bitbucketRuntimeBroker(f.db, {
         ...bindings,
       }).withCommandEnvironment(
-        threadId,
-        userId,
+        preflight(f.sqlite),
         { operation: "fetch", invocationSource: "checkout" },
         (environment) =>
           Effect.promise(async () => {
@@ -962,8 +982,7 @@ describe("Bitbucket OAuth and source lifecycle with migrated SQLite", () => {
         bitbucketRuntimeBroker(f.db, {
           ...bindings,
         }).withCommandEnvironment(
-          threadId,
-          userId,
+          preflight(f.sqlite),
           { operation: "fetch", invocationSource: "checkout" },
           () => Effect.void,
         ),
@@ -1044,8 +1063,7 @@ describe("Bitbucket OAuth and source lifecycle with migrated SQLite", () => {
       const runCommand = () =>
         Effect.runPromise(
           bitbucketRuntimeBroker(f.db, { ...bindings }).withCommandEnvironment(
-            threadId,
-            userId,
+            preflight(f.sqlite),
             { operation: "fetch", invocationSource: "checkout" },
             () => Effect.void,
           ),
@@ -1224,8 +1242,7 @@ describe("Bitbucket OAuth and source lifecycle with migrated SQLite", () => {
         bitbucketRuntimeBroker(f.db, {
           ...bindings,
         }).withCommandEnvironment(
-          threadId,
-          userId,
+          preflight(f.sqlite),
           { operation: "fetch", invocationSource: "checkout" },
           (environment) => {
             leaseToken = environment.DX_BITBUCKET_GIT_TOKEN;
@@ -1285,8 +1302,7 @@ describe("Bitbucket OAuth and source lifecycle with migrated SQLite", () => {
       bitbucketRuntimeBroker(f.db, {
         ...bindings,
       }).withCommandEnvironment(
-        threadId,
-        userId,
+        preflight(f.sqlite),
         {
           operation: "contents-push",
           targetBranch: "feature",
@@ -1381,8 +1397,7 @@ describe("Bitbucket OAuth and source lifecycle with migrated SQLite", () => {
     await expect(
       Effect.runPromise(
         bitbucketRuntimeBroker(f.db, { ...bindings }).withCommandEnvironment(
-          threadId,
-          userId,
+          preflight(f.sqlite),
           { operation: "contents-push", invocationSource: "git-helper" },
           (environment) => Effect.succeed(environment),
         ),

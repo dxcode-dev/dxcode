@@ -58,6 +58,7 @@ import type {
   ProviderErrorDescription,
   SourceControlProvider,
   SourceThread,
+  SourceThreadRead,
 } from "./provider.js";
 import {
   createSourceControlRegistry,
@@ -504,6 +505,7 @@ export type {
   SettingsConnection,
   SourceOwner,
   SourceThread,
+  SourceThreadRead,
   ThreadGitHost,
 };
 export {

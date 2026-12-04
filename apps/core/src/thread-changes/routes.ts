@@ -416,9 +416,14 @@ threadChangesRoutes.get("/:threadId/changes/ship", async (context) => {
     const baseBranch = row.default_branch ?? undefined;
     // Installed plugins that handle changes.prompt may rewrite it; the pane
     // then shows the prompt and who changed it before anything is sent.
+    // A member who asks is the plugins' caller and their audit's actor.
+    const asker = (context.get("actor") ?? context.get("principal"))?.userId;
     const shaped = await applyChangesPromptPlugins(context.env, db, {
       threadId,
       ownerUserId: row.owner_user_id,
+      ...(asker === undefined || asker === row.owner_user_id
+        ? {}
+        : { actorUserId: asker }),
       action: row.ship_behavior,
       ...(baseBranch === undefined ? {} : { baseBranch }),
       prompt: shipPromptFor(configuration, baseBranch),

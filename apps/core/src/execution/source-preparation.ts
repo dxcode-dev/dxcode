@@ -8,7 +8,10 @@ import {
   SourceRuntimeBroker,
   type SourceRuntimeBrokerShape,
 } from "../source-control/runtime.js";
-import type { SourceControlShape } from "../source-control/source-control.js";
+import type {
+  SourceControlShape,
+  SourceThreadRead,
+} from "../source-control/source-control.js";
 import {
   type SourceWorkspaceAssetVerification,
   type SourceWorkspaceDiskOptions,
@@ -47,16 +50,14 @@ export const sourceWorkspaceLayer = (
   );
   const deferredBroker = SourceRuntimeBroker.of({
     withCommandEnvironment: (
-      threadId,
-      actorUserId,
+      read,
       request,
       callback,
       targetProviderRepositoryId,
     ) =>
       Effect.gen(function* () {
         return yield* (yield* SourceRuntimeBroker).withCommandEnvironment(
-          threadId,
-          actorUserId,
+          read,
           request,
           callback,
           targetProviderRepositoryId,
@@ -116,6 +117,12 @@ export const activateSourceWorkspace = async (
   sourceControl: SourceControlShape,
   db: D1Database,
   threadId: string,
+  /**
+   * The Thread as activation read it (owner, Project, whether it is active),
+   * for the preparation's credentialed steps; undefined when it is not a
+   * Thread this activation read.
+   */
+  thread: Promise<SourceThreadRead | undefined>,
   sandbox: Parameters<typeof workspacePreparationFor>[0],
   runThreadHooks = true,
   options?: SourceWorkspaceRuntimeOptions,
@@ -125,6 +132,8 @@ export const activateSourceWorkspace = async (
   disk?: SourceWorkspaceDiskOptions,
   source?: ReturnType<typeof readSourceWorkspace>,
 ) => {
+  // Awaited after the steps below; a failure before then leaves it handled.
+  thread.catch(() => undefined);
   // The source read tells whether the Project's repository files still
   // need importing, so an imported Project costs activation nothing more.
   // A read from before an import that saved scripts lacks them: read again.
@@ -143,16 +152,18 @@ export const activateSourceWorkspace = async (
         : read;
   }
   const preparation = workspacePreparationFor(sandbox);
+  const read = await thread;
+  if (read === undefined) throw new Error("Thread is not active.");
   return prepareWithDiskRecovery(threadId, preparation, disk, (attemptDisk) =>
     Effect.runPromise(
       Effect.gen(function* () {
         const service = yield* SourceWorkspaceService;
         return yield* runThreadHooks
-          ? service.activate(threadId, preparation, onPreparationPhase, {
+          ? service.activate(read, preparation, onPreparationPhase, {
               ...(attemptDisk === undefined ? {} : { disk: attemptDisk }),
               ...(source === undefined ? {} : { source }),
             })
-          : service.prepare(threadId, preparation, attemptDisk);
+          : service.prepare(read, preparation, attemptDisk);
       }).pipe(
         Effect.provide(sourceWorkspaceLayer(sourceControl, options).activation),
       ),
@@ -556,12 +567,11 @@ export const withSourceRuntimeAdmission = (
           );
         }).pipe(Effect.provide(runtimeLayer)),
       ),
-    (threadId, source, request, callback) =>
+    (read, request, callback) =>
       Effect.runPromise(
         Effect.gen(function* () {
           return yield* (yield* SourceRuntimeBroker).withCommandEnvironment(
-            threadId,
-            source.actorUserId,
+            read,
             request,
             (environment) => Effect.promise(() => callback(environment)),
           );

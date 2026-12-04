@@ -7,6 +7,7 @@ import {
   environmentRevisionStatements,
   resolveExecutionEnvironmentRevision,
 } from "../settings/environment-variables/execution.js";
+import { recordCommandThread } from "./command-thread.js";
 
 /** How long an authorization's revision stands in for a command's own read. */
 const AUTHORIZED_REVISION_MS = 2_000;
@@ -44,17 +45,36 @@ export const authorizeActiveThread = async (
   );
   const [lifecycle, ...rest] = await db.batch([
     db
-      .prepare("SELECT lifecycle_state FROM threads WHERE id = ? LIMIT 1")
+      .prepare(
+        "SELECT lifecycle_state, owner_user_id, project_id FROM threads WHERE id = ? LIMIT 1",
+      )
       .bind(threadId),
     ...revisionStatements,
     ...also,
   ]);
   const revision = rest.slice(0, revisionStatements.length);
   const row = lifecycle?.results[0] as
-    | { readonly lifecycle_state?: unknown }
+    | {
+        readonly lifecycle_state?: unknown;
+        readonly owner_user_id?: unknown;
+        readonly project_id?: unknown;
+      }
     | undefined;
   if (row?.lifecycle_state !== "active")
     throw new Error("Thread is not active.");
+  // A command's source admission takes the Thread from this read.
+  if (
+    typeof row.owner_user_id === "string" &&
+    typeof row.project_id === "string"
+  )
+    recordCommandThread({
+      thread: {
+        threadId,
+        ownerUserId: row.owner_user_id,
+        projectId: row.project_id,
+      },
+      active: true,
+    });
   try {
     const now = Date.now();
     for (const [id, entry] of authorizedRevisions)

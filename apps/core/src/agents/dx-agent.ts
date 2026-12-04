@@ -130,7 +130,7 @@ import {
   withPluginWorkspaceToolEvents,
 } from "../plugins/worker-host/agent.js";
 import {
-  MAX_CODE_PLUGINS_PER_THREAD,
+  capThreadCodePlugins,
   type ResolvedCodePlugin,
 } from "../plugins/worker-host/resolve.js";
 import { threadPortalPrompt } from "../portals/prompt.js";
@@ -292,10 +292,10 @@ const codePluginRuntime = (
   const installed =
     fresh === undefined
       ? submitted
-      : [
+      : capThreadCodePlugins(threadId, [
           ...fresh.plugins,
           ...submitted.filter(({ scope }) => scope === "repository"),
-        ];
+        ]);
   const plugins = withThreadDrafts(drafts, installed);
   const ownerUserId =
     resolved?.ownerUserId ?? fresh?.ownerUserId ?? drafts[0]?.targetId;
@@ -1600,11 +1600,12 @@ DxAgent.resolvePromptData = async (
       startedActivations.delete(context.instanceId);
     throw error;
   });
-  // Installed plugins first, then the repository's: the gate order.
-  const codePluginList = [
+  // Installed plugins first, then the repository's: the gate order. Gates
+  // take the Thread's places first, and one with no place refuses calls.
+  const codePluginList = capThreadCodePlugins(context.instanceId, [
     ...(installedCodePlugins?.plugins ?? []),
     ...(repositoryPlugins?.code ?? []),
-  ].slice(0, MAX_CODE_PLUGINS_PER_THREAD);
+  ]);
   const codeOwner =
     installedCodePlugins?.ownerUserId ?? repositoryPlugins?.ownerUserId;
   const codePlugins =

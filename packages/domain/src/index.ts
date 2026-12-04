@@ -742,6 +742,14 @@ export {
 } from "./settings/plugin-bundle.js";
 export { stdioCommandLine } from "./settings/plugin-bundle-command.js";
 export {
+  MAX_PLUGIN_SETTING_TEXT,
+  PLUGIN_SETTING_TYPE_NAMES,
+  PLUGIN_SETTING_TYPES,
+  type PluginSettingType,
+  pluginSettingAccepts,
+  pluginSettingTypeList,
+} from "./settings/plugin-setting-types.js";
+export {
   listInWords,
   type PluginCapability,
   type PluginCapabilityInput,

@@ -4,8 +4,12 @@ import type {
   SourceWorkspaceRecord,
 } from "@dx/domain";
 import type { Sandbox, SandboxFactory } from "@flue/runtime";
-import { sourceControlFacts } from "../../source-control/source-control.js";
+import {
+  type SourceThreadRead,
+  sourceControlFacts,
+} from "../../source-control/source-control.js";
 import { DX_GIT_CONFIG_GLOBAL } from "../../source-control/workspace-assets.js";
+import { commandThread } from "../command-thread.js";
 
 interface TrustedSourceCommand {
   readonly kind: "source";
@@ -169,10 +173,10 @@ const assertNoAuthenticationResidue = async (sandbox: Sandbox) => {
 
 const decorate = (
   sandbox: Sandbox,
-  _threadId: string,
+  threadId: string,
   resolveSource: () => Promise<SourceWorkspaceRecord>,
   withLease: <A>(
-    source: SourceWorkspaceRecord,
+    read: SourceThreadRead,
     request: SourceOperationRequestType,
     callback: (environment: Readonly<Record<string, string>>) => Promise<A>,
   ) => Promise<A>,
@@ -195,10 +199,19 @@ const decorate = (
         });
       // Semantic source tools run their provider CLI calls with an
       // operation-scoped, callback-bounded lease.
+      // The Thread this command's preflight read, owner, Project, and
+      // whether it is active: a source command outside an authorized
+      // command gets no credential.
+      const read = commandThread();
+      if (read === undefined || !read.active)
+        throw new Error("Source command denied: the Thread is not active.");
+      // The read is this sandbox's own Thread's, never another's.
+      if (read.thread.threadId !== threadId)
+        throw new Error("Source command denied: another Thread's read.");
       const source = await resolveSource();
       if (source.snapshot === undefined)
         throw new Error("Source command denied: source authority unavailable.");
-      return withLease(source, trusted.request, async (lease) => {
+      return withLease(read, trusted.request, async (lease) => {
         const secrets = Object.entries(lease)
           .filter(([key, value]) => key.includes("TOKEN") && value.length > 0)
           .map(([, value]) => value);
@@ -251,8 +264,7 @@ export const withSourceCommandAdmission = (
   factory: SandboxFactory,
   resolveSource: (threadId: string) => Promise<SourceWorkspaceRecord>,
   withLease: <A>(
-    threadId: string,
-    source: SourceWorkspaceRecord,
+    read: SourceThreadRead,
     request: SourceOperationRequestType,
     callback: (environment: Readonly<Record<string, string>>) => Promise<A>,
   ) => Promise<A>,
@@ -262,7 +274,7 @@ export const withSourceCommandAdmission = (
       await factory.createSandbox({ id }),
       id,
       () => resolveSource(id),
-      (source, request, callback) => withLease(id, source, request, callback),
+      withLease,
     ),
   ...(factory.tools === undefined ? {} : { tools: factory.tools }),
 });

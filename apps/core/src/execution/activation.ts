@@ -46,6 +46,7 @@ import { withExecutionEnvironment } from "../settings/environment-variables/sand
 import type {
   SourceControlShape,
   SourceThread,
+  SourceThreadRead,
 } from "../source-control/source-control.js";
 import {
   SOURCE_WORKSPACE_CWD,
@@ -81,6 +82,11 @@ import {
   authorizeActiveThread,
   commandEnvironmentRevision,
 } from "./command-preflight.js";
+import {
+  commandThread,
+  recordCommandThread,
+  runWithCommandThread,
+} from "./command-thread.js";
 import { rememberDxFilesSandbox } from "./dx-files-sandbox.js";
 import {
   dxdGuestClient,
@@ -299,13 +305,17 @@ export const withCommandActivity = (
     const sandbox = await factory.createSandbox(request);
     // A command in a tool call that shares one lease is part of that call
     // from its authorization on (see `withOneCommandLease`).
+    // The command's authorization reads the Thread; its source admission
+    // takes that read (`commandThread`), within this command only.
     const admitted = <A>(kind: SandboxCommandKind, run: () => Promise<A>) =>
-      joinCommandScope(async () => {
-        const lease = await authorizeCommand(kind);
-        return lease === undefined || lease === null
-          ? run()
-          : runWithCommandLease(lease, run);
-      });
+      joinCommandScope(() =>
+        runWithCommandThread(async () => {
+          const lease = await authorizeCommand(kind);
+          return lease === undefined || lease === null
+            ? run()
+            : runWithCommandLease(lease, run);
+        }),
+      );
     return {
       ...sandbox,
       exec: (command, options) =>
@@ -545,6 +555,52 @@ const contextRunStartThread = (
   context.owner !== undefined && context.thread !== undefined
     ? Promise.resolve(runStartThread(threadId, context))
     : activeSourceThread(db, threadId);
+
+/**
+ * The Thread as a source preparation's credentialed steps take it: owner,
+ * Project, and whether it was active, from the context's target read (else
+ * one read, beside the rest). Undefined for no Thread.
+ */
+const contextSourceThreadRead = async (
+  db: D1Database,
+  threadId: string,
+  context: ExecutionContext,
+  /** The latest Orb start's own read (`authorizeThreadRead`), preferred. */
+  authorized?: SourceThreadRead,
+): Promise<SourceThreadRead | undefined> => {
+  if (authorized !== undefined) return authorized;
+  if (context.owner !== undefined && context.thread !== undefined)
+    return {
+      thread: {
+        threadId,
+        ownerUserId: context.owner.userId,
+        projectId: context.thread.projectId,
+      },
+      active: context.thread.active,
+    };
+  const thread = await activeSourceThread(db, threadId);
+  return thread === undefined ? undefined : { thread, active: true };
+};
+
+/**
+ * `assertThreadActive`, answering the Thread as it read it (owner, Project,
+ * active) for the source preparation that follows: the read an Orb start's
+ * `authorize` makes just before the Orb starts, later than the target read.
+ * Undefined for a plugin Orb. No statement of its own.
+ */
+const authorizeThreadRead = async (
+  db: D1Database,
+  threadId: string,
+): Promise<SourceThreadRead | undefined> => {
+  const read = await runWithCommandThread(async () => {
+    await assertThreadActive(db, threadId);
+    return commandThread();
+  });
+  // A command authorized by this check (`withCommandActivity` without
+  // Changes) hands the same read to its source admission.
+  if (read !== undefined) recordCommandThread(read);
+  return read;
+};
 
 /** Starts a run's checks from the deployment's D1, beside its target read. */
 export const admitExecutionRun = (
@@ -963,8 +1019,16 @@ const activationFor =
             id,
             contextRunStartThread(db, id, context),
           ));
+      // Each Orb start or resume reads the Thread again; the source
+      // preparation after it takes the latest read, so its credentials
+      // follow a read made just before the Orb opened.
+      let authorizedRead: SourceThreadRead | undefined;
       const authorize = async () => {
-        await Promise.all([assertThreadActive(db, id), admission?.admitted]);
+        const [read] = await Promise.all([
+          authorizeThreadRead(db, id),
+          admission?.admitted,
+        ]);
+        authorizedRead = read ?? authorizedRead;
       };
       const publish = statusPublications();
       const reportPreparation = (status: string | null) =>
@@ -1091,6 +1155,7 @@ const activationFor =
                   deployment.sourceControl(),
                   db,
                   id,
+                  contextSourceThreadRead(db, id, context, authorizedRead),
                   handle.guest,
                   // A runner runs none of the repository's setup hooks.
                   handle.hostMachine !== true,
@@ -1472,10 +1537,16 @@ const activationFor =
       const admitted = admission ?? assertThreadActive(db, input.threadId);
       admitted.catch(() => undefined);
       let authorized = false;
-      const authorize = () => {
-        if (authorized) return assertThreadActive(db, input.threadId);
-        authorized = true;
-        return admitted;
+      // A retry's own read, which the source preparation then prefers; the
+      // first check is the one started beside the target read.
+      let authorizedRead: SourceThreadRead | undefined;
+      const authorize = async () => {
+        if (!authorized) {
+          authorized = true;
+          return admitted;
+        }
+        authorizedRead =
+          (await authorizeThreadRead(db, input.threadId)) ?? authorizedRead;
       };
       let stage: DaemonInstallationStage = "workspace";
       try {
@@ -1555,6 +1626,12 @@ const activationFor =
                 deployment.sourceControl(),
                 db,
                 input.threadId,
+                contextSourceThreadRead(
+                  db,
+                  input.threadId,
+                  context,
+                  authorizedRead,
+                ),
                 target.guest,
                 false,
                 source,

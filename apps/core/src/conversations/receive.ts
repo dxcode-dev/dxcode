@@ -12,6 +12,7 @@ import {
 } from "@dxcode/plugin-api";
 import { Effect, Result } from "effect";
 import { conversationLogger } from "../logging.js";
+import { installReachedProjects } from "../projects/reach/reach.js";
 import type {
   LinkedAccountsShape,
   LinkedAccountsUnavailable,
@@ -433,8 +434,8 @@ const threadClosed = async (
 };
 
 /**
- * Whether a new Thread may open in `projectId`: a Project of a workspace
- * install's own workspace, or the sender's personal Project for a personal
+ * Whether a new Thread may open in `projectId`: a Project the install
+ * reaches (`projects/reach/reach.ts`), the sender's own for a personal
  * install. A plugin names the Project, so it may not reach one in another
  * workspace the sender also belongs to.
  */
@@ -443,19 +444,17 @@ const projectReachable = async (
   install: ReceivingInstall,
   sender: string,
   projectId: string,
-) => {
-  const project = await db
-    .prepare(
-      `SELECT owner_user_id, workspace_id FROM projects
-        WHERE id = ?1 AND deleted_at IS NULL`,
+) =>
+  (
+    await installReachedProjects(
+      db,
+      {
+        scope: install.scope,
+        id: install.scope === "workspace" ? install.targetId : sender,
+      },
+      [projectId],
     )
-    .bind(projectId)
-    .first<{ owner_user_id: string; workspace_id: string | null }>();
-  if (project === null) return false;
-  return install.scope === "workspace"
-    ? project.workspace_id === install.targetId
-    : project.workspace_id === null && project.owner_user_id === sender;
-};
+  ).has(projectId);
 
 /**
  * The Project a new Thread opens in: the one `projectName` names, which
