@@ -327,7 +327,7 @@ function SettingsFields({
         <span>Settings</span>
       </h3>
       <p className="plugin-bundle-help">
-        Anyone who can see this plugin can read these values; keep secrets in
+        Only those who can change this plugin see these values; keep secrets in
         Secrets &amp; Env Vars.
       </p>
       <form
@@ -351,8 +351,8 @@ function SettingsFields({
             setSaved(false);
             setDraft((current) => ({ ...current, [setting.key]: next }));
           };
-          // Only those who may change the plugin see a Project's or a
-          // list's value and choices; others see the setting and a count.
+          // Only those who may change the plugin see any setting's value;
+          // others see its label, and a list's row count.
           if (setting.restricted === true)
             return (
               <SettingsRow

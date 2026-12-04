@@ -37,13 +37,13 @@ const namesProjects = (setting: PluginCodeSetting) =>
   );
 
 /**
- * The install's settings as `viewer` may see them. Whoever may list the
- * plugin reads its text, number, and switch values; only a person who may
- * change it (`manages`) gets a Project's or a list's value, the Projects
- * to pick from, and a list's places, which the plugin is asked for here.
- * Others get such a setting's name and, for a list, how many rows it holds.
- * Example: a workspace member sees "Channels · 4 rows"; an admin sees
- * `#oncall (private) · Project: api-server`.
+ * The install's settings as `viewer` may see them. Only a person who may
+ * change the plugin (`manages`) gets values, defaults, the Projects to pick
+ * from, and a list's places, which the plugin is asked for here. Anyone
+ * else who may list the plugin gets each setting's key, label, and type,
+ * and a list's row count. Example: a workspace member sees
+ * "Channels · 4 rows"; an admin sees `#oncall (private) · Project:
+ * api-server`.
  */
 export const readPluginSettings = async (
   db: D1Database,
@@ -96,15 +96,17 @@ export const readPluginSettings = async (
       ...(setting.default === undefined ? {} : { default: setting.default }),
       ...(value === undefined ? {} : { value: value as SettingValue }),
     };
-    // A list's rows are places (private channel ids among them), whatever
-    // its columns hold.
-    if (
-      !viewer.manages &&
-      (setting.type === "list" || namesProjects(setting))
-    ) {
-      const { value: _hidden, ...named } = base;
+    // A setting's value goes only to someone who may change the plugin
+    // (architecture Thread, 12-04): any type may hold what members should
+    // not see, such as private channel ids in text. Others get its key,
+    // label, and type, and a list's row count. Example: a member sees
+    // "Project per channel" and "Channels · 4 rows", no ids.
+    if (!viewer.manages)
       return {
-        ...named,
+        key: setting.key,
+        label: setting.label,
+        type: setting.type,
+        required: setting.required,
         restricted: true,
         ...(setting.type === "list"
           ? {
@@ -114,7 +116,6 @@ export const readPluginSettings = async (
             }
           : {}),
       };
-    }
     if (setting.type === "project") return { ...base, options };
     if (setting.type !== "list") return base;
     const listed = places.get(setting.places ?? "");

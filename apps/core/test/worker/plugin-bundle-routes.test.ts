@@ -1334,7 +1334,7 @@ describe("plugin bundle routes with D1", () => {
     ).toEqual({ n: 0 });
   });
 
-  it("keeps a workspace plugin's Projects, list rows, and places to its admins; a member sees each such setting's name and a count", async () => {
+  it("keeps every setting's value to a workspace plugin's admins, whatever its type; a member sees each setting's key, label, and type, and a list's row count", async () => {
     const admin = await signup("bundle-places-admin@example.com");
     const member = await signup("bundle-places-member@example.com");
     const at = "2026-12-04T00:00:00.000Z";
@@ -1382,6 +1382,8 @@ describe("plugin bundle routes with D1", () => {
                   type: "string",
                   default: "summary",
                 },
+                { key: "limit", label: "Limit", type: "number", default: 3 },
+                { key: "strict", label: "Strict", type: "boolean" },
                 { key: "home", label: "Home", type: "project" },
                 {
                   key: "channels",
@@ -1424,6 +1426,9 @@ describe("plugin bundle routes with D1", () => {
       method: "PUT",
       json: {
         values: {
+          updates: "full",
+          limit: 7,
+          strict: true,
           home: project,
           channels: { C_ONCALL: { project }, C_INFRA: { project } },
           watched: { C_PRIVATE_WATCH: { on: true } },
@@ -1450,51 +1455,49 @@ describe("plugin bundle routes with D1", () => {
         }>()
       ).data.settings;
 
-    // The admin sees values and the Projects to pick from.
+    // The admin sees every value and the Projects to pick from.
     const byAdmin = await read(admin.cookie);
+    expect(
+      Object.fromEntries(byAdmin.map(({ key, value }) => [key, value])),
+    ).toEqual({
+      updates: "full",
+      limit: 7,
+      strict: true,
+      home: project,
+      channels: { C_INFRA: { project }, C_ONCALL: { project } },
+      watched: { C_PRIVATE_WATCH: { on: true } },
+    });
     expect(byAdmin.find(({ key }) => key === "home")?.value).toBe(project);
     expect(
       JSON.stringify(byAdmin.find(({ key }) => key === "channels")?.columns),
     ).toContain("secret-incident");
 
-    // A member sees text settings, and for the others only their names and
-    // how many rows a list holds: no Project names, no ids, no places.
+    // A member sees each setting's key, label, and type, and how many rows a
+    // list holds: no value of any type, no default, no choices, no places.
     const byMember = await read(member.cookie);
     expect(JSON.stringify(byMember)).not.toContain("secret-incident");
     expect(JSON.stringify(byMember)).not.toContain(project);
     expect(JSON.stringify(byMember)).not.toContain("C_ONCALL");
     expect(JSON.stringify(byMember)).not.toContain("C_PRIVATE_WATCH");
+    for (const setting of byMember)
+      for (const hidden of ["value", "default", "options", "columns", "rows"])
+        expect(Object.keys(setting), `${setting.key} ${hidden}`).not.toContain(
+          hidden,
+        );
+    const named = (key: string, label: string, type: string) => ({
+      key,
+      label,
+      type,
+      required: false,
+      restricted: true,
+    });
     expect(byMember).toEqual([
-      {
-        key: "updates",
-        label: "Replies",
-        type: "string",
-        required: false,
-        default: "summary",
-      },
-      {
-        key: "home",
-        label: "Home",
-        type: "project",
-        required: false,
-        restricted: true,
-      },
-      {
-        key: "channels",
-        label: "Channels",
-        type: "list",
-        required: false,
-        restricted: true,
-        count: 2,
-      },
-      {
-        key: "watched",
-        label: "Watched",
-        type: "list",
-        required: false,
-        restricted: true,
-        count: 1,
-      },
+      named("updates", "Replies", "string"),
+      named("limit", "Limit", "number"),
+      named("strict", "Strict", "boolean"),
+      named("home", "Home", "project"),
+      { ...named("channels", "Channels", "list"), count: 2 },
+      { ...named("watched", "Watched", "list"), count: 1 },
     ]);
     // And may not change them.
     const refused = await call(settings, member.cookie, {
