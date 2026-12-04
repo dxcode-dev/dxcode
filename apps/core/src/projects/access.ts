@@ -157,37 +157,55 @@ export const projectViewerAccessWithCollaborators = async (
 
 /**
  * The live Projects a message's Project name picks among: those of one
- * workspace (`workspaceId`) while the user is its active member, or the
- * user's private ones (null): what a new Thread's owner reaches, as
- * `threadProjectReachableSql` says. A
- * name equal to `name`, ignoring case, is the only answer when there is
- * one; otherwise every name containing it, in name order, at most `limit`.
- * Names are unique ignoring case within each of those sets, so an equal
- * name is one Project.
+ * workspace (`workspaceId`) while the user is its active member, the
+ * user's private ones (null), or both (`workspaceId` with `privateToo`, for
+ * a direct message to a workspace's install): what a new Thread's owner
+ * reaches, as `threadProjectReachableSql` says. A name equal to `name`,
+ * ignoring case, is the only answer when there is one; otherwise every
+ * name containing it, in name order, at most `limit`. Names are unique
+ * ignoring case within each of those sets (a unique index per owner's
+ * private Projects and per workspace), so an equal name is one Project per
+ * set. With `privateToo` the user's own wins a name both sets have (the
+ * architecture Thread's decision of 12-04): the equal name answers only
+ * it, and a name containing the text is listed once, as the user's own,
+ * since naming it then opens that one.
  *
  * Example: in a workspace with `web-app`, `web-site`, and `api`, `web`
- * answers both `web-…` Projects, `API` answers `api`, and `docs` nothing.
+ * answers both `web-…` Projects, `API` answers `api`, and `docs` nothing;
+ * with `privateToo` and a private `api`, `api` answers the private one.
  */
 export const projectsNamed = async (
   db: D1Database,
   query: {
     readonly userId: string;
     readonly workspaceId: string | null;
+    readonly privateToo?: boolean;
     readonly name: string;
     readonly limit: number;
   },
 ): Promise<ReadonlyArray<{ readonly id: string; readonly name: string }>> => {
+  const sets = [
+    ...(query.workspaceId === null
+      ? []
+      : [`project.workspace_id = ?2 AND ${activeMemberSql("?2", "?1")}`]),
+    ...(query.workspaceId === null || query.privateToo === true
+      ? ["project.workspace_id IS NULL AND project.owner_user_id = ?1"]
+      : []),
+  ];
+  // One indexed SELECT per set, so neither reads the whole table.
   const among = (match: string) =>
-    `SELECT project.id, project.name FROM projects AS project
-      WHERE ${
-        query.workspaceId === null
-          ? "project.workspace_id IS NULL AND project.owner_user_id = ?1"
-          : `project.workspace_id = ?2 AND ${activeMemberSql("?2", "?1")}`
-      }
-        AND project.deleted_at IS NULL
-        AND project.name != ?3
-        AND ${match}
-      ORDER BY project.name COLLATE NOCASE, project.id
+    `SELECT id, name, private FROM (${sets
+      .map(
+        (set) => `SELECT project.id, project.name,
+                         project.workspace_id IS NULL AS private
+                    FROM projects AS project
+                   WHERE ${set}
+                     AND project.deleted_at IS NULL
+                     AND project.name != ?3
+                     AND ${match}`,
+      )
+      .join(" UNION ALL ")})
+      ORDER BY name COLLATE NOCASE, private DESC, id
       LIMIT ?5`;
   const find = (match: string, text: string) =>
     db
@@ -200,7 +218,18 @@ export const projectsNamed = async (
         query.limit,
       )
       .all<{ id: string; name: string }>()
-      .then(({ results }) => results);
+      .then(({ results }) => {
+        // The user's own comes first of two that read the same, and wins.
+        const seen = new Set<string>();
+        return results
+          .filter((row) => {
+            const key = row.name.toLowerCase();
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+          })
+          .map(({ id, name }) => ({ id, name }));
+      });
   const equal = await find("project.name = ?4 COLLATE NOCASE", query.name);
   if (equal.length > 0) return equal;
   // LIKE ignores ASCII case; its wildcards in the name are literal.

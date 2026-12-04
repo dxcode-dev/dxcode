@@ -129,13 +129,15 @@ export interface ReceiveHandles extends DeliveryHandles {
   ) => Promise<"contribute" | "view" | undefined>;
   /**
    * The Projects a message's `projectName` picks among, from projects/
-   * (`projectsNamed`): live ones of `workspaceId`, or the sender's private
-   * ones (null), that the sender reaches as a new Thread's owner. An equal
-   * name ignoring case alone, or else those containing it, at most `limit`.
+   * (`projectsNamed`): live ones of `workspaceId`, the sender's private
+   * ones (null), or both (`privateToo`), that the sender reaches as a new
+   * Thread's owner. An equal name ignoring case alone (the sender's own
+   * when both sets have it), or else those containing it, at most `limit`.
    */
   readonly projectsNamed: (query: {
     readonly userId: string;
     readonly workspaceId: string | null;
+    readonly privateToo?: boolean;
     readonly name: string;
     readonly limit: number;
   }) => Promise<ReadonlyArray<{ readonly id: string; readonly name: string }>>;
@@ -462,11 +464,15 @@ const projectReachable = async (
  * name is looked for only among the Projects the install reaches (its
  * workspace's, or the sender's private ones for a personal install) that
  * the sender may open a Thread in, so it names nothing of another
- * workspace or another person.
+ * workspace or another person. A direct message to a workspace's install
+ * also looks among the sender's private Projects, which win a name both
+ * have: its Thread is the sender's alone. A channel's is shared with the
+ * workspace, so a channel never names one.
  *
  * Example: in a channel set to `api-server`, `project=web` answers the
  * workspace's `web`; `project=we` with `web` and `web-site` answers
- * `project_ambiguous` with both names.
+ * `project_ambiguous` with both names. In a DM, `project=dx` answers the
+ * sender's private `dx` even when the workspace has a `dx` too.
  */
 const newThreadProject = async (
   handles: ReceiveHandles,
@@ -490,6 +496,7 @@ const newThreadProject = async (
     const matches = await handles.projectsNamed({
       userId: sender,
       workspaceId: install.scope === "workspace" ? install.targetId : null,
+      privateToo: input.place === "direct",
       name,
       limit: RECEIVE_LIMITS.projectMatches + 1,
     });

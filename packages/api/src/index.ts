@@ -123,6 +123,8 @@ export * from "./settings/personal-agent-instructions.js";
 export * from "./settings/personal-security.js";
 export * from "./settings/personal-usage.js";
 // Plugin views.
+export * from "./settings/apps.js";
+export * from "./settings/apps-endpoints.js";
 export * from "./settings/plugin-apps.js";
 export * from "./settings/plugin-bundle-endpoints.js";
 export * from "./settings/plugin-bundle-file-endpoints.js";

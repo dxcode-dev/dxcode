@@ -1,5 +1,5 @@
 import { pluginSchemaProblem, pluginValueProblem } from "@dx/domain";
-import { PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
+import { operationAuditAction, PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
 import { getLogger } from "@logtape/logtape";
 import { insertPluginAudit } from "../audit/audit.js";
 import type {
@@ -133,7 +133,7 @@ export const callPlugin = async (
       ...(dependencies.requestId === undefined
         ? {}
         : { requestId: dependencies.requestId }),
-      action: "plugin.call",
+      action: operationAuditAction("plugins.call"),
       target: `${plugin}.${fn}`.slice(0, 256),
       outcome,
       detail: { depth: chain.length, ms, ...detail },

@@ -31,6 +31,8 @@
 //   bound.
 // - install-secret-reach: reads or writes of the secrets plugin installs
 //   hold themselves outside plugins/secrets/ and its two readers.
+// - audit-action-literals: plugin audit actions written as a string instead
+//   of read from the operation table or CORE_AUDIT_ACTIONS (holds at zero).
 //
 // The first six counts read apps/core/src; tool-name-literals also reads
 // packages/transcript/src and apps/web/src, which keep their own lists.
@@ -103,6 +105,8 @@ export const COUNTS = {
     "Files outside the Worker's entry (app.ts, cloudflare.ts) that read env from cloudflare:workers: a named env import, or env on a namespace import. A module that reads the platform's env at load is state an installation on another platform cannot hand it. Take what the code needs as a parameter, or a service built where the Worker or a Durable Object starts.",
   "worker-platform-imports":
     "Files outside the Worker's entry (app.ts, cloudflare.ts) that import a platform value from cloudflare:workers other than env (counted by worker-env-imports) and the classes an entry point extends (DurableObject, WorkerEntrypoint, WorkflowEntrypoint): such as waitUntil, RpcTarget, or the module as a namespace. A module that holds the platform's handle cannot run where another platform hands it in. Take it as a parameter from the entry point that starts the work.",
+  "audit-action-literals":
+    'Plugin audit actions written as a string in Core: a string (or a branch of a conditional) as the action of a row passed to insertPluginAudit or pluginAuditStatement, or passed to a function in the same file that forwards its parameter as that action. Every action a row can carry is an operation\'s, in its audit entry in PLUGIN_OPERATIONS, or one in CORE_AUDIT_ACTIONS (packages/plugin-api/src/audit-actions.ts), so an audit reader finds them all in one place. Read it from there: operationAuditAction("exec") or CORE_AUDIT_ACTIONS.draftLoad.action; a new action goes into CORE_AUDIT_ACTIONS with a line on what it records.',
   "install-secret-reach":
     "Reaches into the secrets plugin installs hold themselves outside plugins/secrets/install-secrets.ts: text naming plugin_install_secret (reads included), or an import or use of readInstallSecret (under any alias) outside the plugin host's secrets.get (plugins/worker-host/host.ts) and a plugin service's environment (plugins/services/secrets.ts). Such a secret never reaches a Thread's commands or any other reader (wiki/hosted-slack-one-click.md, question 3). Call plugins/secrets/install-secrets.ts, and add a reader to INSTALL_SECRET_READERS only with review.",
   "source-control-thread-reads":
@@ -180,6 +184,8 @@ export const CONTRACTS = {
 };
 /** Counts at zero that may never rise again: --update cannot record them. */
 const ZERO_COUNTS = [
+  // 0 since every action is read from the operation table or CORE_AUDIT_ACTIONS.
+  "audit-action-literals",
   "contract-handles",
   "inner-app-services",
   "install-secret-reach",
@@ -1237,6 +1243,104 @@ export const INNER_APPS_WITHOUT_ROUTES = {
  * inner-app-services: 1 when the file mounts `/v1/` routes on an app of its
  * own and gives its requests none of app.ts's request services.
  */
+/** Functions that write a plugin audit row from the row they are handed. */
+const AUDIT_ROW_WRITERS = new Set([
+  "insertPluginAudit",
+  "pluginAuditStatement",
+]);
+
+/**
+ * audit-action-literals in one file: strings written as a plugin audit
+ * row's action, directly in the row an audit writer is handed, or as the
+ * argument of a function in the file that forwards that parameter as the
+ * row's action (`#audit("agent.run", …)`, `auditSecret(…, "secrets.set")`).
+ */
+const auditActionLiterals = (ast) => {
+  const calleeName = (callee) =>
+    callee.type === "Identifier"
+      ? callee.name
+      : callee.type === "MemberExpression"
+        ? callee.property.type === "PrivateName"
+          ? `#${callee.property.id.name}`
+          : propertyName(callee.property)
+        : undefined;
+  // Strings the value can be: a literal, or a branch of ?:, ||, ??.
+  const strings = (node) => {
+    if (node?.type === "StringLiteral") return 1;
+    if (node?.type === "TemplateLiteral" && node.expressions.length === 0)
+      return 1;
+    if (node?.type === "ConditionalExpression")
+      return strings(node.consequent) + strings(node.alternate);
+    if (node?.type === "LogicalExpression")
+      return strings(node.left) + strings(node.right);
+    if (
+      node?.type === "TSAsExpression" ||
+      node?.type === "TSSatisfiesExpression" ||
+      node?.type === "TSNonNullExpression"
+    )
+      return strings(node.expression);
+    return 0;
+  };
+  const functionName = (path) => {
+    const { node, parentPath } = path;
+    if (node.key)
+      return node.key.type === "PrivateName"
+        ? `#${node.key.id.name}`
+        : propertyName(node.key);
+    if (node.id?.name) return node.id.name;
+    if (
+      parentPath?.isVariableDeclarator() &&
+      parentPath.node.id.type === "Identifier"
+    )
+      return parentPath.node.id.name;
+    return undefined;
+  };
+  let count = 0;
+  // Wrappers, by name: the parameter index they forward as the action.
+  const forwarders = new Map();
+  traverse(ast, {
+    CallExpression(path) {
+      if (!AUDIT_ROW_WRITERS.has(calleeName(path.node.callee))) return;
+      for (const argument of path.node.arguments) {
+        if (argument.type !== "ObjectExpression") continue;
+        for (const property of argument.properties) {
+          if (
+            property.type !== "ObjectProperty" ||
+            propertyName(property.key) !== "action"
+          )
+            continue;
+          count += strings(property.value);
+          if (property.value.type !== "Identifier") continue;
+          const name = property.value.name;
+          const owner = path.findParent(
+            (up) =>
+              up.isFunction() &&
+              up.node.params.some(
+                (param) => (param.left ?? param).name === name,
+              ),
+          );
+          const wrapper = owner && functionName(owner);
+          if (wrapper !== undefined)
+            forwarders.set(
+              wrapper,
+              owner.node.params.findIndex(
+                (param) => (param.left ?? param).name === name,
+              ),
+            );
+        }
+      }
+    },
+  });
+  if (forwarders.size > 0)
+    traverse(ast, {
+      CallExpression(path) {
+        const index = forwarders.get(calleeName(path.node.callee));
+        if (index !== undefined) count += strings(path.node.arguments[index]);
+      },
+    });
+  return count;
+};
+
 const innerAppWithoutServices = (ast) => {
   let mounts = false;
   let inherits = false;
@@ -2346,6 +2450,7 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
     };
     record("route-calls", routeCalls(ast, absolutePath));
     record("install-secret-reach", installSecretReach(ast, sourcePath));
+    record("audit-action-literals", auditActionLiterals(ast));
     if (INNER_APPS_WITHOUT_ROUTES[sourcePath] === undefined)
       record("inner-app-services", innerAppWithoutServices(ast));
     record(

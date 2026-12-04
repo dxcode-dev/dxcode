@@ -1,5 +1,6 @@
 import {
   limitRefusal,
+  operationAuditAction,
   PLUGIN_OPERATIONS,
   type PluginLimit,
 } from "@dxcode/plugin-api";
@@ -396,7 +397,7 @@ export const pluginShellRunner = (input: {
       scope: input.install.scope,
       ownerUserId: input.ownerUserId,
       threadId: input.threadId,
-      action: "shell.exec",
+      action: operationAuditAction("exec"),
       target: input.threadId,
       outcome,
       detail,

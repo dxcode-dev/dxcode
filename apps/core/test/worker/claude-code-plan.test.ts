@@ -1,11 +1,25 @@
 import { env } from "cloudflare:test";
 import { parseClaudePlanLimit } from "@dx/domain";
 import { FlueError, type SandboxFactory } from "@flue/runtime";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import app from "../../src/app.js";
-import type { Bindings } from "../../src/http/types.js";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { makeAgentRuntimeComposition } from "../../src/runtime/agent-composition.js";
-import { TEST_CONFIG_ENCRYPTION_KEYS } from "../../src/testing/bindings.js";
+import {
+  base,
+  call,
+  claudeConnection,
+  expectNoAnthropicCalls,
+  hour,
+  MODEL,
+  mockAnthropic,
+  NEW_TOKEN,
+  now,
+  type Plan,
+  post,
+  seedThread,
+  signup,
+  TOKEN,
+  title,
+} from "./claude-code-plan-fixture.js";
 
 /**
  * A Claude Pro/Max plan's limits and extra usage choice, through the
@@ -14,162 +28,8 @@ import { TEST_CONFIG_ENCRYPTION_KEYS } from "../../src/testing/bindings.js";
  * the model list check when a plan is saved.
  */
 
-const origin = "http://dx.test";
-const password = "claude-plan-password-1234";
-const bindings: Bindings = {
-  DB: env.DB,
-  DX_ENV: "local",
-  DX_AUTH_URL: origin,
-  DX_AUTH_TRUSTED_ORIGINS: origin,
-  DX_CONFIG_ENCRYPTION_KEYS: TEST_CONFIG_ENCRYPTION_KEYS,
-  DX_SIGNUP_ENABLED: "true",
-  BETTER_AUTH_SECRET: "claude-plan-secret-000000000000000000",
-  BYOK_CREDENTIAL_COORDINATOR: env.BYOK_CREDENTIAL_COORDINATOR,
-};
-
-const TOKEN = `sk-ant-oat01-${"p".repeat(48)}`;
-const NEW_TOKEN = `sk-ant-oat01-${"n".repeat(48)}`;
-const MODEL = "claude-code/claude-opus-5-5";
-const hour = 3_600;
-const now = () => Math.floor(Date.now() / 1000);
-
-const anthropicCalls: string[] = [];
-
-beforeEach(() => {
-  const real = globalThis.fetch;
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    const request = new Request(input, init);
-    if (!new URL(request.url).hostname.endsWith("anthropic.com"))
-      return real(input, init);
-    // Saving a plan asks the model list whether the token is valid.
-    if (request.url === "https://api.anthropic.com/v1/models?limit=1000")
-      return Response.json({ data: [{ id: "claude-haiku-5-5" }] });
-    anthropicCalls.push(request.url);
-    return Response.json({ type: "error" }, { status: 500 });
-  });
-});
-
-afterEach(() => {
-  vi.restoreAllMocks();
-  expect(anthropicCalls).toEqual([]);
-  anthropicCalls.length = 0;
-});
-
-const signup = async (email: string, index: number) => {
-  const response = await app.request(
-    "/api/auth/sign-up/email",
-    {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        origin,
-        "cf-connecting-ip": `198.51.100.${index}`,
-      },
-      body: JSON.stringify({ name: "Plan Owner", email, password }),
-    },
-    bindings,
-  );
-  expect(response.status).toBe(200);
-  const cookie = response.headers.get("set-cookie")?.split(";", 1)[0];
-  if (cookie === undefined) throw new Error("Expected session cookie.");
-  const user = await env.DB.prepare('SELECT id FROM "user" WHERE email = ?')
-    .bind(email)
-    .first<{ id: string }>();
-  if (user === null) throw new Error("Expected user row.");
-  return { cookie, userId: user.id };
-};
-
-const call = (path: string, cookie: string, method = "GET", body?: unknown) =>
-  app.request(
-    path,
-    {
-      method,
-      headers: {
-        cookie,
-        origin,
-        ...(body === undefined ? {} : { "content-type": "application/json" }),
-      },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    },
-    bindings,
-  );
-
-const base = "/v1/settings/personal/model-routing";
-
-interface Plan {
-  allowExtraUsage: boolean;
-  usage?: {
-    status: string;
-    limit?: { id: string; resetsAt: number };
-    windows: { id: string; utilization: number; resetsAt: number }[];
-    extraUsage: {
-      status?: string;
-      resetsAt?: number;
-      inUse: boolean;
-      disabledReason?: string;
-    };
-    observedAt: number;
-  };
-}
-
-const claudeConnection = async (cookie: string) => {
-  const body = (await (await call(`${base}/connections`, cookie)).json()) as {
-    data: {
-      connections: { id: string; providerId: string; claudePlan?: Plan }[];
-    };
-  };
-  const connection = body.data.connections.find(
-    ({ providerId }) => providerId === "claude-code",
-  );
-  if (connection === undefined) throw new Error("Expected Claude connection.");
-  return connection;
-};
-
-const coordinator = (threadId: string) =>
-  env.BYOK_CREDENTIAL_COORDINATOR.get(
-    env.BYOK_CREDENTIAL_COORDINATOR.idFromName(`byok-${threadId}`),
-  );
-
-const post = async (threadId: string, path: string, body: unknown) => {
-  const response = await coordinator(threadId).fetch(
-    `https://coordinator${path}`,
-    {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-    },
-  );
-  return { status: response.status, body: (await response.json()) as never };
-};
-
-const seedThread = async (userId: string, threadId: string, model = MODEL) => {
-  const at = new Date().toISOString();
-  await env.DB.batch([
-    env.DB.prepare(
-      "INSERT INTO projects (id, owner_user_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-    ).bind(`${threadId}-project`, userId, `Plan ${threadId}`, at, at),
-    env.DB.prepare(
-      "INSERT INTO threads (id, project_id, owner_user_id, model_selection, lifecycle_state, created_at, updated_at) VALUES (?, ?, ?, ?, 'active', ?, ?)",
-    ).bind(
-      threadId,
-      `${threadId}-project`,
-      userId,
-      JSON.stringify({ kind: "model", model, thinking: "high" }),
-      at,
-      at,
-    ),
-  ]);
-};
-
-const title = (threadId: string, userId: string) =>
-  post(threadId, "/complete", {
-    threadId,
-    ownerUserId: userId,
-    selection: { kind: "model", model: MODEL, thinking: "high" },
-    systemPrompt: "Title the message.",
-    message: "<user_message>\nShow plan usage\n</user_message>",
-    maxTokens: 64,
-  });
+beforeEach(mockAnthropic);
+afterEach(expectNoAnthropicCalls);
 
 describe("Claude Pro/Max plan usage", () => {
   it("records plan limits, keeps Claude Code off extra usage by default, and lets the owner allow it", async () => {
@@ -803,155 +663,6 @@ describe("Claude Pro/Max plan usage", () => {
     // It signs up, connects two plans, and resolves many turns across six
     // Threads: under 1 s alone, past 5 s when a full verify loads every core.
   }, 20_000);
-
-  it("keeps a Thread that ran before it had a plan on the plan of its last turn", async () => {
-    const { cookie, userId } = await signup(
-      "claude-plan-backfill@example.com",
-      176,
-    );
-    const connect = async (name: string, apiKey: string) => {
-      const response = await call(`${base}/connections`, cookie, "POST", {
-        name,
-        kind: "provider",
-        providerId: "claude-code",
-        apiKey,
-      });
-      expect(response.status).toBe(200);
-      return ((await response.json()) as { data: { id: string } }).data.id;
-    };
-    const first = await connect("Claude Pro/Max", TOKEN);
-    const second = await connect("Claude Pro/Max 2", NEW_TOKEN);
-    const resolve = (threadId: string, submissionId: string) =>
-      post(threadId, "/resolve", { threadId, submissionId, recovery: false });
-    const planOf = async (threadId: string) =>
-      env.DB.prepare(
-        "SELECT claude_connection_id AS id, claude_connection_bound_at AS at FROM threads WHERE id = ?",
-      )
-        .bind(threadId)
-        .first<{ id: string | null; at: string | null }>();
-    // The first plan is used up, so a Thread without a plan would take the
-    // second at its next message.
-    const seeded = "claude-plan-backfill-seed";
-    await seedThread(userId, seeded);
-    expect((await resolve(seeded, `${seeded}-1`)).status).toBe(200);
-    expect(
-      (
-        await post(seeded, "/claude-code-usage", {
-          threadId: seeded,
-          submissionId: `${seeded}-1`,
-          canonical: MODEL,
-          reading: {
-            status: "rejected",
-            limit: { id: "five_hour", resetsAt: now() + hour },
-            windows: [
-              { id: "five_hour", utilization: 1, resetsAt: now() + hour },
-            ],
-            extraUsage: { status: "allowed", inUse: true },
-          },
-          observedAt: now(),
-        })
-      ).status,
-    ).toBe(200);
-
-    // Threads from before migration 0103 ran turns with no plan recorded on
-    // them; the usage ledger names each turn's connection.
-    const ran = "claude-plan-backfill-ran";
-    const neverRan = "claude-plan-backfill-never-ran";
-    const planGone = "claude-plan-backfill-plan-gone";
-    for (const threadId of [ran, neverRan, planGone])
-      await seedThread(userId, threadId);
-    const turn = async (
-      threadId: string,
-      connectionId: string,
-      occurredAt: string,
-    ) => {
-      await env.DB.prepare(
-        `INSERT INTO usage_event (
-           id, kind, owner_user_id, thread_id, project_id, occurred_at,
-           expires_at, outcome, turn_id, turn_purpose, connection_id,
-           provider_id, model_id, model_route_version, model_profile_id,
-           model_profile_version, model_configuration_revision,
-           observed_provider_id, observed_provider_name, observed_model_id
-         ) VALUES (?, 'model', ?, ?, ?, ?, ?, 'success', ?, 'agent', ?,
-           'claude-code', 'claude-opus-5-5', 2, 'model', 1, 0,
-           'claude-code', 'Claude Code', 'claude-opus-5-5')`,
-      )
-        .bind(
-          `${threadId}-${occurredAt}`,
-          userId,
-          threadId,
-          `${threadId}-project`,
-          occurredAt,
-          "2027-04-30T00:00:00.000Z",
-          `${threadId}-turn-${occurredAt}`,
-          connectionId,
-        )
-        .run();
-    };
-    // An earlier turn on the second plan, then the latest on the first.
-    await turn(ran, second, "2026-10-29T10:00:00.000Z");
-    await turn(ran, first, "2026-10-30T10:00:00.000Z");
-    await turn(
-      planGone,
-      "mcon_deleted-before-0104",
-      "2026-10-30T11:00:00.000Z",
-    );
-
-    // The backfill statement of migration 0104, as deployed, against the
-    // pre-0103 state: no plan and no time on any of them.
-    await env.DB.prepare(
-      "UPDATE threads SET claude_connection_id = NULL, claude_connection_bound_at = NULL WHERE id IN (?, ?, ?, ?)",
-    )
-      .bind(seeded, ran, neverRan, planGone)
-      .run();
-    const migration = env.TEST_MIGRATIONS.find(({ name }) =>
-      name.startsWith("0104_"),
-    );
-    if (migration === undefined) throw new Error("Expected migration 0104.");
-    const backfill = migration.queries.filter(
-      (query) =>
-        query.includes("claude_connection_id IS NULL") &&
-        query.includes("usage_event"),
-    );
-    expect(backfill).toHaveLength(1);
-    await env.DB.prepare(backfill[0] ?? "").run();
-    // The Thread that ran goes to the plan of its latest turn, used up or
-    // not; one whose plan is gone, or that never ran, is left for `/resolve`.
-    expect((await planOf(ran))?.id).toBe(first);
-    expect((await planOf(ran))?.at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
-    expect(await planOf(neverRan)).toEqual({ id: null, at: null });
-    expect(await planOf(planGone)).toEqual({ id: null, at: null });
-    expect(await planOf(seeded)).toEqual({ id: null, at: null });
-
-    // `/resolve` applies the same rule to a Thread the backfill missed.
-    // The backfilled Thread is refused with the first plan's limit.
-    const held = await resolve(ran, `${ran}-1`);
-    expect(held.status).toBe(400);
-    expect(
-      parseClaudePlanLimit((held.body as { message: string }).message),
-    ).toBeDefined();
-    // The Thread whose latest turn ran on the first plan is refused with
-    // that plan's limit and bound to it, never moved to the second.
-    await turn(seeded, first, "2026-10-30T12:00:00.000Z");
-    const resolved = await resolve(seeded, `${seeded}-2`);
-    expect(resolved.status).toBe(400);
-    expect(
-      parseClaudePlanLimit((resolved.body as { message: string }).message),
-    ).toBeDefined();
-    expect((await planOf(seeded))?.id).toBe(first);
-    // A Thread whose plan was deleted before any binding is refused too.
-    const gone = await resolve(planGone, `${planGone}-1`);
-    expect(gone.status).toBe(400);
-    expect(gone.body).toEqual({
-      code: "CLAUDE_PLAN_UNAVAILABLE",
-      class: "account",
-      message: expect.stringContaining("was removed"),
-    });
-    expect(await planOf(planGone)).toEqual({ id: null, at: null });
-    // A Thread that never ran takes the open second plan.
-    expect((await resolve(neverRan, `${neverRan}-1`)).status).toBe(200);
-    expect((await planOf(neverRan))?.id).toBe(second);
-  });
 
   it("gives no extra usage choice to an account that has none", async () => {
     const { cookie, userId } = await signup(

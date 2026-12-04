@@ -1,229 +1,38 @@
 import { env } from "cloudflare:test";
 import { parseMessageAuthor } from "@dx/api";
 import {
-  PersonalAgentInstructionsSnapshot,
-  Principal,
   type ProjectId,
   ProjectRepository,
   ThreadRepository,
   type UserId,
 } from "@dx/domain";
-import { Effect, Schema } from "effect";
-import { Hono } from "hono";
+import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { authorizeThread } from "../../src/auth/authorize-thread.js";
-import { errorHandler } from "../../src/http/http-errors.js";
-import { requestId } from "../../src/http/request-id.js";
-import type { AppEnv, Bindings } from "../../src/http/types.js";
-import { d1Session } from "../../src/persistence/d1-session.js";
-import { TEST_RUNNER_PROFILE_CATALOG } from "../../src/testing/bindings.js";
 import { tombstoneThreads } from "../../src/thread-deletion/tombstone.js";
-import {
-  attributeSubmission,
-  guardAgentReads,
-  shareThreadReads,
-} from "../../src/thread-sharing/middleware.js";
-import {
-  sharedThreadRoutes,
-  threadMemberRoutes,
-  threadSharingRoutes,
-} from "../../src/thread-sharing/routes.js";
-import { threadRoutes } from "../../src/threads/routes.js";
 import { project, thread } from "./fixtures.js";
 import { runRepositories } from "./runtime.js";
-
-const owner = "sharing-owner" as UserId;
-const member = "sharing-member" as UserId;
-const outsider = "sharing-outsider" as UserId;
-const loner = "sharing-loner" as UserId;
-const workspaceId = "sharing-workspace";
-const otherWorkspaceId = "sharing-other-workspace";
-const personalProject = project(
-  "prj_00000000-0000-4000-8000-000000000c01",
-  owner,
-  "owner-personal",
-);
-const ownerInstructions = "Owner-only instructions: deploy with care.";
-const sharedThread = thread(
-  "thr_00000000-0000-4000-8000-000000000c01",
-  personalProject.id as ProjectId,
-  owner,
-  "2026-08-20T12:00:00.000Z",
-  Schema.decodeUnknownSync(PersonalAgentInstructionsSnapshot)({
-    content: ownerInstructions,
-    revision: 1,
-    version: 1,
-  }),
-);
-const lonerProject = project(
-  "prj_00000000-0000-4000-8000-000000000c02",
+import {
+  bindings,
+  createApp,
+  detail,
   loner,
-  "loner-personal",
-);
-const lonerThread = thread(
-  "thr_00000000-0000-4000-8000-000000000c02",
-  lonerProject.id as ProjectId,
-  loner,
-);
-
-const bindings: Bindings = {
-  DB: env.DB,
-  AI: { run: async () => ({}) } as unknown as Ai,
-  DX_RUNNER_PROFILE_CATALOG: TEST_RUNNER_PROFILE_CATALOG,
-};
-
-/** An External API App credential held to `workspaceId`, acting as `userId`. */
-const application = {
-  id: "app-sharing",
+  lonerProject,
+  lonerThread,
+  member,
+  outsider,
+  owner,
+  ownerInstructions,
+  personalProject,
+  seedThreadSharing,
+  send,
+  share,
+  sharedList,
+  sharedThread,
+  threadFamily,
   workspaceId,
-  clientId: "dxa_sharing-application",
-  credentialId: "cred-sharing",
-};
+} from "./thread-sharing-fixture.js";
 
-const createApp = (userId: UserId, viaApplication = false) => {
-  const app = new Hono<AppEnv>();
-  app.use("*", requestId);
-  // As in app.ts: every request reads through a D1 session. These browser
-  // requests carry a cookie but no bookmark, so an unshare or a member
-  // leaving is checked from any replica, up to the replica lag late in
-  // production (#1386).
-  app.use("*", d1Session);
-  app.use("*", async (context, next) => {
-    context.set(
-      "principal",
-      Schema.decodeUnknownSync(Principal)({
-        userId,
-        credentialScopes: ["personal", "workspace"],
-        ...(viaApplication ? { application } : {}),
-      }),
-    );
-    await next();
-  });
-  app.route("/shared-threads", sharedThreadRoutes);
-  app.use("/threads/:threadId", shareThreadReads);
-  app.use("/threads/:threadId/readiness", shareThreadReads);
-  app.route("/threads", threadRoutes);
-  app.route("/threads", threadSharingRoutes);
-  app.use("/threads/:threadId/follow", authorizeThread);
-  app.route("/threads", threadMemberRoutes);
-  app.use("/threads/:threadId/terminal", authorizeThread);
-  app.get("/threads/:threadId/terminal", (context) => context.body(null, 204));
-  app.use("/agents/:threadId", authorizeThread);
-  app.use("/agents/:threadId/:subpath{.+}", authorizeThread);
-  app.use("/agents/:threadId", guardAgentReads);
-  app.use("/agents/:threadId", attributeSubmission);
-  // Stands in for Flue's mounted router (its own `:id` parameter): reports
-  // whose identity the request runs as.
-  app.route(
-    "/agents",
-    new Hono<AppEnv>().all("/:id", async (context) =>
-      context.json(
-        {
-          submissionId: "sub-from-member",
-          principal: context.get("principal").userId,
-          actor: context.get("actor").userId,
-          access: context.get("threadAccess"),
-          // The Thread as authorization read it, as the Changes push route
-          // hands it to source control (thread-changes/routes.ts).
-          threadOwner: context.get("threadOwnerUserId"),
-          threadProject: context.get("threadProjectId"),
-          ...(context.req.method === "POST"
-            ? { delivered: await context.req.json() }
-            : {}),
-        },
-        context.req.method === "POST" ? 202 : 200,
-      ),
-    ),
-  );
-  app.onError(errorHandler);
-  return app;
-};
-
-const send = (userId: UserId, path: string, method = "GET", body?: unknown) =>
-  createApp(userId).request(
-    path,
-    {
-      method,
-      // A browser's cookie, without a D1 bookmark; the principal is set above.
-      headers: { "content-type": "application/json", cookie: "dx-test=1" },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    },
-    bindings,
-  );
-
-const share = (body: unknown, userId = owner) =>
-  send(userId, `/threads/${sharedThread.id}/sharing`, "PUT", body);
-
-interface Detail {
-  readonly data: {
-    readonly access?: string;
-    readonly visibility: string;
-    readonly sharing?: { workspaceAccess: string; contributeUntil?: string };
-    readonly participants?: ReadonlyArray<{ userId: string; owner?: boolean }>;
-    readonly skipMultiplayerConfirmation?: boolean;
-    readonly agentInitialization: {
-      readonly personalInstructions: string;
-      readonly plugins: ReadonlyArray<unknown>;
-    };
-  };
-}
-
-const detail = async (userId: UserId) => {
-  const response = await send(userId, `/threads/${sharedThread.id}`);
-  return {
-    status: response.status,
-    body: response.status === 200 ? await response.json<Detail>() : undefined,
-  };
-};
-
-const sharedList = async (userId: UserId) =>
-  (
-    await (
-      await send(userId, "/shared-threads")
-    ).json<{
-      data: { items: Array<{ id: string; access: string }> };
-    }>()
-  ).data.items;
-
-const user = (id: string, name: string) =>
-  env.DB.prepare(
-    'INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, 1, 1)',
-  ).bind(id, name, `${id}@example.com`);
-
-beforeEach(async () => {
-  await env.DB.batch([
-    user(owner, "Ada Owner"),
-    user(member, "Ben Member"),
-    user(outsider, "Cy Outsider"),
-    user(loner, "Dee Loner"),
-    env.DB.prepare(
-      "INSERT INTO organization (id, name, slug, createdAt) VALUES (?, ?, ?, 1), (?, ?, ?, 1)",
-    ).bind(
-      workspaceId,
-      "Sharing Team",
-      "sharing-team",
-      otherWorkspaceId,
-      "Other",
-      "sharing-other",
-    ),
-    env.DB.prepare(
-      `INSERT INTO member (id, organizationId, userId, role, createdAt) VALUES
-         ('s-owner', ?1, ?2, 'owner', 1),
-         ('s-member', ?1, ?3, 'member', 2),
-         ('s-outsider', ?4, ?5, 'owner', 3)`,
-    ).bind(workspaceId, owner, member, otherWorkspaceId, outsider),
-  ]);
-  await runRepositories(
-    Effect.gen(function* () {
-      const projects = yield* ProjectRepository;
-      const threads = yield* ThreadRepository;
-      yield* projects.insert(personalProject);
-      yield* projects.insert(lonerProject);
-      yield* threads.insert(sharedThread);
-      yield* threads.insert(lonerThread);
-    }),
-  );
-});
+beforeEach(seedThreadSharing);
 
 describe("Thread sharing in workerd with real D1", () => {
   it("keeps a new Thread private to its owner", async () => {
@@ -759,47 +568,17 @@ describe("Visibility chosen when a Thread is created", () => {
 });
 
 describe("Thread families share as one unit", () => {
-  const childA = thread(
-    "thr_00000000-0000-4000-8000-000000000ca1",
-    personalProject.id as ProjectId,
-    owner,
-  );
-  const childB = thread(
-    "thr_00000000-0000-4000-8000-000000000ca2",
-    personalProject.id as ProjectId,
-    owner,
-  );
-  const unrelated = thread(
-    "thr_00000000-0000-4000-8000-000000000ca3",
-    personalProject.id as ProjectId,
-    owner,
-  );
-  const family = [sharedThread.id, childA.id, childB.id] as const;
-
-  beforeEach(async () => {
-    await runRepositories(
-      Effect.gen(function* () {
-        const threads = yield* ThreadRepository;
-        yield* threads.insert({ ...childA, parentThreadId: sharedThread.id });
-        yield* threads.insert({ ...childB, parentThreadId: sharedThread.id });
-        yield* threads.insert(unrelated);
-      }),
-    );
-  });
-
-  const detailOf = async (userId: UserId, threadId: string) => {
-    const response = await send(userId, `/threads/${threadId}`);
-    return {
-      status: response.status,
-      body: response.status === 200 ? await response.json<Detail>() : undefined,
-    };
-  };
-  const shareOne = (threadId: string, body: unknown, userId = owner) =>
-    send(userId, `/threads/${threadId}/sharing`, "PUT", body);
-  const accessOf = async (userId: UserId, threadId: string) => {
-    const seen = await detailOf(userId, threadId);
-    return seen.status === 200 ? seen.body?.data.access : seen.status;
-  };
+  const {
+    childA,
+    childB,
+    unrelated,
+    family,
+    seed,
+    detailOf,
+    shareOne,
+    accessOf,
+  } = threadFamily();
+  beforeEach(seed);
 
   it("shares every child when the owner shares the parent", async () => {
     expect(
@@ -906,63 +685,6 @@ describe("Thread families share as one unit", () => {
     );
     expect(memberShare.status).toBe(403);
     for (const id of family) expect(await accessOf(member, id)).toBe("view");
-  });
-
-  it("migrates families shared before sharing reached children", async () => {
-    // A parent shared before this change, with children left private, and a
-    // second family where only a child was shared for Contribute.
-    await env.DB.prepare(
-      `UPDATE threads SET workspace_access = 'view', shared_workspace_id = ?1,
-              visibility = 'workspace'
-        WHERE id = ?2`,
-    )
-      .bind(workspaceId, sharedThread.id)
-      .run();
-    await env.DB.prepare(
-      `UPDATE threads SET workspace_access = 'none', shared_workspace_id = NULL,
-              contribute_until = NULL, visibility = 'private'
-        WHERE id IN (?1, ?2)`,
-    )
-      .bind(childA.id, childB.id)
-      .run();
-    const lateChild = thread(
-      "thr_00000000-0000-4000-8000-000000000ca4",
-      personalProject.id as ProjectId,
-      owner,
-    );
-    await runRepositories(
-      Effect.gen(function* () {
-        const threads = yield* ThreadRepository;
-        yield* threads.insert({ ...lateChild, parentThreadId: unrelated.id });
-      }),
-    );
-    await env.DB.prepare(
-      `UPDATE threads SET workspace_access = 'none', shared_workspace_id = NULL,
-              contribute_until = NULL, visibility = 'private'
-        WHERE id = ?1`,
-    )
-      .bind(unrelated.id)
-      .run();
-    await env.DB.prepare(
-      `UPDATE threads SET workspace_access = 'contribute', shared_workspace_id = ?1,
-              contribute_until = '2999-01-01T00:00:00.000Z', visibility = 'workspace'
-        WHERE id = ?2`,
-    )
-      .bind(workspaceId, lateChild.id)
-      .run();
-    expect(await accessOf(member, childA.id)).toBe(404);
-    expect(await accessOf(member, unrelated.id)).toBe(404);
-
-    const migration = env.TEST_MIGRATIONS.find(({ name }) =>
-      name.endsWith("_thread_family_sharing.sql"),
-    );
-    if (migration === undefined) throw new Error("migration not found");
-    await env.DB.batch(migration.queries.map((query) => env.DB.prepare(query)));
-
-    for (const id of family) expect(await accessOf(member, id)).toBe("view");
-    expect(await accessOf(member, unrelated.id)).toBe("contribute");
-    expect(await accessOf(member, lateChild.id)).toBe("contribute");
-    expect(await accessOf(member, lonerThread.id)).toBe(404);
   });
 });
 

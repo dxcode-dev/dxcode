@@ -1,3 +1,4 @@
+import { CORE_AUDIT_ACTIONS } from "@dxcode/plugin-api";
 import { PLUGIN_LIMITS } from "@dxcode/plugin-api/limits";
 import { getLogger } from "@logtape/logtape";
 import type { Bindings } from "../../http/types.js";
@@ -311,7 +312,7 @@ export class InstallTimers {
         pluginVersion: state.install.version,
         scope: state.install.scope,
         ownerUserId: owner,
-        action: "timer.fire",
+        action: CORE_AUDIT_ACTIONS.timerFire.action,
         target: due[0]?.timer ?? "",
         // The audit's outcomes are success, rejected, and failed (0177's
         // CHECK); a timer dx holds back because its install does not run
@@ -442,7 +443,7 @@ export class InstallTimers {
         pluginVersion: install.version,
         scope: install.scope,
         ownerUserId: owner,
-        action: "timer.fire",
+        action: CORE_AUDIT_ACTIONS.timerFire.action,
         target: row.timer,
         outcome: "failed",
         detail: { attempts: row.attempts, reason: failure.slice(0, 300) },

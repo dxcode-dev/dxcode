@@ -536,6 +536,7 @@
     "apps/core/src/plugins/worker-host/host.ts": 1,
     "apps/core/src/runtime/wait-until.ts": 1
   },
+  "audit-action-literals": {},
   "install-secret-reach": {},
   "source-control-thread-reads": {},
   "plugin-guard-readers": {},

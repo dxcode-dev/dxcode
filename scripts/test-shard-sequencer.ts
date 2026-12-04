@@ -22,10 +22,21 @@ const fileOverheadSeconds = 0.85;
  */
 export class WeightedShardSequencer extends BaseSequencer {
   readonly #seconds: Readonly<Record<string, number>>;
+  readonly #overhead: number;
 
-  constructor(ctx: Vitest, seconds = recordedSeconds) {
+  /**
+   * `seconds` are recorded test durations by path from the config's root;
+   * `overhead` is each file's import and setup time, which they leave out
+   * (about 22 s for a Worker test file, whose pool sets each file up).
+   */
+  constructor(
+    ctx: Vitest,
+    seconds = recordedSeconds,
+    overhead = fileOverheadSeconds,
+  ) {
     super(ctx);
     this.#seconds = seconds;
+    this.#overhead = overhead;
   }
 
   override async shard(files: TestSpecification[]) {
@@ -39,7 +50,7 @@ export class WeightedShardSequencer extends BaseSequencer {
         return {
           spec,
           key,
-          seconds: (this.#seconds[key] ?? 0) + fileOverheadSeconds,
+          seconds: (this.#seconds[key] ?? 0) + this.#overhead,
         };
       })
       .toSorted(

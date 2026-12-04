@@ -18,16 +18,27 @@ import { activeMemberSql } from "../../members/membership-sql.js";
  * placeholder), never user input. `plugin` names a `trusted_plugin` row.
  */
 
-/** A workspace bundle named `name` that pauses `owner`'s personal copy. */
+/**
+ * A workspace bundle named `name` that pauses `owner`'s personal copy. It
+ * starts from the owner's active workspaces, so the index on (scope,
+ * target_id, name) reads only their copies of this name, never every
+ * workspace's; and it joins rather than nests, since D1 refuses an
+ * expression tree deeper than 100 and this rule is inlined in larger ones.
+ */
 const pausingWorkspaceCopySql = (name: string, owner: string) => `EXISTS (
-  SELECT 1 FROM trusted_plugin provider
+  SELECT 1 FROM member mine
+    JOIN organization mine_workspace
+      ON mine_workspace.id = mine.organizationId
+     AND mine_workspace.lifecycleState = 'active'
+    JOIN trusted_plugin provider
+      ON provider.scope = 'workspace'
+     AND provider.target_id = mine.organizationId
+     AND provider.name = ${name}
     LEFT JOIN workspace_policy provider_policy
       ON provider_policy.workspace_id = provider.target_id
-   WHERE provider.kind = 'bundle'
-     AND provider.scope = 'workspace'
+   WHERE mine.userId = ${owner}
+     AND provider.kind = 'bundle'
      AND provider.removed_at IS NULL
-     AND provider.name = ${name}
-     AND ${activeMemberSql("provider.target_id", owner)}
      AND NOT (
        provider.enabled = 1
        AND COALESCE(provider_policy.allow_personal_plugin_install_overrides, 0) = 1

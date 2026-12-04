@@ -80,6 +80,7 @@ import { decodeD1Binding } from "../../../persistence/d1-binding.js";
 import { coalescingD1 } from "../../../persistence/d1-coalesce.js";
 import { listPluginHostCostLines } from "../../../plugins/hosts/usage.js";
 import { readPluginIcon as readStoredIcon } from "../../../plugins/icons/icons.js";
+import { schedulePluginsInvalidation } from "../../../realtime/publication.js";
 
 import { settleOwnerAsk } from "../../../thread-artifacts/owner-ask.js";
 import { threadsOf } from "../../../threads/threads.js";
@@ -691,6 +692,12 @@ const registerRoutes = (
             triggerSecret: directTriggerSecret(context.env),
             configKeys: context.env.DX_CONFIG_ENCRYPTION_KEYS,
             browserSession,
+            installsChanged: (target) =>
+              schedulePluginsInvalidation(
+                () => context.executionCtx,
+                context.env,
+                target,
+              ),
           }),
         ),
       );
@@ -851,6 +858,14 @@ const registerRoutes = (
                 current.policy.revision,
                 [],
                 context.get("requestId"),
+              );
+              // The overrides decide which copy runs for each member.
+              yield* Effect.promise(() =>
+                schedulePluginsInvalidation(
+                  () => context.executionCtx,
+                  context.env,
+                  access.target,
+                ),
               );
             }
             const bundles = yield* (yield* PluginBundleRepository).list(

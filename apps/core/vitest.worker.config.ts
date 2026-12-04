@@ -1,9 +1,11 @@
+import { readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 import { loadMigrationManifest } from "../../scripts/migration-manifest.mjs";
+import { WeightedShardSequencer } from "../../scripts/test-shard-sequencer.js";
 import { readDeployedRelease } from "./scripts/deployed-release.mjs";
 import { prebundledPackageImports } from "./test/prebundled-packages.js";
 
@@ -116,6 +118,24 @@ const testMigrations = await (async () => {
   });
 })();
 
+// The Release integration gate runs these tests as `--shard` parts. Vitest's
+// equal-count split put the slowest files together (one part took 16.7
+// minutes while others took 7.5); this splits by each file's recorded test
+// seconds (test/worker/shard-weights.json, from a Release dry run) plus its
+// setup, about 22 s per file in the Worker pool.
+const workerSeconds: Readonly<Record<string, number>> = JSON.parse(
+  readFileSync(
+    new URL("./test/worker/shard-weights.json", import.meta.url),
+    "utf8",
+  ),
+);
+const WORKER_FILE_SETUP_SECONDS = 22;
+class WorkerShardSequencer extends WeightedShardSequencer {
+  constructor(ctx: ConstructorParameters<typeof WeightedShardSequencer>[0]) {
+    super(ctx, workerSeconds, WORKER_FILE_SETUP_SECONDS);
+  }
+}
+
 export default defineConfig({
   define: {
     __DX_CORE_DEV_FIXTURES__: "true",
@@ -162,6 +182,7 @@ export default defineConfig({
   test: {
     name: "core-worker-d1",
     include: ["test/worker/**/*.test.ts"],
+    sequence: { sequencer: WorkerShardSequencer },
     setupFiles: [
       "./test/worker/network-boundary.ts",
       "./test/worker/apply-migrations.ts",

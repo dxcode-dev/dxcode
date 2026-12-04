@@ -3,6 +3,7 @@ import {
   type ThreadModelSelection,
   type UserId,
 } from "@dx/domain";
+import { CORE_AUDIT_ACTIONS, operationAuditAction } from "@dxcode/plugin-api";
 import { Effect, Result } from "effect";
 import type { Bindings } from "../../http/types.js";
 import { askModels } from "../../models/models.js";
@@ -203,7 +204,7 @@ export const bindPluginAgentMode = async (input: {
     pluginVersion: mode.install.version,
     scope: mode.install.scope,
     ownerUserId: input.ownerUserId,
-    action: "agent.mode.start",
+    action: CORE_AUDIT_ACTIONS.agentModeStart.action,
     target: input.threadId,
     outcome: "success",
     detail: {
@@ -273,7 +274,10 @@ export const startAgentThread = async (
       ...(input.parent === undefined
         ? {}
         : { threadId: input.parent.threadId }),
-      action: input.modeKey === undefined ? "agent.run" : "agent.mode.start",
+      action:
+        input.modeKey === undefined
+          ? operationAuditAction("agents.run")
+          : CORE_AUDIT_ACTIONS.agentModeStart.action,
       ...(target === undefined ? {} : { target }),
       outcome,
       detail: {

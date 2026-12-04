@@ -7,6 +7,7 @@ import {
   PluginDataViewStateResponseSchema,
 } from "@dx/api";
 import type { DataViewPlace, UserId } from "@dx/domain";
+import { CORE_AUDIT_ACTIONS } from "@dxcode/plugin-api";
 import { getLogger } from "@logtape/logtape";
 import { Option, Schema } from "effect";
 import { type Context, Hono } from "hono";
@@ -328,7 +329,7 @@ const runCall = async (
         ? {}
         : { threadId: context.req.param("threadId") }),
       requestId: context.get("requestId"),
-      action: "view.call",
+      action: CORE_AUDIT_ACTIONS.viewCall.action,
       target: `${viewId}.${request.fn}`.slice(0, 256),
       outcome,
       detail,

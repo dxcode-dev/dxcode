@@ -5,6 +5,7 @@ import {
   pluginSecretSource,
   type ThreadId,
 } from "@dx/domain";
+import { CORE_AUDIT_ACTIONS } from "@dxcode/plugin-api";
 import { getLogger } from "@logtape/logtape";
 import { Cause, Effect, Exit, Result, Schema } from "effect";
 import type { Bindings } from "../../http/types.js";
@@ -228,7 +229,7 @@ export const handlePluginDraftRequest = async (
           scope: "personal",
           ownerUserId: found.ownerUserId,
           threadId,
-          action: "draft.unload",
+          action: CORE_AUDIT_ACTIONS.draftUnload.action,
           outcome: "success",
         }),
       );
@@ -321,7 +322,7 @@ export const handlePluginDraftRequest = async (
         scope: "personal",
         ownerUserId,
         threadId,
-        action: "draft.load",
+        action: CORE_AUDIT_ACTIONS.draftLoad.action,
         outcome: "rejected",
         detail: { reason: outcome },
       }),
@@ -444,7 +445,7 @@ export const handlePluginDraftRequest = async (
       scope: "personal",
       ownerUserId,
       threadId,
-      action: "draft.load",
+      action: CORE_AUDIT_ACTIONS.draftLoad.action,
       outcome: "success",
       detail: { loads: draft.loads, tools: description.tools.length },
     }),

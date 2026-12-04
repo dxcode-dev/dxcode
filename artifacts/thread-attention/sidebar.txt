@@ -1,0 +1,41 @@
+three idle children
+○ parent [3]
+  ↳ ○ three
+  ↳ ○ two
+  ↳ ○ one
+
+two children working
+○ parent [2/3]
+  ↳ ○ three
+  ↳ ◌ two
+  ↳ ◌ one
+
+one finished, one failed
+○ parent [3 red •]
+  ↳ ○ three
+  ↳ ○• two (Error)
+  ↳ ○• one
+
+opened one
+○ parent [3 red •]
+  ↳ ○ three
+  ↳ ○• two (Error)
+  ↳ ○ one
+
+retrying two
+○ parent [1/3 •]
+  ↳ ○ three
+  ↳ ◌• two
+  ↳ ○ one
+
+three aborted
+○ parent [1/3 •]
+  ↳ ○ three
+  ↳ ◌• two
+  ↳ ○ one
+
+parent failed
+○• parent (Error) [1/3 •]
+  ↳ ○ three
+  ↳ ◌• two
+  ↳ ○ one

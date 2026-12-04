@@ -1,3 +1,4 @@
+import type { PluginTarget } from "@dx/domain";
 import { D1Client } from "@effect/sql-d1";
 import { Layer } from "effect";
 import { coalescingD1 } from "../../../persistence/d1-coalesce.js";
@@ -16,6 +17,7 @@ import { WorkspaceRepositoryD1 } from "../../workspace/repository-d1.js";
 import { WorkspacePolicyRepositoryD1 } from "../../workspace-policy/repository-d1.js";
 import { WorkspacePolicyService } from "../../workspace-policy/service.js";
 import { PluginCatalogRepositoryD1 } from "../catalogs/repository-d1.js";
+import { PluginInstallsChanged } from "./installs-changed.js";
 import { PluginPackageStore } from "./plugin-package.js";
 import { PluginBundleRepositoryD1 } from "./repository-d1.js";
 import { PluginBundleService } from "./service.js";
@@ -48,6 +50,12 @@ export const pluginBundleLayers = (
      * then delete the Secrets & Env Vars originals it moves into the plugin.
      */
     readonly browserSession: boolean;
+    /**
+     * Tells the people an install runs for that it changed
+     * (`schedulePluginsInvalidation`). Required, so no path that installs,
+     * updates, turns on or off, or removes one leaves them unaware.
+     */
+    readonly installsChanged: (target: PluginTarget) => Promise<void>;
   },
 ) => {
   const writes =
@@ -104,6 +112,7 @@ export const pluginBundleLayers = (
         signatures,
         SettingsAudit.layer,
         PluginPackageStore.r2(storage),
+        PluginInstallsChanged.from(options.installsChanged),
         writeBatch,
       ),
     ),

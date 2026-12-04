@@ -36,26 +36,42 @@ export const userAudienceKey = (userId: UserId): AudienceKey =>
 export const workspaceAudienceKey = (workspaceId: string): AudienceKey =>
   `workspace:${workspaceId}`;
 
+/**
+ * The workspace whose hub a person's browser listens on: the first active
+ * workspace they joined, or NULL for none. `userId` is a trusted SQL
+ * expression (a column or a bound placeholder). The one rule both
+ * `homeAudienceForUser` and `publishPluginsInvalidation` read, so a person
+ * is always told where their browser listens.
+ */
+const homeWorkspaceSql = (userId: string) => `(
+  SELECT home.organizationId
+    FROM member home
+    JOIN organization home_workspace
+      ON home_workspace.id = home.organizationId
+   WHERE home.userId = ${userId}
+     AND home_workspace.lifecycleState = 'active'
+   ORDER BY home.createdAt
+   LIMIT 1)`;
+
+const homeAudienceOf = (
+  userId: UserId,
+  homeWorkspaceId: string | null,
+): AudienceKey =>
+  homeWorkspaceId === null
+    ? userAudienceKey(userId)
+    : workspaceAudienceKey(homeWorkspaceId);
+
 export const homeAudienceForUser = async (
   db: D1Database,
   userId: UserId,
 ): Promise<AudienceKey> => {
   // The same workspace a shared Thread is shared with (see
   // thread-sharing/service.ts), so owner and members meet in one hub.
-  const membership = await db
-    .prepare(
-      `SELECT member.organizationId
-         FROM member
-         JOIN organization ON organization.id = member.organizationId
-        WHERE member.userId = ? AND organization.lifecycleState = 'active'
-        ORDER BY member.createdAt
-        LIMIT 1`,
-    )
+  const home = await db
+    .prepare(`SELECT ${homeWorkspaceSql("?1")} AS homeWorkspaceId`)
     .bind(userId)
-    .first<{ organizationId: string }>();
-  return membership === null
-    ? userAudienceKey(userId)
-    : workspaceAudienceKey(membership.organizationId);
+    .first<{ homeWorkspaceId: string | null }>();
+  return homeAudienceOf(userId, home?.homeWorkspaceId ?? null);
 };
 
 const threadAudience = async (
@@ -350,6 +366,88 @@ export const publishUserInvalidation = async (
   }
 };
 
+/** Whose installs changed: one person's own, or a workspace's. */
+export interface PluginInstallTarget {
+  readonly scope: "personal" | "workspace";
+  readonly id: string;
+}
+
+/**
+ * Tells every person an install runs for that their installs changed
+ * (`plugins.invalidated`; wiki/plugin-screens-design.md, "Which version runs
+ * after an update"), so Apps and every open plugin page read them again. A
+ * personal install runs for its person; a workspace's for each active
+ * member. Each person's browser listens in their home hub
+ * (`homeAudienceForUser`), so the people are grouped by home and each home
+ * hears one request: the workspace's own audience, plus each member whose
+ * first workspace is another. One D1 read finds every home.
+ *
+ * Example: an admin of Acme updates Log Watch. Acme's hub gets one request
+ * naming its members; Priya, whose first workspace is Globex, is told in
+ * Globex's hub.
+ */
+export const publishPluginsInvalidation = async (
+  bindings: Pick<Bindings, "DB" | "REALTIME_HUB">,
+  target: PluginInstallTarget,
+): Promise<void> => {
+  if (bindings.DB === undefined || bindings.REALTIME_HUB === undefined) return;
+  const hub = bindings.REALTIME_HUB;
+  try {
+    // Each runner and their home, by the rule homeAudienceForUser reads.
+    const rows = await bindings.DB.prepare(
+      `WITH runner AS (
+         SELECT ?2 AS user_id WHERE ?1 = 'personal'
+         UNION
+         SELECT member.userId AS user_id
+           FROM member
+           JOIN organization ON organization.id = member.organizationId
+          WHERE ?1 = 'workspace'
+            AND member.organizationId = ?2
+            AND organization.lifecycleState = 'active'
+       )
+       SELECT runner.user_id AS userId,
+              ${homeWorkspaceSql("runner.user_id")} AS homeWorkspaceId
+         FROM runner`,
+    )
+      .bind(target.scope, target.id)
+      .all<{ userId: UserId; homeWorkspaceId: string | null }>();
+    const homes = new Map<AudienceKey, Array<UserId>>();
+    for (const { userId, homeWorkspaceId } of rows.results) {
+      const audience = homeAudienceOf(userId, homeWorkspaceId);
+      const people = homes.get(audience) ?? [];
+      people.push(userId);
+      homes.set(audience, people);
+    }
+    const failed = (
+      await Promise.all(
+        [...homes].map(async ([audience, userIds]) => {
+          const response = await hub
+            .getByName(audience)
+            .fetch("https://realtime.internal/notify-users", {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                [AUDIENCE_HEADER]: audience,
+                [PARTICIPANT_HEADER]: userIds[0] ?? "",
+                [CLIENT_HEADER]: crypto.randomUUID(),
+              },
+              body: JSON.stringify({ type: "plugins.invalidated", userIds }),
+            });
+          return response.ok ? undefined : audience;
+        }),
+      )
+    ).filter((audience) => audience !== undefined);
+    if (failed.length > 0)
+      throw new Error(`Realtime hub refused ${failed.join(", ")}.`);
+  } catch (cause) {
+    realtimeLogger.warn("Realtime plugins event publication failed.", {
+      event: "realtime_plugins_event_publication_failed",
+      scope: target.scope,
+      cause,
+    });
+  }
+};
+
 export const publishNotificationsInvalidation = (
   bindings: Pick<Bindings, "DB" | "REALTIME_HUB">,
   userId: UserId,
@@ -420,6 +518,27 @@ export const scheduleArtifactInvalidation = async (
     artifactId,
     recipients,
   );
+  try {
+    executionContext().waitUntil(publication);
+  } catch (cause) {
+    if (
+      cause instanceof Error &&
+      cause.message === missingExecutionContextMessage
+    )
+      return publication;
+    throw cause;
+  }
+};
+
+/** Publishes `plugins.invalidated` after the response, or now without one. */
+export const schedulePluginsInvalidation = async (
+  executionContext: () => {
+    readonly waitUntil: (promise: Promise<unknown>) => void;
+  },
+  bindings: Pick<Bindings, "DB" | "REALTIME_HUB">,
+  target: PluginInstallTarget,
+): Promise<void> => {
+  const publication = publishPluginsInvalidation(bindings, target);
   try {
     executionContext().waitUntil(publication);
   } catch (cause) {

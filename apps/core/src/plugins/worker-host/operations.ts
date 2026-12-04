@@ -6,6 +6,7 @@ import {
   type ThreadId,
   type UserId,
 } from "@dx/domain";
+import type { OperationAuditAction } from "@dxcode/plugin-api";
 import {
   DISPATCHER_REFUSALS,
   type LimitRefusal,
@@ -1073,7 +1074,19 @@ const auditRow = (
   operation: NonNullable<ReturnType<typeof pluginOperation>>,
   input: Readonly<Record<string, unknown>>,
 ) => {
-  const audit = operation.audit as PluginOperationAudit | undefined;
+  // The table's own entry, found by a name known only at run time, so its
+  // static type is the general spec: its action, or the function choosing
+  // it, is one of the table's audit actions (OperationAuditAction is read
+  // from the same entries).
+  const audit = operation.audit as
+    | (Omit<PluginOperationAudit, "action"> & {
+        readonly action:
+          | OperationAuditAction
+          | ((
+              input: Readonly<Record<string, unknown>>,
+            ) => OperationAuditAction);
+      })
+    | undefined;
   const byFunction = audit?.writtenByFunction?.rows;
   const write = async (
     outcome: PluginAuditOutcome,

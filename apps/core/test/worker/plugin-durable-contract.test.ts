@@ -1,53 +1,30 @@
 import { env } from "cloudflare:test";
-import {
-  PluginBundleRepository,
-  type PluginId,
-  type PluginTarget,
-  type ProjectId,
-  ProjectRepository,
-  StoredPluginBundle,
-  ThreadRepository,
-  type UserId,
-} from "@dx/domain";
-import { Effect, Schema } from "effect";
 import { describe, expect, it, vi } from "vitest";
 import app from "../../src/app.js";
-import {
-  ExecutionWorkspaces,
-  executionWorkspacesOf,
-} from "../../src/execution/execution-workspaces.js";
-import type { Bindings } from "../../src/http/types.js";
 import { loadRunningInstall } from "../../src/plugins/services/installs.js";
 import { sweepPluginServices } from "../../src/plugins/services/lifecycle.js";
-
-/** The Thread workspaces a cron run builds where it starts. */
-const workspacesOf = (env: Parameters<typeof ExecutionWorkspaces.fromEnv>[0]) =>
-  executionWorkspacesOf(ExecutionWorkspaces.fromEnv(env, { waitUntil }));
-
 import { ensureInstallPluginOrb } from "../../src/plugins/services/plugin-orbs.js";
 import { handleServiceRequest } from "../../src/plugins/services/requests.js";
 import { sweepServiceSchedules } from "../../src/plugins/services/schedules.js";
 import { resolveThreadCodePlugins } from "../../src/plugins/worker-host/resolve.js";
 import { postPluginThreadMessage } from "../../src/plugins/worker-host/thread-access.js";
 import { callPluginTool } from "../../src/plugins/worker-host/worker.js";
-import { waitUntil } from "../../src/runtime/wait-until.js";
-import { readPluginBundle } from "../../src/settings/plugins/bundles/read-bundle.js";
-import { PluginBundleRepositoryD1 } from "../../src/settings/plugins/bundles/repository-d1.js";
-import { readZipArchive } from "../../src/settings/plugins/bundles/zip.js";
-import {
-  buildZip,
-  type FixtureEntry,
-} from "../../src/settings/plugins/bundles/zip-fixture.js";
 import { deliveryRequester } from "../../src/spaces/agent-prompt.js";
-import {
-  createTestBindings,
-  TEST_CONFIG_ENCRYPTION_KEYS,
-  TEST_RUNNER_PROFILE_CATALOG,
-  TEST_WORKLOAD_IDENTITY_SIGNING_KEYS,
-} from "../../src/testing/bindings.js";
 import { Threads } from "../../src/threads/threads.js";
-import { project, thread } from "./fixtures.js";
-import { runRepositories } from "./runtime.js";
+import {
+  bindings,
+  dependenciesOf,
+  deployed,
+  digest,
+  install,
+  origin,
+  person,
+  plugin,
+  stored,
+  sweep,
+  workspacesOf,
+} from "./plugin-durable-fixture.js";
+import { flue } from "./plugin-durable-mocks.js";
 
 /**
  * One contract for function code and services (tasks/plugins-next.md
@@ -88,265 +65,12 @@ import { runRepositories } from "./runtime.js";
  *   rebuilt.
  */
 
-/** What the agent route received: dx's own Thread posts, without Flue. */
-const flue = vi.hoisted(() => ({
-  delivered: [] as Array<{ threadId: string; body: Record<string, unknown> }>,
-  /** New Threads' first messages, as Flue's dispatch admitted them. */
-  first: [] as Array<string>,
-}));
-
-// Flue's dispatch admits a new Thread's first message.
-vi.mock("@flue/runtime", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@flue/runtime")>();
-  return {
-    ...actual,
-    dispatch: async (_agent: unknown, request: { id: string }) => {
-      flue.first.push(request.id);
-      const { initialSubmissionId } = await import(
-        "../../src/threads/initial-dispatch.js"
-      );
-      return { submissionId: await initialSubmissionId(request.id as never) };
-    },
-  };
-});
-
-vi.mock("../../src/threads/agent-routes.js", async () => {
-  const { Hono } = await import("hono");
-  const { useAgentAdmission } = await import("../../src/agents/admission.js");
-  // Flue: the agent routes serve it behind admission; Threads.post and
-  // Threads.read reach it directly.
-  const fake = new Hono();
-  fake.get("/:threadId", () =>
-    Response.json({ messages: [], settlements: [] }),
-  );
-  fake.post("/:threadId", async (context) => {
-    flue.delivered.push({
-      threadId: context.req.param("threadId"),
-      body: await context.req.json(),
-    });
-    return Response.json(
-      { submissionId: `sub-${flue.delivered.length}` },
-      { status: 202 },
-    );
-  });
-  const routes = useAgentAdmission(new Hono());
-  routes.route("/", fake);
-  return {
-    dxAgentRoutes: routes,
-    sendThreadAgent: (threadId: string, delivery: unknown, env: unknown) =>
-      fake.request(
-        `/${threadId}`,
-        {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(delivery),
-        },
-        env as never,
-      ),
-    readThreadAgent: (threadId: string, search: string, env: unknown) =>
-      fake.request(`/${threadId}${search}`, {}, env as never),
-  };
-});
-
-const origin = "http://dx.test";
-const bindings = {
-  DB: env.DB,
-  LOADER: env.LOADER,
-  REALTIME_HUB: env.REALTIME_HUB,
-  DX_ENV: "local",
-  DX_AUTH_URL: origin,
-  DX_AUTH_TRUSTED_ORIGINS: origin,
-  DX_CONFIG_ENCRYPTION_KEYS: TEST_CONFIG_ENCRYPTION_KEYS,
-  BETTER_AUTH_SECRET: "plugin-durable-contract-secret-000000",
-  // A blank Thread's model routing: Workers AI serves the default mode.
-  AI: { run: async () => ({}) },
-  DX_RUNNER_PROFILE_CATALOG: TEST_RUNNER_PROFILE_CATALOG,
-  DX_WORKLOAD_IDENTITY_ISSUER: "https://dx.test/api/workload-identity",
-  DX_WORKLOAD_IDENTITY_AUDIENCE_POLICIES: JSON.stringify({
-    version: 1,
-    policies: [],
-  }),
-  DX_WORKLOAD_IDENTITY_SIGNING_KEYS: TEST_WORKLOAD_IDENTITY_SIGNING_KEYS,
-} as unknown as Bindings;
-/** A deployed runtime with its own E2B account, for a service's plugin Orb. */
-const deployed: Bindings = { ...createTestBindings(), DB: env.DB };
-
-const plugin = (
-  name: string,
-  dxcode: Record<string, unknown>,
-  code: string,
-): ReadonlyArray<FixtureEntry> => [
-  {
-    name: "plugin.json",
-    content: JSON.stringify({
-      $schema: "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
-      name,
-      displayName: name,
-      version: "1.0.0",
-      description: "Test plugin.",
-      extensions: {
-        "dev.dxcode": {
-          apiVersion: 1,
-          entry: "dev.dxcode/index.js",
-          ...dxcode,
-        },
-      },
-    }),
-  },
-  { name: "dev.dxcode/index.js", content: code },
-];
-
-let installs = 0;
-const install = async (
-  target: PluginTarget,
-  userId: UserId,
-  entries: ReadonlyArray<FixtureEntry>,
-) => {
-  installs += 1;
-  const bundle = await Effect.runPromise(
-    readZipArchive(await buildZip(entries), {
-      maxArchiveBytes: 16 * 1024 * 1024,
-      maxEntries: 1_000,
-    }).pipe(
-      Effect.flatMap((archive) =>
-        readPluginBundle(archive, { root: "", fallbackName: "fixture" }),
-      ),
-    ),
-  );
-  expect(bundle.manifest.skipped).toEqual([]);
-  const id =
-    `plg_00000000-0000-4000-8000-${String(3_000 + installs).padStart(12, "0")}` as PluginId;
-  const now = "2026-11-25T12:00:00.000Z";
-  await Effect.runPromise(
-    Effect.gen(function* () {
-      yield* (yield* PluginBundleRepository).insert(
-        Schema.decodeUnknownSync(StoredPluginBundle)({
-          id,
-          target,
-          name: bundle.manifest.name,
-          enabled: true,
-          version: bundle.version,
-          manifest: bundle.manifest,
-          source: { type: "zip", label: "fixture.zip" },
-          integrity: bundle.integrity,
-          installedAt: now,
-          installedByUserId: userId,
-          updatedAt: now,
-        }),
-        bundle.codeModules,
-      );
-    }).pipe(
-      Effect.provide(
-        PluginBundleRepositoryD1(env.DB, {
-          triggerSecret: undefined,
-          configKeys: undefined,
-          browserSession: true,
-        }),
-      ),
-    ),
-  );
-  return id;
-};
-
-let signups = 0;
-/** A signed-in person with a Project and a Thread. */
-const person = async () => {
-  signups += 1;
-  const email = `plugin-contract-${signups}@example.test`;
-  const signedUp = await app.request(
-    "/api/auth/sign-up/email",
-    {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        origin,
-        "cf-connecting-ip": `198.51.100.${signups + 120}`,
-      },
-      body: JSON.stringify({
-        name: "Contract Owner",
-        email,
-        password: "plugin-contract-password-123",
-      }),
-    },
-    bindings,
-  );
-  expect(signedUp.status).toBe(200);
-  const cookie = signedUp.headers.get("set-cookie")?.split(";", 1)[0] ?? "";
-  const userId = (await env.DB.prepare('SELECT id FROM "user" WHERE email = ?')
-    .bind(email)
-    .first<string>("id")) as UserId;
-  const suffix = String(3_000 + signups).padStart(12, "0");
-  const ownProject = project(
-    `prj_00000000-0000-4000-8000-${suffix}`,
-    userId,
-    "Contract",
-  );
-  const ownThread = thread(
-    `thr_00000000-0000-4000-9000-${suffix}`,
-    ownProject.id as ProjectId,
-    userId,
-  );
-  await runRepositories(
-    Effect.gen(function* () {
-      yield* (yield* ProjectRepository).insert(ownProject);
-      yield* (yield* ThreadRepository).insert(ownThread);
-    }),
-  );
-  return {
-    userId,
-    cookie,
-    projectId: ownProject.id as string,
-    threadId: ownThread.id as string,
-    personal: { scope: "personal", id: userId } as PluginTarget,
-  };
-};
-
-const dependenciesOf = async (
-  threadId: string,
-  userId: UserId,
-  name: string,
-) => {
-  const plugins = await resolveThreadCodePlugins(bindings, env.DB, threadId);
-  const found = plugins.find((candidate) => candidate.name === name);
-  if (found === undefined) throw new Error(`${name} did not resolve.`);
-  return {
-    db: env.DB,
-    bindings,
-    install: found,
-    threadId,
-    ownerUserId: userId,
-  };
-};
-
-/** Runs a sweep and waits for the work it hands to `waitUntil`. */
-const sweep = async (
-  run: (waitUntil: (promise: Promise<unknown>) => void) => Promise<void>,
-) => {
-  const pending: Array<Promise<unknown>> = [];
-  await run((promise) => pending.push(promise));
-  await Promise.all(pending);
-};
-
-const stored = async (pluginId: string, key: string) => {
-  const row = await env.DB.prepare(
-    "SELECT value_json FROM plugin_install_storage WHERE plugin_id = ? AND key = ?",
-  )
-    .bind(pluginId, key)
-    .first<{ value_json: string }>();
-  return row === null ? undefined : (JSON.parse(row.value_json) as unknown);
-};
-
-const digest = async (value: string) => {
-  const bytes = new Uint8Array(
-    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)),
-  );
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary)
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/, "");
-};
+vi.mock("@flue/runtime", async (importOriginal) =>
+  (await import("./plugin-durable-mocks.js")).mockFlueRuntime(importOriginal),
+);
+vi.mock("../../src/threads/agent-routes.js", async () =>
+  (await import("./plugin-durable-mocks.js")).mockAgentRoutes(),
+);
 
 describe("schedules for function code", () => {
   it("runs job.run in the function code, once per occurrence, with no Orb", async () => {
@@ -706,95 +430,6 @@ describe("state shared with a service", () => {
         body: undefined,
       }),
     ).toEqual({ status: 200, body: { value: { hour: 7 } } });
-  });
-});
-
-/** The Log Watch example, as a ZIP of its folder would hold it. */
-const logWatchFiles = (): ReadonlyArray<FixtureEntry> =>
-  Object.entries(
-    import.meta.glob("../../../../examples/plugins/log-watch/**/*", {
-      query: "?raw",
-      import: "default",
-      eager: true,
-    }) as Record<string, string>,
-  ).map(([path, content]) => ({
-    name: path.slice("../../../../examples/plugins/log-watch/".length),
-    content,
-  }));
-
-describe("the Log Watch example as function code", () => {
-  it("checks on its schedule with no Orb, moves the dashboard, and opens one Thread for an error jump", async () => {
-    const owner = await person();
-    const pluginId = await install(
-      owner.personal,
-      owner.userId,
-      logWatchFiles(),
-    );
-    // Twelve fresh errors of one kind in the dashboard's own lines: over the
-    // default threshold of ten.
-    const now = Date.now();
-    await env.DB.prepare(
-      `INSERT INTO plugin_install_storage (plugin_id, key, value_json, updated_at)
-       VALUES (?, 'lines', ?, ?)`,
-    )
-      .bind(
-        pluginId,
-        JSON.stringify(
-          Array.from({ length: 12 }, (_, index) => ({
-            id: `l${index}`,
-            time: new Date(now - 60_000 + index).toISOString(),
-            service: "api",
-            level: "error",
-            message: `Timeout calling payment provider after ${index + 10} s`,
-          })),
-        ),
-        new Date(now).toISOString(),
-      )
-      .run();
-    const start = new Date(now);
-    await sweep((waitUntil) =>
-      sweepPluginServices(bindings, start, waitUntil, workspacesOf(bindings)),
-    );
-    await sweep((waitUntil) =>
-      sweepServiceSchedules(bindings, new Date(now + 16 * 60_000), waitUntil),
-    );
-    const schedule = await env.DB.prepare(
-      "SELECT last_status, last_message FROM plugin_service_schedule WHERE plugin_id = ? AND name = 'check'",
-    )
-      .bind(pluginId)
-      .first();
-    expect(schedule).toEqual({ last_status: "ok", last_message: null });
-    const history = (await stored(pluginId, "history")) as ReadonlyArray<{
-      count: number;
-    }>;
-    expect(history.map(({ count }) => count)).toEqual([12]);
-    const view = await env.DB.prepare(
-      "SELECT state_json FROM plugin_view_state WHERE plugin_id = ? AND view_id = 'dashboard'",
-    )
-      .bind(pluginId)
-      .first<{ state_json: string }>();
-    expect(
-      (JSON.parse(view?.state_json ?? "{}") as { check?: unknown }).check,
-    ).toMatchObject({ errors: 12, usual: 0, runtime: "function" });
-    // The digits dropped, the twelve are one kind: one Thread, keyed by it.
-    const incident = (await stored(pluginId, "incident")) as {
-      key: string;
-      threadId: string;
-    };
-    expect(incident.key).toMatch(/^errors-[0-9a-f]{12}$/);
-    expect(
-      await env.DB.prepare("SELECT owner_user_id FROM threads WHERE id = ?")
-        .bind(incident.threadId)
-        .first("owner_user_id"),
-    ).toBe(owner.userId);
-    // No Orb for a plugin with no service.
-    expect(
-      await env.DB.prepare(
-        "SELECT count(*) AS n FROM plugin_service WHERE plugin_id = ?",
-      )
-        .bind(pluginId)
-        .first("n"),
-    ).toBe(0);
   });
 });
 

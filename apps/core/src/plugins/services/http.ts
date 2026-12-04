@@ -1,4 +1,5 @@
 import { PLUGIN_SERVICE_HTTP_TOKEN_PREFIX } from "@dx/domain";
+import { CORE_AUDIT_ACTIONS } from "@dxcode/plugin-api";
 import { type Context, Hono } from "hono";
 import { readBoundedBody } from "../../http/bounded-body.js";
 import type { AppEnv, Bindings } from "../../http/types.js";
@@ -258,7 +259,7 @@ export const servePluginServiceHttp = async (
     pluginVersion: install.version,
     scope: install.scope,
     ownerUserId: actingUserOf(install) ?? install.targetId,
-    action: "service.http",
+    action: CORE_AUDIT_ACTIONS.serviceHttp.action,
     target: input.path,
     outcome: response.status < 500 ? "success" : "failed",
     detail: {

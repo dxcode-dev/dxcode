@@ -1,4 +1,5 @@
 import { env } from "cloudflare:test";
+import { deploymentEndpoints } from "@dx/api";
 import {
   ProjectRepository,
   ThreadId,
@@ -511,10 +512,19 @@ const actions: ReadonlyArray<{
         () => "/v1/settings/personal/account",
       ),
       request("GET /v1/sidebar-layout", () => "/v1/sidebar-layout"),
-      request(
-        "GET /v1/deployment/cloud/status",
-        () => "/v1/deployment/cloud/status",
-      ),
+      // A deployment whose web app asks for its deployment status sends
+      // this; one without that endpoint (public dx) never does.
+      ...(deploymentEndpoints.some(
+        ({ method, path }) =>
+          method === "GET" && path === "/v1/deployment/cloud/status",
+      )
+        ? [
+            request(
+              "GET /v1/deployment/cloud/status",
+              () => "/v1/deployment/cloud/status",
+            ),
+          ]
+        : []),
       request("GET /v1/onboarding", () => "/v1/onboarding"),
       request("GET /v1/bug-reports/access", () => "/v1/bug-reports/access"),
       request(

@@ -459,6 +459,12 @@ describe("RealtimeHub", () => {
     draw(ownerSocket.socket, {
       elements: [{ id: "big", blob: "x".repeat(300 * 1024) }],
     });
+    // The two relayed draws arrive however busy the runner is; the dropped
+    // ones then get the same 60 ms they always had to show up.
+    for (let waited = 0; waited < 5_000; waited += 10) {
+      if (memberSeen().length > 0 && ownerSeen().length > 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
     await new Promise((resolve) => setTimeout(resolve, 60));
     expect(memberSeen()).toEqual([
       {

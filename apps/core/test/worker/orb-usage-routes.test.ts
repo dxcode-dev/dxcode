@@ -5,6 +5,7 @@ import { DateTime, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import app from "../../src/app.js";
 import { DXD_RELEASE } from "../../src/execution/dxd/protocol.js";
+import { registeredOrbBilling } from "../../src/execution/orb-billing-registration.js";
 import type { Bindings } from "../../src/http/types.js";
 import { forwardDaemonUpgrade } from "../../src/threads/daemon-ingress.js";
 
@@ -249,10 +250,17 @@ describe("Settings → Usage → Orb", () => {
         last24hCostMicros: null,
       },
     ]);
-    // dx's deployment meters Orbs, so the month's charged time shows too:
-    // none for this Orb, which runs on E2B.
+    // A deployment that meters Orbs shows the month's charged time too:
+    // none for this Orb, which runs on E2B. One that meters none (public
+    // dx's noOrbBilling) shows no month.
     expect(before.month).toEqual(
-      expect.objectContaining({ totalMs: 0, totalCostMicros: 0, threads: [] }),
+      registeredOrbBilling(bindings).meteredOrbUsage === undefined
+        ? null
+        : expect.objectContaining({
+            totalMs: 0,
+            totalCostMicros: 0,
+            threads: [],
+          }),
     );
 
     const startedAt = Date.now();

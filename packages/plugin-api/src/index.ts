@@ -5,6 +5,14 @@
  */
 
 export {
+  CORE_AUDIT_ACTIONS,
+  type CoreAuditAction,
+  type OperationAuditAction,
+  type OperationAuditActionOf,
+  operationAuditAction,
+  type PluginAuditAction,
+} from "./audit-actions.js";
+export {
   DX_EVENT_EMITTER,
   defineEvent,
   PLUGIN_EVENT_NAME,

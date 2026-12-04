@@ -1,0 +1,41 @@
+{
+  "scenario": "One Flue turn (queued, running, settled), then two replayed observations",
+  "turn": [
+    {
+      "type": "submission_queued",
+      "submissionId": "sub-1",
+      "d1Statements": 5,
+      "hubPublishes": 1
+    },
+    {
+      "type": "submission_running",
+      "submissionId": "sub-1",
+      "d1Statements": 4,
+      "hubPublishes": 0
+    },
+    {
+      "type": "submission_settled",
+      "submissionId": "sub-1",
+      "d1Statements": 5,
+      "hubPublishes": 1
+    }
+  ],
+  "replays": [
+    {
+      "type": "submission_settled",
+      "submissionId": "sub-1",
+      "d1Statements": 3,
+      "hubPublishes": 0
+    },
+    {
+      "type": "submission_running",
+      "submissionId": "sub-1",
+      "d1Statements": 4,
+      "hubPublishes": 0
+    }
+  ],
+  "perTurn": {
+    "d1Statements": 14,
+    "hubPublishes": 2
+  }
+}

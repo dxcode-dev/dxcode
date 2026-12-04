@@ -53,6 +53,7 @@ import {
   fetchGitHubPlugin,
   parseGitHubPluginUrl,
 } from "./github.js";
+import { PluginInstallsChanged } from "./installs-changed.js";
 import { personalOverlapState } from "./overlap.js";
 import {
   type PluginPermissionDiff,
@@ -378,6 +379,16 @@ export class PluginBundleService extends Context.Service<
       const policies = yield* WorkspacePolicyService;
       const catalogs = yield* PluginCatalogRepository;
       const writeBatch = yield* D1WriteBatch;
+      const installsChanged = yield* PluginInstallsChanged;
+      /**
+       * Once a change to an install starts, its people hear of it whatever
+       * the outcome: a failure after the writes committed must not leave
+       * them unaware, and a hint for nothing costs one refetch.
+       */
+      const telling =
+        (target: PluginTarget) =>
+        <A, E, R>(change: Effect.Effect<A, E, R>) =>
+          change.pipe(Effect.ensuring(installsChanged.changed(target)));
       /**
        * Sends the install's or update's held-back writes as one atomic
        * batch (where the request deferred them); a unique-key clash means
@@ -1028,7 +1039,7 @@ export class PluginBundleService extends Context.Service<
         },
       );
 
-      return PluginBundleService.of({
+      const shape = PluginBundleService.of({
         previewUpdate: (target, id, input) => previewUpdate(target, id, input),
         update: Effect.fn("PluginBundleService.update")(function* (
           target,
@@ -1352,6 +1363,17 @@ export class PluginBundleService extends Context.Service<
             yield* audit("plugin_bundle.remove", target, auditContext, id);
           },
         ),
+      });
+      return PluginBundleService.of({
+        ...shape,
+        update: (target, ...rest) =>
+          telling(target)(shape.update(target, ...rest)),
+        install: (target, ...rest) =>
+          telling(target)(shape.install(target, ...rest)),
+        setEnabled: (target, ...rest) =>
+          telling(target)(shape.setEnabled(target, ...rest)),
+        remove: (target, ...rest) =>
+          telling(target)(shape.remove(target, ...rest)),
       });
     }),
   );

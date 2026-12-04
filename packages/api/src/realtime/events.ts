@@ -137,6 +137,15 @@ export const RealtimeSidebarLayoutEvent = Schema.Struct({
   revision: Revision,
 });
 
+/**
+ * An install that runs for the user was installed, updated, turned on or
+ * off, or removed; refetch Apps and every plugin view list.
+ */
+export const RealtimePluginsEvent = Schema.Struct({
+  type: Schema.Literal("plugins.invalidated"),
+  revision: Revision,
+});
+
 export const RealtimePresenceSnapshotEvent = Schema.Struct({
   type: Schema.Literal("presence.snapshot"),
   topic: PresenceTopic,
@@ -229,6 +238,7 @@ export const RealtimeServerEvent = Schema.Union([
   RealtimeNotificationsEvent,
   RealtimeSidebarLayoutEvent,
   RealtimeMailboxEvent,
+  RealtimePluginsEvent,
   RealtimePresenceSnapshotEvent,
   RealtimeTypingEvent,
   RealtimeBoardEvent,

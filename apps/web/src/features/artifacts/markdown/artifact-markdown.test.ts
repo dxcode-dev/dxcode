@@ -405,6 +405,71 @@ describe("artifact Markdown edits", () => {
     expect(codec.serialize(codec.parse(source))).toBe(source);
   });
 
+  it("keeps an unclosed chip's cell up to the next chip's }} in one cell", () => {
+    const source =
+      "| A | B |\n| --- | --- |\n| {{dropdown:x|y | {{toggle:t|On}} |\n";
+    const codec = createArtifactMarkdownCodec();
+    expect(codec.serialize(codec.parse(source))).toBe(source);
+    const row = parseArtifactMarkdown(source).child(0).child(1);
+    expect(row.child(0).textContent).toContain("{{dropdown:x|y |");
+    expect(row.child(1).textContent).toBe("");
+  });
+
+  // One parse of four times the source against four parses of the source:
+  // about 1 in linear time, about 4 in quadratic time. Each side is the
+  // fastest of seven, taken in turns and equally long, so a busy machine
+  // slows both alike. Before #3118, in Node: a 2 MiB table row of
+  // `{{dropdown:` with no `}}` took 129 s, a line of `{{` 1.4 s at 512 KB,
+  // and a line of `@[` 227 s at 512 KB. Each froze every reader's tab on
+  // load and on every pushed revision. `@[` is read smaller: markdown-it
+  // alone takes about 2.5 s for 2 MiB of `[`.
+  it.each([
+    [
+      "a table row of unclosed chips",
+      "| A |\n| --- |\n|",
+      "{{dropdown:",
+      "",
+      64_000,
+    ],
+    ["a line of {{", "", "{{", "", 64_000],
+    ["a line of {{x closed at its end", "", "{{x", "}}", 64_000],
+    ["a line of @[", "", "@[", "", 16_000],
+  ])(
+    "reads %s in linear time: four times the source takes under 2.5 times four parses",
+    (_, head, unit, tail, size) => {
+      const source = (length: number) =>
+        `${head}${unit.repeat(Math.ceil(length / unit.length))}${tail}\n`;
+      const small = source(size);
+      const large = source(4 * size);
+      parseArtifactMarkdown(large);
+      let fastSmall = Number.POSITIVE_INFINITY;
+      let fastLarge = Number.POSITIVE_INFINITY;
+      for (let attempt = 0; attempt < 7; attempt++) {
+        let started = performance.now();
+        for (let copy = 0; copy < 4; copy++) parseArtifactMarkdown(small);
+        fastSmall = Math.min(fastSmall, performance.now() - started);
+        started = performance.now();
+        parseArtifactMarkdown(large);
+        fastLarge = Math.min(fastLarge, performance.now() - started);
+      }
+      expect(fastLarge / fastSmall).toBeLessThan(2.5);
+    },
+  );
+
+  // Reads differently since #3118: a mention's name stops at `[`, so a
+  // line of `@[` reads in linear time. dx writes no `[` in a name (the
+  // mention serializer strips `[` and `]`), so only a hand-typed one
+  // changes. Before, `@[A[B](user:usr_1)` was a mention chip.
+  it("reads a hand-typed mention whose name holds [ as text", () => {
+    const chips: string[] = [];
+    parseArtifactMarkdown(
+      "Hi @[A[B](user:usr_1) and @[Ann](user:usr_2).\n",
+    ).descendants((node) => {
+      if (node.type.name === "chip") chips.push(String(node.attrs.source));
+    });
+    expect(chips).toEqual(["@[Ann](user:usr_2)"]);
+  });
+
   it("fences code that contains a fence with a longer fence", () => {
     const doc = artifactSchema.nodes.doc.create(null, [
       artifactSchema.nodes.code_block.create(

@@ -1,5 +1,6 @@
 import { pluginValueProblem } from "@dx/domain";
 import {
+  CORE_AUDIT_ACTIONS,
   DX_EVENT_EMITTER,
   limitRefusal,
   type PLUGIN_EVENTS,
@@ -726,7 +727,7 @@ const deliverOne = async (
       pluginVersion: install.version,
       scope: install.scope,
       ownerUserId: person ?? install.pluginId,
-      action: "event.deliver",
+      action: CORE_AUDIT_ACTIONS.eventDeliver.action,
       target: subscription.slice(0, 256),
       outcome: "failed",
       detail: {

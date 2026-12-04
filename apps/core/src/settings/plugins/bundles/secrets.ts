@@ -3,18 +3,19 @@ import type {
   PluginBundleSecretExposure,
 } from "@dx/api";
 import {
-  PROJECTLESS_PROJECT_NAME,
   type PluginSecretSource,
+  PROJECTLESS_PROJECT_NAME,
   pluginSecretSource,
   type StoredPluginBundle,
 } from "@dx/domain";
+import { operationAuditAction } from "@dxcode/plugin-api";
+import { insertPluginAudit } from "../../../plugins/audit/audit.js";
 import {
   deleteInstallSecret,
   listInstallSecrets,
   putInstallSecret,
 } from "../../../plugins/secrets/install-secrets.js";
 import type { ConfigEncryptionKeyring } from "../../config-encryption.js";
-import { insertPluginAudit } from "../../../plugins/audit/audit.js";
 import { PluginBundleRejected } from "./errors.js";
 import { otherSecretReaders, secretReferences } from "./secret-move.js";
 
@@ -258,7 +259,13 @@ export const writePluginSecret = async (
     value,
     { now: new Date().toISOString(), userId: audit.userId },
   );
-  await auditSecret(db, bundle, name, "secrets.set", audit);
+  await auditSecret(
+    db,
+    bundle,
+    name,
+    operationAuditAction("secrets.set"),
+    audit,
+  );
 };
 
 /**
@@ -273,5 +280,11 @@ export const removePluginSecret = async (
 ) => {
   const deleted = await deleteInstallSecret(db, { pluginId: bundle.id, name });
   if (!deleted) markedSource(bundle, name);
-  await auditSecret(db, bundle, name, "secrets.delete", audit);
+  await auditSecret(
+    db,
+    bundle,
+    name,
+    operationAuditAction("secrets.delete"),
+    audit,
+  );
 };

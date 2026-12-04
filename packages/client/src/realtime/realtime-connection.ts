@@ -63,7 +63,8 @@ export type RealtimeHint = Extract<
       | "disk.invalidated"
       | "notifications.invalidated"
       | "mailbox.invalidated"
-      | "sidebar.invalidated";
+      | "sidebar.invalidated"
+      | "plugins.invalidated";
   }
 >;
 

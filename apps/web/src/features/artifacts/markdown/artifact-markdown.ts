@@ -307,20 +307,66 @@ const altText = (tokens: ReadonlyArray<Token>): string =>
     )
     .join("");
 
+/** A mention chip where the inline rule stands. */
+const MENTION_TOKEN = /@\[[^\][\n]+\]\((?:user:[A-Za-z0-9_-]+|agent)\)/y;
+
+/** The last `indexOf` of each text in one inline parse's source. */
+const found = new WeakMap<
+  object,
+  Map<string, { readonly from: number; readonly at: number }>
+>();
+
+/**
+ * `state.src.indexOf(text, from)`, answered from the last search while it
+ * still holds, so the chip rule at every `{` of a line with no `}}` scans
+ * the line once, not once per `{` (#3118).
+ */
+const nextIndex = (
+  state: { readonly src: string },
+  text: string,
+  from: number,
+) => {
+  let searches = found.get(state);
+  if (searches === undefined) {
+    searches = new Map();
+    found.set(state, searches);
+  }
+  const last = searches.get(text);
+  if (
+    last !== undefined &&
+    last.from <= from &&
+    (last.at === -1 || from <= last.at)
+  )
+    return last.at;
+  const at = state.src.indexOf(text, from);
+  searches.set(text, { from, at });
+  return at;
+};
+
 /**
  * Chips read as one token each, before links (a mention is link-shaped).
  * Inside a table cell a chip's `|` arrives escaped as `\|`.
  */
 markdownIt.inline.ruler.before("link", "artifact_chip", (state, silent) => {
-  const rest = state.src.slice(state.pos);
+  const { src, pos } = state;
   let raw: string | undefined;
-  if (rest.startsWith("{{")) {
-    const end = rest.indexOf("}}", 2);
-    const newline = rest.indexOf("\n");
-    if (end !== -1 && (newline === -1 || newline > end))
-      raw = rest.slice(0, end + 2);
-  } else if (rest.startsWith("@["))
-    raw = /^@\[[^\]\n]+\]\((?:user:[A-Za-z0-9_-]+|agent)\)/.exec(rest)?.[0];
+  if (src.startsWith("{{", pos)) {
+    // A chip ends before the next line and the next chip: its labels hold
+    // no `{`, so a line of `{{x` reads each `{{` up to the next (#3118).
+    const end = nextIndex(state, "}}", pos + 2);
+    const newline = nextIndex(state, "\n", pos);
+    const next = nextIndex(state, "{{", pos + 2);
+    if (
+      end !== -1 &&
+      (newline === -1 || newline > end) &&
+      (next === -1 || next > end)
+    )
+      raw = src.slice(pos, end + 2);
+  } else if (src.startsWith("@[", pos)) {
+    // A name holds no `[`, so a line of `@[` reads each once (#3118).
+    MENTION_TOKEN.lastIndex = pos;
+    raw = MENTION_TOKEN.exec(src)?.[0];
+  }
   if (raw === undefined) return false;
   const source = raw.replace(/\\\|/g, "|");
   if (parseChip(source) === undefined) return false;
@@ -813,13 +859,41 @@ interface ParsedDocument {
  */
 const escapeChipPipes = (source: string) =>
   source.includes("{{")
-    ? source.replace(/^([ \t]*\|.*)$/gmu, (row: string) =>
-        row.replace(
-          /\{\{(?:dropdown|toggle|project)(?:#[A-Za-z0-9_-]{1,40})?:[^\n]*?\}\}/gu,
-          (chip) => chip.replace(/(?<!\\)\|/gu, "\\|"),
-        ),
-      )
+    ? source.replace(/^([ \t]*\|.*)$/gmu, escapeRowChips)
     : source;
+
+/** A chip's opening, read where a `{{` starts. */
+const CHIP_OPENING =
+  /\{\{(?:dropdown|toggle|project)(?:#[A-Za-z0-9_-]{1,40})?:/uy;
+
+/**
+ * One table row with each chip's bare `|` escaped. A chip runs from its
+ * opening to the first `}}` after it. Scanned with `indexOf`, so a row of
+ * openings with no `}}` takes linear time (#3118): a regex that looked for
+ * the `}}` from every opening took minutes on a 2 MiB row.
+ */
+const escapeRowChips = (row: string) => {
+  let escaped = "";
+  let copied = 0;
+  let open = row.indexOf("{{");
+  while (open !== -1) {
+    CHIP_OPENING.lastIndex = open;
+    if (!CHIP_OPENING.test(row)) {
+      open = row.indexOf("{{", open + 1);
+      continue;
+    }
+    const close = row.indexOf("}}", CHIP_OPENING.lastIndex);
+    // No `}}` follows, so no later opening closes either.
+    if (close === -1) break;
+    const end = close + 2;
+    escaped +=
+      row.slice(copied, open) +
+      row.slice(open, end).replace(/(?<!\\)\|/gu, "\\|");
+    copied = end;
+    open = row.indexOf("{{", end);
+  }
+  return copied === 0 ? row : escaped + row.slice(copied);
+};
 
 /**
  * The top-level blocks with their source lines. Text between blocks that is

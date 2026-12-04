@@ -1206,13 +1206,142 @@ describe("conversations.receive", () => {
     ).toEqual({ declined: "project_not_found", matches: [] });
   });
 
+  it("lets a direct message name the sender's private Project as well as the workspace's; a channel names only the workspace's", async () => {
+    const { ada, ben, team, pluginId } = await acme();
+    const at = new Date().toISOString();
+    const named = async (
+      name: string,
+      workspaceId: string | null,
+      owner: Person = ada,
+    ) => {
+      const id = `prj_${crypto.randomUUID()}`;
+      await env.DB.prepare(
+        `INSERT INTO projects (id, owner_user_id, workspace_id, name, runner_profile_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'a1.medium', ?, ?)`,
+      )
+        .bind(id, owner.userId, workspaceId, name, at, at)
+        .run();
+      return id;
+    };
+    // Ada's private Projects, Ben's private one, and the workspace's.
+    const dx = await named("dx", null);
+    const adaShared = await named("both", null);
+    const teamShared = await named("both", team.id);
+    const web = await named("web", team.id);
+    await named("web-notes", null);
+    await named("web-app", team.id);
+    const adaNotes = await named("notes-x", null);
+    const teamNotes = await named("notes-x", team.id);
+    await named("bens-own", null, ben);
+    const projectOf = async (threadId: unknown) =>
+      (
+        await env.DB.prepare("SELECT project_id FROM threads WHERE id = ?")
+          .bind(threadId)
+          .first<{ project_id: string }>()
+      )?.project_id;
+    const send = (
+      place: "direct" | "channel",
+      conversation: string,
+      projectName: string,
+    ) =>
+      deliver(pluginId, {
+        conversation,
+        from: "T1:U42",
+        key: conversation,
+        text: "@dx research memory",
+        start: true,
+        place,
+        projectName,
+      });
+
+    // A DM opens in Ada's private Project, as her own Thread, shared with
+    // no one.
+    const direct = await send("direct", "T1:D1:1.1", "dx");
+    expect(direct).toMatchObject({ status: 200, body: { created: true } });
+    expect(await projectOf(direct.body.threadId)).toBe(dx);
+    expect(
+      await env.DB.prepare(
+        `SELECT t.owner_user_id, t.workspace_access, t.shared_workspace_id,
+                b.shared_workspace_id AS binding_workspace
+           FROM threads t JOIN channel_thread b ON b.thread_id = t.id
+          WHERE t.id = ?`,
+      )
+        .bind(direct.body.threadId)
+        .first(),
+    ).toEqual({
+      owner_user_id: ada.userId,
+      workspace_access: "none",
+      shared_workspace_id: null,
+      binding_workspace: null,
+    });
+    // A deleted private Project is not found from a DM.
+    const gone = await named("gone-mine", null);
+    await env.DB.prepare("UPDATE projects SET deleted_at = ? WHERE id = ?")
+      .bind(at, gone)
+      .run();
+    expect((await send("direct", "T1:D1:1.9", "gone-mine")).body).toEqual({
+      declined: "project_not_found",
+      matches: [],
+    });
+    // The same name in a channel: the workspace's Projects only.
+    expect((await send("channel", "T1:C1:1.1", "dx")).body).toEqual({
+      declined: "project_not_found",
+      matches: [],
+    });
+    // One name in both sets: the sender's own in a DM (the architecture
+    // Thread's decision of 12-04), the workspace's in a channel.
+    const own = await send("direct", "T1:D1:1.2", "BOTH");
+    expect(own).toMatchObject({ status: 200, body: { created: true } });
+    expect(await projectOf(own.body.threadId)).toBe(adaShared);
+    const channel = await send("channel", "T1:C1:1.2", "both");
+    expect(channel).toMatchObject({ body: { created: true } });
+    expect(await projectOf(channel.body.threadId)).toBe(teamShared);
+    expect(await projectOf(channel.body.threadId)).not.toBe(adaShared);
+    // An equal name in either set wins over names containing it in both.
+    const exact = await send("direct", "T1:D1:1.3", "WEB");
+    expect(exact).toMatchObject({ body: { created: true } });
+    expect(await projectOf(exact.body.threadId)).toBe(web);
+    // Names containing it, from both sets, in name order, names only; a
+    // name both sets have is listed once, since naming it opens Ada's.
+    expect((await send("direct", "T1:D1:1.4", "web-")).body).toEqual({
+      declined: "project_ambiguous",
+      matches: ["web-app", "web-notes"],
+    });
+    expect((await send("direct", "T1:D1:1.6", "notes")).body).toEqual({
+      declined: "project_ambiguous",
+      matches: ["notes-x", "web-notes"],
+    });
+    const ownNotes = await send("direct", "T1:D1:1.8", "notes-x");
+    expect(ownNotes).toMatchObject({ body: { created: true } });
+    expect(await projectOf(ownNotes.body.threadId)).toBe(adaNotes);
+    // A channel looks among the workspace's alone: one match, which opens.
+    const notes = await send("channel", "T1:C1:1.6", "notes");
+    expect(notes).toMatchObject({ body: { created: true } });
+    expect(await projectOf(notes.body.threadId)).toBe(teamNotes);
+    // Its ambiguous names stay plain: they are all the workspace's.
+    expect((await send("channel", "T1:C1:1.7", "b")).body).toEqual({
+      declined: "project_ambiguous",
+      matches: ["both", "web", "web-app"],
+    });
+    // Another person's private Project stays out of reach in a DM.
+    expect((await send("direct", "T1:D1:1.5", "bens-own")).body).toEqual({
+      declined: "project_not_found",
+      matches: [],
+    });
+  });
+
   it("looks a Project name up through indexes, reading no whole table", async () => {
     const { projectsNamed } = await import("../../src/projects/access.js");
     const counter = countD1Calls(env.DB);
-    for (const workspaceId of ["org_1", null])
+    for (const [workspaceId, privateToo] of [
+      ["org_1", false],
+      [null, false],
+      ["org_1", true],
+    ] as const)
       await projectsNamed(counter.db, {
         userId: "usr_1",
         workspaceId,
+        privateToo,
         name: "web",
         limit: 11,
       });

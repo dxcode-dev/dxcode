@@ -1411,7 +1411,7 @@ export const PLUGIN_OPERATIONS = {
       ),
       projectName: optional(
         textOfAtMost(PLUGIN_LIMITS["conversations.receive"].projectNameChars),
-        "A Project the message names for its new Thread, such as `web` from `@dx project=web fix the flaky test`; it wins over `projectId`. dx looks among the Projects the install reaches (as for `projectId`) that the sender may open a Thread in: a name equal to the text, ignoring case, first; otherwise every name that contains it. One match opens the Thread there; none is `project_not_found`, several `project_ambiguous`. Read only by a message that opens a Thread: a message into a bound conversation keeps its Thread's Project.",
+        "A Project the message names for its new Thread, such as `web` from `@dx project=web fix the flaky test`; it wins over `projectId`. dx looks among the Projects the install reaches (as for `projectId`) that the sender may open a Thread in, and for a `direct` message to a workspace's install also among the sender's private Projects, which win a name both have: a name equal to the text, ignoring case, first; otherwise every name that contains it. One match opens the Thread there; none is `project_not_found`, several `project_ambiguous`. Read only by a message that opens a Thread: a message into a bound conversation keeps its Thread's Project.",
       ),
     }),
     output: Schema.Union([

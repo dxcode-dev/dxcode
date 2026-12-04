@@ -28,15 +28,19 @@ export const LATEST_UPDATE_CHARACTERS = 280;
 export const plainUpdate = (markdown: string) => {
   const text = markdown
     .replace(/(```|~~~)[\s\S]*?(\1|$)/g, " ")
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/<[^>]+>/g, " ")
+    // No pattern scans past where another attempt would start (a `[`, a
+    // `<`, the next mark), so a message of `[` or ` _a` repeated takes
+    // linear time, not the seconds each frame it took at 100 KB (#3118).
+    .replace(/!\[[^\][]*\]\([^)[]*\)/g, " ")
+    .replace(/\[([^\][]*)\]\([^)[]*\)/g, "$1")
+    .replace(/<[^<>]+>/g, " ")
     .replace(/^\s{0,3}(#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)/gm, "")
     .replace(/`+/g, "")
     // Emphasis marks go; an underscore inside a name such as reports_v1
     // stays.
     .replace(/(\*\*|__|~~)(.+?)\1/g, "$2")
-    .replace(/(^|[^\w*])([*_])(\S(?:.*?\S)?)\2(?=[^\w*]|$)/g, "$1$3")
+    .replace(/(^|[^\w*])\*([^\s*](?:[^*\n]*[^\s*])?)\*(?=[^\w*]|$)/g, "$1$2")
+    .replace(/(^|[^\w*])_([^\s_](?:[^_\n]*[^\s_])?)_(?=[^\w*]|$)/g, "$1$2")
     .replace(/\s+/g, " ")
     .trim();
   return text.length > LATEST_UPDATE_CHARACTERS

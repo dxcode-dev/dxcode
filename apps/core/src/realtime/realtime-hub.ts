@@ -551,6 +551,8 @@ export class RealtimeHub extends DurableObject<Bindings> {
       return this.#publishInvalidation(request, audience);
     if (request.method === "POST" && url.pathname === "/notify")
       return this.#publishUserEvent(request, audience);
+    if (request.method === "POST" && url.pathname === "/notify-users")
+      return this.#publishUsersEvent(request, audience);
     if (request.method === "GET" && url.pathname === "/presence")
       return this.#readPresence(url);
     if (request.method === "POST" && url.pathname === "/view-state")
@@ -737,6 +739,65 @@ export class RealtimeHub extends DurableObject<Bindings> {
       }
     }
     return Response.json({ revision });
+  }
+
+  /**
+   * One event for several users whose home is this hub, each on their own
+   * revision stream: `plugins.invalidated` when an install that runs for
+   * them changed. Example: an admin turns off a workspace's plugin, and
+   * every member connected here hears it once.
+   */
+  async #publishUsersEvent(
+    request: Request,
+    audience: AudienceKey,
+  ): Promise<Response> {
+    const body: unknown = await request.json().catch(() => undefined);
+    if (
+      typeof body !== "object" ||
+      body === null ||
+      !("type" in body) ||
+      body.type !== "plugins.invalidated" ||
+      !("userIds" in body) ||
+      !Array.isArray(body.userIds) ||
+      body.userIds.length === 0 ||
+      Object.keys(body).length !== 2
+    )
+      return new Response(null, { status: 400 });
+    const type = body.type;
+    const userIds = new Set<UserId>();
+    for (const value of body.userIds as ReadonlyArray<unknown>) {
+      const userId = Schema.decodeUnknownOption(UserId)(value);
+      if (Option.isNone(userId)) return new Response(null, { status: 400 });
+      userIds.add(userId.value);
+    }
+    const revisions = await this.ctx.storage.transaction(
+      async (transaction) => {
+        const next = new Map<UserId, number>();
+        for (const userId of userIds) {
+          const key = revisionKey(userId);
+          const revision = ((await transaction.get<number>(key)) ?? 0) + 1;
+          await transaction.put(key, revision);
+          next.set(userId, revision);
+        }
+        return next;
+      },
+    );
+    for (const socket of this.ctx.getWebSockets()) {
+      const attachment = socket.deserializeAttachment() as
+        | SocketAttachment
+        | undefined;
+      const revision =
+        attachment?.audience === audience
+          ? revisions.get(attachment.participant)
+          : undefined;
+      if (revision === undefined) continue;
+      try {
+        socket.send(JSON.stringify({ type, revision }));
+      } catch {
+        // The hub is a hint channel. HTTP state remains authoritative.
+      }
+    }
+    return Response.json({ users: revisions.size });
   }
 
   /**

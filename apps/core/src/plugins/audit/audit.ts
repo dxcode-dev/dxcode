@@ -1,3 +1,4 @@
+import type { PluginAuditAction } from "@dxcode/plugin-api";
 import { getLogger } from "@logtape/logtape";
 
 /**
@@ -20,8 +21,12 @@ export interface PluginAuditRow {
   readonly ownerUserId: string;
   /** The Thread the call ran in; absent for a webhook trigger. */
   readonly threadId?: string;
-  /** A dotted name such as `thread.post`, at most 96 characters. */
-  readonly action: string;
+  /**
+   * A dotted name such as `thread.post`: an operation's audit action from
+   * the table, or one of `CORE_AUDIT_ACTIONS`. Any other string fails to
+   * compile.
+   */
+  readonly action: PluginAuditAction;
   /** What the action reached, such as another Thread's id. */
   readonly target?: string;
   readonly outcome: PluginAuditOutcome;

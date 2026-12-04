@@ -9,6 +9,7 @@ import {
 import { defineTool, type ToolDefinition } from "@flue/runtime";
 import { Effect, Result, Schema } from "effect";
 import * as v from "valibot";
+import { publishPluginsInvalidation } from "../../realtime/publication.js";
 import { settleOwnerAsk } from "../../thread-artifacts/owner-ask.js";
 import {
   type ThreadToolsContext,
@@ -243,6 +244,8 @@ export const createSkillTools = (
             Effect.provide(
               pluginBundleLayers(db, context.bindings.DX_STORAGE, {
                 triggerSecret: directTriggerSecret(context.bindings),
+                installsChanged: (target) =>
+                  publishPluginsInvalidation(context.bindings, target),
                 configKeys: context.bindings.DX_CONFIG_ENCRYPTION_KEYS,
                 // An agent's proposal installs nothing; a person approves it.
                 browserSession: false,
@@ -358,6 +361,8 @@ export const createSkillTools = (
             Effect.provide(
               pluginBundleLayers(db, context.bindings.DX_STORAGE, {
                 triggerSecret: directTriggerSecret(context.bindings),
+                installsChanged: (target) =>
+                  publishPluginsInvalidation(context.bindings, target),
                 configKeys: context.bindings.DX_CONFIG_ENCRYPTION_KEYS,
                 // An agent's proposal installs nothing; a person approves it.
                 browserSession: false,

@@ -222,6 +222,112 @@ export const listPrincipalCodePluginInstalls = async (
   return installRecords(db, rows.results);
 };
 
+/** One install that runs for a person, as Apps lists it. */
+export interface AppInstallRow {
+  readonly pluginId: string;
+  readonly name: string;
+  readonly scope: "personal" | "workspace";
+  readonly version: string;
+  /** The active version's manifest, parsed; `{}` when it does not parse. */
+  readonly manifest: Readonly<Record<string, unknown>>;
+  readonly workspace?: {
+    readonly id: string;
+    readonly slug: string;
+    readonly name: string;
+    /** The person's role in it: `owner`, `admin`, `auditor`, `member`. */
+    readonly role: string;
+  };
+}
+
+/**
+ * Every install that runs for a person, with code or without, in one D1
+ * read (wiki/plugin-screens-design.md, "Apps"): their personal installs
+ * that are not paused by a workspace's copy, and the enabled installs of
+ * each workspace they actively belong to, with that workspace's name and
+ * their role in it. Unlike a Thread, two workspaces' installs of one
+ * plugin are both listed: a person may open either. Repository plugins
+ * are not installs and never listed.
+ */
+export const listOwnerAppInstalls = async (
+  db: D1Database,
+  ownerUserId: string,
+): Promise<ReadonlyArray<AppInstallRow>> => {
+  const rows = await db
+    .prepare(
+      // The person's own installs and their workspace's: the rows start from
+      // those targets (CROSS JOIN keeps that order) and read the index on
+      // (scope, target_id), never every install. INDEXED BY holds it when
+      // SQLite's statistics would rather scan a small table.
+      `WITH mine (scope, target_id) AS (
+         SELECT 'personal', ?1
+         UNION ALL
+         SELECT 'workspace', home.organizationId
+           FROM member home WHERE home.userId = ?1)
+       SELECT plugin.id, plugin.scope, plugin.target_id, plugin.name,
+              version.version, version.manifest_json,
+              organization.slug AS workspace_slug,
+              organization.name AS workspace_name,
+              member.role AS member_role
+         FROM mine
+        CROSS JOIN trusted_plugin plugin INDEXED BY trusted_plugin_target_idx
+           ON plugin.scope = mine.scope AND plugin.target_id = mine.target_id
+         JOIN trusted_plugin_version version
+           ON version.plugin_id = plugin.id
+          AND version.version = plugin.active_version
+         LEFT JOIN organization
+           ON plugin.scope = 'workspace' AND organization.id = plugin.target_id
+         LEFT JOIN member
+           ON plugin.scope = 'workspace'
+          AND member.organizationId = plugin.target_id
+          AND member.userId = ?1
+        WHERE plugin.kind = 'bundle'
+          AND ${pluginRunsForOwnerSql("plugin", "?1")}
+          AND (plugin.scope = 'personal'
+            OR ${activeMemberSql("plugin.target_id", "?1")})
+        ORDER BY CASE plugin.scope WHEN 'workspace' THEN 0 ELSE 1 END,
+                 plugin.name, plugin.id`,
+    )
+    .bind(ownerUserId)
+    .all<{
+      readonly id: string;
+      readonly scope: string;
+      readonly target_id: string;
+      readonly name: string;
+      readonly version: string;
+      readonly manifest_json: string;
+      readonly workspace_slug: string | null;
+      readonly workspace_name: string | null;
+      readonly member_role: string | null;
+    }>();
+  return rows.results.map((row) => {
+    let manifest: Record<string, unknown> = {};
+    try {
+      const parsed: unknown = JSON.parse(row.manifest_json);
+      if (typeof parsed === "object" && parsed !== null)
+        manifest = parsed as Record<string, unknown>;
+    } catch {
+      // A manifest that does not parse lists as an app with nothing to show.
+    }
+    return {
+      pluginId: row.id,
+      name: row.name,
+      scope: row.scope === "workspace" ? "workspace" : "personal",
+      version: row.version,
+      manifest,
+      ...(row.scope === "workspace"
+        ? {
+            workspace: {
+              id: row.target_id,
+              slug: row.workspace_slug ?? "",
+              name: row.workspace_name ?? "",
+              role: row.member_role ?? "member",
+            },
+          }
+        : {}),
+    };
+  });
+};
+
 const installRecords = async (
   db: D1Database,
   rows: ReadonlyArray<

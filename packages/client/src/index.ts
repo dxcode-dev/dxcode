@@ -1,6 +1,7 @@
 // The transcript model, for every UI that already imports @dx/client.
 export * from "@dx/transcript";
 export * from "./api-error.js";
+export * from "./apps/app-tabs.js";
 export * from "./dx-client.js";
 export * from "./event-stream.js";
 export * from "./notifications/account-link-screen.js";

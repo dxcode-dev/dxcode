@@ -13,6 +13,7 @@ import {
   PersistenceUnavailable,
   PluginCatalogNotFound,
   PluginCatalogRepository,
+  type PluginTarget,
   SettingsScopeForbidden,
   type StoredPluginCatalog,
 } from "@dx/domain";
@@ -24,6 +25,7 @@ import {
 } from "../../../http/request-decoding.js";
 import type { AppEnv } from "../../../http/types.js";
 import { decodeD1Binding } from "../../../persistence/d1-binding.js";
+import { schedulePluginsInvalidation } from "../../../realtime/publication.js";
 import { SettingsAudit } from "../../audit.js";
 import { directTriggerSecret } from "../../triggers/direct.js";
 import { PluginBundleRejected } from "../bundles/errors.js";
@@ -47,6 +49,7 @@ const layers = (
   storage: R2Bucket | undefined,
   triggerSecret: string | undefined,
   configKeys: string | undefined,
+  installsChanged: (target: PluginTarget) => Promise<void>,
 ) => {
   // Catalog routes read and preview; installing goes through the bundle
   // routes, which check the browser session.
@@ -54,6 +57,7 @@ const layers = (
     triggerSecret,
     configKeys,
     browserSession: false,
+    installsChanged,
   });
   return Layer.mergeAll(
     base,
@@ -130,6 +134,12 @@ const registerRoutes = (
             context.env.DX_STORAGE,
             directTriggerSecret(context.env),
             context.env.DX_CONFIG_ENCRYPTION_KEYS,
+            (target) =>
+              schedulePluginsInvalidation(
+                () => context.executionCtx,
+                context.env,
+                target,
+              ),
           ),
         ),
       );

@@ -14,6 +14,7 @@ import {
   pluginThreadGrants,
   type UserId,
 } from "@dx/domain";
+import type { PluginAuditAction } from "@dxcode/plugin-api";
 import {
   limitRefusal,
   PLUGIN_OPERATIONS,
@@ -1084,7 +1085,7 @@ export class PluginHost extends RpcTarget {
    * start in `startAgentThread`, and the answer.
    */
   #audit(
-    action: string,
+    action: PluginAuditAction,
     outcome: "success" | "rejected" | "failed",
     detail: Record<string, unknown>,
     target?: string,

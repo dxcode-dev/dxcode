@@ -1,5 +1,6 @@
 import { RpcTarget } from "cloudflare:workers";
 import { pluginHostEntry } from "@dx/domain";
+import { operationAuditAction } from "@dxcode/plugin-api";
 import { Effect } from "effect";
 import { attachmentTransfer } from "../../../attachments/transfer.js";
 import {
@@ -168,7 +169,7 @@ export class OrbCapabilities extends RpcTarget implements OrbCapabilityTarget {
         scope: install.scope,
         ownerUserId,
         threadId,
-        action: "shell.exec",
+        action: operationAuditAction("exec"),
         target: threadId,
         outcome,
         detail: {

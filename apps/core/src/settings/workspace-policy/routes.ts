@@ -27,6 +27,7 @@ import {
 } from "../../http/request-decoding.js";
 import type { AppEnv } from "../../http/types.js";
 import { decodeD1Binding } from "../../persistence/d1-binding.js";
+import { schedulePluginsInvalidation } from "../../realtime/publication.js";
 import { SettingsAudit } from "../audit.js";
 import { SettingsService } from "../service.js";
 import { WorkspaceRepositoryD1 } from "../workspace/repository-d1.js";
@@ -195,6 +196,15 @@ workspacePolicyRoutes.put("/", async (context) => {
         context.get("requestId"),
       );
     }).pipe(Effect.provide(layer));
+    // The personal plugin overrides decide which copy runs for each member,
+    // so the members' Apps read their installs again. A policy save is rare;
+    // it publishes whatever changed.
+    yield* Effect.promise(() =>
+      schedulePluginsInvalidation(() => context.executionCtx, context.env, {
+        scope: "workspace",
+        id: view.policy.workspaceId,
+      }),
+    );
     return yield* Schema.encodeUnknownEffect(
       UpdateWorkspacePolicyResponseSchema,
     )({

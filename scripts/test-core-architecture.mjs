@@ -292,6 +292,7 @@ export const read = (env: Pick<Bindings, "DB">) => env.DB;`,
       "plugin-limit-literals": {},
       "sql-exports-outside-owner": {},
       "install-secret-reach": {},
+      "audit-action-literals": {},
       "source-control-thread-reads": {},
       "worker-platform-imports": {},
       "plugin-guard-readers": {},
@@ -358,6 +359,7 @@ export const read = (env: Pick<Bindings, "DB">) => env.DB;`,
       },
       "sql-exports-outside-owner": { "apps/core/src/mail/members.ts": 1 },
       "install-secret-reach": {},
+      "audit-action-literals": {},
       "source-control-thread-reads": {},
       "worker-platform-imports": { "apps/core/src/mail/later.ts": 1 },
     }),
@@ -1581,6 +1583,77 @@ export const values = (db, id) => read(db, id);`,
   remove("plugins/worker-host/host.ts");
   remove("plugins/secrets/install-secrets.ts");
   assert.equal(check().status, 0, "Without the outside reader it passes");
+
+  // audit-action-literals holds at zero: an audit row reads its action from
+  // the operation table or CORE_AUDIT_ACTIONS; a string written inline, in a
+  // conditional, or through a wrapper that forwards it as the action fails.
+  write(
+    "plugins/audit/audit.ts",
+    `export const insertPluginAudit = async (db, row) => db.prepare("INSERT INTO plugin_audit (action) VALUES (?1)").bind(row.action).run();`,
+  );
+  write(
+    "plugins/hosts/read-actions.ts",
+    `import { CORE_AUDIT_ACTIONS, operationAuditAction } from "@dxcode/plugin-api";
+import { insertPluginAudit } from "../audit/audit.js";
+export const a = (db) => insertPluginAudit(db, { action: operationAuditAction("exec") });
+export const b = (db, mode) => insertPluginAudit(db, { action: mode ? CORE_AUDIT_ACTIONS.agentModeStart.action : operationAuditAction("agents.run") });
+const audit = (db, action) => insertPluginAudit(db, { action });
+export const c = (db) => audit(db, CORE_AUDIT_ACTIONS.draftLoad.action);`,
+  );
+  rmSync(baseline);
+  const read = check("--update");
+  assert.equal(
+    read.status,
+    0,
+    `Actions read from the table and CORE_AUDIT_ACTIONS pass: ${read.output}`,
+  );
+  assert.deepEqual(counts()["audit-action-literals"], {});
+  for (const [path, source] of [
+    [
+      "plugins/hosts/orb/new-host.ts",
+      `import { insertPluginAudit } from "../../audit/audit.js";
+export const run = (db) => insertPluginAudit(db, { action: "orb.exec", outcome: "success" });`,
+    ],
+    [
+      "plugins/hosts/orb/branch.ts",
+      `import { insertPluginAudit } from "../../audit/audit.js";
+export const run = (db, mode) => insertPluginAudit(db, { action: mode ? "agent.mode.start" : "agent.run" });`,
+    ],
+    [
+      "plugins/hosts/orb/wrapper.ts",
+      `import { insertPluginAudit } from "../../audit/audit.js";
+class Host {
+  #audit(action, outcome) {
+    return insertPluginAudit(this.db, { action, outcome });
+  }
+  run() {
+    return this.#audit("agent.answer", "success");
+  }
+}
+export const host = new Host();`,
+    ],
+  ]) {
+    write(path, source);
+    for (const flags of [[], ["--update"]]) {
+      const refused = check(...flags);
+      assert.equal(
+        refused.status,
+        1,
+        `audit-action-literals holds at zero: ${path}`,
+      );
+      assert.match(
+        refused.output,
+        new RegExp(
+          `hold at zero[\\s\\S]*- audit-action-literals:[\\s\\S]*${path.replaceAll("/", "\\/").replaceAll(".", "\\.")}`,
+        ),
+      );
+    }
+    remove(path);
+  }
+  remove("plugins/hosts/read-actions.ts");
+  remove("plugins/audit/audit.ts");
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0, "The tree is clean again");
 
   // inner-app-services holds at zero: an app of its own that mounts /v1/
   // routes gives its requests app.ts's services, by inheriting them from the

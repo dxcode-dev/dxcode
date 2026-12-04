@@ -137,6 +137,7 @@ const run = <A>(
           triggerSecret: undefined,
           configKeys,
           browserSession: true,
+          installsChanged: async () => {},
         }),
       ),
     ),
