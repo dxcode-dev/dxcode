@@ -416,6 +416,10 @@ export const threadBugReportRoutes = new Hono<AppEnv>().post(
     const diagnostics: Array<BugReportDiagnosticKind> = [];
     const bundle: Record<string, unknown> = {};
     const { threadAndApp, changes, dictation } = form.report.diagnostics;
+    // The reporter reads the report back: a View-only member's report never
+    // reads the Orb, and is never matched against the owner's secret values,
+    // where `[redacted]` would confirm a guessed secret (#3087).
+    const readOrb = mayReadOrbContents(context.get("threadAccess"));
     if (threadAndApp !== undefined) {
       diagnostics.push("thread-and-app");
       const server = await collectThreadServerDiagnostics(
@@ -423,15 +427,13 @@ export const threadBugReportRoutes = new Hono<AppEnv>().post(
         threadsOf(context),
         context.get("principal").userId,
         threadId as ThreadId,
-        // The reporter reads the report back: a View-only member's report
-        // never reads the Orb.
-        mayReadOrbContents(context.get("threadAccess")),
+        readOrb,
       );
       bundle.threadAndApp = redactBugReportValue(threadAndApp, server.secrets);
       bundle.thread = redactBugReportValue(server.value, server.secrets);
     }
     const secrets =
-      changes === undefined && dictation === undefined
+      !readOrb || (changes === undefined && dictation === undefined)
         ? []
         : await threadSecretValues(context.env, threadId as ThreadId).catch(
             () => [],

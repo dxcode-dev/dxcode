@@ -190,7 +190,8 @@ export interface ThreadServerDiagnostics {
  * The Orb is read only when its daemon is connected, so a report never
  * wakes it. A reporter who may only view the Thread (`readOrb` false) reads
  * the report back, so it holds none of the Orb, its execution state, or the
- * Worker logs, which name other people and the Orb's environment (#2370).
+ * Worker logs, which name other people and the Orb's environment (#2370),
+ * and no secret values to match, which would confirm a guess (#3087).
  * Every source settles on its own; a failed one says why.
  */
 export const collectThreadServerDiagnostics = async (
@@ -206,7 +207,7 @@ export const collectThreadServerDiagnostics = async (
     error: "The reporter can only view this Thread, so this was not read.",
   };
   const [secrets, execution, agent, workerLogs] = await Promise.all([
-    threadSecretValues(bindings, threadId).catch(() => []),
+    readOrb ? threadSecretValues(bindings, threadId).catch(() => []) : [],
     readOrb ? settle(() => executionState(bindings, threadId)) : viewOnly,
     settle(() => agentState(threads, ownerUserId, threadId)),
     readOrb ? settle(() => readThreadWorkerLogs(bindings, threadId)) : viewOnly,

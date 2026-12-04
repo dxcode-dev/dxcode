@@ -1,4 +1,4 @@
-import { env } from "cloudflare:test";
+import { createExecutionContext, env } from "cloudflare:test";
 import { THREAD_TERMINAL_SUBPROTOCOL } from "@dx/api";
 import {
   type BugReportId,
@@ -15,6 +15,7 @@ import { bugReportFileKey } from "../../src/bug-reports/repository.js";
 import type { Bindings } from "../../src/http/types.js";
 import { evaluatePortalAccess } from "../../src/portals/access.js";
 import { makeThreadChangesRepository } from "../../src/thread-changes/repository-d1.js";
+import { TEST_CONFIG_ENCRYPTION_KEYS } from "../../src/testing/bindings.js";
 import { publishThreadChangesResidentCandidate } from "../../src/thread-changes/resident-publisher.js";
 import { forwardDaemonStorage } from "../../src/threads/daemon-ingress.js";
 import { project, thread } from "./fixtures.js";
@@ -40,6 +41,8 @@ import { runRepositories } from "./runtime.js";
  * - a viewer's bug report reads the Orb's setup scripts, its execution
  *   state, or the Worker logs into a diagnostics file the viewer can
  *   download;
+ * - a viewer's bug report is matched against the owner's secret values, so
+ *   where `[redacted]` lands confirms a guessed secret (#3087);
  * - a Portal host admits a viewer.
  */
 
@@ -108,6 +111,7 @@ const bindings = {
   DX_AUTH_URL: appOrigin,
   DX_AUTH_TRUSTED_ORIGINS: appOrigin,
   BETTER_AUTH_SECRET: "orb-viewer-integration-secret-000000000000",
+  DX_CONFIG_ENCRYPTION_KEYS: TEST_CONFIG_ENCRYPTION_KEYS,
   DX_PORTAL_DOMAIN: "dxportal.test",
   THREAD_EXECUTION: execution,
   ...direct,
@@ -507,6 +511,97 @@ describe("View-only members and the Orb (#1659)", () => {
     expect(ownReport.thread.orbSetup).toMatchObject({ ok: true });
     expect(ownReport.thread.execution).toMatchObject({ ok: true });
     expect(ownReport.thread.workerLogs).not.toEqual(viewOnly);
+  });
+
+  it("never tests a viewer's guess against the owner's secret values (#3087)", async () => {
+    // The owner's secret: nothing pattern-based would catch it.
+    const owned = "pelican-482913";
+    const saved = await app.request(
+      `${appOrigin}/v1/settings/personal/environment-variables`,
+      {
+        method: "POST",
+        headers: {
+          cookie: owner.cookie,
+          origin: appOrigin,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          scope: "personal",
+          name: "DEPLOY_CODE",
+          kind: "secret",
+          value: owned,
+        }),
+      },
+      bindings,
+      createExecutionContext(),
+    );
+    expect(saved.status).toBe(201);
+    const report = async (person: Person, guess: string) => {
+      const form = new FormData();
+      form.set(
+        "report",
+        JSON.stringify({
+          message: "The diff looks wrong",
+          diagnostics: {
+            threadAndApp: {
+              app: {
+                path: `/threads/${threadId}`,
+                userAgent: guess,
+                viewport: "1440x900",
+                online: true,
+                visibility: "visible",
+              },
+              logs: [],
+              failedRequests: [],
+              connection: [],
+            },
+            changes: {
+              view: {
+                range: "all",
+                diffStyle: "unified",
+                overflow: "wrap",
+                sortByName: false,
+                expanded: [],
+              },
+              loaded: [{ key: "guess", data: guess }],
+              truncated: false,
+            },
+          },
+        }),
+      );
+      const response = await app.request(
+        `${base}/bug-reports`,
+        {
+          method: "POST",
+          headers: { cookie: person.cookie, origin: appOrigin },
+          body: form,
+        },
+        bindings,
+      );
+      expect(response.status).toBe(201);
+      const { id } = (await response.json<{ data: { id: string } }>()).data;
+      const kept = await env.DX_STORAGE.get(
+        bugReportFileKey(id as BugReportId, "diagnostics.json"),
+      );
+      return (await kept?.text()) ?? "";
+    };
+
+    // A viewer's right guess reads back exactly as a wrong one: no
+    // `[redacted]` tells them which matched.
+    await shareAs("view");
+    const right = await report(member, `guess ${owned}`);
+    const wrong = await report(member, "guess pelican-000000");
+    expect(right).not.toContain("[redacted]");
+    expect(wrong).not.toContain("[redacted]");
+    // Pattern-based redaction still runs on a viewer's report.
+    expect(await report(member, "token=sk-viewer-guess-000000000")).toContain(
+      "[redacted]",
+    );
+
+    // The owner's own report still hides their secret.
+    const own = await report(owner, `guess ${owned}`);
+    expect(own).not.toContain(owned);
+    expect(own).toContain("guess [redacted]");
   });
 
   it("refuses a viewer's own dxd the rescued work the browser refuses (#2423)", async () => {
