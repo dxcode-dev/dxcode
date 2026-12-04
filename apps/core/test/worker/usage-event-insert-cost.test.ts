@@ -3,7 +3,7 @@ import { ModelUsageEventInput, UsageRepository } from "@dx/domain";
 import { Effect, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { UsageRepositoryD1 } from "../../src/settings/usage/repository-d1.js";
-import { type D1Call, countD1Calls } from "./d1-call-counter.js";
+import { countD1Calls, type D1Call } from "./d1-call-counter.js";
 
 /**
  * What one model event costs to store, through the real record path

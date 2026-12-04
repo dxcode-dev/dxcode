@@ -21,6 +21,7 @@ import {
   SourceMutationServiceLive,
   type SourceReconciliation,
 } from "./operations.js";
+import type { SourceThread } from "./provider.js";
 import type { SourceControlRegistry } from "./provider-registry.js";
 import { SourceWorkspaceRepositoryD1 } from "./source-workspace-repository-d1.js";
 
@@ -118,16 +119,26 @@ const databaseOf = (db: D1Database | undefined) =>
       )
     : Promise.resolve(db);
 
+/**
+ * The Thread's source, for the Thread its caller holds: the Changes route
+ * passes what its Thread authorization read (owner and Project).
+ */
 const sourceFor = async (
   database: D1Database | undefined,
-  threadId: string,
+  thread: SourceThread,
   registry?: SourceControlRegistry,
 ) => {
   const db = await databaseOf(database);
   const record = await Effect.runPromise(
     Effect.gen(function* () {
-      const id = yield* Schema.decodeUnknownEffect(ThreadId)(threadId);
-      return yield* (yield* SourceWorkspaceRepository).findByThreadId(id);
+      const threadId = yield* Schema.decodeUnknownEffect(ThreadId)(
+        thread.threadId,
+      );
+      return yield* (yield* SourceWorkspaceRepository).findByThreadId({
+        threadId,
+        ownerUserId: thread.ownerUserId,
+        projectId: thread.projectId,
+      });
     }).pipe(Effect.provide(SourceWorkspaceRepositoryD1(db, registry))),
   );
   if (record.snapshot === undefined || record.authority === undefined)
@@ -143,7 +154,7 @@ const sourceFor = async (
 const mutate = async <A>(input: {
   readonly db: D1Database | undefined;
   readonly registry: SourceControlRegistry | undefined;
-  readonly threadId: string;
+  readonly thread: SourceThread;
   readonly idempotencyKey: string;
   readonly kind: SourceMutationIntent["kind"];
   readonly inputIdentity: string;
@@ -155,7 +166,7 @@ const mutate = async <A>(input: {
     readonly providerId?: string;
   }>;
 }) => {
-  const source = await sourceFor(input.db, input.threadId, input.registry);
+  const source = await sourceFor(input.db, input.thread, input.registry);
   const serviceLayer = SourceMutationServiceLive.pipe(
     Layer.provide(SourceMutationRepositoryD1(source.db)),
   );
@@ -166,7 +177,7 @@ const mutate = async <A>(input: {
           idempotencyKey: input.idempotencyKey,
           actorUserId: source.record.actorUserId,
           projectId: source.snapshot.projectId,
-          threadId: input.threadId,
+          threadId: input.thread.threadId,
           provider: source.snapshot.provider,
           providerRepositoryId: source.authority.providerRepositoryId,
           kind: input.kind,
@@ -218,7 +229,8 @@ const remoteSha = async (
 };
 
 export interface SourceToolMutationInput<A> {
-  readonly threadId: string;
+  /** The Thread as its caller read it: owner and Project. */
+  readonly thread: SourceThread;
   readonly idempotencyKey: string;
   readonly kind: SourceMutationIntent["kind"];
   readonly inputIdentity: string;
@@ -244,7 +256,11 @@ export interface SourceControlToolDependencies {
 }
 
 export interface ExecuteSourcePushInput {
-  readonly threadId: string;
+  /**
+   * The Thread as its caller read it: owner and Project. Example: the
+   * Changes route's Thread authorization read.
+   */
+  readonly thread: SourceThread;
   readonly sandbox: Sandbox;
   readonly branch: string;
   readonly idempotencyKey?: string;
@@ -265,13 +281,13 @@ export class SourcePushRemoteHeadChanged extends Schema.TaggedError<SourcePushRe
 
 /** How the provider of the Thread's source takes a push. */
 const pushPolicyForThread = async (
-  threadId: string,
+  thread: SourceThread,
   dependencies: SourceControlToolDependencies,
 ) => {
   const provider = dependencies.providerForThread
-    ? await dependencies.providerForThread(threadId)
-    : (await sourceFor(dependencies.db, threadId, dependencies.registry))
-        .snapshot.provider;
+    ? await dependencies.providerForThread(thread.threadId)
+    : (await sourceFor(dependencies.db, thread, dependencies.registry)).snapshot
+        .provider;
   const facts = sourceControlFacts.find(
     ({ descriptor }) => descriptor.provider === provider,
   );
@@ -323,7 +339,7 @@ export const executeSourcePush = async (
     (expectedRemoteSha ?? null) !== input.expectedRemoteHead
   )
     throw new SourcePushRemoteHeadChanged();
-  const policy = await pushPolicyForThread(input.threadId, dependencies);
+  const policy = await pushPolicyForThread(input.thread, dependencies);
   const paths = policy.workflowPaths.join(" ");
   const changed =
     paths === ""
@@ -351,13 +367,13 @@ export const executeSourcePush = async (
   const idempotencyKey =
     input.idempotencyKey ??
     (await shellPushIdempotencyKey(
-      input.threadId,
+      input.thread.threadId,
       input.branch,
       expectedRemoteSha,
       intendedSha,
     ));
   const result = await performMutation({
-    threadId: input.threadId,
+    thread: input.thread,
     idempotencyKey,
     kind,
     inputIdentity: `${input.branch}\0${expectedRemoteSha ?? "absent"}\0${intendedSha}`,

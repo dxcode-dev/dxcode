@@ -961,7 +961,13 @@ export const ThreadRepositoryD1 = Layer.effect(
                 AND ${projectId ? sql`thread.project_id = ${projectId}` : sql`1 = 1`}
                 AND thread.lifecycle_state != 'deleted'
                 AND ${request.spaces === false ? sql`ifnull(thread.kind, 'thread') != 'space'` : sql`1 = 1`}
-                AND (${request.lifecycleState ?? null} IS NULL OR thread.lifecycle_state = ${request.lifecycleState ?? null})`;
+                AND ${
+                  // A bound state narrows the index seek (owner, state, ...);
+                  // `(? IS NULL OR state = ?)` cannot, and walks every state.
+                  request.lifecycleState === undefined
+                    ? sql`1 = 1`
+                    : sql`thread.lifecycle_state = ${request.lifecycleState}`
+                }`;
             const rows = yield* (
               cursor === undefined
                 ? // The first page's snapshot is now, so each Thread's

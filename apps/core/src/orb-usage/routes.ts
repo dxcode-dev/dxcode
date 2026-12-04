@@ -146,7 +146,7 @@ personalOrbUsageRoutes.get("/", async (context) => {
     const threads = results.map((row) =>
       Schema.decodeUnknownSync(OrbThreadRow)(row),
     );
-    const usage = registeredOrbBilling.meteredOrbUsage;
+    const usage = registeredOrbBilling(context.env).meteredOrbUsage;
     const monthFrom = monthStart(now);
     const [summaries, metered, month] = await Promise.all([
       Promise.all(threads.map((thread) => runSummary(context.env, thread.id))),

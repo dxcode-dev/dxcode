@@ -46,6 +46,8 @@ export const sharedThreadAccessSql = (thread: string, now: string) => `
 
 export interface SharedThreadGrant {
   readonly ownerUserId: UserId;
+  /** The Thread's Project, read in the same statement. */
+  readonly projectId: string;
   readonly lifecycleState: "active" | "archived";
   /** The owner snoozed the Thread; a member's message wakes it too. */
   readonly snoozed: boolean;
@@ -67,7 +69,7 @@ export const findSharedThreadGrant = async (
 ): Promise<SharedThreadGrant | undefined> => {
   const row = await db
     .prepare(
-      `SELECT thread.owner_user_id, thread.lifecycle_state,
+      `SELECT thread.owner_user_id, thread.project_id, thread.lifecycle_state,
               thread.snoozed_until IS NOT NULL AS snoozed,
               thread.kind, thread.plugin_thread_type,
               ${sharedThreadAccessSql("thread", "?3")} AS access,
@@ -81,6 +83,7 @@ export const findSharedThreadGrant = async (
     .bind(threadId, userId, now.toISOString())
     .first<{
       owner_user_id: string;
+      project_id: string;
       lifecycle_state: "active" | "archived";
       snoozed: number;
       kind: string;
@@ -92,6 +95,7 @@ export const findSharedThreadGrant = async (
     ? undefined
     : {
         ownerUserId: row.owner_user_id as UserId,
+        projectId: row.project_id,
         lifecycleState: row.lifecycle_state,
         snoozed: row.snoozed === 1,
         space: row.kind === "space",

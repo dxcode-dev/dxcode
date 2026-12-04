@@ -313,6 +313,8 @@ export interface Variables {
   readonly authoritativeSession?: Promise<BrowserSessionLookup>;
   readonly threadAccess: "owner" | "contribute" | "view";
   readonly threadOwnerUserId: string;
+  /** Set by Thread authorization: the Thread's Project, from its read. */
+  readonly threadProjectId?: string;
   readonly threadLifecycleState: ThreadLifecycleState;
   /** The Thread has a snooze (asleep or woken), so a message wakes it. */
   readonly threadSnoozed?: boolean;

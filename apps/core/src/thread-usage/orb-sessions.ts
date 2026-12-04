@@ -6,7 +6,7 @@ import {
   type RunnerResources,
 } from "@dx/domain";
 import { Option, Schema } from "effect";
-import { registeredOrbBilling } from "../execution/orb-billing-registration.js";
+import type { OrbBillingPolicy } from "../execution/orb-billing.js";
 import type { ExecutionAccount } from "../plugins/execution/provider.js";
 
 const HOUR_MS = 3_600_000;
@@ -80,6 +80,8 @@ const accountOf = (row: WorkspaceRow): ExecutionAccount =>
 export const recordOrbSession = async (
   db: D1Database,
   catalog: string | undefined,
+  /** The deployment's billing policy, as `registeredOrbBilling(env)`. */
+  orbBilling: OrbBillingPolicy,
   run: {
     readonly threadId: string;
     readonly startedAt: number;
@@ -98,7 +100,7 @@ export const recordOrbSession = async (
     .first<WorkspaceRow>();
   if (row === null || row.runner_profile_id === null) return;
   const account = accountOf(row);
-  const credits = await registeredOrbBilling
+  const credits = await orbBilling
     .meteredOrbCost?.(
       {
         threadId: run.threadId as never,

@@ -12,11 +12,11 @@ import {
 } from "@dxcode/plugin-api";
 import { Effect, Result } from "effect";
 import { conversationLogger } from "../logging.js";
-import { installReachedProjects } from "../projects/reach/reach.js";
 import type {
   LinkedAccountsShape,
   LinkedAccountsUnavailable,
 } from "../notifications/notifications.js";
+import { installReachedProjects } from "../projects/reach/reach.js";
 import type { ThreadsShape } from "../threads/threads.js";
 
 export {

@@ -45,6 +45,10 @@ export const PLUGIN_HOOK_REVIEWS = {
     review: "Posts the agent's replies to the conversations it brings in",
     reviewedWith: "channel",
   },
+  "conversation.places": {
+    review: "Lists the conversations it is in, so Settings can set each one up",
+    reviewedWith: "channel",
+  },
   "ask.answered": {
     review: "Hears when someone acknowledges one of its alerts",
     reviewedWith: "notifications",

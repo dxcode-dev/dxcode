@@ -1,8 +1,9 @@
 import {
+  MAX_PLUGIN_SETTING_TEXT,
   McpServerEndpoint,
   McpServerId,
-  MAX_PLUGIN_SETTING_TEXT,
   PLUGIN_PERMISSIONS,
+  PLUGIN_SETTING_COLUMN_TYPE_NAMES,
   PLUGIN_SETTING_TYPE_NAMES,
   PluginBundleCode,
   PluginBundleManifest,
@@ -319,10 +320,16 @@ export const UpdatePluginBundleResponseSchema = successResponse(
   PluginBundleDataSchema,
 );
 
-const PluginSettingValue = Schema.Union([
+const PluginSettingCell = Schema.Union([
   Schema.String.check(Schema.isMaxLength(MAX_PLUGIN_SETTING_TEXT)),
   Schema.Finite,
   Schema.Boolean,
+]);
+
+/** A setting's value; a `list` holds each place's cells by column key. */
+const PluginSettingValue = Schema.Union([
+  PluginSettingCell,
+  Schema.Record(Schema.String, Schema.Record(Schema.String, PluginSettingCell)),
 ]);
 
 /** A value a setting may take, as Settings offers it: a Project and its name. */
@@ -348,6 +355,33 @@ export const PluginBundleSettingDataSchema = Schema.Struct({
    * can reach today, each with what Settings shows for it.
    */
   options: Schema.optional(Schema.Array(PluginSettingOptionSchema)),
+  /** For a `list`: its columns, each with its type and choices. */
+  columns: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        key: Schema.String,
+        label: Schema.String,
+        type: Schema.Literals(PLUGIN_SETTING_COLUMN_TYPE_NAMES),
+        options: Schema.optional(Schema.Array(PluginSettingOptionSchema)),
+      }),
+    ),
+  ),
+  /**
+   * For a `list`: one row per place, the places the plugin listed first,
+   * then any it no longer lists that still hold values (`listed: false`).
+   */
+  rows: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        name: Schema.String,
+        private: Schema.Boolean,
+        listed: Schema.Boolean,
+      }),
+    ),
+  ),
+  /** For a `list`: the plugin did not list its places just now. */
+  placesUnavailable: Schema.optional(Schema.Boolean),
 });
 
 export type PluginBundleSettingData = typeof PluginBundleSettingDataSchema.Type;

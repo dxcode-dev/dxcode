@@ -15,6 +15,7 @@ import {
   type RuntimeSourceAuthority,
   SourceAuthorityRepository,
 } from "../../src/source-control/runtime-authority.js";
+import { sourceThreadRead } from "../../src/threads/threads.js";
 
 const authority: RuntimeSourceAuthority = {
   threadId: "thread-117",
@@ -84,14 +85,14 @@ describe("SourceRuntimeBroker against real D1 audit", () => {
     const result = await Effect.runPromise(
       Effect.gen(function* () {
         return yield* (yield* SourceRuntimeBroker).withCommandEnvironment(
-          {
-            thread: {
+          sourceThreadRead(
+            {
               threadId: authority.threadId,
               ownerUserId: authority.actorUserId,
               projectId: authority.projectId,
             },
-            active: true,
-          },
+            true,
+          ),
           {
             operation: "provider-auth-read",
             invocationSource: "agent-command",

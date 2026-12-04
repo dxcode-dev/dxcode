@@ -731,7 +731,6 @@ export {
   PluginIconRef,
   PluginIconSet,
   type PluginPermission,
-  PluginThreadTypeRef,
   PluginViewId,
   pluginRebuildMessage,
   pluginThreadGrants,
@@ -741,14 +740,6 @@ export {
   subscriptionParts,
 } from "./settings/plugin-bundle.js";
 export { stdioCommandLine } from "./settings/plugin-bundle-command.js";
-export {
-  MAX_PLUGIN_SETTING_TEXT,
-  PLUGIN_SETTING_TYPE_NAMES,
-  PLUGIN_SETTING_TYPES,
-  type PluginSettingType,
-  pluginSettingAccepts,
-  pluginSettingTypeList,
-} from "./settings/plugin-setting-types.js";
 export {
   listInWords,
   type PluginCapability,
@@ -860,6 +851,22 @@ export {
   pluginMcpServerPath,
   pluginServiceGrants,
 } from "./settings/plugin-service.js";
+export { PluginThreadTypeRef } from "./settings/plugin-thread-type.js";
+export {
+  MAX_PLUGIN_SETTING_COLUMNS,
+  MAX_PLUGIN_SETTING_JSON,
+  MAX_PLUGIN_SETTING_LIST_JSON,
+  MAX_PLUGIN_SETTING_TEXT,
+  PLUGIN_SETTING_COLUMN_TYPE_NAMES,
+  PLUGIN_SETTING_TYPE_NAMES,
+  PLUGIN_SETTING_TYPES,
+  type PluginSettingShape,
+  type PluginSettingType,
+  pluginSettingAccepts,
+  pluginSettingProjects,
+  pluginSettingTypeList,
+  withoutUnreachedProjects,
+} from "./settings/plugin-setting-types.js";
 export {
   MAX_PLUGIN_TRIGGERS_PER_USER,
   MAX_TRIGGER_DELIVERY_ATTEMPTS,
@@ -1147,6 +1154,7 @@ export {
   type SourceWorkspaceRecord,
   SourceWorkspaceRepository,
   type SourceWorkspaceRepositoryShape,
+  type SourceWorkspaceThread,
   type ThreadSourceAdmission,
   ThreadSourceAuthority,
   ThreadSourceIntent,

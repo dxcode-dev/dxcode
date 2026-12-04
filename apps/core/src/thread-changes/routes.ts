@@ -475,8 +475,15 @@ threadChangesRoutes.post("/:threadId/changes/push", async (context) => {
         .freshness !== "complete"
     )
       return error(context, "conflict");
+    const projectId = context.get("threadProjectId");
+    if (projectId === undefined) return error(context, "unavailable");
     const result = await requestSourceControl(context).push({
-      threadId: capture.threadId,
+      // The Thread as this request's authorization read it.
+      thread: {
+        threadId: capture.threadId,
+        ownerUserId: context.get("threadOwnerUserId"),
+        projectId,
+      },
       sandbox,
       branch,
       idempotencyKey: body.idempotencyKey,

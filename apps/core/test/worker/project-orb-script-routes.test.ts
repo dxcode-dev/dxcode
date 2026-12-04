@@ -13,6 +13,7 @@ import {
   otherPrincipal,
   owner,
 } from "./product-route-fixture.js";
+import { workspaceThread } from "./runtime.js";
 
 const sha256 = async (value: string) =>
   [
@@ -86,7 +87,12 @@ describe("Project Orb script routes in workerd with real D1", () => {
     const record = await Effect.runPromise(
       Effect.gen(function* () {
         return yield* (yield* SourceWorkspaceRepository).findByThreadId(
-          Schema.decodeUnknownSync(ThreadId)(thread.data.id),
+          yield* Effect.promise(() =>
+            workspaceThread(
+              env.DB,
+              Schema.decodeUnknownSync(ThreadId)(thread.data.id),
+            ),
+          ),
         );
       }).pipe(Effect.provide(SourceWorkspaceRepositoryD1(env.DB))),
     );
@@ -160,7 +166,12 @@ describe("Project Orb script routes in workerd with real D1", () => {
     const record = await Effect.runPromise(
       Effect.gen(function* () {
         return yield* (yield* SourceWorkspaceRepository).findByThreadId(
-          Schema.decodeUnknownSync(ThreadId)(thread.data.id),
+          yield* Effect.promise(() =>
+            workspaceThread(
+              env.DB,
+              Schema.decodeUnknownSync(ThreadId)(thread.data.id),
+            ),
+          ),
         );
       }).pipe(Effect.provide(SourceWorkspaceRepositoryD1(env.DB))),
     );

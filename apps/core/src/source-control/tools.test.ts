@@ -21,7 +21,11 @@ describe("executeSourcePush", () => {
     await expect(
       executePush(
         {
-          threadId: "thread-117",
+          thread: {
+            threadId: "thread-117",
+            ownerUserId: "user-1",
+            projectId: "project-1",
+          },
           sandbox: sandbox(async () => ({
             stdout: sha("b"),
             stderr: "",
@@ -46,7 +50,11 @@ describe("executeSourcePush", () => {
     await expect(
       executePush(
         {
-          threadId: "thread-117",
+          thread: {
+            threadId: "thread-117",
+            ownerUserId: "user-1",
+            projectId: "project-1",
+          },
           sandbox: sandbox(async (command) => ({
             stdout: command === "git rev-parse HEAD" ? sha("c") : "",
             stderr: "",
@@ -83,7 +91,11 @@ describe("executeSourcePush", () => {
     await expect(
       executePush(
         {
-          threadId: "thread-117",
+          thread: {
+            threadId: "thread-117",
+            ownerUserId: "user-1",
+            projectId: "project-1",
+          },
           sandbox: local,
           branch: "main",
           signal: controller.signal,
@@ -117,7 +129,15 @@ describe("executeSourcePush", () => {
     };
     for (let attempt = 0; attempt < 2; attempt += 1)
       await executePush(
-        { threadId: "thread-117", sandbox: local, branch: "main" },
+        {
+          thread: {
+            threadId: "thread-117",
+            ownerUserId: "user-1",
+            projectId: "project-1",
+          },
+          sandbox: local,
+          branch: "main",
+        },
         { execute, performMutation, providerForThread: async () => "github" },
       );
     expect(keys).toHaveLength(2);
@@ -143,7 +163,11 @@ describe("executeSourcePush", () => {
     };
     for (const threadId of ["thread-117", "thread-118"])
       await executePush(
-        { threadId, sandbox: local, branch: "main" },
+        {
+          thread: { threadId, ownerUserId: "user-1", projectId: "project-1" },
+          sandbox: local,
+          branch: "main",
+        },
         { execute, performMutation, providerForThread: async () => "github" },
       );
     expect(keys).toHaveLength(2);
@@ -160,7 +184,11 @@ describe("executeSourcePush", () => {
     await expect(
       executePush(
         {
-          threadId: "thread-117",
+          thread: {
+            threadId: "thread-117",
+            ownerUserId: "user-1",
+            projectId: "project-1",
+          },
           sandbox: sandbox(async (command) => ({
             stdout: command === "git rev-parse HEAD" ? sha("b") : "",
             stderr: "workflow inspection failed",

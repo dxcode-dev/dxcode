@@ -72,7 +72,7 @@ export const githubRuntimeBroker =
 /** github.com receives the Thread owner's GitHub App user token. */
 export const githubNativeGitCredential =
   ({ db, env }: GitHubHandles): SourceControlProvider["nativeGitCredential"] =>
-  async ({ thread, host }) => {
+  async ({ read: { thread }, host }) => {
     if (host !== "github.com") return undefined;
     // One D1 round trip while the token resolved moments ago still stands.
     // The caller checks, in this same call, that the Thread is active.

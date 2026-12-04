@@ -41,9 +41,9 @@ import {
 import { TEST_RUNNER_PROFILE_CATALOG } from "../../src/testing/bindings.js";
 import { markThreadRewound } from "../../src/threads/message-rewind-flag.js";
 import {
-  activeSourceThread,
   forActiveThread,
   nativeGitCredentialFor,
+  readSourceThread,
 } from "../../src/threads/source-thread.js";
 import { countD1Calls, summarizeD1Calls } from "./d1-call-counter.js";
 import { project, thread } from "./fixtures.js";
@@ -516,8 +516,8 @@ describe("Agent admission, in workerd with real D1", () => {
     const summary = summarizeD1Calls(counter.calls);
     expect(summary.sequential).toBeLessThanOrEqual(6);
     expect(summary.statements).toBeLessThanOrEqual(7);
-    // The preflight's read carries the Thread; the authority reads no
-    // `threads` row.
+    // The preflight's read carries the Thread; the source record and the
+    // authority read no `threads` row.
     expect(
       counter.calls
         .flatMap((call) => call.sql)
@@ -527,7 +527,6 @@ describe("Agent admission, in workerd with real D1", () => {
         "SELECT lifecycle_state, owner_user_id, project_id FROM threads",
       ),
       expect.stringContaining("WITH thread AS"),
-      expect.stringContaining("snapshot.thread_id AS snapshot_thread_id"),
     ]);
   });
 
@@ -656,7 +655,7 @@ describe("Agent admission, in workerd with real D1", () => {
       .bind(now)
       .run();
     // The run start's read, made while the Thread was active.
-    const read = await activeSourceThread(env.DB, sourceThread.id);
+    const read = await readSourceThread(env.DB, sourceThread.id);
     expect(read).toBeDefined();
     await env.DB.prepare(
       "UPDATE threads SET lifecycle_state = 'archived' WHERE id = ?",

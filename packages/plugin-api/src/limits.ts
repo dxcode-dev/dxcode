@@ -139,6 +139,14 @@ const LIMITS = {
    * a reply's id is kept, so a late retry repeats, is
    * `conversations.receive`'s `keyDays`.
    */
+  "conversation.places": {
+    /** The most places one answer lists; Settings shows the first ones. */
+    places: 500,
+    /** The longest place id dx keeps, such as a channel id. */
+    idChars: 128,
+    /** The longest name Settings shows for a place. */
+    nameChars: 80,
+  },
   "conversation.reply": {
     /** The longest reply text sent; a longer one is cut. */
     textChars: 100_000,

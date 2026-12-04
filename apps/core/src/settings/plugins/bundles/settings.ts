@@ -3,13 +3,16 @@ import {
   PLUGIN_SETTING_TYPES,
   type PluginCodeSetting,
   pluginSettingAccepts,
+  pluginSettingProjects,
   type StoredPluginBundle,
+  withoutUnreachedProjects,
 } from "@dx/domain";
 import {
   installProjects,
   installReachedProjects,
 } from "../../../projects/reach/reach.js";
 import { PluginBundleRejected } from "./errors.js";
+import type { ListedPlace } from "./places.js";
 
 /**
  * Install-time settings of a plugin's code: the manifest declares them
@@ -20,21 +23,23 @@ import { PluginBundleRejected } from "./errors.js";
  * type's rules are `PLUGIN_SETTING_TYPES` in @dx/domain.
  */
 
-type SettingValue = string | number | boolean;
+type SettingValue = PluginBundleSettingData["value"];
 
-/** The stored JSON's own limit. */
-const MAX_VALUE_JSON = 2_048;
+/** The places of a `list` setting's kind, from the plugin; see places.ts. */
+export type PlacesOf = (
+  kind: string,
+) => Promise<ReadonlyArray<ListedPlace> | undefined>;
 
-const ofType = (setting: PluginCodeSetting, value: unknown) =>
-  pluginSettingAccepts(setting.type, value) &&
-  JSON.stringify(value).length <= MAX_VALUE_JSON;
-
-const referencesProject = (setting: PluginCodeSetting) =>
-  PLUGIN_SETTING_TYPES[setting.type].reference === "project";
+const namesProjects = (setting: PluginCodeSetting) =>
+  PLUGIN_SETTING_TYPES[setting.type].reference === "project" ||
+  (setting.columns ?? []).some(
+    ({ type }) => PLUGIN_SETTING_TYPES[type].reference === "project",
+  );
 
 export const readPluginSettings = async (
   db: D1Database,
   bundle: StoredPluginBundle,
+  placesOf: PlacesOf = async () => undefined,
 ): Promise<ReadonlyArray<PluginBundleSettingData>> => {
   const declared = bundle.manifest.code?.settings ?? [];
   if (declared.length === 0) return [];
@@ -50,35 +55,64 @@ export const readPluginSettings = async (
       JSON.parse(value_json) as unknown,
     ]),
   );
-  // A Project setting offers the Projects the install reaches; a saved one
-  // it no longer reaches (deleted, or moved out) reads as unset.
-  const projects = declared.some(referencesProject)
+  // A Project setting or column offers the Projects the install reaches; a
+  // saved one it no longer reaches (deleted, or moved out) reads as unset.
+  const projects = declared.some(namesProjects)
     ? await installProjects(db, bundle.target)
     : [];
   const options = projects.map(({ id, name }) => ({ value: id, label: name }));
   const reached = new Set(projects.map(({ id }) => id));
+  const places = new Map(
+    await Promise.all(
+      [...new Set(declared.flatMap(({ places }) => places ?? []))].map(
+        async (kind) => [kind, await placesOf(kind)] as const,
+      ),
+    ),
+  );
   return declared.map((setting) => {
-    const value = stored.get(setting.key);
-    const kept =
-      value !== undefined &&
-      ofType(setting, value) &&
-      (!referencesProject(setting) || reached.has(value as string));
-    return {
+    const saved = stored.get(setting.key);
+    const value =
+      saved !== undefined && pluginSettingAccepts(setting, saved)
+        ? withoutUnreachedProjects(setting, saved, reached)
+        : undefined;
+    const base = {
       key: setting.key,
       label: setting.label,
       type: setting.type,
       required: setting.required,
       ...(setting.default === undefined ? {} : { default: setting.default }),
-      ...(kept ? { value: value as SettingValue } : {}),
-      ...(referencesProject(setting) ? { options } : {}),
+      ...(value === undefined ? {} : { value: value as SettingValue }),
+    };
+    if (setting.type === "project") return { ...base, options };
+    if (setting.type !== "list") return base;
+    const listed = places.get(setting.places ?? "");
+    const kept = Object.keys(
+      (value ?? {}) as Readonly<Record<string, unknown>>,
+    ).filter((id) => !(listed ?? []).some((place) => place.id === id));
+    return {
+      ...base,
+      columns: (setting.columns ?? []).map((column) =>
+        column.type === "project" ? { ...column, options } : column,
+      ),
+      rows: [
+        ...(listed ?? []).map((place) => ({ ...place, listed: true })),
+        ...kept.map((id) => ({
+          id,
+          name: id,
+          private: false,
+          listed: false,
+        })),
+      ],
+      ...(listed === undefined ? { placesUnavailable: true } : {}),
     };
   });
 };
 
 /**
  * Saves the given values; null clears one back to its default. Every key
- * must be declared and every value of its type, a Project one the install
- * reaches, and a required setting with no default cannot be cleared.
+ * must be declared and every value of its type, each Project one the
+ * install reaches, and a required setting with no default cannot be
+ * cleared. A list's row with no cells left is dropped.
  */
 export const writePluginSettings = async (
   db: D1Database,
@@ -93,15 +127,29 @@ export const writePluginSettings = async (
     ]),
   );
   const statements: Array<D1PreparedStatement> = [];
-  const projectValues: Array<{ setting: PluginCodeSetting; id: string }> = [];
+  const named: Array<{
+    setting: PluginCodeSetting;
+    ids: ReadonlyArray<string>;
+  }> = [];
   const now = new Date().toISOString();
-  for (const [key, value] of Object.entries(values)) {
+  for (const [key, raw] of Object.entries(values)) {
     const setting = declared.get(key);
     if (setting === undefined)
       throw new PluginBundleRejected({
         reason: `The plugin has no setting named ${key.slice(0, 64)}.`,
       });
-    if (value === null) {
+    const value =
+      setting.type === "list" && raw !== null && typeof raw === "object"
+        ? Object.fromEntries(
+            Object.entries(raw).filter(
+              ([, cells]) => Object.keys(cells).length > 0,
+            ),
+          )
+        : raw;
+    if (
+      value === null ||
+      (setting.type === "list" && Object.keys(value as object).length === 0)
+    ) {
       if (setting.required && setting.default === undefined)
         throw new PluginBundleRejected({
           reason: `${setting.label} is required.`,
@@ -115,12 +163,12 @@ export const writePluginSettings = async (
       );
       continue;
     }
-    if (!ofType(setting, value))
+    if (!pluginSettingAccepts(setting, value))
       throw new PluginBundleRejected({
         reason: `${setting.label} must be ${PLUGIN_SETTING_TYPES[setting.type].sentence}.`,
       });
-    if (referencesProject(setting))
-      projectValues.push({ setting, id: value as string });
+    const ids = pluginSettingProjects(setting, value);
+    if (ids.length > 0) named.push({ setting, ids });
     statements.push(
       db
         .prepare(
@@ -135,16 +183,16 @@ export const writePluginSettings = async (
         .bind(bundle.id, key, JSON.stringify(value), now, userId),
     );
   }
-  if (projectValues.length > 0) {
+  if (named.length > 0) {
     const reached = await installReachedProjects(
       db,
       bundle.target,
-      projectValues.map(({ id }) => id),
+      named.flatMap(({ ids }) => ids),
     );
-    const outside = projectValues.find(({ id }) => !reached.has(id));
+    const outside = named.find(({ ids }) => ids.some((id) => !reached.has(id)));
     if (outside !== undefined)
       throw new PluginBundleRejected({
-        reason: `${outside.setting.label} must be ${PLUGIN_SETTING_TYPES.project.sentence}.`,
+        reason: `${outside.setting.label}: each Project must be ${PLUGIN_SETTING_TYPES.project.sentence}.`,
       });
   }
   if (statements.length > 0) await db.batch(statements);

@@ -28,7 +28,7 @@ import { runRepositories } from "./runtime.js";
 const owner = "usr_00000000-0000-4000-8000-0000000c0001" as UserId;
 let answered: Array<{ readonly host: string; readonly owner: string }> = [];
 const sourceControl: Pick<SourceControlShape, "nativeGitCredential"> = {
-  nativeGitCredential: async ({ thread, host }) => {
+  nativeGitCredential: async ({ read: { thread }, host }) => {
     answered.push({ host, owner: thread.ownerUserId });
     return { username: "x-token-auth", password: `token-for-${host}` };
   },

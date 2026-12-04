@@ -16,10 +16,6 @@ import {
   MAX_DATA_VIEWS,
 } from "../plugins/data-view.js";
 import { UserId } from "../users/user-id.js";
-import {
-  MAX_PLUGIN_SETTING_TEXT,
-  PLUGIN_SETTING_TYPE_NAMES,
-} from "./plugin-setting-names.js";
 import { McpServerEndpoint, McpServerName } from "./mcp-server.js";
 import {
   PluginId,
@@ -46,6 +42,12 @@ import {
   PluginServiceListener,
   PluginServiceSchedule,
 } from "./plugin-service.js";
+import {
+  MAX_PLUGIN_SETTING_COLUMNS,
+  MAX_PLUGIN_SETTING_TEXT,
+  PLUGIN_SETTING_COLUMN_TYPE_NAMES,
+  PLUGIN_SETTING_TYPE_NAMES,
+} from "./plugin-setting-names.js";
 import { MAX_SKILLS_PER_SCOPE, SkillDescription, SkillName } from "./skill.js";
 
 /**
@@ -465,13 +467,7 @@ export const subscriptionParts = (subscription: string) => {
   };
 };
 
-/** A Thread type as stored on a Thread: `<plugin name>/<type id>`. */
-export const PluginThreadTypeRef = Schema.String.check(
-  Schema.isMaxLength(130),
-  Schema.isPattern(/^[a-z0-9][a-z0-9.-]{0,63}\/[a-z][a-z0-9-]{0,47}$/),
-);
-
-export type PluginThreadTypeRef = typeof PluginThreadTypeRef.Type;
+export { PluginThreadTypeRef } from "./plugin-thread-type.js";
 
 /**
  * What a plugin's code may reach, declared under `extensions["dev.dxcode"]`
@@ -636,6 +632,29 @@ export const PluginCodeSetting = Schema.Struct({
   label: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(96)),
   type: Schema.Literals(PLUGIN_SETTING_TYPE_NAMES),
   required: Schema.Boolean,
+  /**
+   * For a `list`: the channel kind whose places are its rows. The plugin
+   * declares the kind with `receive: true` and handles
+   * `conversation.places`.
+   */
+  places: Schema.optional(Schema.String.check(Schema.isMaxLength(32))),
+  /** For a `list`: its columns, each of a type a column may have. */
+  columns: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        key: Schema.String.check(
+          Schema.isMinLength(1),
+          Schema.isMaxLength(64),
+          Schema.isPattern(/^[A-Za-z][A-Za-z0-9_.-]*$/),
+        ),
+        label: Schema.String.check(
+          Schema.isMinLength(1),
+          Schema.isMaxLength(48),
+        ),
+        type: Schema.Literals(PLUGIN_SETTING_COLUMN_TYPE_NAMES),
+      }),
+    ).check(Schema.isMaxLength(MAX_PLUGIN_SETTING_COLUMNS)),
+  ),
   /** Only for a type that takes one (`PLUGIN_SETTING_TYPES`). */
   default: Schema.optional(
     Schema.Union([

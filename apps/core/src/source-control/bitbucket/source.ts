@@ -82,15 +82,8 @@ export const bitbucketSourceControlProvider = ({
       );
     },
     checkRunStart: async (run) => {
-      // Run start's caller read the Thread active (activation's target read).
-      await readBitbucketThreadAuthority(db, {
-        thread: {
-          threadId: run.threadId,
-          ownerUserId: run.ownerUserId,
-          projectId: run.projectId,
-        },
-        active: true,
-      });
+      // Run start's caller read the Thread (activation's target read).
+      await readBitbucketThreadAuthority(db, run.read);
     },
     memberGrant: async (input) =>
       db

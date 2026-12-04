@@ -23,7 +23,7 @@ import {
   IntegrationCredentialVault,
   IntegrationCredentialVaultD1,
 } from "../../settings/integrations/credential-vault.js";
-import { activeSourceThread } from "../../threads/source-thread.js";
+import { readSourceThread, sourceThreadRead } from "../../threads/threads.js";
 import { authorizeProjectSource, authorizeRunStart } from "../admission.js";
 import { createSourceControlRegistry } from "../provider-registry.js";
 import { SourceControl, sourceControlOf } from "../source-control.js";
@@ -282,14 +282,14 @@ const preflight = (sqlite: DatabaseSync) => {
       "SELECT lifecycle_state, owner_user_id, project_id FROM threads WHERE id = ?",
     )
     .get(threadId);
-  return {
-    thread: {
+  return sourceThreadRead(
+    {
       threadId,
       ownerUserId: String(row?.owner_user_id ?? userId),
       projectId: String(row?.project_id ?? projectId),
     },
-    active: row?.lifecycle_state === "active",
-  };
+    row?.lifecycle_state === "active",
+  );
 };
 
 /**
@@ -297,7 +297,7 @@ const preflight = (sqlite: DatabaseSync) => {
  * is active, read beside source control's own read.
  */
 const runStart = (db: D1Database) =>
-  authorizeRunStart(db, threadId, activeSourceThread(db, threadId));
+  authorizeRunStart(db, threadId, readSourceThread(db, threadId));
 
 describe("Bitbucket OAuth and source lifecycle with migrated SQLite", () => {
   it.each([false, true])(
@@ -1406,7 +1406,7 @@ describe("Bitbucket OAuth and source lifecycle with migrated SQLite", () => {
     const credential = await bitbucketNativeGitCredential(f.db, {
       ...bindings,
     })({
-      thread: { threadId, ownerUserId: userId, projectId },
+      read: preflight(f.sqlite),
       host: new URL(bindings.DX_AUTH_URL as string).host,
       path: "api/source/bitbucket/git/elsewhere/other/info/refs",
     });

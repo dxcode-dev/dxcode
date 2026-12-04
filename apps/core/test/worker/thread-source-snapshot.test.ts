@@ -21,7 +21,7 @@ import {
 } from "../../src/source-control/runtime-authority.js";
 import { SourceWorkspaceRepositoryD1 } from "../../src/source-control/source-workspace-repository-d1.js";
 import { project, thread } from "./fixtures.js";
-import { preflightRead, runRepositories } from "./runtime.js";
+import { preflightRead, runRepositories, workspaceThread } from "./runtime.js";
 
 const now = "2026-08-25T12:00:00.000Z";
 const owner = Schema.decodeUnknownSync(UserId)("source-snapshot-owner");
@@ -71,7 +71,9 @@ describe("immutable Thread source snapshots", () => {
       Effect.runPromise(
         Effect.gen(function* () {
           return yield* (yield* SourceWorkspaceRepository).findByThreadId(
-            scratchThread.id,
+            yield* Effect.promise(() =>
+              workspaceThread(env.DB, scratchThread.id),
+            ),
           );
         }).pipe(Effect.provide(SourceWorkspaceRepositoryD1(env.DB))),
       ),
@@ -162,7 +164,9 @@ describe("immutable Thread source snapshots", () => {
     const before = await Effect.runPromise(
       Effect.gen(function* () {
         return yield* (yield* SourceWorkspaceRepository).findByThreadId(
-          anonymousThread.id,
+          yield* Effect.promise(() =>
+            workspaceThread(env.DB, anonymousThread.id),
+          ),
         );
       }).pipe(Effect.provide(sourceLayer)),
     );
@@ -196,7 +200,7 @@ describe("immutable Thread source snapshots", () => {
       ),
     ).rejects.toMatchObject({ _tag: "PersistenceUnavailable" });
     const after = await Effect.runPromise(
-      source.findByThreadId(anonymousThread.id),
+      source.findByThreadId(await workspaceThread(env.DB, anonymousThread.id)),
     );
     expect(after).toMatchObject({
       snapshot: {
@@ -418,7 +422,9 @@ describe("immutable Thread source snapshots", () => {
       Effect.runPromise(
         Effect.gen(function* () {
           return yield* (yield* SourceWorkspaceRepository).findByThreadId(
-            threadEntity.id,
+            yield* Effect.promise(() =>
+              workspaceThread(env.DB, threadEntity.id),
+            ),
           );
         }).pipe(Effect.provide(SourceWorkspaceRepositoryD1(env.DB))),
       ),

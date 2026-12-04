@@ -522,7 +522,7 @@ export const scheduled = (
   context.waitUntil(
     import("./execution/orb-billing-registration.js")
       .then(({ registeredOrbBilling }) =>
-        registeredOrbBilling.settle?.(controller.scheduledTime),
+        registeredOrbBilling(bindings).settle?.(controller.scheduledTime),
       )
       .then((stopped) => {
         if (stopped !== undefined && stopped > 0)

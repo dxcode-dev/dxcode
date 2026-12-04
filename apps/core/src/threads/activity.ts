@@ -362,7 +362,7 @@ export const reconcileStaleThreadActivity = async (
             -- The oldest stale threads that are not deleted: a deleted
             -- thread's turns never settle, so picking them here would fill
             -- every batch and starve live threads. Only working turns are
-            -- read, through thread_activity_submission_working_idx.
+            -- read, through a partial index on them.
             SELECT stale.thread_id FROM thread_activity_submission AS stale
               JOIN threads AS live ON live.id = stale.thread_id
              WHERE stale.state = 'working' AND stale.observed_at < ?1

@@ -174,7 +174,7 @@ const assertNoAuthenticationResidue = async (sandbox: Sandbox) => {
 const decorate = (
   sandbox: Sandbox,
   threadId: string,
-  resolveSource: () => Promise<SourceWorkspaceRecord>,
+  resolveSource: (read: SourceThreadRead) => Promise<SourceWorkspaceRecord>,
   withLease: <A>(
     read: SourceThreadRead,
     request: SourceOperationRequestType,
@@ -208,7 +208,7 @@ const decorate = (
       // The read is this sandbox's own Thread's, never another's.
       if (read.thread.threadId !== threadId)
         throw new Error("Source command denied: another Thread's read.");
-      const source = await resolveSource();
+      const source = await resolveSource(read);
       if (source.snapshot === undefined)
         throw new Error("Source command denied: source authority unavailable.");
       return withLease(read, trusted.request, async (lease) => {
@@ -262,7 +262,8 @@ const decorate = (
 
 export const withSourceCommandAdmission = (
   factory: SandboxFactory,
-  resolveSource: (threadId: string) => Promise<SourceWorkspaceRecord>,
+  /** The Thread's source record, for the Thread its preflight read. */
+  resolveSource: (read: SourceThreadRead) => Promise<SourceWorkspaceRecord>,
   withLease: <A>(
     read: SourceThreadRead,
     request: SourceOperationRequestType,
@@ -270,11 +271,6 @@ export const withSourceCommandAdmission = (
   ) => Promise<A>,
 ): SandboxFactory => ({
   createSandbox: async ({ id }) =>
-    decorate(
-      await factory.createSandbox({ id }),
-      id,
-      () => resolveSource(id),
-      withLease,
-    ),
+    decorate(await factory.createSandbox({ id }), id, resolveSource, withLease),
   ...(factory.tools === undefined ? {} : { tools: factory.tools }),
 });

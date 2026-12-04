@@ -537,9 +537,7 @@
     "apps/core/src/plugins/worker-host/host.ts": 1,
     "apps/core/src/runtime/wait-until.ts": 1
   },
-  "source-control-thread-reads": {
-    "apps/core/src/source-control/source-workspace-repository-d1.ts": 1
-  },
+  "source-control-thread-reads": {},
   "tool-name-literals": {
     "apps/core/src/agents/dx-agent-prompt.ts": 25,
     "apps/core/src/plugins/drafts/plugin-tool.ts": 1,

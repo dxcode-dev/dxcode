@@ -2,6 +2,8 @@ import { env } from "cloudflare:test";
 import type {
   PersonalAgentInstructionsRepository,
   ProjectRepository,
+  SourceWorkspaceThread,
+  ThreadId,
   ThreadRepository,
   WorkspaceRepository,
 } from "@dx/domain";
@@ -25,6 +27,7 @@ import {
   sourceControlOf,
 } from "../../src/source-control/source-control.js";
 import { ThreadRepositoryD1 } from "../../src/threads/repository-d1.js";
+import { sourceThreadRead } from "../../src/threads/threads.js";
 
 const RepositoriesD1 = Layer.mergeAll(
   PersonalAgentInstructionsRepositoryD1,
@@ -99,12 +102,28 @@ export const preflightRead = async (
       project_id: string;
     }>();
   if (row === null) throw new Error(`No Thread ${threadId}.`);
-  return {
-    thread: {
+  return sourceThreadRead(
+    {
       threadId,
       ownerUserId: row.owner_user_id,
       projectId: row.project_id,
     },
-    active: row.lifecycle_state === "active",
+    row.lifecycle_state === "active",
+  );
+};
+
+/**
+ * The Thread as its caller holds it to read its source record: its owner
+ * and Project, from its row. Source control reads no `threads` row itself.
+ */
+export const workspaceThread = async (
+  db: D1Database,
+  threadId: string,
+): Promise<SourceWorkspaceThread> => {
+  const { thread } = await preflightRead(db, threadId);
+  return {
+    threadId: thread.threadId as ThreadId,
+    ownerUserId: thread.ownerUserId,
+    projectId: thread.projectId,
   };
 };

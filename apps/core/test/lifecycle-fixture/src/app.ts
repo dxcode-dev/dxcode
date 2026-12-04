@@ -229,6 +229,19 @@ const scenarioResponses = {
     fauxAssistantMessage("duplicate-retry-complete"),
     fauxAssistantMessage("after-duplicate-complete"),
   ],
+  // #1770: one reply asks for four images at once, and storing one fails,
+  // as storage does once its Durable Object resets. The run must fail with
+  // that error, never write its failure on the open batch, and the Thread
+  // must answer its next message.
+  "interrupted-tool-batch": () => [
+    fauxAssistantMessage(
+      ["one", "two", "poisoned", "four"].map((name) =>
+        fauxToolCall("fixture_image", { name }, { id: `call_image_${name}` }),
+      ),
+      { stopReason: "toolUse" },
+    ),
+    recorded(() => fauxAssistantMessage("after-interrupted-batch")),
+  ],
   // thr_71d32d94: mid-loop, the provider answers with no text, thinking, or
   // tool call but reports usage (faux usage counts the prompt). The turn must
   // ask again and finish its work, not settle on the empty reply.
@@ -358,6 +371,27 @@ observe((event) => {
     ...(event.response.error === undefined
       ? {}
       : { error: event.response.error.message }),
+  });
+});
+/** Flue's error and warning log lines, by Thread: rule names only, no content. */
+const flueLogs: Array<{
+  threadId: string;
+  level: string;
+  message: string;
+  attributes?: unknown;
+}> = [];
+observe((event) => {
+  if (
+    event.type !== "log" ||
+    event.instanceId === undefined ||
+    event.level === "info"
+  )
+    return;
+  flueLogs.push({
+    threadId: event.instanceId,
+    level: event.level,
+    message: event.message,
+    ...(event.attributes === undefined ? {} : { attributes: event.attributes }),
   });
 });
 observe((event) => {
@@ -544,6 +578,13 @@ app.post("/__fixture/scenario/:name", (context) => {
   return context.body(null, 204);
 });
 app.get("/__fixture/model-requests", (context) => context.json(modelRequests));
+app.get("/__fixture/flue-logs/:threadId", (context) =>
+  context.json(
+    flueLogs.filter(
+      ({ threadId }) => threadId === context.req.param("threadId"),
+    ),
+  ),
+);
 app.get("/__fixture/model-turns/:threadId", (context) =>
   context.json(
     modelTurns.filter(

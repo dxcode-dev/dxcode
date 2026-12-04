@@ -21,6 +21,8 @@ export interface D1Call {
    * undefined for `first`, whose result carries no meta.
    */
   rowsRead?: number;
+  /** Rows D1 read for each statement, in order; one entry unless batched. */
+  rowsReadEach?: ReadonlyArray<number>;
   /**
    * Rows D1 wrote for the call (`meta.rows_written`, summed over a batch),
    * each index entry and each row a trigger writes included; undefined for
@@ -78,6 +80,12 @@ export const countD1Calls = (database: D1Database): D1CallCounter => {
       const result = await run();
       const rowsRead = metaSum(result, "rows_read");
       if (rowsRead !== undefined) call.rowsRead = rowsRead;
+      const each = (Array.isArray(result) ? result : [result]).map(
+        (item) =>
+          (item as { meta?: { rows_read?: number } } | null)?.meta?.rows_read,
+      );
+      if (each.every((count) => typeof count === "number"))
+        call.rowsReadEach = each as number[];
       const rowsWritten = metaSum(result, "rows_written");
       if (rowsWritten !== undefined) call.rowsWritten = rowsWritten;
       return result;

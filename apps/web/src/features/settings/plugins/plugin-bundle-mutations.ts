@@ -1,3 +1,4 @@
+import type { PluginBundleSettingData } from "@dx/api";
 import {
   ApprovePersonalPluginProposalEndpoint,
   ApproveWorkspacePluginProposalEndpoint,
@@ -174,7 +175,9 @@ export const pluginBundleSettingsMutationOptions = (
 ) =>
   mutationOptions({
     mutationFn: (
-      values: Readonly<Record<string, string | number | boolean | null>>,
+      values: Readonly<
+        Record<string, NonNullable<PluginBundleSettingData["value"]> | null>
+      >,
     ) => setPluginBundleSettings(target, pluginId, values),
     onSuccess: (next) =>
       queryClient.setQueryData(pluginBundleSettingsKey(target, pluginId), next),

@@ -4,6 +4,7 @@ import {
 } from "@dx/domain";
 import { Effect, Fiber, Layer } from "effect";
 import { describe, expect, it, vi } from "vitest";
+import { sourceThreadRead } from "../threads/threads.js";
 import { SourceAudit, type SourceAuditRecord } from "./audit.js";
 import {
   GitHubRuntimeAdapter,
@@ -183,14 +184,14 @@ const brokerLayer = (input?: {
 };
 
 /** The Thread as an agent command's preflight read it: active. */
-const commandRead = {
-  thread: {
+const commandRead = sourceThreadRead(
+  {
     threadId: authority.threadId,
     ownerUserId: authority.actorUserId,
     projectId: authority.projectId,
   },
-  active: true,
-};
+  true,
+);
 
 describe("SourceRuntimeBroker", () => {
   it("audits a pre-mint authority denial without acquiring a credential", async () => {

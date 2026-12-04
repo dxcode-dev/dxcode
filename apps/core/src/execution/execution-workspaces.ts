@@ -64,7 +64,7 @@ export class ExecutionWorkspaces extends Context.Service<
           bindings,
           providers,
           makeExecutionActivation(
-            { orbBilling: registeredOrbBilling },
+            { orbBilling: registeredOrbBilling(bindings) },
             {
               bindings,
               waitUntil: platform.waitUntil,

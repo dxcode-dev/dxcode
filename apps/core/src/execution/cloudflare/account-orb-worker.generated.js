@@ -2343,6 +2343,11 @@ getLogger([
 ]);
 getLogger([
 	"dx",
+	"plugins",
+	"settings"
+]);
+getLogger([
+	"dx",
 	"threads",
 	"draft"
 ]);

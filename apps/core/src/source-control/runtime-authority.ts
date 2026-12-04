@@ -86,6 +86,10 @@ export const SourceAuthorityRepositoryD1 = (
       resolve: (read, _request, targetProviderRepositoryId) =>
         Effect.tryPromise({
           try: () => {
+            // The actor is the read's owner. Only a Thread read builds a
+            // `SourceThreadRead` (a brand), so the owner check the old row
+            // read made (`thread.owner_user_id = actor`) holds by
+            // construction: no caller can name another owner.
             const { threadId, ownerUserId: actorUserId } = read.thread;
             // No credential for a Thread its caller read inactive; source
             // control reads no `threads` row of its own.

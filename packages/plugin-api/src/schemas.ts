@@ -69,9 +69,21 @@ const named = <S extends Schema.Top>(
 export const Json = Schema.Unknown;
 
 // ─── Settings ───
+const PluginSettingCell = Schema.Union([
+  Schema.String,
+  Schema.Number,
+  Schema.Boolean,
+]);
 export const PluginSettingValue = named(
   "PluginSettingValue",
-  Schema.Union([Schema.String, Schema.Number, Schema.Boolean]),
+  Schema.Union([
+    PluginSettingCell,
+    Schema.Record(
+      Schema.String,
+      Schema.Record(Schema.String, PluginSettingCell),
+    ),
+  ]),
+  "A setting's value: text, a number, on or off, a Project's id, or, for a `list`, each place's values by column, such as `{ C0123: { project: \"prj_…\", connect: false } }`.",
 );
 
 // ─── Models ───

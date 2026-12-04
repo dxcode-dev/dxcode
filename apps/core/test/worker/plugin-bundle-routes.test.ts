@@ -1151,6 +1151,188 @@ describe("plugin bundle routes with D1", () => {
     expect(after?.value).toBeUndefined();
     expect(after?.options).toEqual([{ value: api, label: "api-server" }]);
   });
+
+  it("keeps a list setting's rows per place, with each column checked by its type and Projects the install reaches", async () => {
+    const { cookie, userId } = await signup("bundle-list-setting@example.com");
+    const at = "2026-12-04T00:00:00.000Z";
+    const api = "prj_7a3c1e2b-4d5f-4a6b-8c9d-000000000011";
+    const gone = "prj_7a3c1e2b-4d5f-4a6b-8c9d-000000000012";
+    const theirs = "prj_7a3c1e2b-4d5f-4a6b-8c9d-000000000013";
+    const other = await signup("bundle-list-setting-other@example.com");
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO projects (id, owner_user_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+      ).bind(api, userId, "api-server", at, at),
+      env.DB.prepare(
+        "INSERT INTO projects (id, owner_user_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+      ).bind(gone, userId, "old", at, at),
+      env.DB.prepare(
+        "INSERT INTO projects (id, owner_user_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+      ).bind(theirs, other.userId, "theirs", at, at),
+    ]);
+    const list = {
+      key: "channels",
+      label: "Channels",
+      type: "list",
+      places: "chat",
+      columns: [
+        { key: "project", label: "Project", type: "project" },
+        { key: "shared", label: "Shared", type: "boolean" },
+      ],
+    };
+    const code = (settings: unknown, hooks: ReadonlyArray<string>) =>
+      buildZip([
+        {
+          name: "plugin.json",
+          content: JSON.stringify({
+            $schema:
+              "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+            name: "com.acme.list-setting",
+            version: "1.0.0",
+            extensions: {
+              "dev.dxcode": {
+                apiVersion: 1,
+                entry: "dev.dxcode/index.js",
+                channels: [
+                  {
+                    kind: "chat",
+                    title: "Chat",
+                    address: "account",
+                    receive: true,
+                    updates: ["reply"],
+                  },
+                ],
+                permissions: { hooks },
+                settings,
+              },
+            },
+          }),
+        },
+        { name: "dev.dxcode/index.js", content: "export default () => {};" },
+      ]);
+    const hooks = ["account.link", "conversation.reply"];
+    const previewOf = async (zip: Uint8Array) =>
+      call(`${endpoint}/preview?name=l.zip`, cookie, { zip });
+
+    // A list names a kind the plugin receives and has columns; dx grants
+    // conversation.places for it.
+    for (const [settings, granted] of [
+      [[{ ...list, places: "mail" }], hooks],
+      [[{ ...list, columns: [] }], hooks],
+      [[{ ...list, required: true }], hooks],
+      [
+        [{ key: "home", label: "Home", type: "project", places: "chat" }],
+        hooks,
+      ],
+    ] as const) {
+      const refused = await previewOf(await code(settings, granted));
+      expect(refused.status).toBe(400);
+    }
+
+    const archive = await code([list], hooks);
+    const reviewed = await (await previewOf(archive)).json<PreviewBody>();
+    const installed = await call(
+      `${endpoint}?name=l.zip&integrity=${reviewed.data.integrity}`,
+      cookie,
+      { zip: archive },
+    );
+    expect(installed.status).toBe(201);
+    const { data } = await installed.json<{ data: { id: string } }>();
+    const settings = `${endpoint}/${data.id}/settings`;
+    type Read = {
+      data: {
+        settings: Array<{
+          value?: unknown;
+          rows?: Array<{ id: string; listed: boolean }>;
+          columns?: Array<{ key: string; options?: Array<{ value: string }> }>;
+          placesUnavailable?: boolean;
+        }>;
+      };
+    };
+
+    // The column offers the install's Projects; with no answer from the
+    // plugin, Settings shows the saved rows only.
+    const first = (await (await call(settings, cookie)).json<Read>()).data
+      .settings[0];
+    expect(first?.columns?.[0]?.options?.map(({ value }) => value)).toEqual([
+      api,
+      gone,
+    ]);
+    expect(first?.rows).toEqual([]);
+    expect(first?.placesUnavailable).toBe(true);
+
+    // A cell of the wrong type, an unknown column, and another person's
+    // Project are refused.
+    for (const value of [
+      { C1: { project: api, shared: "yes" } },
+      { C1: { color: "blue" } },
+      { C1: { project: theirs } },
+    ]) {
+      const refused = await call(settings, cookie, {
+        method: "PUT",
+        json: { values: { channels: value } },
+      });
+      expect(refused.status).toBe(400);
+    }
+
+    const saved = await call(settings, cookie, {
+      method: "PUT",
+      json: {
+        values: {
+          channels: {
+            C1: { project: api, shared: true },
+            C2: { project: gone },
+            C3: {},
+          },
+        },
+      },
+    });
+    expect(saved.status).toBe(200);
+    // A row with no cells is not kept.
+    expect(
+      (
+        await env.DB.prepare(
+          "SELECT value_json FROM plugin_install_setting WHERE plugin_id = ?",
+        )
+          .bind(data.id)
+          .first<{ value_json: string }>()
+      )?.value_json,
+    ).toBe(
+      JSON.stringify({
+        C1: { project: api, shared: true },
+        C2: { project: gone },
+      }),
+    );
+
+    // A deleted Project leaves its cell; the row stays, listed as saved.
+    await env.DB.prepare("UPDATE projects SET deleted_at = ? WHERE id = ?")
+      .bind(at, gone)
+      .run();
+    const after = (await (await call(settings, cookie)).json<Read>()).data
+      .settings[0];
+    expect(after?.value).toEqual({
+      C1: { project: api, shared: true },
+      C2: {},
+    });
+    expect(after?.rows?.map(({ id, listed }) => [id, listed])).toEqual([
+      ["C1", false],
+      ["C2", false],
+    ]);
+
+    // Clearing the list removes it.
+    const cleared = await call(settings, cookie, {
+      method: "PUT",
+      json: { values: { channels: {} } },
+    });
+    expect(cleared.status).toBe(200);
+    expect(
+      await env.DB.prepare(
+        "SELECT count(*) AS n FROM plugin_install_setting WHERE plugin_id = ?",
+      )
+        .bind(data.id)
+        .first<{ n: number }>(),
+    ).toEqual({ n: 0 });
+  });
 });
 
 afterEach(() => {

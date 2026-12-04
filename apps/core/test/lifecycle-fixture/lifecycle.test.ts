@@ -1636,6 +1636,97 @@ describe("generated Flue Worker lifecycle", () => {
     });
   });
 
+  // #1770 (11-27 and 12-02): a reply asked for four
+  // and five images at once, and the Durable Object reset while one was
+  // stored. Pi answered the error with a failure reply, Flue wrote it on the
+  // open batch, and the reducer refused it ("Cannot advance the conversation
+  // while a tool batch is uncommitted"), hiding the error that stopped the run.
+  it("fails a run whose tool batch breaks mid-way with that error, writes nothing on the open batch, and takes the next message", async () => {
+    expect(
+      (
+        await fixtureRequest("/__fixture/poison-attachments", {
+          method: "POST",
+        })
+      ).status,
+    ).toBe(204);
+    const threadId = await startScenarioThread(
+      "interrupted-tool-batch",
+      "View four images.",
+    );
+    const client = threadClient(threadId);
+    await waitUntil(
+      async () => (await client.history()).settlements.length > 0,
+      "the interrupted turn to settle",
+      60_000,
+    );
+    const next = await client.send({
+      message: { kind: "user", body: "Go on." },
+      idempotencyKey: "interrupted-tool-batch-next",
+    });
+    await client.wait(next);
+    const history = await client.history();
+    const requests = await (
+      await fixtureRequest("/__fixture/model-requests")
+    ).json<Array<{ messages: string[] }>>();
+    const lastRequest = requests.at(-1);
+    const proof = {
+      threadId,
+      settlements: await (
+        await fixtureRequest(`/__fixture/settlements/${threadId}`)
+      ).json<Array<{ outcome: string; error?: string }>>(),
+      flueLogs: await (
+        await fixtureRequest(`/__fixture/flue-logs/${threadId}`)
+      ).json<Array<{ level: string; message: string; attributes?: unknown }>>(),
+      assistantMessages: textsOf(history, "assistant"),
+      toolRuns: await (
+        await fixtureRequest(`/__fixture/command-runs/${threadId}`)
+      ).json<Record<string, number>>(),
+      toolResultsSent: (lastRequest?.messages ?? [])
+        .map(
+          (message) =>
+            JSON.parse(message) as {
+              role: string;
+              toolCallId?: string;
+              isError?: boolean;
+            },
+        )
+        .filter(({ role }) => role === "toolResult")
+        .map(({ toolCallId, isError }) => ({ toolCallId, isError })),
+    };
+    writeProof("interrupted-tool-batch", proof);
+    // Before the fix: the failure reply was written on the open batch and
+    // refused, and that refusal replaced the storage error.
+    expect(
+      proof.flueLogs.filter(({ message }) =>
+        message.includes("canonical conversation record was rejected"),
+      ),
+    ).toEqual([]);
+    expect(proof.settlements.map(({ outcome }) => outcome)).toEqual([
+      "failed",
+      "completed",
+    ]);
+    // Every call ran once; the next message sent the batch whole, the one
+    // whose image never stored as an error.
+    expect(proof.toolRuns).toEqual({
+      "image one": 1,
+      "image two": 1,
+      "image poisoned": 1,
+      "image four": 1,
+    });
+    expect(proof.toolResultsSent.map(({ toolCallId }) => toolCallId)).toEqual([
+      "call_image_one",
+      "call_image_two",
+      "call_image_poisoned",
+      "call_image_four",
+    ]);
+    expect(
+      proof.toolResultsSent.find(
+        ({ toolCallId }) => toolCallId === "call_image_poisoned",
+      )?.isError,
+    ).toBe(true);
+    expect(proof.assistantMessages).toEqual(["after-interrupted-batch"]);
+  }, 90_000);
+
   // thr_71d32d94: GitHub Copilot serving Gemini answered a 262,123-token
   // request mid-loop with an empty reply that reported usage. Only zero-usage
   // replies counted as empty, so the turn settled on it: the agent stopped

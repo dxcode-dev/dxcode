@@ -276,9 +276,22 @@ export interface AnonymousSourceFinalization {
   readonly capturedAt: typeof Timestamp.Type;
 }
 
+/**
+ * A Thread as the caller that holds it passes it to read its source: its
+ * owner, who its source commands act as, and its Project, whose Orb scripts
+ * the record carries. The repository reads no `threads` row. Example: an
+ * agent command's preflight read, `{ threadId: "thr_1", ownerUserId:
+ * "usr_1", projectId: "prj_1" }`.
+ */
+export interface SourceWorkspaceThread {
+  readonly threadId: ThreadId;
+  readonly ownerUserId: string;
+  readonly projectId: string;
+}
+
 export interface SourceWorkspaceRepositoryShape {
   readonly findByThreadId: (
-    threadId: ThreadId,
+    thread: SourceWorkspaceThread,
   ) => Effect.Effect<SourceWorkspaceRecord, PersistenceUnavailable>;
   readonly finalizeAnonymous: (
     intent: ThreadSourceIntent,

@@ -90,6 +90,7 @@ export const conversationLogger = getLogger(["dx", "conversations"]);
 export const sidebarLayoutLogger = getLogger(["dx", "sidebar-layout"]);
 export const threadPaneLayoutLogger = getLogger(["dx", "threads", "layout"]);
 export const mcpAppsLogger = getLogger(["dx", "plugins", "mcp-apps"]);
+export const pluginSettingsLogger = getLogger(["dx", "plugins", "settings"]);
 export const threadDraftLogger = getLogger(["dx", "threads", "draft"]);
 export const agentLifecycleLogger = getLogger(["dx", "agent", "lifecycle"]);
 export const agentModelLogger = getLogger(["dx", "agent", "model"]);

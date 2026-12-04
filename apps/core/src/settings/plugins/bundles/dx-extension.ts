@@ -5,6 +5,7 @@ import {
   CHANNEL_DELIVER_EVENT,
   CHANNEL_WITHDRAW_EVENT,
   CONVERSATION_REPLY_EVENT,
+  channelReceives,
   DIRECT_TRIGGER_EVENT,
   directTriggerHeaderRefusal,
   MAX_DIRECT_TRIGGER_HEADERS,
@@ -27,6 +28,7 @@ import {
   PLUGIN_HOOKS_OLD_KEY,
   PLUGIN_HOST_KINDS,
   PLUGIN_SERVICE_APP_PATH,
+  PLUGIN_SETTING_COLUMN_TYPE_NAMES,
   PLUGIN_SETTING_TYPES,
   PluginAgentMode,
   type PluginArchivedMode,
@@ -571,6 +573,14 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
     )
       ? [CONVERSATION_REPLY_EVENT]
       : []),
+    // And for a list setting, Settings asking for the kind's places.
+    ...(Array.isArray(block.settings) &&
+    block.settings.some(
+      (setting: unknown) =>
+        isRecord(setting) && setting.type === "list" && "places" in setting,
+    )
+      ? ["conversation.places"]
+      : []),
     // A plugin that notifies people hears about the asks it opens.
     ...(rawPermissions.notifications === true ? ASK_SENDER_EVENTS : []),
   ];
@@ -632,9 +642,28 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
         return off(
           `A ${setting.value.type} setting takes no default (${setting.value.key}).`,
         );
-      if (!pluginSettingAccepts(setting.value.type, setting.value.default))
+      if (!pluginSettingAccepts(setting.value, setting.value.default))
         return off(`The default for ${setting.value.key} is not its type.`);
     }
+    const listed = setting.value.type === "list";
+    const columns = setting.value.columns ?? [];
+    if (
+      !listed &&
+      (setting.value.places ?? setting.value.columns) !== undefined
+    )
+      return off(
+        `Only a list setting has places and columns (${setting.value.key}).`,
+      );
+    if (listed && setting.value.required)
+      return off(
+        `A list setting cannot be required: it has a row per place (${setting.value.key}).`,
+      );
+    if (listed && (setting.value.places === undefined || columns.length === 0))
+      return off(
+        `A list setting names the channel kind whose places are its rows (places) and at least one column (${setting.value.key}). A column's type is ${pluginSettingTypeList(PLUGIN_SETTING_COLUMN_TYPE_NAMES)}.`,
+      );
+    if (new Set(columns.map(({ key }) => key)).size !== columns.length)
+      return off(`Two columns of ${setting.value.key} share a key.`);
     settings.push(setting.value);
   }
 
@@ -849,6 +878,20 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
   // ─── Channels ───
   const channels = readChannels(block.channels, `${label}.channels`, skipField);
   if (!channels.ok) return off(channels.reason);
+  // A list's rows are the places of a kind the plugin receives, which it
+  // names when Settings asks (`conversation.places`, granted above).
+  for (const setting of settings) {
+    if (setting.places === undefined) continue;
+    if (
+      !channels.value.some(
+        (channel) =>
+          channel.kind === setting.places && channelReceives(channel),
+      )
+    )
+      return off(
+        `${setting.key} lists the places of ${setting.places}, which the plugin does not declare in channels with receive: true.`,
+      );
+  }
   if (channels.value.length > 0 && entry === undefined)
     return off("channels are delivered by the code's entry module; name one.");
 

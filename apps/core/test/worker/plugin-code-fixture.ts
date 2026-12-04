@@ -40,6 +40,8 @@ export const install = async (
     readonly name: string;
     readonly block: Readonly<Record<string, unknown>>;
     readonly code: string;
+    /** What people read as the plugin's name; its name when absent. */
+    readonly displayName?: string;
   },
   target: PluginTarget,
   installedBy: string,
@@ -57,7 +59,7 @@ export const install = async (
             $schema:
               "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
             name: plugin.name,
-            displayName: plugin.name,
+            displayName: plugin.displayName ?? plugin.name,
             version: "1.0.0",
             description: "Events test plugin.",
             extensions: {
@@ -139,6 +141,8 @@ export const runJob = async (
   record: PluginInstallRecord,
   owner: string,
   plan: ReadonlyArray<unknown>,
+  /** More fields for the payload, which the plugin's handler reads. */
+  extra: Readonly<Record<string, unknown>> = {},
 ) =>
   dispatchPluginEvent(
     {
@@ -150,6 +154,6 @@ export const runJob = async (
       ...(record.scope === "workspace" ? { workspaceId: record.targetId } : {}),
     },
     "job.run",
-    { name: "tick", scheduledAt: new Date().toISOString(), plan },
+    { name: "tick", scheduledAt: new Date().toISOString(), plan, ...extra },
     30_000,
   );

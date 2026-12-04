@@ -1,7 +1,8 @@
 import {
-  PLUGIN_SETTING_TYPES,
   type PluginCodeSetting,
   pluginSettingAccepts,
+  pluginSettingProjects,
+  withoutUnreachedProjects,
 } from "@dx/domain";
 import {
   type LimitRefusal,
@@ -88,7 +89,7 @@ export interface PluginStoreShape {
   /** The install's settings, each declared default filled in. */
   readonly settings: (
     owner: SettingsOwner,
-  ) => Effect.Effect<Readonly<Record<string, string | number | boolean>>>;
+  ) => Effect.Effect<Readonly<Record<string, unknown>>>;
 }
 
 const limits = PLUGIN_OPERATIONS["storage.set"].limits;
@@ -205,35 +206,36 @@ export class PluginStore extends Context.Service<
                 JSON.parse(value_json) as unknown,
               ]),
             );
-            const values: Record<string, string | number | boolean> = {};
+            const values: Record<string, unknown> = {};
             for (const setting of owner.settings) {
               const matches = (value: unknown) =>
-                pluginSettingAccepts(setting.type, value);
+                pluginSettingAccepts(setting, value);
               // A value saved for an older version's type falls back to the
               // default.
               const saved = stored.get(setting.key);
               const value = matches(saved) ? saved : setting.default;
-              if (matches(value))
-                values[setting.key] = value as string | number | boolean;
+              if (matches(value)) values[setting.key] = value;
             }
             // A Project the install no longer reaches (deleted, or moved
-            // out of its workspace) reads as unset.
-            const projects = owner.settings.filter(
-              ({ key, type }) =>
-                PLUGIN_SETTING_TYPES[type].reference === "project" &&
-                values[key] !== undefined,
+            // out of its workspace) reads as unset: a project setting has
+            // no value, a list's row loses that cell.
+            const named = owner.settings.flatMap((setting) =>
+              pluginSettingProjects(setting, values[setting.key]),
             );
-            if (projects.length > 0) {
+            if (named.length > 0) {
               const reached =
                 owner.reach === undefined
                   ? new Set<string>()
-                  : await installReachedProjects(
-                      db,
-                      owner.reach,
-                      projects.map(({ key }) => String(values[key])),
-                    );
-              for (const { key } of projects)
-                if (!reached.has(String(values[key]))) delete values[key];
+                  : await installReachedProjects(db, owner.reach, named);
+              for (const setting of owner.settings) {
+                const kept = withoutUnreachedProjects(
+                  setting,
+                  values[setting.key],
+                  reached,
+                );
+                if (kept === undefined) delete values[setting.key];
+                else values[setting.key] = kept;
+              }
             }
             return values;
           }),

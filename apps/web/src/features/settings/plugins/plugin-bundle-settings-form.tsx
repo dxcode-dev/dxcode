@@ -15,7 +15,7 @@ import { errorMessage } from "./plugin-bundle-presentation.js";
 import { pluginBundleSettingsQueryOptions } from "./plugin-bundle-queries.js";
 import type { PluginsTarget } from "./plugins-queries.js";
 
-type Value = string | number | boolean;
+type Value = NonNullable<PluginBundleSettingData["value"]>;
 
 const shown = (setting: PluginBundleSettingData) =>
   setting.value ?? setting.default;
@@ -68,7 +68,32 @@ export function PluginBundleSettingsForm({
   );
 }
 
-/** Text and number fields hold what was typed; checkboxes hold booleans. */
+type Cell = string | number | boolean;
+type Rows = Readonly<Record<string, Readonly<Record<string, Cell>>>>;
+
+/**
+ * A list's rows as one string, the way the draft holds them: rows and
+ * cells in key order, empty ones left out, so two drafts with the same
+ * values compare equal.
+ */
+const listText = (rows: Rows) => {
+  const kept: Record<string, Record<string, Cell>> = {};
+  for (const place of Object.keys(rows).sort()) {
+    const cells: Record<string, Cell> = {};
+    for (const key of Object.keys(rows[place] ?? {}).sort()) {
+      const cell = rows[place]?.[key];
+      if (cell !== undefined && cell !== "" && cell !== false)
+        cells[key] = cell;
+    }
+    if (Object.keys(cells).length > 0) kept[place] = cells;
+  }
+  return JSON.stringify(kept);
+};
+
+/**
+ * Text and number fields hold what was typed, checkboxes hold booleans, and
+ * a list holds its rows as `listText`.
+ */
 const fieldsOf = (from: ReadonlyArray<PluginBundleSettingData>) =>
   Object.fromEntries(
     from.map((setting) => {
@@ -77,9 +102,15 @@ const fieldsOf = (from: ReadonlyArray<PluginBundleSettingData>) =>
         setting.key,
         setting.type === "boolean"
           ? value === true
-          : value === undefined
-            ? ""
-            : String(value),
+          : setting.type === "list"
+            ? listText(
+                typeof value === "object" && value !== null
+                  ? (value as Rows)
+                  : {},
+              )
+            : value === undefined
+              ? ""
+              : String(value),
       ];
     }),
   ) as Record<string, string | boolean>;
@@ -111,6 +142,85 @@ function TextField({ setting, value, disabled, set, setInvalid }: FieldProps) {
         set(event.currentTarget.value);
       }}
     />
+  );
+}
+
+/**
+ * A list: one row per place the plugin listed, then any it no longer lists
+ * that still hold values; each row draws its columns with the column type's
+ * own control. Example: `#infra (private) · Project ▾ · Slack Connect ○`.
+ */
+function ListField({ setting, value, disabled, set }: FieldProps) {
+  const rows = JSON.parse(String(value || "{}")) as Rows;
+  const put = (place: string, key: string, cell: Cell) =>
+    set(
+      listText({
+        ...rows,
+        [place]: { ...(rows[place] ?? {}), [key]: cell },
+      }),
+    );
+  return (
+    <div className="plugin-bundle-setting-list">
+      {setting.placesUnavailable === true ? (
+        <p className="plugin-bundle-help">
+          The plugin did not list its places just now; these are the saved rows.
+        </p>
+      ) : null}
+      {(setting.rows ?? []).length === 0 ? (
+        <p className="plugin-bundle-help">Nothing to set up yet.</p>
+      ) : null}
+      {(setting.rows ?? []).map((row) => (
+        <SettingsRow
+          key={row.id}
+          title={row.name}
+          {...(row.private
+            ? { badge: "Private" }
+            : row.listed
+              ? {}
+              : { badge: "Not listed" })}
+          control={
+            <div className="plugin-bundle-setting-columns">
+              {(setting.columns ?? []).map((column) => {
+                const Field = FIELDS[column.type];
+                const cell = rows[row.id]?.[column.key];
+                return (
+                  <Field
+                    key={column.key}
+                    setting={{
+                      key: `${row.id}.${column.key}`,
+                      label: `${column.label}, ${row.name}`,
+                      type: column.type,
+                      required: false,
+                      ...(column.options === undefined
+                        ? {}
+                        : { options: column.options }),
+                    }}
+                    value={
+                      column.type === "boolean"
+                        ? cell === true
+                        : cell === undefined
+                          ? ""
+                          : String(cell)
+                    }
+                    disabled={disabled}
+                    set={(next) =>
+                      put(
+                        row.id,
+                        column.key,
+                        column.type === "number" && next !== ""
+                          ? Number(next)
+                          : next,
+                      )
+                    }
+                    setInvalid={() => undefined}
+                  />
+                );
+              })}
+            </div>
+          }
+        />
+      ))}
+    </div>
   );
 }
 
@@ -150,6 +260,7 @@ const FIELDS: Record<
       ]}
     />
   ),
+  list: ListField,
 };
 
 function SettingsFields({
@@ -177,11 +288,15 @@ function SettingsFields({
     changes[setting.key] =
       typeof next === "boolean"
         ? next
-        : next === ""
-          ? null
-          : setting.type === "number"
-            ? Number(next)
-            : next;
+        : setting.type === "list"
+          ? next === "{}"
+            ? null
+            : (JSON.parse(next) as Rows)
+          : next === ""
+            ? null
+            : setting.type === "number"
+              ? Number(next)
+              : next;
   }
   const changed = Object.keys(changes).length > 0 && invalid.size === 0;
   const save = useMutation(

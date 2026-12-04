@@ -20,6 +20,7 @@ export const PLUGIN_HOOK_NAMES = [
   "account.link",
   "account.unlinked",
   "conversation.reply",
+  "conversation.places",
   "ask.answered",
   "ask.deadline",
   "ask.expired",

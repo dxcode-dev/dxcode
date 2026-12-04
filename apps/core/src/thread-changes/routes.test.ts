@@ -119,6 +119,9 @@ const manifest: ThreadChangesManifest = {
 const app = new Hono<AppEnv>();
 app.use("*", async (context, next) => {
   context.set("requestId", "changes-route-test");
+  // What Thread authorization (`authorizeThread`) sets from its read.
+  context.set("threadOwnerUserId", "user-249");
+  context.set("threadProjectId", "project-249");
   await next();
 });
 app.route("/v1/threads", threadChangesRoutes);
@@ -357,7 +360,11 @@ describe("Thread Changes routes", () => {
     expect(mocks.createSandbox).toHaveBeenCalledWith({ id: threadId });
     expect(mocks.push).toHaveBeenCalledWith(
       {
-        threadId,
+        thread: {
+          threadId,
+          ownerUserId: "user-249",
+          projectId: "project-249",
+        },
         sandbox,
         branch: "codex/thread-changes",
         idempotencyKey: "push-operation-249",
@@ -415,7 +422,11 @@ describe("Thread Changes routes", () => {
     expect(mocks.createSandbox).toHaveBeenCalledOnce();
     expect(mocks.push).toHaveBeenCalledWith(
       {
-        threadId,
+        thread: {
+          threadId,
+          ownerUserId: "user-249",
+          projectId: "project-249",
+        },
         sandbox,
         branch: "codex/thread-changes",
         idempotencyKey: "push-operation-251",

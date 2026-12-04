@@ -54,6 +54,12 @@ export interface NotificationEvent {
   readonly actorUserId?: UserId;
   /** Who acted when no person did, such as the agent: "dx". */
   readonly actorName?: string;
+  /**
+   * dx's agent acted, and no person did: the inbox shows dx as the sender.
+   * Only dx's own callers set it; nothing infers it from `actorName`, which
+   * a plugin's notification carries as its display name.
+   */
+  readonly actorKind?: "agent";
   /** What was said, as plain text. */
   readonly excerpt: string;
   /** A headline the sender chose (the agent's `notify_user` title). */
@@ -112,9 +118,12 @@ const EXCERPT_LENGTH = 280;
  */
 export const mentionFrom = (
   author: { readonly userId: UserId } | "agent",
-): Pick<NotificationEvent, "topic" | "actorUserId" | "actorName"> =>
+): Pick<
+  NotificationEvent,
+  "topic" | "actorUserId" | "actorName" | "actorKind"
+> =>
   author === "agent"
-    ? { topic: "agent_notification", actorName: "dx" }
+    ? { topic: "agent_notification", actorName: "dx", actorKind: "agent" }
     : { topic: "mention", actorUserId: author.userId };
 
 /** Where tapping or clicking a notification lands, below the origin. */
@@ -234,8 +243,8 @@ export const publishNotification = async (
     recipients,
     excerpt,
     ...(asking === undefined ? {} : { askId: asking.id }),
-    // dx's own notifications (no person, sent as "dx") show dx as sender.
-    ...(event.actorUserId === undefined && event.actorName === "dx"
+    // dx's own notifications show dx as sender: its callers say so.
+    ...(event.actorUserId === undefined && event.actorKind === "agent"
       ? { actorKind: "agent" as const }
       : {}),
   });

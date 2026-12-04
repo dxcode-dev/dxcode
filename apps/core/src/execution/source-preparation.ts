@@ -1,4 +1,8 @@
-import { SourceWorkspaceRepository, ThreadId } from "@dx/domain";
+import {
+  PersistenceUnavailable,
+  SourceWorkspaceRepository,
+  ThreadId,
+} from "@dx/domain";
 import type { SandboxFactory } from "@flue/runtime";
 import { Effect, Exit, Layer, Schema } from "effect";
 import { executionWorkspaceLogger } from "../logging.js";
@@ -10,6 +14,7 @@ import {
 } from "../source-control/runtime.js";
 import type {
   SourceControlShape,
+  SourceThread,
   SourceThreadRead,
 } from "../source-control/source-control.js";
 import {
@@ -20,6 +25,7 @@ import {
   SourceWorkspaceServiceWithBroker,
 } from "../source-control/source-workspace.js";
 import { GIT_CREDENTIAL_HELPER_PATH } from "../source-control/workspace-assets.js";
+import { readSourceThread } from "../threads/threads.js";
 import {
   type AdditionalRepositoryFailure,
   type AdditionalRepositoryFailureReason,
@@ -81,13 +87,14 @@ export const sourceWorkspaceLayer = (
 /** dx's source programs on a new Orb, ahead of its first run. */
 export const installSourceWorkspaceAssets = (
   sourceControl: SourceControlShape,
-  threadId: string,
+  /** The Thread as activation read it: owner and Project. */
+  thread: SourceThread,
   sandbox: Parameters<typeof workspacePreparationFor>[0],
 ) =>
   Effect.runPromise(
     Effect.gen(function* () {
       const service = yield* SourceWorkspaceService;
-      yield* service.installAssets(threadId, workspacePreparationFor(sandbox));
+      yield* service.installAssets(thread, workspacePreparationFor(sandbox));
     }).pipe(Effect.provide(sourceWorkspaceLayer(sourceControl).activation)),
   );
 
@@ -97,14 +104,37 @@ export const installSourceWorkspaceAssets = (
  */
 export const readSourceWorkspace = (
   sourceControl: Pick<SourceControlShape, "sourceWorkspaceRepository">,
-  threadId: string,
+  /** The Thread as activation read it; undefined for no active Thread. */
+  thread: Promise<SourceThreadRead | undefined>,
 ) =>
   Effect.runPromiseExit(
     Effect.gen(function* () {
-      const id = yield* Schema.decodeUnknownEffect(ThreadId)(threadId);
-      return yield* (yield* SourceWorkspaceRepository).findByThreadId(id);
+      const read = yield* Effect.tryPromise({
+        try: () => thread,
+        catch: (cause) =>
+          PersistenceUnavailable.new(
+            { operation: "source-workspace.readSourceWorkspace" },
+            cause,
+          ),
+      });
+      if (read === undefined)
+        return yield* Effect.fail(new Error("Thread is not active."));
+      return yield* sourceRecordOf(read.thread);
     }).pipe(Effect.provide(sourceControl.sourceWorkspaceRepository)),
   );
+
+/** The Thread's source record, for the Thread its caller read. */
+const sourceRecordOf = (thread: SourceThread) =>
+  Effect.gen(function* () {
+    const threadId = yield* Schema.decodeUnknownEffect(ThreadId)(
+      thread.threadId,
+    );
+    return yield* (yield* SourceWorkspaceRepository).findByThreadId({
+      threadId,
+      ownerUserId: thread.ownerUserId,
+      projectId: thread.projectId,
+    });
+  });
 
 /**
  * Prepares the Thread's source in its Orb and returns the turn's cwd. A full
@@ -138,7 +168,7 @@ export const activateSourceWorkspace = async (
   // need importing, so an imported Project costs activation nothing more.
   // A read from before an import that saved scripts lacks them: read again.
   if (runThreadHooks) {
-    const read = source ?? readSourceWorkspace(sourceControl, threadId);
+    const read = source ?? readSourceWorkspace(sourceControl, thread);
     const exit = await read;
     source =
       Exit.isSuccess(exit) &&
@@ -154,16 +184,22 @@ export const activateSourceWorkspace = async (
   const preparation = workspacePreparationFor(sandbox);
   const read = await thread;
   if (read === undefined) throw new Error("Thread is not active.");
+  // Each clone or fetch credential re-reads the Thread right before it is
+  // handed out (`ActivationThread`): one statement, on activation only.
+  const activation = {
+    read,
+    reread: () => readSourceThread(db, threadId),
+  };
   return prepareWithDiskRecovery(threadId, preparation, disk, (attemptDisk) =>
     Effect.runPromise(
       Effect.gen(function* () {
         const service = yield* SourceWorkspaceService;
         return yield* runThreadHooks
-          ? service.activate(read, preparation, onPreparationPhase, {
+          ? service.activate(activation, preparation, onPreparationPhase, {
               ...(attemptDisk === undefined ? {} : { disk: attemptDisk }),
               ...(source === undefined ? {} : { source }),
             })
-          : service.prepare(read, preparation, attemptDisk);
+          : service.prepare(activation, preparation, attemptDisk);
       }).pipe(
         Effect.provide(sourceWorkspaceLayer(sourceControl, options).activation),
       ),
@@ -412,6 +448,18 @@ export const cloneAdditionalRepositories = async (
 ) => {
   const rows = await repositories;
   if (rows === undefined || rows.length === 0) return;
+  // The owner's token goes into the Orb only for a Thread active right now,
+  // as for the primary checkout's credential: the rows were read beside the
+  // workspace open, which may be minutes before this clone. One statement,
+  // only for a Project with additional repositories.
+  const now = await readSourceThread(db, threadId);
+  if (now === undefined || !now.active) {
+    executionWorkspaceLogger.info(
+      "Additional repositories skipped: the Thread is not active.",
+      { event: "additional_repository_clone", threadId, outcome: "inactive" },
+    );
+    return;
+  }
   const directories = additionalRepositoryDirectories(
     rows.map(({ full_name }) => full_name),
   );
@@ -558,14 +606,9 @@ export const withSourceRuntimeAdmission = (
   const runtimeLayer = sourceWorkspaceLayer(sourceControl, options).runtime;
   return withSourceCommandAdmission(
     factory,
-    (threadId) =>
+    (read) =>
       Effect.runPromise(
-        Effect.gen(function* () {
-          const decoded = yield* Schema.decodeUnknownEffect(ThreadId)(threadId);
-          return yield* (yield* SourceWorkspaceRepository).findByThreadId(
-            decoded,
-          );
-        }).pipe(Effect.provide(runtimeLayer)),
+        sourceRecordOf(read.thread).pipe(Effect.provide(runtimeLayer)),
       ),
     (read, request, callback) =>
       Effect.runPromise(

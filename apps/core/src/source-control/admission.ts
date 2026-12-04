@@ -10,7 +10,7 @@ import type {
   AuthorizedSource,
   ReadFilesRequest,
   SourceControlProvider,
-  SourceThread,
+  SourceThreadRead,
 } from "./provider.js";
 import {
   createSourceControlRegistry,
@@ -230,7 +230,7 @@ const checkProjectSource = async (
 const checkRunStart = async (
   { db, registry }: AdmissionHandles,
   threadId: string,
-  thread: Promise<SourceThread | undefined>,
+  thread: Promise<SourceThreadRead | undefined>,
 ) => {
   const [row, active] = await Promise.all([
     db
@@ -250,18 +250,17 @@ const checkRunStart = async (
       .first<Record<string, string | number | null>>(),
     thread,
   ]);
-  if (active === undefined) throw new Error("Thread is not active.");
+  if (active === undefined || !active.active)
+    throw new Error("Thread is not active.");
   if (row === null || row.provider == null || row.owner_grant_id == null)
     return;
   // A Thread's Project never changes; a snapshot of another is not its own.
-  if (row.project_id !== active.projectId)
+  if (row.project_id !== active.thread.projectId)
     throw deny("stale-snapshot", "rebind");
   if (row.project_binding_revision !== row.binding_revision)
     throw deny("stale-snapshot", "rebind");
   await adapterOf(registry, row.provider).checkRunStart({
-    threadId,
-    ownerUserId: active.ownerUserId,
-    projectId: active.projectId,
+    read: active,
     grantId: String(row.owner_grant_id),
     installationId:
       row.installation_id === null ? null : String(row.installation_id),
@@ -292,25 +291,22 @@ export const authorizeProjectSource = (
  * captured connection was replaced moves to its owner's live connection to
  * the same repository (`healThreadSourceAuthority`), then is checked again.
  * Only an active Thread heals: the check refuses any other before it can be
- * refused for its source. Example: `authorizeRunStart(db, "thr_1",
- * Promise.resolve({ threadId: "thr_1", ownerUserId: "usr_1", projectId:
- * "prj_1" }))`; an archived Thread's caller passes `undefined`.
+ * refused for its source. `thread` is the caller's read of the Thread
+ * (activation's target read); an archived or deleted Thread's read is
+ * inactive, and refused.
  */
 export const authorizeRunStart = (
   db: D1Database,
   threadId: string,
-  thread: Promise<SourceThread | undefined>,
+  thread: Promise<SourceThreadRead | undefined>,
   registry: SourceControlRegistry = d1Registry(db),
 ) =>
   withHealedSource(
     async () => {
-      const active = await thread;
-      return active === undefined
+      const read = await thread;
+      return read === undefined
         ? false
-        : healThreadSourceAuthority(db, registry.adapterFor, {
-            thread: active,
-            active: true,
-          });
+        : healThreadSourceAuthority(db, registry.adapterFor, read);
     },
     () => checkRunStart({ db, registry }, threadId, thread),
   );

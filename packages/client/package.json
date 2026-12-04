@@ -11,7 +11,7 @@
     "@dx/api": "workspace:^",
     "@dx/domain": "workspace:^",
     "@dx/transcript": "workspace:^",
-    "@flue/sdk": "file:../../third-party/flue/sdk-14b87d5c2f82ed4a8f20128b4e36aa57e3e7727b.tgz",
+    "@flue/sdk": "file:../../third-party/flue/sdk-32706d316130302ce76e58d587da5fa797a8feb2.tgz",
     "effect": "4.0.5"
   }
 }

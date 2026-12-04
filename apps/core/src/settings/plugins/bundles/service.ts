@@ -680,6 +680,14 @@ export class PluginBundleService extends Context.Service<
           updating?: StoredPluginBundle,
         ) {
           const conflicts: Array<string> = [];
+          // A display name is what people read as the sender of a plugin's
+          // notifications: none may be one of the names dx speaks under, in
+          // any case, on install or update.
+          const shown = bundle.manifest.displayName?.trim().toLowerCase();
+          if (shown !== undefined && RESERVED_PLUGIN_NAMES.includes(shown))
+            conflicts.push(
+              `The display name ${bundle.manifest.displayName?.trim()} is reserved for dx itself; choose another.`,
+            );
           const names = yield* bundles.names(target);
           // An update keeps the installed name; an identity is proven again.
           if (

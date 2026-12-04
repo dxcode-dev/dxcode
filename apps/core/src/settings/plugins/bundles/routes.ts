@@ -98,6 +98,7 @@ import {
 import { gitHubFolderChanged } from "./github.js";
 import { pluginBundleLayers as layers } from "./layers.js";
 import { personalOverlapState } from "./overlap.js";
+import { conversationPlaces, PLACES_TIMEOUT_MS } from "./places.js";
 import { iconDataUrl, type PluginIconFile } from "./plugin-icon.js";
 import { pluginPackageKey, readPluginPackage } from "./plugin-package.js";
 import {
@@ -119,6 +120,33 @@ import {
   previewSignature,
 } from "./signature.js";
 import { writeZip, type ZipFile } from "./zip-writer.js";
+
+/**
+ * The places of a list setting's kind, from the install's
+ * `conversation.places` handler, run with the request's bindings.
+ */
+const placesFor =
+  (context: Context<AppEnv>, db: D1Database, pluginId: string) =>
+  (kind: string) =>
+    conversationPlaces(db, pluginId, kind, async (install, ownerUserId) =>
+      (
+        await import("../../../plugins/worker-host/worker.js")
+      ).dispatchPluginEvent(
+        {
+          db,
+          bindings: context.env,
+          install,
+          ownerUserId,
+          requestId: `plc_${crypto.randomUUID()}`,
+          ...(install.scope === "workspace"
+            ? { workspaceId: install.targetId }
+            : {}),
+        },
+        "conversation.places",
+        { kind },
+        PLACES_TIMEOUT_MS,
+      ),
+    );
 
 export type RouteScope =
   | { readonly mode: "personal" }
@@ -1558,7 +1586,12 @@ const registerRoutes = (
             );
             const db = yield* decodeD1Binding(context.env.DB);
             const settings = yield* Effect.tryPromise({
-              try: () => readPluginSettings(db, bundle),
+              try: () =>
+                readPluginSettings(
+                  db,
+                  bundle,
+                  placesFor(context, db, bundle.id),
+                ),
               catch: (cause) =>
                 PersistenceUnavailable.new(
                   { operation: "settings.pluginBundles.readSettings" },
@@ -1650,7 +1683,12 @@ const registerRoutes = (
                     ),
             });
             const settings = yield* Effect.tryPromise({
-              try: () => readPluginSettings(db, bundle),
+              try: () =>
+                readPluginSettings(
+                  db,
+                  bundle,
+                  placesFor(context, db, bundle.id),
+                ),
               catch: (cause) =>
                 PersistenceUnavailable.new(
                   { operation: "settings.pluginBundles.readSettings" },

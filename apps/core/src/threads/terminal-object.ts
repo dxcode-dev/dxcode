@@ -122,6 +122,7 @@ import {
   executionWorkspacesOf,
 } from "../execution/execution-workspaces.js";
 import { loadDaemonReleaseMetadata } from "../execution/guest/daemon-release.js";
+import { registeredOrbBilling } from "../execution/orb-billing-registration.js";
 import { readBoundedText } from "../http/bounded-body.js";
 import type { Bindings } from "../http/types.js";
 import { threadDaemonLogger } from "../logging.js";
@@ -879,11 +880,16 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
     this.#syncOrbRunning(threadId);
     const db = this.env.DB;
     this.ctx.waitUntil(
-      recordOrbSession(db, this.env.DX_RUNNER_PROFILE_CATALOG, {
-        threadId,
-        startedAt: since,
-        endedAt: Math.max(since, at),
-      }).catch((error: unknown) => {
+      recordOrbSession(
+        db,
+        this.env.DX_RUNNER_PROFILE_CATALOG,
+        registeredOrbBilling(this.env),
+        {
+          threadId,
+          startedAt: since,
+          endedAt: Math.max(since, at),
+        },
+      ).catch((error: unknown) => {
         threadDaemonLogger.warn("Orb session could not be recorded.", {
           event: "orb_session_record_failed",
           threadId,

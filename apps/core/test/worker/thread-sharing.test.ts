@@ -123,6 +123,10 @@ const createApp = (userId: UserId, viaApplication = false) => {
           principal: context.get("principal").userId,
           actor: context.get("actor").userId,
           access: context.get("threadAccess"),
+          // The Thread as authorization read it, as the Changes push route
+          // hands it to source control (thread-changes/routes.ts).
+          threadOwner: context.get("threadOwnerUserId"),
+          threadProject: context.get("threadProjectId"),
           ...(context.req.method === "POST"
             ? { delivered: await context.req.json() }
             : {}),
@@ -368,6 +372,10 @@ describe("Thread sharing in workerd with real D1", () => {
       principal: owner,
       actor: member,
       access: "contribute",
+      // A contributor's request names the owner and the Thread's Project,
+      // never the member, for source control (the Changes push).
+      threadOwner: owner,
+      threadProject: personalProject.id,
       delivered: { kind: "user", idempotencyKey: "member-1" },
     });
     // The agent sees the real sender; a typed tag cannot impersonate the owner.
@@ -379,6 +387,11 @@ describe("Thread sharing in workerd with real D1", () => {
       kind: "user",
       body: "Ship it",
     });
+    expect(
+      await ownPrompt
+        .clone()
+        .json<{ threadOwner: string; threadProject: string }>(),
+    ).toMatchObject({ threadOwner: owner, threadProject: personalProject.id });
     expect(
       parseMessageAuthor(
         (await ownPrompt.json<{ delivered: { body: string } }>()).delivered

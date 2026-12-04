@@ -12,6 +12,8 @@ import {
 } from "../execution/workspace-preparation.js";
 import { sourceControlLogger } from "../logging.js";
 import { classifyRunFailure } from "../runtime/run-failure.js";
+import { sourceThreadRead } from "../threads/threads.js";
+import type { SourceThreadRead } from "./provider.js";
 import { SourceRuntimeBroker } from "./runtime.js";
 import {
   SCRATCH_WORKSPACE_CWD,
@@ -370,8 +372,15 @@ const serviceLayer = (input: {
 
 /** The Thread as activation's target read found it. */
 const activationRead = {
-  thread: { threadId, ownerUserId: "user-1", projectId: "project-1" },
-  active: true,
+  read: sourceThreadRead(
+    { threadId, ownerUserId: "user-1", projectId: "project-1" },
+    true,
+  ),
+  reread: async () =>
+    sourceThreadRead(
+      { threadId, ownerUserId: "user-1", projectId: "project-1" },
+      true,
+    ),
 };
 
 const activate = (
@@ -444,6 +453,73 @@ describe("SourceWorkspaceService", () => {
       JSON.stringify(fake.calls.map(({ command }) => command)),
     ).not.toContain(token);
     expect(JSON.stringify(fake.files.write.mock.calls)).not.toContain(token);
+  });
+
+  // Ways the Orb-start read could hand out a stale credential: a Thread
+  // archived or deleted between that read and the clone still gets a clone
+  // credential, or its provider is asked. Activation re-reads the Thread
+  // right before each credential (`ActivationThread.reread`).
+  it.each<
+    readonly [string, string, () => Promise<SourceThreadRead | undefined>]
+  >([
+    // Its row reads inactive.
+    [
+      "archived",
+      "SourceControlAccessDenied",
+      async () => sourceThreadRead(activationRead.read.thread, false),
+    ],
+    // Its row is gone.
+    ["deleted", "SourceControlAccessDenied", async () => undefined],
+    // The re-read itself fails: no credential on a guess.
+    [
+      "unread",
+      "PersistenceUnavailable",
+      async () => {
+        throw new Error("D1 unavailable");
+      },
+    ],
+  ])(
+    "gives a Thread %s after its Orb-start read no clone credential",
+    async (_state, tag, rereadThread) => {
+      const leases: string[] = [];
+      const fake = makeSandbox([10]);
+      const reread = vi.fn(rereadThread);
+      const failure = await Effect.runPromise(
+        Effect.gen(function* () {
+          return yield* (yield* SourceWorkspaceService).activate(
+            { read: activationRead.read, reread },
+            fake.preparation,
+          );
+        }).pipe(
+          Effect.provide(serviceLayer({ source: snapshot, leases })),
+          Effect.flip,
+        ),
+      );
+      expect(failure).toMatchObject({ _tag: tag });
+      expect(reread).toHaveBeenCalledOnce();
+      expect(leases).toEqual([]);
+      expect(
+        fake.calls.some(({ command }) => command.endsWith(" initialize")),
+      ).toBe(false);
+    },
+  );
+
+  it("re-reads the Thread once per credential, right before it is handed out", async () => {
+    const leases: string[] = [];
+    const fake = makeSandbox([10]);
+    const reread = vi.fn(activationRead.reread);
+    await expect(
+      Effect.runPromise(
+        Effect.gen(function* () {
+          return yield* (yield* SourceWorkspaceService).activate(
+            { read: activationRead.read, reread },
+            fake.preparation,
+          );
+        }).pipe(Effect.provide(serviceLayer({ source: snapshot, leases }))),
+      ),
+    ).resolves.toBe(SOURCE_WORKSPACE_CWD);
+    expect(leases).toEqual([`${token}-1`]);
+    expect(reread).toHaveBeenCalledOnce();
   });
 
   it("installs the source assets only after the one-command digest check reports drift", async () => {

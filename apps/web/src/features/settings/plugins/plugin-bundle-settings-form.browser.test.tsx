@@ -108,4 +108,59 @@ describe("Plugin settings form", () => {
       await page.unmount();
     }
   });
+
+  it("draws a list setting as one row per place with its columns, and a changed cell makes saving possible", async () => {
+    const page = await render([
+      {
+        key: "channels",
+        label: "Channels",
+        type: "list",
+        required: false,
+        value: { C1: { project: api } },
+        columns: [
+          {
+            key: "project",
+            label: "Project",
+            type: "project",
+            options: [
+              { value: api, label: "api-server" },
+              { value: web, label: "web" },
+            ],
+          },
+          { key: "connect", label: "Shared", type: "boolean" },
+        ],
+        rows: [
+          { id: "C1", name: "#infra", private: false, listed: true },
+          { id: "C2", name: "#oncall", private: true, listed: true },
+        ],
+      },
+    ]);
+    try {
+      const text = page.container.textContent ?? "";
+      expect(text).toContain("#infra");
+      expect(text).toContain("#oncall");
+      expect(text).toContain("Private");
+      const select = (name: string) =>
+        page.container.querySelector<HTMLSelectElement>(
+          `select[aria-label="Project, ${name}"]`,
+        );
+      expect(select("#infra")?.value).toBe(api);
+      expect(select("#oncall")?.value).toBe("");
+      const save = () =>
+        [...page.container.querySelectorAll("button")].find(
+          (button) => button.textContent === "Save settings",
+        );
+      expect(save()?.disabled).toBe(true);
+      await act(async () => {
+        const oncall = select("#oncall");
+        if (oncall === null) return;
+        oncall.value = web;
+        oncall.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      expect(select("#oncall")?.value).toBe(web);
+      expect(save()?.disabled).toBe(false);
+    } finally {
+      await page.unmount();
+    }
+  });
 });

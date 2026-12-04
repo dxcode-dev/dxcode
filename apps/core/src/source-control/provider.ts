@@ -199,7 +199,8 @@ export interface SourceControlProvider extends SourceControlProviderFacts {
    * `{ username: "x-access-token", password }`.
    */
   readonly nativeGitCredential: (input: {
-    readonly thread: SourceThread;
+    /** The caller's read of the Thread, active (it asks for none else). */
+    readonly read: SourceThreadRead;
     readonly host: string;
     readonly path?: string;
   }) => Promise<GitCredential | undefined>;
@@ -300,16 +301,32 @@ export interface SourceThread {
   readonly projectId: string;
 }
 
+declare const sourceThreadReadBrand: unique symbol;
+
+/** A value a Thread read put in a `SourceThreadRead`; see below. */
+type ThreadReadValue<T> = T & {
+  readonly [sourceThreadReadBrand]: "threads/";
+};
+
 /**
- * A Thread as its caller read it in this request: its values and whether it
- * was active then. Source control reads no `threads` row; it refuses a
- * credential, and heals nothing, for a Thread read inactive. Example: an
- * agent command's preflight read, `{ thread: { threadId: "thr_1",
- * ownerUserId: "usr_1", projectId: "prj_1" }, active: true }`.
+ * A Thread as a `threads` row read it in this request: its values and
+ * whether it was active then. Source control reads no `threads` row; it
+ * refuses a credential, and heals nothing, for a Thread read inactive.
+ *
+ * Branded value by value: only a Thread read builds one
+ * (`sourceThreadRead` in threads/source-thread.ts). A literal is not one,
+ * and neither is a spread that writes any value itself, such as `{ ...read,
+ * active: true }` or another owner, so no provider or caller can say a
+ * Thread is active or name its owner. Example: an agent command's preflight
+ * read of `thr_1`, active, owned by `usr_1` in `prj_1`.
  */
 export interface SourceThreadRead {
-  readonly thread: SourceThread;
-  readonly active: boolean;
+  readonly thread: {
+    readonly threadId: ThreadReadValue<string>;
+    readonly ownerUserId: ThreadReadValue<string>;
+    readonly projectId: ThreadReadValue<string>;
+  };
+  readonly active: ThreadReadValue<boolean>;
 }
 
 /** What a person's own connection reaches, as `viewerReaches` answers it. */
@@ -409,10 +426,8 @@ export interface ReadRepositoryInput {
 
 /** A Thread's captured authority, as `checkRunStart` reads it from D1. */
 export interface RunStartAuthority {
-  readonly threadId: string;
-  readonly ownerUserId: string;
-  /** The Thread's Project, as its caller read it. */
-  readonly projectId: string;
+  /** The Thread as run start's caller read it, active. */
+  readonly read: SourceThreadRead;
   readonly grantId: string;
   readonly installationId: string | null;
   readonly providerRepositoryId: string;

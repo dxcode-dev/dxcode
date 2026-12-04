@@ -148,7 +148,7 @@ export interface SourceControlShape {
    */
   readonly authorizeRunStart: (
     threadId: string,
-    thread: Promise<SourceThread | undefined>,
+    thread: Promise<SourceThreadRead | undefined>,
   ) => Promise<void>;
   /** Reads a Project's connected repository through the viewer's own grant. */
   readonly readProjectRepository: <A>(
@@ -168,7 +168,8 @@ export interface SourceControlShape {
    * refuses the answer otherwise.
    */
   readonly nativeGitCredential: (input: {
-    readonly thread: SourceThread;
+    /** The caller's read of the Thread, active. */
+    readonly read: SourceThreadRead;
     readonly host: string;
     readonly path?: string;
   }) => Promise<GitCredential | undefined>;

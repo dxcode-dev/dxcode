@@ -373,6 +373,38 @@ export const ConversationReplyResult = named(
   Struct({ accepted: Bool }),
   "Whether the plugin posted the reply. `accepted: false` asks dx to send it again later.",
 );
+const PLACES_LIMITS = PLUGIN_LIMITS["conversation.places"];
+
+export const ConversationPlacesEvent = named(
+  "ConversationPlacesEvent",
+  Struct({
+    kind: described(Str, "The kind whose places Settings lists."),
+  }),
+);
+export const ConversationPlace = named(
+  "ConversationPlace",
+  Struct({
+    id: described(
+      Str.check(
+        Schema.isMinLength(1),
+        Schema.isMaxLength(PLACES_LIMITS.idChars),
+      ),
+      `The place as the plugin names it in \`conversation\`, such as a channel id; at most ${PLACES_LIMITS.idChars} characters.`,
+    ),
+    name: described(
+      Str,
+      `What Settings shows, such as \`#infra\`; cut at ${PLACES_LIMITS.nameChars} characters.`,
+    ),
+    private: optional(
+      described(Bool, "Only invited people see it, such as a private channel."),
+    ),
+  }),
+);
+export const ConversationPlacesResult = named(
+  "ConversationPlacesResult",
+  Struct({ places: Schema.Array(ConversationPlace) }),
+  `The places the plugin knows for the kind, at most ${PLACES_LIMITS.places}: those its service lists, or those it has seen when the service cannot list them.`,
+);
 export const AskAnsweredEvent = named(
   "AskAnsweredEvent",
   Struct({
@@ -605,6 +637,18 @@ export const PLUGIN_HOOKS = {
     timeout: "trigger",
     firstAnswers: true,
     ...PLUGIN_HOOK_REVIEWS["conversation.reply"],
+  }),
+  "conversation.places": defineHook({
+    ...experimental,
+    since: 2,
+    summary:
+      "For a kind that takes messages (`receive: true`), when a setting of type `list` names it in `places`: Settings is listing the kind's places, such as the channels the bot is in, so an admin can set each one up. Answer the places the plugin knows; dx draws one row per place with the setting's columns and saves the values as the setting. Runs as the install's person, with no Thread.",
+    payload: ConversationPlacesEvent,
+    result: ConversationPlacesResult,
+    context: "trigger",
+    timeout: "trigger",
+    firstAnswers: true,
+    ...PLUGIN_HOOK_REVIEWS["conversation.places"],
   }),
   "ask.answered": defineHook({
     ...experimental,

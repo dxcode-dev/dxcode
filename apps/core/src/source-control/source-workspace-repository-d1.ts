@@ -1,6 +1,7 @@
 import {
   PersistenceUnavailable,
   SourceWorkspaceRepository,
+  type SourceWorkspaceThread,
   ThreadSourceAuthority,
   ThreadSourceIntent,
   ThreadSourceSnapshot,
@@ -12,7 +13,6 @@ import {
 } from "./provider-registry.js";
 
 const SourceRow = Schema.Struct({
-  owner_user_id: Schema.String,
   snapshot_thread_id: Schema.NullOr(Schema.String),
   snapshot_project_id: Schema.NullOr(Schema.String),
   snapshot_binding_revision: Schema.NullOr(Schema.Number),
@@ -48,15 +48,18 @@ const SourceRow = Schema.Struct({
 const unavailable = (operation: string) => (cause: unknown) =>
   PersistenceUnavailable.new({ operation }, cause);
 
+/**
+ * The Thread's source rows, by thread_id, and its Project's Orb scripts, by
+ * the Project its caller passes: source control reads no `threads` row.
+ */
 const load = async (
   db: D1Database,
   registry: SourceControlRegistry,
-  threadId: string,
+  { threadId, ownerUserId, projectId }: SourceWorkspaceThread,
 ) => {
   const raw = await db
     .prepare(`
-      SELECT thread.owner_user_id,
-             snapshot.thread_id AS snapshot_thread_id,
+      SELECT snapshot.thread_id AS snapshot_thread_id,
              snapshot.project_id AS snapshot_project_id,
              snapshot.binding_revision AS snapshot_binding_revision,
              snapshot.provider AS snapshot_provider,
@@ -95,16 +98,17 @@ const load = async (
                AND NOT EXISTS (SELECT 1 FROM project_orb_import
                                 WHERE project_id = thread.project_id))
                AS orb_import_pending
-        FROM threads AS thread
+        FROM (SELECT ?1 AS id, ?2 AS project_id) AS thread
         LEFT JOIN thread_source_snapshot AS snapshot ON snapshot.thread_id = thread.id
         LEFT JOIN thread_source_intent AS intent ON intent.thread_id = thread.id
         LEFT JOIN thread_source_authority AS authority ON authority.thread_id = thread.id
-       WHERE thread.id = ?
        LIMIT 1
     `)
-    .bind(threadId)
+    .bind(threadId, projectId)
     .first();
-  if (raw === null) throw new Error("thread-not-found");
+  // One row always: the Thread is its caller's, and a Thread with no source
+  // rows reads as an empty record.
+  if (raw === null) throw new Error("source-record-unread");
   const row = Schema.decodeUnknownSync(SourceRow)(raw);
   const snapshot =
     row.snapshot_thread_id === null
@@ -173,7 +177,7 @@ const load = async (
   const resume = row.resume_script ?? undefined;
   const desktopResume = row.desktop_resume_script ?? undefined;
   return {
-    actorUserId: row.owner_user_id,
+    actorUserId: ownerUserId,
     ...(snapshot === undefined ? {} : { snapshot }),
     ...(intent === undefined ? {} : { intent }),
     ...(authority === undefined ? {} : { authority }),
@@ -212,9 +216,9 @@ export const SourceWorkspaceRepositoryD1 = (
   Layer.succeed(
     SourceWorkspaceRepository,
     SourceWorkspaceRepository.of({
-      findByThreadId: (threadId) =>
+      findByThreadId: (thread) =>
         Effect.tryPromise({
-          try: () => load(db, registry, threadId),
+          try: () => load(db, registry, thread),
           catch: unavailable("source-workspace.findByThreadId"),
         }),
       finalizeAnonymous: (intent, finalization) =>
@@ -304,7 +308,12 @@ export const SourceWorkspaceRepositoryD1 = (
                   )
                   .bind(encoded.threadId),
               ]);
-              const stored = await load(db, registry, encoded.threadId);
+              // Only the snapshot is read back: no owner acts here.
+              const stored = await load(db, registry, {
+                threadId: intent.threadId,
+                ownerUserId: "",
+                projectId: intent.projectId,
+              });
               if (stored.snapshot === undefined)
                 throw new Error("source-finalization-missing");
               return stored.snapshot;

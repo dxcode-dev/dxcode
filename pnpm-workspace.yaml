@@ -10,7 +10,7 @@ overrides:
   "@earendil-works/pi-ai": 1.1.0
   "@earendil-works/pi-agent-core": 1.1.0
   "@earendil-works/pi-telemetry": 1.1.0
-  "@flue/runtime": file:third-party/flue/runtime-14b87d5c2f82ed4a8f20128b4e36aa57e3e7727b.tgz
+  "@flue/runtime": file:third-party/flue/runtime-32706d316130302ce76e58d587da5fa797a8feb2.tgz
   # Security fixes for transitive dependencies whose parents (vendored flue,
   # pinned and patched alchemy and excalidraw, e2b, wrangler) still resolve a
   # vulnerable version. Each selector matches only the vulnerable range.

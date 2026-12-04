@@ -33,6 +33,8 @@ interface ThreadAuthorizationResult {
   readonly space?: boolean;
   readonly access?: "owner" | "contribute" | "view";
   readonly ownerUserId?: string;
+  /** The Thread's Project, from the row authorization reads. */
+  readonly projectId?: string;
   /** The Thread's plugin type, from the row authorization reads. */
   readonly pluginThreadType?: string | undefined;
   /**
@@ -73,6 +75,7 @@ export const authorizeThreadRequest = Effect.fn("authorizeThreadRequest")(
         space: owned.kind === "space",
         access: "owner",
         ownerUserId: principal.userId,
+        projectId: owned.projectId,
         pluginThreadType: owned.pluginThreadType,
         workspacePluginsOff: owned.workspacePluginsOff ?? [],
       } satisfies ThreadAuthorizationResult;
@@ -92,6 +95,7 @@ export const authorizeThreadRequest = Effect.fn("authorizeThreadRequest")(
             space: grant.space,
             access: grant.access,
             ownerUserId: grant.ownerUserId,
+            projectId: grant.projectId,
             pluginThreadType: grant.pluginThreadType,
             workspacePluginsOff: grant.workspacePluginsOff,
           }
@@ -215,6 +219,8 @@ export const authorizeThread: MiddlewareHandler<AppEnv> = async (
   context.set("actor", actor);
   context.set("threadAccess", access);
   context.set("threadOwnerUserId", result.ownerUserId ?? actor.userId);
+  if (result.projectId !== undefined)
+    context.set("threadProjectId", result.projectId);
   // A member acting in a shared Thread acts as its owner: keys, model routing,
   // source access, environment variables, and the Orb all resolve as the owner.
   if (access !== "owner" && result.ownerUserId !== undefined)

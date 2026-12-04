@@ -53,10 +53,21 @@ const rows = [
   },
 ];
 
-const fakeDb = (results: ReadonlyArray<unknown>) =>
+/**
+ * D1 with the Project's additional repositories, and the Thread's row as the
+ * re-read before the owner's token sees it (`lifecycle`).
+ */
+const fakeDb = (results: ReadonlyArray<unknown>, lifecycle = "active") =>
   ({
     prepare: () => ({
-      bind: () => ({ all: async () => ({ results }) }),
+      bind: () => ({
+        all: async () => ({ results }),
+        first: async () => ({
+          owner_user_id: "user-1",
+          project_id: "project-1",
+          lifecycle_state: lifecycle,
+        }),
+      }),
     }),
   }) as unknown as D1Database;
 
@@ -90,6 +101,27 @@ describe("additional repositories", () => {
       ]),
     ).toEqual(["acme-api", "group-sub-api", "web"]);
   });
+
+  // Ways the owner's token could reach an archived Thread's Orb: the rows
+  // were read beside the workspace open, minutes before the clone, and the
+  // Thread was archived or deleted since. It re-reads the Thread right
+  // before the token and clones nothing.
+  it.each(["archived", "deleted"])(
+    "gives a Thread %s before its additional clones no owner token",
+    async (lifecycle) => {
+      const sandbox = recordingSandbox(new Set());
+      const readOwnerToken = vi.fn(async () => "token");
+      await cloneAdditionalRepositories(
+        sourceControl,
+        fakeDb(rows, lifecycle),
+        "thr_1",
+        sandbox,
+        readOwnerToken,
+      );
+      expect(readOwnerToken).not.toHaveBeenCalled();
+      expect(sandbox.clones).toEqual([]);
+    },
+  );
 
   it("clones missing repositories on behalf of the Thread owner", async () => {
     const sandbox = recordingSandbox(new Set(["web"]), "group-sub-api");

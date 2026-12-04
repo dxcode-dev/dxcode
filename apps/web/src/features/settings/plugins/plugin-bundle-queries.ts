@@ -1,3 +1,4 @@
+import type { PluginBundleSettingData } from "@dx/api";
 import {
   GetPersonalPluginBundleSettingsEndpoint,
   GetPersonalPluginHostUsageEndpoint,
@@ -163,7 +164,9 @@ export const getPluginBundleSettings = async (
 export const setPluginBundleSettings = async (
   target: PluginsTarget,
   pluginId: PluginId,
-  values: Readonly<Record<string, string | number | boolean | null>>,
+  values: Readonly<
+    Record<string, NonNullable<PluginBundleSettingData["value"]> | null>
+  >,
 ) =>
   (target.scope === "personal"
     ? await dxClient.call(SetPersonalPluginBundleSettingsEndpoint, {

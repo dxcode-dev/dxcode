@@ -307,7 +307,18 @@ export interface PluginSelectOptions {
   readonly options: ReadonlyArray<PluginSelectChoice>;
 }
 
-export type PluginSettingValue = string | number | boolean;
+/**
+ * A setting's value: text, a number, on or off, a Project's id, or, for a
+ * `list`, each place's values by column, such as `{ C0123: { project: "prj_…",
+ * connect: false } }`.
+ */
+export type PluginSettingValue =
+  | string
+  | number
+  | boolean
+  | Readonly<
+      Record<string, Readonly<Record<string, string | number | boolean>>>
+    >;
 
 /** A finished command. It resolves also when the command exits non-zero. */
 export interface ShellResult {
@@ -582,6 +593,27 @@ export type ChangesPromptResult =
       readonly prompt: string;
     }
   | undefined;
+
+export interface ConversationPlace {
+  readonly id: string;
+  /** What Settings shows, such as `#infra`; cut at 80 characters. */
+  readonly name: string;
+  /** Only invited people see it, such as a private channel. */
+  readonly private?: boolean;
+}
+
+export interface ConversationPlacesEvent {
+  /** The kind whose places Settings lists. */
+  readonly kind: string;
+}
+
+/**
+ * The places the plugin knows for the kind, at most 500: those its service
+ * lists, or those it has seen when the service cannot list them.
+ */
+export interface ConversationPlacesResult {
+  readonly places: ReadonlyArray<ConversationPlace>;
+}
 
 /**
  * `conversation.reply`: a turn that a message from one of this install's
@@ -2096,6 +2128,19 @@ export interface PluginHookTypes {
   readonly "conversation.reply": {
     readonly event: ConversationReplyEvent;
     readonly result: ConversationReplyResult;
+    readonly context: "trigger";
+  };
+  /**
+   * For a kind that takes messages (`receive: true`), when a setting of type
+   * `list` names it in `places`: Settings is listing the kind's places, such
+   * as the channels the bot is in, so an admin can set each one up. Answer the
+   * places the plugin knows; dx draws one row per place with the setting's
+   * columns and saves the values as the setting. Runs as the install's person,
+   * with no Thread.
+   */
+  readonly "conversation.places": {
+    readonly event: ConversationPlacesEvent;
+    readonly result: ConversationPlacesResult;
     readonly context: "trigger";
   };
   /** One of its asks was answered. Runs as the install's person, no Thread. */

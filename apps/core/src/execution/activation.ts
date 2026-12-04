@@ -45,7 +45,6 @@ import { resolveExecutionEnvironment } from "../settings/environment-variables/e
 import { withExecutionEnvironment } from "../settings/environment-variables/sandbox.js";
 import type {
   SourceControlShape,
-  SourceThread,
   SourceThreadRead,
 } from "../source-control/source-control.js";
 import {
@@ -65,7 +64,7 @@ import {
   startThreadDaemonActivation,
   threadSandboxReadiness,
 } from "../threads/daemon-client.js";
-import { activeSourceThread } from "../threads/threads.js";
+import { readSourceThread, sourceThreadRead } from "../threads/threads.js";
 import { createWorkspaceActivity, type WorkspaceActivity } from "./activity.js";
 import type {
   CloudflareOpenPhase,
@@ -475,7 +474,7 @@ const admitRunStart = async (
   sourceControl: () => SourceControlShape,
   db: D1Database,
   threadId: string,
-  thread: Promise<SourceThread | undefined>,
+  thread: Promise<SourceThreadRead | undefined>,
 ) => {
   try {
     await sourceControl().authorizeRunStart(threadId, thread);
@@ -511,7 +510,7 @@ const startRunAdmission = (
   sourceControl: () => SourceControlShape,
   db: D1Database,
   threadId: string,
-  thread: Promise<SourceThread | undefined>,
+  thread: Promise<SourceThreadRead | undefined>,
 ): ExecutionRunAdmission => {
   thread.catch(() => undefined);
   const admitted = admitRunStart(sourceControl, db, threadId, thread);
@@ -526,40 +525,39 @@ const startRunAdmission = (
 };
 
 /**
- * The Thread as a run start's source admission takes it: its owner and
- * Project when the target read found it active, else undefined (archived,
- * deleted, or a plugin Orb's). Source control reads no `threads` row, and
- * heals a refused source only for a Thread this says is active.
- * Example: `{ owner: { userId: "usr_1" }, thread: { projectId: "prj_1",
- * active: true } }` → `{ threadId, ownerUserId: "usr_1", projectId:
- * "prj_1" }`.
+ * The Thread as a run start's source admission takes it: the target read's
+ * owner, Project, and whether it was active, as a Thread read
+ * (`sourceThreadRead`); undefined for a plugin Orb. Source control reads no
+ * `threads` row, refuses an inactive read, and heals only an active one.
  */
 const runStartThread = (
   threadId: string,
   { owner, thread }: ExecutionRunThread,
-): SourceThread | undefined =>
-  owner === undefined || thread === undefined || !thread.active
+): SourceThreadRead | undefined =>
+  owner === undefined || thread === undefined
     ? undefined
-    : { threadId, ownerUserId: owner.userId, projectId: thread.projectId };
+    : sourceThreadRead(
+        { threadId, ownerUserId: owner.userId, projectId: thread.projectId },
+        thread.active,
+      );
 
 /**
- * The same from an activation's context, which the target read made. A
- * context made without it (no Thread values) reads them in one statement,
- * beside source control's own read.
+ * The Thread as an activation's context holds it, from the target read. A
+ * context made without it (no Thread values) reads it in one statement,
+ * beside source control's own read. Undefined for no Thread.
  */
 const contextRunStartThread = (
   db: D1Database,
   threadId: string,
   context: ExecutionContext,
-) =>
+): Promise<SourceThreadRead | undefined> =>
   context.owner !== undefined && context.thread !== undefined
     ? Promise.resolve(runStartThread(threadId, context))
-    : activeSourceThread(db, threadId);
+    : readSourceThread(db, threadId);
 
 /**
- * The Thread as a source preparation's credentialed steps take it: owner,
- * Project, and whether it was active, from the context's target read (else
- * one read, beside the rest). Undefined for no Thread.
+ * The Thread as a source preparation takes it: the latest Orb start's own
+ * read when there is one, else the context's (target read).
  */
 const contextSourceThreadRead = async (
   db: D1Database,
@@ -567,20 +565,8 @@ const contextSourceThreadRead = async (
   context: ExecutionContext,
   /** The latest Orb start's own read (`authorizeThreadRead`), preferred. */
   authorized?: SourceThreadRead,
-): Promise<SourceThreadRead | undefined> => {
-  if (authorized !== undefined) return authorized;
-  if (context.owner !== undefined && context.thread !== undefined)
-    return {
-      thread: {
-        threadId,
-        ownerUserId: context.owner.userId,
-        projectId: context.thread.projectId,
-      },
-      active: context.thread.active,
-    };
-  const thread = await activeSourceThread(db, threadId);
-  return thread === undefined ? undefined : { thread, active: true };
-};
+): Promise<SourceThreadRead | undefined> =>
+  authorized ?? contextRunStartThread(db, threadId, context);
 
 /**
  * `assertThreadActive`, answering the Thread as it read it (owner, Project,
@@ -1134,7 +1120,10 @@ const activationFor =
         // The Thread's source is read while the Orb opens; a second
         // preparation after a restart reads it again.
         let sourceRecord: ReturnType<typeof readSourceWorkspace> | undefined =
-          readSourceWorkspace(deployment.sourceControl(), id);
+          readSourceWorkspace(
+            deployment.sourceControl(),
+            contextSourceThreadRead(db, id, context),
+          );
         const prepareSource = async (handle: ExecutionWorkspaceHandle) => {
           const source = await handle.development?.source();
           const loadedSource = sourceRecord;
@@ -1854,10 +1843,14 @@ const activationFor =
           if (handle.development === undefined)
             await timing
               .step("assets", () =>
-                installSourceWorkspaceAssets(
-                  deployment.sourceControl(),
-                  threadId,
-                  handle.guest,
+                contextSourceThreadRead(db, threadId, context).then((read) =>
+                  read === undefined
+                    ? undefined
+                    : installSourceWorkspaceAssets(
+                        deployment.sourceControl(),
+                        read.thread,
+                        handle.guest,
+                      ),
                 ),
               )
               .catch(() => timing.set("assetsFailed", true));

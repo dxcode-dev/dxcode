@@ -1,4 +1,5 @@
 import {
+  PersistenceUnavailable,
   type SourceWorkspaceRecord,
   SourceWorkspaceRepository,
   type SourceWorkspaceRepositoryShape,
@@ -28,8 +29,9 @@ import {
   workspaceReadOnlyFailure,
 } from "../orb-disk/read-only.js";
 import { classifyRunFailure, markRunFailure } from "../runtime/run-failure.js";
+import { sourceAccessDenied } from "./authority.js";
 import { sourceControlFacts } from "./descriptors.js";
-import type { SourceThreadRead } from "./provider.js";
+import type { SourceThread, SourceThreadRead } from "./provider.js";
 import {
   SourceRuntimeBroker,
   type SourceRuntimeBrokerShape,
@@ -204,7 +206,7 @@ export interface SourceWorkspaceActivationOptions {
 
 export interface SourceWorkspaceServiceShape {
   readonly activate: (
-    read: SourceThreadRead,
+    thread: ActivationThread,
     preparation: WorkspacePreparation,
     onPreparationPhase?: (
       phase: SourceWorkspacePreparationPhase,
@@ -218,7 +220,7 @@ export interface SourceWorkspaceServiceShape {
     | unknown
   >;
   readonly prepare: (
-    read: SourceThreadRead,
+    thread: ActivationThread,
     preparation: WorkspacePreparation,
     disk?: SourceWorkspaceDiskOptions,
   ) => Effect.Effect<
@@ -229,7 +231,7 @@ export interface SourceWorkspaceServiceShape {
     | unknown
   >;
   readonly unshallow: (
-    read: SourceThreadRead,
+    thread: ActivationThread,
     preparation: WorkspacePreparation,
   ) => Effect.Effect<string, SourceWorkspaceHistoryUnavailable | unknown>;
   /**
@@ -238,10 +240,28 @@ export interface SourceWorkspaceServiceShape {
    * and uses no credential.
    */
   readonly installAssets: (
-    threadId: string,
+    thread: SourceThread,
     preparation: WorkspacePreparation,
   ) => Effect.Effect<void, unknown>;
 }
+
+/**
+ * A Thread as activation holds it: the read it started with (owner,
+ * Project), and a fresh read of whether it is active, taken right before
+ * each clone or fetch credential. Example: activation passes its Orb-start
+ * read and `() => readSourceThread(db, threadId)`.
+ */
+export interface ActivationThread {
+  readonly read: SourceThreadRead;
+  readonly reread: () => Promise<SourceThreadRead | undefined>;
+}
+
+/** The Thread, as its caller holds it, for reading its source record. */
+const workspaceThread = (threadId: ThreadId, thread: SourceThread) => ({
+  threadId,
+  ownerUserId: thread.ownerUserId,
+  projectId: thread.projectId,
+});
 
 export class SourceWorkspaceService extends Context.Service<
   SourceWorkspaceService,
@@ -861,9 +881,40 @@ const makeSourceWorkspaceService = (
         .map((byte) => byte.toString(16).padStart(2, "0"))
         .join("");
     });
+  // Activation hands out a clone or fetch credential only for a Thread
+  // read active right now: the Orb-start read may be minutes old by the
+  // clone (`ActivationThread.reread`). An inactive Thread asks the broker,
+  // and its provider, nothing.
+  const credentialed = <A, E, R>(
+    thread: ActivationThread,
+    request: Parameters<SourceRuntimeBrokerShape["withCommandEnvironment"]>[1],
+    callback: (
+      environment: Readonly<Record<string, string>>,
+    ) => Effect.Effect<A, E, R>,
+    targetProviderRepositoryId?: string,
+  ) =>
+    Effect.flatMap(
+      Effect.tryPromise({
+        try: () => thread.reread(),
+        catch: (cause) =>
+          PersistenceUnavailable.new(
+            { operation: "source-workspace.reread" },
+            cause,
+          ),
+      }),
+      (read) =>
+        read === undefined || !read.active
+          ? Effect.fail(sourceAccessDenied("source-not-found", "retry"))
+          : broker.withCommandEnvironment(
+              read,
+              request,
+              callback,
+              targetProviderRepositoryId,
+            ),
+    );
   const unshallowSource = (
     threadId: ThreadId,
-    read: SourceThreadRead,
+    thread: ActivationThread,
     source: SourceWorkspaceRecord,
     snapshot: ThreadSourceSnapshot,
     preparation: WorkspacePreparation,
@@ -882,8 +933,8 @@ const makeSourceWorkspaceService = (
       return run(preparation, "unshallow-anonymous", environment).pipe(
         Effect.flatMap(requireSuccess),
       );
-    return broker.withCommandEnvironment(
-      read,
+    return credentialed(
+      thread,
       { operation: "fetch", invocationSource },
       (credential) =>
         run(preparation, "unshallow", {
@@ -893,14 +944,16 @@ const makeSourceWorkspaceService = (
     );
   };
   const unshallow = (
-    read: SourceThreadRead,
+    thread: ActivationThread,
     preparation: WorkspacePreparation,
   ) =>
     Effect.gen(function* () {
       const threadId = yield* Schema.decodeUnknownEffect(ThreadId)(
-        read.thread.threadId,
+        thread.read.thread.threadId,
       );
-      const source = yield* repository.findByThreadId(threadId);
+      const source = yield* repository.findByThreadId(
+        workspaceThread(threadId, thread.read.thread),
+      );
       if (source.snapshot === undefined)
         return yield* new SourceWorkspaceHistoryUnavailable();
       const invocationId = crypto.randomUUID();
@@ -916,7 +969,7 @@ const makeSourceWorkspaceService = (
         yield* installPrograms(preparation, invocationId, program);
       yield* unshallowSource(
         threadId,
-        read,
+        thread,
         source,
         source.snapshot,
         preparation,
@@ -927,7 +980,7 @@ const makeSourceWorkspaceService = (
       return SOURCE_WORKSPACE_CWD;
     });
   const activate = (
-    read: SourceThreadRead,
+    thread: ActivationThread,
     preparation: WorkspacePreparation,
     runThreadHooks: boolean,
     onPreparationPhase?: (
@@ -935,7 +988,7 @@ const makeSourceWorkspaceService = (
     ) => Effect.Effect<void>,
     options?: SourceWorkspaceActivationOptions,
   ): Effect.Effect<string, unknown> => {
-    const unsafeThreadId = read.thread.threadId;
+    const unsafeThreadId = thread.read.thread.threadId;
     let stage = "load-source";
     const timing = stepTiming(sourceControlLogger, "source_activation_timing", {
       threadId: unsafeThreadId,
@@ -948,7 +1001,9 @@ const makeSourceWorkspaceService = (
       const source = yield* timing.stepEffect(
         "loadSource",
         loaded === undefined
-          ? repository.findByThreadId(threadId)
+          ? repository.findByThreadId(
+              workspaceThread(threadId, thread.read.thread),
+            )
           : Effect.flatMap(
               Effect.promise(() => loaded),
               (exit) => exit,
@@ -1160,8 +1215,8 @@ const makeSourceWorkspaceService = (
               )
             : yield* timing.stepEffect(
                 "checkoutBroker",
-                broker.withCommandEnvironment(
-                  read,
+                credentialed(
+                  thread,
                   { operation: "checkout", invocationSource: "checkout" },
                   (credential) =>
                     timing.stepEffect(
@@ -1198,8 +1253,8 @@ const makeSourceWorkspaceService = (
         );
         if (selected === undefined || source.authority === undefined) continue;
         stage = "initialize-submodule";
-        yield* broker.withCommandEnvironment(
-          read,
+        yield* credentialed(
+          thread,
           { operation: "checkout", invocationSource: "checkout" },
           (credential) =>
             run(preparation, "submodule", {
@@ -1217,8 +1272,8 @@ const makeSourceWorkspaceService = (
       // pointer files stay in place for the user to pull.
       if (checkout.lfsNeeded && source.authority !== undefined) {
         stage = "initialize-lfs";
-        yield* broker.withCommandEnvironment(
-          read,
+        yield* credentialed(
+          thread,
           { operation: "fetch", invocationSource: "checkout" },
           (credential) =>
             run(preparation, "lfs", { ...base, ...credential }).pipe(
@@ -1231,7 +1286,7 @@ const makeSourceWorkspaceService = (
           stage = "unshallow";
           yield* unshallowSource(
             threadId,
-            read,
+            thread,
             source,
             snapshot,
             preparation,
@@ -1321,22 +1376,25 @@ const makeSourceWorkspaceService = (
     );
   };
   return SourceWorkspaceService.of({
-    activate: (read, preparation, onPreparationPhase, options) =>
-      activate(read, preparation, true, onPreparationPhase, options),
-    prepare: (read, preparation, disk) =>
+    activate: (thread, preparation, onPreparationPhase, options) =>
+      activate(thread, preparation, true, onPreparationPhase, options),
+    prepare: (thread, preparation, disk) =>
       activate(
-        read,
+        thread,
         preparation,
         false,
         undefined,
         disk === undefined ? undefined : { disk },
       ),
     unshallow,
-    installAssets: (unsafeThreadId, preparation) =>
+    installAssets: (thread, preparation) =>
       Effect.gen(function* () {
-        const threadId =
-          yield* Schema.decodeUnknownEffect(ThreadId)(unsafeThreadId);
-        const source = yield* repository.findByThreadId(threadId);
+        const threadId = yield* Schema.decodeUnknownEffect(ThreadId)(
+          thread.threadId,
+        );
+        const source = yield* repository.findByThreadId(
+          workspaceThread(threadId, thread),
+        );
         const provider = (source.snapshot ?? source.intent)?.provider;
         if (provider === undefined) return;
         const assets = yield* verifyAssets(

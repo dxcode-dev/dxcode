@@ -7,6 +7,7 @@ import {
   environmentRevisionStatements,
   resolveExecutionEnvironmentRevision,
 } from "../settings/environment-variables/execution.js";
+import { sourceThreadRead } from "../threads/threads.js";
 import { recordCommandThread } from "./command-thread.js";
 
 /** How long an authorization's revision stands in for a command's own read. */
@@ -67,14 +68,16 @@ export const authorizeActiveThread = async (
     typeof row.owner_user_id === "string" &&
     typeof row.project_id === "string"
   )
-    recordCommandThread({
-      thread: {
-        threadId,
-        ownerUserId: row.owner_user_id,
-        projectId: row.project_id,
-      },
-      active: true,
-    });
+    recordCommandThread(
+      sourceThreadRead(
+        {
+          threadId,
+          ownerUserId: row.owner_user_id,
+          projectId: row.project_id,
+        },
+        true,
+      ),
+    );
   try {
     const now = Date.now();
     for (const [id, entry] of authorizedRevisions)

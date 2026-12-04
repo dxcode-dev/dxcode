@@ -201,7 +201,8 @@ export const bitbucketNativeGitCredential =
     db: D1Database,
     bindings: BitbucketEnv,
   ): SourceControlProvider["nativeGitCredential"] =>
-  async ({ thread, host, path }) => {
+  async ({ read, host, path }) => {
+    const { thread } = read;
     const legacy =
       host !== "bitbucket.org" &&
       `/${path ?? ""}`.startsWith(`${BITBUCKET_GIT_PATH}/`) &&
@@ -225,9 +226,9 @@ export const bitbucketNativeGitCredential =
       return { username: "x-token-auth", password };
     }
     const environment = await Effect.runPromise(
-      // The caller checked, in this same call, that the Thread is active.
+      // The caller's read, active: it checked in this same call.
       brokerOf(db, bindings, true).withCommandEnvironment(
-        { thread, active: true },
+        read,
         { operation: "contents-push", invocationSource: "git-helper" },
         (value) => Effect.succeed(value),
       ),

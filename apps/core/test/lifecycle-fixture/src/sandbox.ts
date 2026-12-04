@@ -1,4 +1,11 @@
+import { Type } from "@earendil-works/pi-ai";
 import {
+  createBashTool,
+  createEditTool,
+  createGlobTool,
+  createGrepTool,
+  createReadTool,
+  createWriteTool,
   type FileStat,
   type OrphanedExecSettlement,
   type Sandbox,
@@ -7,7 +14,12 @@ import {
   type ShellResult,
   sandboxFromDriver,
 } from "@flue/runtime";
+import { POISONED_IMAGE_BASE64 } from "./attachment-poison.js";
 import { fixtureText } from "./heavy-history.js";
+
+/** A 1×1 PNG, as `fixture_image` returns it. */
+const FIXTURE_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 const ORPHAN_RESULT = "delayed-signal-deaf-command-result";
 
@@ -187,7 +199,50 @@ const observeOrphan =
     state.orphanWaiters.clear();
   };
 
+/**
+ * `fixture_image` returns an image block, as dx's `view_media` does: only a
+ * sandbox tool can. `name: "poisoned"` returns the image whose storage fails
+ * once `/__fixture/poison-attachments` arms it.
+ */
+const createFixtureImageTool = (
+  sandbox: Sandbox,
+): ReturnType<NonNullable<SandboxFactory["tools"]>>[number] => ({
+  name: "fixture_image",
+  label: "Fixture Image",
+  description: "Return a deterministic image.",
+  parameters: Type.Object({ name: Type.String() }),
+  async execute(_toolCallId, input) {
+    const { name } = input as { name: string };
+    const runs = stateFor(
+      await sandbox.readFile("/.dx/instance-id"),
+    ).commandRuns;
+    runs.set(`image ${name}`, (runs.get(`image ${name}`) ?? 0) + 1);
+    return {
+      content: [
+        { type: "text", text: `image ${name}` },
+        {
+          type: "image",
+          data:
+            name === "poisoned" ? POISONED_IMAGE_BASE64 : FIXTURE_PNG_BASE64,
+          mimeType: "image/png",
+        },
+      ],
+      details: {},
+    };
+  },
+});
+
 export const fixtureSandboxFactory: SandboxFactory = {
+  // Flue's standard tools, plus `fixture_image`.
+  tools: (sandbox) => [
+    createReadTool(sandbox),
+    createWriteTool(sandbox),
+    createEditTool(sandbox),
+    createBashTool(sandbox),
+    createGrepTool(sandbox),
+    createGlobTool(sandbox),
+    createFixtureImageTool(sandbox),
+  ],
   async createSandbox({ id }): Promise<Sandbox> {
     if (failingActivations.delete(id))
       throw new Error("Fixture workspace activation failed.");

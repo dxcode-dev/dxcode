@@ -6,6 +6,7 @@ import type {
 import type { Sandbox, SandboxFactory } from "@flue/runtime";
 import { describe, expect, it, vi } from "vitest";
 import type { SourceThreadRead } from "../../source-control/source-control.js";
+import { sourceThreadRead } from "../../threads/threads.js";
 import {
   recordCommandThread,
   runWithCommandThread,
@@ -49,14 +50,10 @@ const factory = (exec: Sandbox["exec"]): SandboxFactory => ({
 });
 
 /** The Thread as an agent command's preflight read it. */
-const preflightRead: SourceThreadRead = {
-  thread: {
-    threadId: "thread-117",
-    ownerUserId: "user-117",
-    projectId: "project-117",
-  },
-  active: true,
-};
+const preflightRead = sourceThreadRead(
+  { threadId: "thread-117", ownerUserId: "user-117", projectId: "project-117" },
+  true,
+);
 
 /**
  * Runs each command as `withCommandActivity` does: inside its own command
@@ -118,14 +115,14 @@ describe("source command admission", () => {
     ["outside an authorized command", undefined],
     [
       "for a Thread its preflight read inactive",
-      { ...preflightRead, active: false },
+      sourceThreadRead(preflightRead.thread, false),
     ],
     [
       "with another Thread's read",
-      {
-        ...preflightRead,
-        thread: { ...preflightRead.thread, threadId: "thread-other" },
-      },
+      sourceThreadRead(
+        { ...preflightRead.thread, threadId: "thread-other" },
+        true,
+      ),
     ],
   ] as const)("gives a source command no lease %s", async (_case, read) => {
     const exec = vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 0 }));

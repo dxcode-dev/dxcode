@@ -1,4 +1,5 @@
 import { env } from "cloudflare:test";
+import { MAX_REACTIONS_PER_PERSON } from "@dx/api";
 import {
   Principal,
   type ProjectId,
@@ -6,7 +7,6 @@ import {
   ThreadRepository,
   type UserId,
 } from "@dx/domain";
-import { MAX_REACTIONS_PER_PERSON } from "@dx/api";
 import { Effect, Schema } from "effect";
 import { Hono } from "hono";
 import { beforeEach, describe, expect, it } from "vitest";

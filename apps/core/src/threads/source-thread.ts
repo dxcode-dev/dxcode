@@ -2,6 +2,7 @@ import type {
   GitCredential,
   SourceControlShape,
   SourceThread,
+  SourceThreadRead,
 } from "../source-control/source-control.js";
 
 /**
@@ -43,6 +44,48 @@ export const sourceThreadOf = async (
   return thread;
 };
 
+/**
+ * The only constructor of a `SourceThreadRead`: a Thread as a `threads` row
+ * read it in this request. Its callers are the modules that read that row
+ * (the agent command's preflight, activation's target and Orb-start reads,
+ * and the reads below); source control never builds one.
+ */
+export const sourceThreadRead = (
+  thread: SourceThread,
+  active: boolean,
+): SourceThreadRead => ({ thread, active }) as SourceThreadRead;
+
+/**
+ * The Thread read now, in one statement: owner, Project, and whether it is
+ * active. Undefined for a Thread D1 does not have. Example: activation
+ * re-reads it right before it hands out a clone credential.
+ */
+export const readSourceThread = async (
+  db: D1Database,
+  threadId: string,
+): Promise<SourceThreadRead | undefined> => {
+  const row = await db
+    .prepare(
+      "SELECT owner_user_id, project_id, lifecycle_state FROM threads WHERE id = ?",
+    )
+    .bind(threadId)
+    .first<{
+      owner_user_id: string;
+      project_id: string;
+      lifecycle_state: string;
+    }>();
+  return row === null
+    ? undefined
+    : sourceThreadRead(
+        {
+          threadId,
+          ownerUserId: row.owner_user_id,
+          projectId: row.project_id,
+        },
+        row.lifecycle_state === "active",
+      );
+};
+
 /** Whether the Thread is active now: read on every call, never kept. */
 export const threadActive = async (db: D1Database, threadId: string) =>
   (await db
@@ -67,7 +110,7 @@ export const nativeGitCredentialFor = async (
 ): Promise<GitCredential | undefined> =>
   (await threadActive(db, thread.threadId))
     ? sourceControl.nativeGitCredential({
-        thread,
+        read: sourceThreadRead(thread, true),
         host: request.host,
         ...(request.path === undefined ? {} : { path: request.path }),
       })
@@ -92,26 +135,4 @@ export const forActiveThread = async <A>(
     read(thread),
   ]);
   return active ? value : undefined;
-};
-
-/**
- * The Thread's owner and Project when it is active now, read in one
- * statement and never kept; undefined for an archived, deleted, or unknown
- * Thread. For a caller with no read of its own that already holds them.
- * Example: a run start whose activation context did not come from the
- * target read.
- */
-export const activeSourceThread = async (
-  db: D1Database,
-  threadId: string,
-): Promise<SourceThread | undefined> => {
-  const row = await db
-    .prepare(
-      "SELECT owner_user_id, project_id FROM threads WHERE id = ? AND lifecycle_state = 'active'",
-    )
-    .bind(threadId)
-    .first<{ owner_user_id: string; project_id: string }>();
-  return row === null
-    ? undefined
-    : { threadId, ownerUserId: row.owner_user_id, projectId: row.project_id };
 };

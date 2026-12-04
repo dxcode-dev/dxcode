@@ -19,6 +19,7 @@ export {
 export { PLUGIN_HOOK_NAMES, type PluginHookName } from "./hook-names.js";
 export {
   CONVERSATION_REPLY_REASONS,
+  ConversationPlace,
   ConversationReplyEvent,
   type ConversationReplyReason,
   defineHook,
