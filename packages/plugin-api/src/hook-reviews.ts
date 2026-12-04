@@ -22,8 +22,6 @@ export const PLUGIN_HOOK_REVIEWS = {
   "changes.prompt": {
     review: "Can change the prompt Changes sends to the agent",
   },
-  "thread.archived": { review: "Runs when a Thread is archived" },
-  "thread.unarchived": { review: "Runs when a Thread is restored" },
   "job.run": { review: "Runs on its schedules" },
   "listener.event": { review: "Hears each message its listeners receive" },
   "trigger.request": { review: "Answers requests to its URLs on the internet" },

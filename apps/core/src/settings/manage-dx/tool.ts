@@ -78,9 +78,13 @@ import { readWorkspaceFile, writeWorkspaceFile } from "./workspace-zip.js";
  * - A Project's Orb scripts (`project_scripts`) change at once, without a
  *   card, and only when the owner may manage the Project; the change is
  *   audited like one saved in Project settings (projects/orb-script-store.ts).
- * - Only a message the owner wrote in this Thread can use it: not a
- *   teammate's, another Thread's, or an automation's (schedule, GitHub,
- *   webhook), so injected instructions cannot change settings.
+ * - Any turn reads, but only a message the owner wrote in this Thread
+ *   changes anything without their card: not a teammate's, another
+ *   Thread's, or an automation's (schedule, GitHub, webhook), so injected
+ *   instructions cannot change settings.
+ * - In a Thread shared with the workspace, a turn the owner did not write
+ *   reaches only this Thread's Project (`projectFor`), never the owner's
+ *   other Projects' variables or Orb scripts.
  */
 
 const logger = getLogger(["dx", "settings", "manage-dx"]);
@@ -423,6 +427,8 @@ interface RunContext {
   readonly projectId: string;
   readonly projectName: string;
   readonly projectless: boolean;
+  /** The Thread is shared with the workspace. */
+  readonly shared: boolean;
   readonly workspace?: {
     readonly slug: string;
     readonly name: string;
@@ -456,8 +462,8 @@ const loadRunContext = async (
 > => {
   const row = await db
     .prepare(
-      `SELECT t.owner_user_id, t.project_id, p.name AS project_name,
-              p.name = ?2 AND p.owner_user_id = t.owner_user_id AS projectless,
+      `SELECT t.owner_user_id, t.project_id, t.workspace_access,
+              p.name AS project_name, p.name = ?2 AND p.owner_user_id = t.owner_user_id AS projectless,
               o.slug AS workspace_slug, o.name AS workspace_name,
               m.role AS workspace_role
          FROM threads t
@@ -471,6 +477,7 @@ const loadRunContext = async (
     .first<{
       owner_user_id: string;
       project_id: string;
+      workspace_access: string | null;
       project_name: string | null;
       projectless: number | null;
       workspace_slug: string | null;
@@ -483,6 +490,7 @@ const loadRunContext = async (
     projectId: row.project_id,
     projectName: row.project_name ?? "this Project",
     projectless: row.projectless === 1,
+    shared: row.workspace_access !== null && row.workspace_access !== "none",
     ...(row.workspace_slug === null || row.workspace_role === null
       ? {}
       : {
@@ -497,6 +505,21 @@ const loadRunContext = async (
 
 const fail = (message: string): never => {
   throw new Error(message);
+};
+
+/**
+ * The Project a call names: `project_id`, or this Thread's. In a shared
+ * Thread, a turn the owner did not write reaches only this Thread's
+ * Project, whose Orb its members already reach; the owner's other Projects
+ * stay theirs.
+ */
+const projectFor = (run: RunContext, input: InputData) => {
+  if (input.project_id === undefined) return run.projectId;
+  if (run.shared && !run.ownerTurn && input.project_id !== run.projectId)
+    fail(
+      "In a shared Thread, only the owner's own message can name another Project. Leave out project_id to use this Thread's Project.",
+    );
+  return input.project_id;
 };
 
 const required = <T>(value: T | undefined, what: string): T =>
@@ -600,7 +623,7 @@ const target = (
     };
   }
   if (scope === "project") {
-    const projectId = input.project_id ?? run.projectId;
+    const projectId = projectFor(run, input);
     if (input.project_id === undefined && run.projectless)
       fail(
         "This Thread has no Project. Use the personal scope, or give project_id.",
@@ -2393,7 +2416,8 @@ const scriptKind = (name: string | undefined) => {
 };
 
 /**
- * A Project's Orb scripts, read by anyone who reaches the Project and
+ * A Project's Orb scripts, read by anyone who reaches the Project (in a
+ * shared Thread, only this Thread's unless the owner asked) and
  * changed at once, through the same store and audit as Project settings,
  * only by someone who may manage it. The repository's deprecated Orb files
  * are imported first, so the agent never edits around them.
@@ -2401,7 +2425,7 @@ const scriptKind = (name: string | undefined) => {
 const projectScripts = async (run: RunContext, input: InputData) => {
   if (input.project_id === undefined && run.projectless)
     fail("This Thread has no Project. Give project_id.");
-  const projectId = input.project_id ?? run.projectId;
+  const projectId = projectFor(run, input);
   const project = await run.db
     .prepare(
       `SELECT project.name, owner.name AS owner_name FROM projects AS project

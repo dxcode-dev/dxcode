@@ -380,7 +380,7 @@ export const makeLizardExecutionProvider = (
       await records.markLost(threadId);
     },
   },
-  residentDaemon: guestResidentDaemon(),
+  residentDaemon: guestResidentDaemon(env as Bindings),
 });
 
 export const lizardExecutionProvider = makeLizardExecutionProvider();

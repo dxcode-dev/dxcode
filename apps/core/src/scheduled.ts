@@ -55,6 +55,9 @@ import { ownerPrincipal, Threads, withThreads } from "./threads/threads.js";
  * every window; the daily tick also runs
  * usage and attachment retention.
  */
+/** The minute of each hour the plugin event prune runs. */
+const EVENT_PRUNE_MINUTE = 17;
+
 export const scheduled = (
   controller: ScheduledController,
   bindings: Bindings,
@@ -245,6 +248,67 @@ export const scheduled = (
         .catch((cause) =>
           conversationLogger.error("Conversation message sweep failed.", {
             event: "conversation_sweep_failed",
+            cause,
+          }),
+        ),
+    );
+  }
+  // Events between plugins: deliver what is due (plugins/events/outbox.ts).
+  // The claim reads a partial index on due rows, so an idle sweep reads none.
+  if (bindings.DB !== undefined) {
+    const db = bindings.DB;
+    context.waitUntil(
+      Promise.all([
+        import("./plugins/events/outbox.js"),
+        import("./plugins/worker-host/worker.js"),
+        import("./plugins/services/host.js"),
+      ])
+        .then(
+          ([
+            { runPluginEvent, sweepPluginEvents },
+            { dispatchPluginEvent },
+            { callService },
+          ]) =>
+            sweepPluginEvents(
+              db,
+              runPluginEvent(db, {
+                dispatch: (dependencies, name, envelope, timeoutMs) =>
+                  dispatchPluginEvent(
+                    { db, bindings, ...dependencies },
+                    name,
+                    envelope,
+                    timeoutMs,
+                  ),
+                callProgram: (install, request) =>
+                  callService(bindings, install, request),
+              }),
+              controller.scheduledTime,
+            ),
+        )
+        .catch((cause) =>
+          pluginServiceLogger.error("Plugin event sweep failed.", {
+            event: "plugin_event_sweep_failed",
+            cause,
+          }),
+        ),
+    );
+  }
+  // Events between plugins: once an hour, deliveries no sweep could claim
+  // in time fail, and events past the days their keys are kept go. Only
+  // staging runs the daily tick, so this rides the minute one.
+  if (
+    bindings.DB !== undefined &&
+    new Date(controller.scheduledTime).getUTCMinutes() === EVENT_PRUNE_MINUTE
+  ) {
+    const db = bindings.DB;
+    context.waitUntil(
+      import("./plugins/events/outbox.js")
+        .then(({ prunePluginEvents }) =>
+          prunePluginEvents(db, controller.scheduledTime),
+        )
+        .catch((cause) =>
+          pluginServiceLogger.error("Plugin event prune failed.", {
+            event: "plugin_event_prune_failed",
             cause,
           }),
         ),

@@ -1151,6 +1151,41 @@ export interface PluginsCallInput {
 /** What `plugins.call` returns. */
 export type PluginsCallOutput = unknown;
 
+/** What `events.emit` takes. */
+export interface EventsEmitInput {
+  /**
+   * An event the manifest declares under `events`, such as `alert.raised`. At
+   * most 64 characters.
+   */
+  readonly name: string;
+  /**
+   * What happened, as JSON that fits the event's declared `schema`; at most
+   * 16,384 bytes.
+   */
+  readonly data: unknown;
+  /**
+   * Names this occurrence, unique for the event's name, such as
+   * `raised.<issue>`: a retry with the same key sends nothing new. At most 200
+   * characters.
+   */
+  readonly key: string;
+}
+/** What `events.emit` returns. */
+export type EventsEmitOutput = {
+  /** The event's id, which each subscriber receives as `event.id`. */
+  readonly eventId: string;
+  /**
+   * An event of this name with this key was emitted before; nothing new was
+   * sent.
+   */
+  readonly repeated: boolean;
+  /**
+   * How many installs of this workspace or person subscribe and will hear it;
+   * 0 for a repeat.
+   */
+  readonly subscribers: number;
+};
+
 /** What `agents.run` takes. */
 export interface AgentsRunInput {
   readonly definition: unknown;
@@ -1769,11 +1804,26 @@ export interface PluginOperationTypes {
     readonly output: PluginsCallOutput;
     readonly refusals:
       | "not_granted"
+      | "bad_input"
       | "too_deep"
       | "not_found"
       | "timed_out"
       | "call_failed"
       | "call_ended";
+  };
+  readonly "events.emit": {
+    readonly input: EventsEmitInput;
+    readonly output: EventsEmitOutput;
+    readonly refusals:
+      | "not_granted"
+      | "wrong_context"
+      | "bad_input"
+      | "too_large"
+      | "too_deep"
+      | "rate_limited"
+      | "unavailable"
+      | "call_ended"
+      | "not_found";
   };
   readonly "agents.run": {
     readonly input: AgentsRunInput;
@@ -1897,6 +1947,7 @@ export type PluginProgramOperation =
   | "views.set"
   | "threads.open"
   | "threads.post"
+  | "events.emit"
   | "identity.token"
   | "mcp.servers";
 
@@ -1945,22 +1996,6 @@ export interface PluginHookTypes {
   readonly "changes.prompt": {
     readonly event: ChangesPromptEvent;
     readonly result: ChangesPromptResult;
-    readonly context: "thread";
-  };
-  /**
-   * The Thread was archived: clean up, such as stopping a device. Sent once,
-   * 10 seconds, no Orb; the agent is stopped and prompts still waiting were
-   * cancelled.
-   */
-  readonly "thread.archived": {
-    readonly event: ThreadArchiveEvent;
-    readonly result: undefined;
-    readonly context: "thread";
-  };
-  /** The Thread was restored from the archive. Sent once, 10 seconds. */
-  readonly "thread.unarchived": {
-    readonly event: ThreadArchiveEvent;
-    readonly result: undefined;
     readonly context: "thread";
   };
   /**
@@ -2110,6 +2145,20 @@ export const PLUGIN_OPERATION_LIMITS = {
     cwdChars: 512,
   },
   "plugins.call": { depth: 3 },
+  "events.emit": {
+    perHour: 600,
+    nameChars: 64,
+    keyChars: 200,
+    dataBytes: 16384,
+    depth: 3,
+    keyDays: 7,
+    maxBackoffMinutes: 15,
+    giveUpMinutes: 60,
+    inFlightPerSubscriber: 4,
+    perSweep: 50,
+    declared: 32,
+    subscriptions: 32,
+  },
   "agents.run": {
     messageChars: 32000,
     titleChars: 200,
@@ -2352,6 +2401,60 @@ export interface PluginThreadOperations {
       readonly wake?: boolean;
     },
   ): Promise<void>;
+}
+
+/** `ctx.events`. */
+export interface PluginEvents {
+  /**
+   * `events.emit`: Tells the other plugins of this install's owner that
+   * something happened: an event the manifest declares under `events`, with
+   * `data` that fits its `schema`. dx keeps it in an outbox and answers at
+   * once; each install of the same workspace (a workspace install) or the same
+   * person (a personal install) that lists `<plugin>:<name>` in `subscribes`
+   * hears it later, at least once, in no set order, as itself. The same `key`
+   * again within 7 days is `repeated` and reaches no one. An emit inside a
+   * handler of another event joins that event's chain: a plugin already in it,
+   * or a chain of 3, is refused `too_deep`.
+   *
+   * Limits: perHour 600, nameChars 64, keyChars 200, dataBytes 16,384, depth
+   * 3, keyDays 7, maxBackoffMinutes 15, giveUpMinutes 60,
+   * inFlightPerSubscriber 4, perSweep 50, declared 32, subscriptions 32.
+   * Install review, when the manifest grants `events`: "Tells your other
+   * plugins when ".
+   * Refusals: `not_granted`, `wrong_context`, `bad_input`, `too_large`,
+   * `too_deep`, `rate_limited`, `unavailable`, `call_ended`, `not_found`.
+   */
+  emit(options: {
+    /**
+     * An event the manifest declares under `events`, such as `alert.raised`.
+     * At most 64 characters.
+     */
+    readonly name: string;
+    /**
+     * What happened, as JSON that fits the event's declared `schema`; at most
+     * 16,384 bytes.
+     */
+    readonly data: unknown;
+    /**
+     * Names this occurrence, unique for the event's name, such as
+     * `raised.<issue>`: a retry with the same key sends nothing new. At most
+     * 200 characters.
+     */
+    readonly key: string;
+  }): Promise<{
+    /** The event's id, which each subscriber receives as `event.id`. */
+    readonly eventId: string;
+    /**
+     * An event of this name with this key was emitted before; nothing new was
+     * sent.
+     */
+    readonly repeated: boolean;
+    /**
+     * How many installs of this workspace or person subscribe and will hear
+     * it; 0 for a repeat.
+     */
+    readonly subscribers: number;
+  }>;
 }
 
 /** `ctx.triggers`. */

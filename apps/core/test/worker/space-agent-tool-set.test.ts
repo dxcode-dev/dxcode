@@ -27,7 +27,7 @@ const flue = vi.hoisted(() => ({
   tools: [] as Array<{ readonly name: string; readonly input?: unknown }>,
   skills: [] as string[],
   sandboxes: 0,
-  agentStarts: 0,
+  agentStarts: [] as Array<(context: unknown) => unknown>,
 }));
 
 const execution = vi.hoisted(() => ({
@@ -52,9 +52,10 @@ vi.mock("@flue/runtime", async (importOriginal) => {
     useSkill: (skill: { name: string }) => {
       flue.skills.push(skill.name);
     },
-    useAgentStart: () => {
-      flue.agentStarts += 1;
+    useAgentStart: (start: (context: unknown) => unknown) => {
+      flue.agentStarts.push(start);
     },
+    usePersistentState: (_name: string, value: unknown) => [value, () => {}],
     useAgentFinish: () => undefined,
   };
 });
@@ -214,7 +215,7 @@ beforeEach(() => {
   flue.tools.length = 0;
   flue.skills.length = 0;
   flue.sandboxes = 0;
-  flue.agentStarts = 0;
+  flue.agentStarts.length = 0;
   execution.createSandbox.mockClear();
 });
 
@@ -244,14 +245,16 @@ describe("DxAgent's tool set", () => {
     expect(names()).toEqual(ORDINARY_TOOLS);
   });
 
-  it("gives a Space's main thread no Orb, only the Space's tools, and the Space's prompt", () => {
+  it("gives a Space's main thread no Orb, only the Space's tools, and the Space's prompt", async () => {
     flue.initialData = initialData;
     // What resolvePromptData resolved for a Space from D1.
     flue.promptData = { plugins, space, orbFree: true };
     const prompt = DxAgent({ id: "thr_space" } as never) as string;
     expect(flue.sandboxes).toBe(0);
-    // Nothing installs skills or plugins into a workspace it lacks.
-    expect(flue.agentStarts).toBe(0);
+    // Nothing installs skills or plugins into a workspace it lacks: what
+    // runs at agent start needs no sandbox.
+    for (const start of flue.agentStarts) await start({ harness: {} });
+    expect(flue.sandboxes).toBe(0);
     expect(names()).toEqual(SPACE_TOOLS);
     expect(names()).not.toEqual(
       expect.arrayContaining(["shell_command", "view_media"]),

@@ -106,9 +106,62 @@ const listCodePluginInstallsOwned = async (
         readonly trusted_by_user_id: string | null;
       }
     >();
+  return {
+    installs: await installRecords(db, rows.results),
+    ownerUserId: rows.results[0]?.owner_id,
+  };
+};
+
+/**
+ * One principal's installs with code (wiki/plugin-events-design.md, "Who
+ * receives an event"): a workspace's, or one person's own personal ones,
+ * never a member's for a workspace or a workspace's for a person. The
+ * installs an event reaches, and the installs its handler may call.
+ */
+export const listPrincipalCodePluginInstalls = async (
+  db: D1Database,
+  principal: {
+    readonly scope: "workspace" | "personal";
+    readonly targetId: string;
+  },
+): Promise<ReadonlyArray<PluginInstallRecord>> => {
+  const rows = await db
+    .prepare(
+      `SELECT plugin.id, plugin.scope, plugin.target_id, plugin.name,
+              version.trusted_by_user_id,
+              version.version, version.integrity, version.manifest_json
+         FROM trusted_plugin plugin
+         JOIN trusted_plugin_version version
+           ON version.plugin_id = plugin.id
+          AND version.version = plugin.active_version
+        WHERE plugin.kind = 'bundle'
+          AND plugin.scope = ?1 AND plugin.target_id = ?2
+          AND json_type(version.manifest_json, '$.code') = 'object'
+          AND ${
+            // A person's own copy runs unless a workspace provides it;
+            // a workspace's install runs for the workspace itself.
+            principal.scope === "personal"
+              ? pluginRunsForOwnerSql("plugin", "?2")
+              : "plugin.enabled = 1 AND plugin.removed_at IS NULL"
+          }
+        ORDER BY plugin.name, plugin.id`,
+    )
+    .bind(principal.scope, principal.targetId)
+    .all<InstallRow & { readonly trusted_by_user_id: string | null }>();
+  // Every one: a Thread's cap of 16 is not a principal's.
+  return installRecords(db, rows.results, rows.results.length);
+};
+
+const installRecords = async (
+  db: D1Database,
+  rows: ReadonlyArray<
+    InstallRow & { readonly trusted_by_user_id: string | null }
+  >,
+  most: number = MAX_CODE_PLUGINS_PER_THREAD,
+): Promise<ReadonlyArray<PluginInstallRecord>> => {
   const installs: Array<PluginInstallRecord> = [];
   const names = new Set<string>();
-  for (const row of rows.results) {
+  for (const row of rows) {
     // The overlap rule already left out one of a workspace and a personal
     // copy; two workspaces installing the same plugin run the first one.
     if (names.has(row.name)) continue;
@@ -155,9 +208,9 @@ const listCodePluginInstallsOwned = async (
           }
         : {}),
     });
-    if (installs.length >= MAX_CODE_PLUGINS_PER_THREAD) break;
+    if (installs.length >= most) break;
   }
-  return { installs, ownerUserId: rows.results[0]?.owner_id };
+  return installs;
 };
 
 export const resolveThreadCodePlugins = async (
@@ -191,7 +244,7 @@ export const describeCodePlugins = (
       logPluginFailure(install, "start", error);
       return {
         ...install,
-        events: install.code.permissions.events,
+        events: install.code.permissions.hooks,
         tools: [],
         commands: [],
         linkPatterns: [],

@@ -13,6 +13,7 @@ import { projectRoutes } from "../../src/projects/routes.js";
 import { loadRoutableConnections } from "../../src/settings/model-routing/connection-store-d1.js";
 import { settingsRoutes } from "../../src/settings/routes.js";
 import { TEST_RUNNER_PROFILE_CATALOG } from "../../src/testing/bindings.js";
+import { activationDeployment } from "./runtime.js";
 
 const owner = "workspace-policy-owner" as UserId;
 const member = "workspace-policy-member" as UserId;
@@ -352,7 +353,7 @@ describe("workspace policy routes in workerd with real D1", () => {
             residentDaemon: { install: vi.fn() },
           },
         },
-        makeExecutionActivation(),
+        makeExecutionActivation({}, activationDeployment()),
         [
           {
             providerId: "e2b",

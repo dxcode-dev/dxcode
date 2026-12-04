@@ -14,7 +14,10 @@ import {
   ORB_STOP_RETRY_MS,
   OrbContainerController,
 } from "../../src/execution/cloudflare/orb-container.js";
-import { cloudflareExecutionProvider } from "../../src/execution/cloudflare/provider.js";
+import {
+  type CloudflareBindings,
+  makeCloudflareExecutionProvider,
+} from "../../src/execution/cloudflare/provider.js";
 import type { Bindings } from "../../src/http/types.js";
 import type { ExecutionContext as OrbExecutionContext } from "../../src/plugins/execution/provider.js";
 import { project, thread } from "./fixtures.js";
@@ -50,10 +53,14 @@ vi.mock("../../src/execution/execution-workspaces.js", async () => {
   const { composeExecutionWorkspaces } = await import(
     "../../src/plugins/execution/provider.js"
   );
-  const { cloudflareExecutionProvider: cloudflare } = await import(
+  const { makeCloudflareExecutionProvider } = await import(
     "../../src/execution/cloudflare/provider.js"
   );
   const { env } = await import("cloudflare:workers");
+  // Built from the Worker's bindings, as ExecutionWorkspaces.fromEnv builds it.
+  const cloudflare = makeCloudflareExecutionProvider({
+    bindings: env as unknown as CloudflareBindings,
+  });
   const unused = () => Promise.reject(new Error("not used by this test"));
   // The deployment's Cloudflare Orbs, as a deployment that binds them
   // composes them; the activation pipeline is not under test.
@@ -315,7 +322,9 @@ const ownThread = async () => {
  * Core admits only for an active Thread.
  */
 const openOrb = (threadId: string) =>
-  cloudflareExecutionProvider.workspace.create(
+  makeCloudflareExecutionProvider({
+    bindings: workerEnv as unknown as CloudflareBindings,
+  }).workspace.create(
     orbContext,
     { threadId: threadId as never },
     {

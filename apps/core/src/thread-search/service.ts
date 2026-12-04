@@ -207,12 +207,12 @@ const filterClauses = (
         AND link.repository_key = ${parameters.add(filters.issue.repository)}
         AND link.number = ${parameters.add(filters.issue.number)}
         AND link.provider = ${parameters.add(issueRowsDefaultProvider)})`);
-  if (filters.pinned !== undefined)
-    clauses.push(
-      filters.pinned
-        ? "thread.pinned_at IS NOT NULL"
-        : "thread.pinned_at IS NULL",
-    );
+  if (filters.pinned !== undefined) {
+    // Only the owner sees a pin; another member's Thread is never pinned.
+    const pinned = `(thread.owner_user_id = ${parameters.add(scope.userId)}
+      AND thread.pinned_at IS NOT NULL)`;
+    clauses.push(filters.pinned ? pinned : `NOT ${pinned}`);
+  }
   if (filters.snoozed !== undefined) {
     // Only the owner sees a snooze; another member's Thread is never snoozed.
     // IS NOT NULL keeps the clause false, not NULL, so NOT matches the rest.
@@ -451,13 +451,13 @@ export const searchThreads = async (
     }
   }
 
-  // A snooze is the owner's; members never see it.
+  // A pin and a snooze are the owner's; members never see them.
   const page = rows
     .slice(0, limit)
     .map((row) =>
       row.owner_user_id === scope.userId
         ? row
-        : { ...row, snoozed_until: null },
+        : { ...row, pinned_at: null, snoozed_until: null },
     );
   const last = page.at(-1);
   const nextCursor =

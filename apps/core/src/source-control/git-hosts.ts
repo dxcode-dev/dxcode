@@ -1,9 +1,6 @@
-import { connectedProviders, readThreadOwner } from "./connected.js";
+import { connectedProviders } from "./connected.js";
 import { sourceControlFacts } from "./descriptors.js";
-import {
-  createSourceControlRegistry,
-  type SourceControlRegistry,
-} from "./provider-registry.js";
+import type { SourceControlRegistry } from "./provider-registry.js";
 
 /**
  * One Git host as it applies to one Thread, the data dxd writes Git
@@ -45,15 +42,8 @@ export const ownerlessGitHosts = (): ReadonlyArray<ThreadGitHost> =>
  * is `connected` are asked at once, after the owner is read (`owner`).
  */
 export const threadGitHosts = async (
-  db: D1Database,
-  threadId: string,
-  // `connected` reads D1 alone.
-  registry: SourceControlRegistry = createSourceControlRegistry({
-    db,
-    env: {},
-  }),
-  owner: () => Promise<string | undefined> = () =>
-    readThreadOwner(db, threadId),
+  registry: SourceControlRegistry,
+  owner: () => Promise<string | undefined>,
 ): Promise<ReadonlyArray<ThreadGitHost>> => {
   const conditional = registry.adapters.flatMap((adapter) =>
     adapter.gitHosts.some((host) => host.sshToHttps === "while-connected")

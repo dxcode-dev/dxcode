@@ -115,7 +115,7 @@ export const rescueUnsavedWork = async (
  * neither a lost write nor the next restart loses it.
  */
 export const restoreUnsavedWork = async (
-  bindings: Bindings,
+  bindings: Pick<Bindings, "DB" | "DX_STORAGE">,
   threadId: string,
   guest: ExecutionGuest,
   rescue: Extract<UnsavedWorkRescue, { kind: "archive" }>,

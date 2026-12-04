@@ -9,13 +9,16 @@ import { SandboxError } from "e2b";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import { makeExecutionActivation } from "../../src/execution/activation.js";
-import { makeE2BExecutionProvider } from "../../src/execution/e2b/provider.js";
+import {
+  type E2BBindings,
+  makeE2BExecutionProvider,
+} from "../../src/execution/e2b/provider.js";
 import type { E2BResolverApi } from "../../src/execution/e2b/resolver.js";
 import type { Bindings } from "../../src/http/types.js";
 import { composeExecutionWorkspaces } from "../../src/plugins/execution/provider.js";
 import { TEST_RUNNER_PROFILE_CATALOG } from "../../src/testing/bindings.js";
 import { project, thread } from "./fixtures.js";
-import { runRepositories } from "./runtime.js";
+import { activationDeployment, runRepositories } from "./runtime.js";
 
 /**
  * #1936: an E2B account without dx's Orb template refuses every create with
@@ -79,8 +82,13 @@ const startTurn = async (threadId: string, creates: Array<string>) => {
   ).run();
   const workspaces = composeExecutionWorkspaces(
     workerEnv as unknown as Bindings,
-    { e2b: makeE2BExecutionProvider(templatelessE2B(creates)) },
-    makeExecutionActivation(),
+    {
+      e2b: makeE2BExecutionProvider(
+        { bindings: env as unknown as E2BBindings },
+        templatelessE2B(creates),
+      ),
+    },
+    makeExecutionActivation({}, activationDeployment()),
   );
   return workspaces.sandboxFactory.createSandbox({ id: threadId }).then(
     () => {

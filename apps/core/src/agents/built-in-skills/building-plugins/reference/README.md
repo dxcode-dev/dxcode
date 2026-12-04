@@ -213,8 +213,8 @@ take their own `icon`: `lucide:<name>`, or an .svg or .png under `assets/`.
 `archivedThreads` is `hide` by default; `live` keeps the plugin's code
 working in archived Threads, but only at a trusted tier (otherwise it acts
 as `hide`). With
-`thread.archived` in `events`, a plugin hears once, with no Orb, that its
-Thread was archived.
+`"subscribes": ["dx:thread.archived"]`, a plugin hears, at least once and
+with no Orb, that its Thread was archived.
 
 ## Schedules, listeners, state, and Threads
 
@@ -441,7 +441,7 @@ person's choices, addresses, and limits apply.
     "entry": "dev.dxcode/index.js",
     "host": "worker",
     "permissions": {
-      "events": ["tool.call", "tool.result", "agent.start", "agent.end", "session.start"],
+      "hooks": ["tool.call", "tool.result", "agent.start", "agent.end", "session.start"],
       "network": ["api.example.com", "*.example.org"],
       "secrets": ["EXAMPLE_TOKEN"],
       "tools": ["read_web_page"],

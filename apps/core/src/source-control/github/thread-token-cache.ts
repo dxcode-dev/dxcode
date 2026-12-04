@@ -1,11 +1,13 @@
+import type { SourceThread } from "../provider.js";
+
 /**
  * A Thread's GitHub token, kept in this isolate's memory for a few minutes
  * so the GitHub tools and native Git stop resolving it from D1 on every
  * call (#1495).
  *
  * Each use first reads, in one D1 batch, everything the token depends on:
- * the Thread (still active, still its owner's, its Project not deleted, the
- * owner still a member of its workspace), the owner's environment-variable
+ * the Thread's Project (not deleted, the owner still a member of its
+ * workspace), the owner's environment-variable
  * revisions (GITHUB_TOKEN may come from any of them), the owner's active
  * GitHub authorization (its row, token reference, expiry, and epoch), and
  * the owner's personal GitHub grants. A cached token is served only when all
@@ -13,7 +15,9 @@
  * token, changing an environment variable, or leaving the workspace stops
  * the very next call from using it. An entry also lapses after
  * `MAX_AGE_MS`, and before the token enters the window in which the control
- * plane refreshes it.
+ * plane refreshes it. The Thread itself comes as values from the caller
+ * that holds it (`SourceThread`), which checks on every call that the Thread
+ * is active: this file reads no `threads` row.
  *
  * Entries are keyed by Thread and by the kind of token, and hold the owner
  * they were resolved for: one Thread never receives another Thread's token,
@@ -51,58 +55,55 @@ const keyOf = (kind: ThreadTokenKind, threadId: string) =>
 
 /** What a token depends on, as one D1 round trip reads it. */
 interface Standing {
-  readonly ownerUserId: string;
-  readonly active: boolean;
-  /** Whether an entry may be kept: active, member, Project present. */
+  /** Whether an entry may be kept: member, Project present. */
   readonly cacheable: boolean;
   /** When the connection's token enters its refresh window. */
   readonly refreshAt: number;
   readonly fingerprint: string;
 }
 
-const OWNER = "(SELECT owner_user_id FROM threads WHERE id = ?1)";
-
+/**
+ * Everything the Thread's token depends on, keyed by the values its caller
+ * holds (`SourceThread`): no `threads` row is read. Whether the Thread is
+ * active is the caller's to check on every call.
+ */
 const readStanding = async (
   db: D1Database,
-  threadId: string,
-): Promise<Standing | undefined> => {
-  const [thread, memberships, revisions, authorization, grants] =
+  thread: SourceThread,
+): Promise<Standing> => {
+  const [project, memberships, revisions, authorization, grants] =
     await db.batch([
       db
         .prepare(
-          `SELECT t.owner_user_id, t.project_id, t.lifecycle_state,
-                  p.workspace_id, p.deleted_at,
-                  CASE WHEN p.id IS NULL THEN 0
-                       WHEN p.workspace_id IS NULL THEN 1
+          `SELECT p.workspace_id, p.deleted_at,
+                  CASE WHEN p.workspace_id IS NULL THEN 1
                        WHEN EXISTS (SELECT 1 FROM member AS m
                                      WHERE m.organizationId = p.workspace_id
-                                       AND m.userId = t.owner_user_id) THEN 1
+                                       AND m.userId = ?2) THEN 1
                        ELSE 0 END AS member
-             FROM threads AS t
-             LEFT JOIN projects AS p ON p.id = t.project_id
-            WHERE t.id = ?1 LIMIT 1`,
+             FROM projects AS p
+            WHERE p.id = ?1 LIMIT 1`,
         )
-        .bind(threadId),
+        .bind(thread.projectId, thread.ownerUserId),
       db
         .prepare(
           `SELECT organizationId, role FROM member
-            WHERE userId = ${OWNER} ORDER BY organizationId`,
+            WHERE userId = ?1 ORDER BY organizationId`,
         )
-        .bind(threadId),
+        .bind(thread.ownerUserId),
       // Every scope the owner's environment can draw on, whichever one
       // execution picks: a change in any of them drops the entry.
       db
         .prepare(
           `SELECT scope, target_id, revision
              FROM environment_variable_scope_revision
-            WHERE (scope = 'personal' AND target_id = ${OWNER})
-               OR (scope = 'project'
-                   AND target_id = (SELECT project_id FROM threads WHERE id = ?1))
+            WHERE (scope = 'personal' AND target_id = ?1)
+               OR (scope = 'project' AND target_id = ?2)
                OR (scope = 'workspace' AND target_id IN (
-                     SELECT organizationId FROM member WHERE userId = ${OWNER}))
+                     SELECT organizationId FROM member WHERE userId = ?1))
             ORDER BY scope, target_id`,
         )
-        .bind(threadId),
+        .bind(thread.ownerUserId, thread.projectId),
       db
         .prepare(
           `SELECT a.id, a.access_token_reference_id, a.expires_at, a.updated_at,
@@ -110,44 +111,39 @@ const readStanding = async (
              FROM github_user_authorization AS a
              LEFT JOIN github_authorization_epoch AS e
                ON e.subject_kind = 'user-authorization' AND e.subject_id = a.id
-            WHERE a.user_id = ${OWNER} AND a.status = 'active'
+            WHERE a.user_id = ?1 AND a.status = 'active'
               AND a.access_token_reference_id IS NOT NULL
             ORDER BY a.updated_at DESC, a.id DESC LIMIT 1`,
         )
-        .bind(threadId),
+        .bind(thread.ownerUserId),
       db
         .prepare(
           `SELECT id, status, updated_at FROM github_owner_grant
-            WHERE owner_scope = 'personal' AND owner_id = ${OWNER}
+            WHERE owner_scope = 'personal' AND owner_id = ?1
             ORDER BY id`,
         )
-        .bind(threadId),
+        .bind(thread.ownerUserId),
     ]);
-  const row = thread?.results[0] as
+  const row = project?.results[0] as
     | {
-        owner_user_id: string;
-        project_id: string;
-        lifecycle_state: string;
         workspace_id: string | null;
         deleted_at: string | null;
         member: number;
       }
     | undefined;
-  if (row === undefined) return undefined;
   const current = authorization?.results[0] as
     | { expires_at: string | null }
     | undefined;
   const expiresAt =
     current?.expires_at == null ? Number.NaN : Date.parse(current.expires_at);
-  const active = row.lifecycle_state === "active";
   return {
-    ownerUserId: row.owner_user_id,
-    active,
-    cacheable: active && row.member === 1 && row.deleted_at === null,
+    // No Project row: resolve, but keep nothing.
+    cacheable: row !== undefined && row.member === 1 && row.deleted_at === null,
     refreshAt: Number.isNaN(expiresAt)
       ? Number.POSITIVE_INFINITY
       : expiresAt - REFRESH_MARGIN_MS,
     fingerprint: JSON.stringify([
+      thread,
       row,
       memberships?.results ?? [],
       revisions?.results ?? [],
@@ -158,56 +154,45 @@ const readStanding = async (
 };
 
 export interface ThreadToken {
-  readonly ownerUserId: string;
-  /** Whether the Thread is active. */
-  readonly active: boolean;
   readonly token: string | undefined;
   /** Whether it came from memory rather than a full resolution. */
   readonly cached: boolean;
 }
 
 /**
- * The Thread's token of this kind. Reads the Thread's standing (one D1
- * round trip), serves a matching entry, and otherwise calls `resolve` for the
- * Thread's owner and keeps what it returns. Returns undefined when the Thread
- * does not exist. With `activeOnly`, an inactive Thread resolves nothing.
- * Errors from D1 or `resolve` propagate; a failed resolution keeps nothing.
+ * The Thread's token of this kind. Reads the token's standing (one D1
+ * round trip), serves a matching entry, and otherwise calls `resolve` and
+ * keeps what it returns. The caller has checked, or checks in the same call, that the Thread
+ * is active, and never uses the token otherwise. Errors from D1 or `resolve`
+ * propagate; a failed resolution keeps nothing.
  */
 export const threadToken = async (
   db: D1Database,
-  threadId: string,
+  thread: SourceThread,
   kind: ThreadTokenKind,
-  resolve: (ownerUserId: string) => Promise<string | undefined>,
-  options: { readonly activeOnly?: boolean } = {},
-): Promise<ThreadToken | undefined> => {
-  const key = keyOf(kind, threadId);
-  let standing: Standing | undefined;
+  resolve: () => Promise<string | undefined>,
+): Promise<ThreadToken> => {
+  const key = keyOf(kind, thread.threadId);
+  let standing: Standing;
   try {
-    standing = await readStanding(db, threadId);
+    standing = await readStanding(db, thread);
   } catch (cause) {
     entries.delete(key);
     throw cause;
   }
-  if (standing === undefined) {
-    forgetThreadTokens(threadId);
-    return undefined;
-  }
-  const { ownerUserId, active } = standing;
   const now = Date.now();
   const entry = entries.get(key);
   if (
     entry !== undefined &&
     standing.cacheable &&
-    entry.ownerUserId === ownerUserId &&
+    entry.ownerUserId === thread.ownerUserId &&
     entry.fingerprint === standing.fingerprint &&
     now < entry.until &&
     now < standing.refreshAt
   )
-    return { ownerUserId, active, token: entry.token, cached: true };
+    return { token: entry.token, cached: true };
   entries.delete(key);
-  if (options.activeOnly === true && !active)
-    return { ownerUserId, active, token: undefined, cached: false };
-  const token = await resolve(ownerUserId);
+  const token = await resolve();
   // The standing was read before resolving: anything that changed since
   // makes the next call's standing differ, so it resolves again.
   if (token !== undefined && standing.cacheable) {
@@ -219,13 +204,13 @@ export const threadToken = async (
       }
       entries.set(key, {
         fingerprint: standing.fingerprint,
-        ownerUserId,
+        ownerUserId: thread.ownerUserId,
         token,
         until,
       });
     }
   }
-  return { ownerUserId, active, token, cached: false };
+  return { token, cached: false };
 };
 
 /** Drops every kind of entry this isolate holds for the Thread. */

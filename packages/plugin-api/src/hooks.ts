@@ -525,25 +525,6 @@ export const PLUGIN_HOOKS = {
     timeout: "handler",
     ...PLUGIN_HOOK_REVIEWS["changes.prompt"],
   }),
-  "thread.archived": defineHook({
-    ...experimental,
-    summary:
-      "The Thread was archived: clean up, such as stopping a device. Sent once, 10 seconds, no Orb; the agent is stopped and prompts still waiting were cancelled.",
-    payload: ThreadArchiveEvent,
-    result: Nothing,
-    context: "thread",
-    timeout: "handler",
-    ...PLUGIN_HOOK_REVIEWS["thread.archived"],
-  }),
-  "thread.unarchived": defineHook({
-    ...experimental,
-    summary: "The Thread was restored from the archive. Sent once, 10 seconds.",
-    payload: ThreadArchiveEvent,
-    result: Nothing,
-    context: "thread",
-    timeout: "handler",
-    ...PLUGIN_HOOK_REVIEWS["thread.unarchived"],
-  }),
   "job.run": defineHook({
     ...experimental,
     summary:

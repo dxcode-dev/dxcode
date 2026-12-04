@@ -22,7 +22,7 @@ import {
   projectGrantLive,
 } from "./authority-sql.js";
 import { loadSourceWorkspaceConfiguration } from "./configuration.js";
-import { connectedProviders, readThreadOwner } from "./connected.js";
+import { connectedProviders } from "./connected.js";
 import type {
   GitProviderClient,
   ProviderRepository,
@@ -57,6 +57,7 @@ import type {
   GitCredential,
   ProviderErrorDescription,
   SourceControlProvider,
+  SourceThread,
 } from "./provider.js";
 import {
   createSourceControlRegistry,
@@ -153,8 +154,13 @@ export interface SourceControlShape {
    */
   readonly runtimeBroker: () => SourceRuntimeBrokerShape;
   /** A Git credential for the Thread owner's own connection to `host`. */
+  /**
+   * A Git credential for the Thread owner's own connection to `host`. The
+   * caller has checked, in this same call, that the Thread is active, and
+   * refuses the answer otherwise.
+   */
   readonly nativeGitCredential: (input: {
-    readonly threadId: string;
+    readonly thread: SourceThread;
     readonly host: string;
     readonly path?: string;
   }) => Promise<GitCredential | undefined>;
@@ -163,8 +169,6 @@ export interface SourceControlShape {
    * provider asked at once.
    */
   readonly connectedClis: (userId: string) => Promise<ReadonlyArray<string>>;
-  /** The Thread's owner; `undefined` for a Thread D1 does not have. */
-  readonly threadOwner: (threadId: string) => Promise<string | undefined>;
   /** The provider's command-line tool, as dx installs it. */
   readonly cli: (provider: string) =>
     | (NonNullable<SourceControlProvider["cli"]> & {
@@ -174,11 +178,10 @@ export interface SourceControlShape {
   /**
    * Every provider's Git hosts as they apply to the Thread's owner. `owner`
    * answers the owner where the caller keeps it (a Thread's owner never
-   * changes); else it is read.
+   * changes), asked only when a provider's hosts depend on it.
    */
   readonly gitHosts: (
-    threadId: string,
-    owner?: () => Promise<string | undefined>,
+    owner: () => Promise<string | undefined>,
   ) => Promise<ReadonlyArray<ThreadGitHost>>;
   /** The Thread's source from D1, with this service's adapters. */
   readonly sourceWorkspaceRepository: Layer.Layer<SourceWorkspaceRepository>;
@@ -271,7 +274,6 @@ const shape = (
   const withCli = registry.adapters.flatMap((adapter) =>
     adapter.cli === undefined ? [] : [adapter.descriptor.provider],
   );
-  const threadOwner = (threadId: string) => readThreadOwner(db, threadId);
   return {
     authorizeSource: (input) =>
       authorizeSource(handles, { ...waitUntil, ...input }),
@@ -302,15 +304,13 @@ const shape = (
       withCli.length === 0
         ? Promise.resolve([])
         : connectedProviders(registry, userId, withCli),
-    threadOwner,
     cli: (provider) => {
       const adapter = registry.adapterFor(provider);
       return adapter?.cli === undefined
         ? undefined
         : { ...adapter.cli, displayName: adapter.descriptor.displayName };
     },
-    gitHosts: (threadId, owner = () => threadOwner(threadId)) =>
-      threadGitHosts(db, threadId, registry, owner),
+    gitHosts: (owner) => threadGitHosts(registry, owner),
     sourceWorkspaceRepository: SourceWorkspaceRepositoryD1(db, registry),
     ownerlessGitHosts,
     ownerClone: (provider) => registry.adapterFor(provider)?.ownerClone,
@@ -487,6 +487,7 @@ export type {
 export { FILTER_KINDS } from "./issue-events.js";
 export type {
   AuthorizedSource,
+  GitCredential,
   GitProviderClient,
   GrantAuthorityValues,
   MemberGrantValues,
@@ -494,6 +495,7 @@ export type {
   ProviderTokenSet,
   SettingsConnection,
   SourceOwner,
+  SourceThread,
   ThreadGitHost,
 };
 export {

@@ -13,6 +13,7 @@ import publicImage from "../../../../deploy/orb/public-image.json" with {
 };
 import { makeAgent37Connector } from "../../src/execution/agent37/connector.js";
 import {
+  type Agent37Bindings,
   makeAgent37ExecutionProvider,
   pauseIdleAgent37Instance,
 } from "../../src/execution/agent37/provider.js";
@@ -40,6 +41,9 @@ import {
   type FakeInstance,
   fakeAgent37,
 } from "./fake-agent37.js";
+
+/** The test Worker's bindings, as ExecutionWorkspaces.fromEnv hands the Worker's in. */
+const agent37Bindings = env as unknown as Agent37Bindings;
 
 /**
  * Agent37 Orbs over real D1, with Agent37 faked at the HTTP boundary.
@@ -297,7 +301,10 @@ describe("Agent37 in a person's own workspace", () => {
       credentials: target.credential.credentials,
       profile: target.profile,
     };
-    const provider = makeAgent37ExecutionProvider({ fetch: send });
+    const provider = makeAgent37ExecutionProvider({
+      bindings: agent37Bindings,
+      fetch: send,
+    });
     const authorize = async () => {};
     const handle = await provider.workspace.create(
       context,
@@ -438,7 +445,10 @@ describe("Agent37 in a person's own workspace", () => {
       credentials: { apiKey: "sk_live_one" },
     });
     await prepare();
-    const provider = makeAgent37ExecutionProvider({ fetch: send });
+    const provider = makeAgent37ExecutionProvider({
+      bindings: agent37Bindings,
+      fetch: send,
+    });
     const second = "thr_00000000-0000-4000-8000-0000000037c2";
     for (const id of [threadId, second]) {
       const { target } = await pinThread(id);
@@ -504,7 +514,10 @@ describe("Agent37 in a person's own workspace", () => {
     const open = async (id: string, size: string) => {
       const { pin, target } = await pinThread(id, size);
       if (target.credential.scope !== "personal") throw new Error("no account");
-      await makeAgent37ExecutionProvider({ fetch: send }).workspace.create(
+      await makeAgent37ExecutionProvider({
+        bindings: agent37Bindings,
+        fetch: send,
+      }).workspace.create(
         {
           account: {
             scope: "personal",
@@ -566,7 +579,10 @@ describe("Agent37 in a person's own workspace", () => {
     await prepare();
     const { target } = await pinThread(threadId);
     world.broke = true;
-    const provider = makeAgent37ExecutionProvider({ fetch: send });
+    const provider = makeAgent37ExecutionProvider({
+      bindings: agent37Bindings,
+      fetch: send,
+    });
     await expect(
       provider.workspace.create(
         {
@@ -861,7 +877,10 @@ describe("Agent37 creates one instance per Thread", () => {
     };
     return {
       context,
-      provider: makeAgent37ExecutionProvider({ fetch: send }),
+      provider: makeAgent37ExecutionProvider({
+        bindings: agent37Bindings,
+        fetch: send,
+      }),
       template:
         target.profile.adapter === "agent37" ? target.profile.template : "",
     };

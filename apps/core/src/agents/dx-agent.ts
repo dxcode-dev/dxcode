@@ -153,6 +153,7 @@ import {
   spaceAgentProfile,
   spaceProfileTools,
 } from "../spaces/agent/profile.js";
+import { useResponseRequesters } from "../spaces/agent/response-requesters.js";
 import type { SpaceSystemPromptInput } from "../spaces/agent/system-prompt.js";
 import { createSpaceTools } from "../spaces/agent/tools.js";
 import { deliveryRequester } from "../spaces/agent-prompt.js";
@@ -163,6 +164,7 @@ import {
 import { createThreadStorageTools } from "../thread-storage/agent-tools.js";
 import { createThreadTools } from "../threads/agent-tools.js";
 import { readCallingThread } from "../threads/calling-thread.js";
+import { forActiveThread } from "../threads/threads.js";
 import { RESERVED_SKILL_NAMES } from "./built-in-skill-names.js";
 import {
   builtInSkillDefinitions,
@@ -542,6 +544,11 @@ const dxTools = (
    * both it and tool_search.
    */
   agentKeeps: (name: string) => boolean = () => true,
+  /**
+   * In a Space, everyone whose message this response has read
+   * (`useResponseRequesters`): the owner's authority needs all of them.
+   */
+  responseRequesters?: ReadonlyArray<UserId | undefined>,
 ): ToolDefinition[] => {
   const tools: ToolDefinition[] = [];
   const space = promptData?.space !== undefined;
@@ -677,6 +684,7 @@ const dxTools = (
           agentThreadToolsContext,
           promptData?.plugins?.submissionId,
           requesterUserId,
+          responseRequesters,
         ).map(withToolFailureMessage),
         tools,
       )
@@ -927,13 +935,11 @@ const viewMediaDeps = (threadId: string) => {
   };
   const origin = agentThreadToolsContext().bindings.DX_AUTH_URL;
   return {
-    githubToken: async () => {
-      const { context, thread } = await calling();
-      return githubToken(
-        context.bindings,
-        context.db,
-        threadId,
-        thread.ownerUserId,
+    // An archived or deleted Thread's agent gets none.
+    githubToken: () => {
+      const context = agentThreadToolsContext();
+      return forActiveThread(context.db, threadId, (thread) =>
+        githubToken(context.bindings, context.db, thread),
       );
     },
     ...(origin === undefined || origin === ""
@@ -1224,13 +1230,24 @@ export function DxAgent(props: AgentProps) {
     // repository.
     if (space === undefined) throw new Error("This Space is unavailable.");
     const onOrb = promptData?.orbFree !== true;
+    const responseRequesters = useResponseRequesters(
+      promptData?.plugins?.submissionId,
+      requesterUserId,
+    );
     const profile = spaceAgentProfile({
       space,
       instructions: settingsInstructionsPrompt(
         promptData?.workspaceInstructions ?? "",
         initialData?.personalInstructions ?? "",
       ),
-      tools: dxTools(props.id, promptData, [], requesterUserId),
+      tools: dxTools(
+        props.id,
+        promptData,
+        [],
+        requesterUserId,
+        undefined,
+        responseRequesters,
+      ),
     });
     // Skill files have no disk in a Space; this reads them for both modes.
     const skillFileTool = withToolFailureMessage(

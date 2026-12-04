@@ -1,4 +1,3 @@
-import { env } from "cloudflare:workers";
 import type {
   FileStat,
   Sandbox,
@@ -16,7 +15,7 @@ import type {
   ExecutionProvider,
   ExecutionWorkspaceHandle,
 } from "../../plugins/execution/provider.js";
-import { runnerCall } from "../../runners/client.js";
+import { type RunnerCallBindings, runnerCall } from "../../runners/client.js";
 import {
   type RunnerOperation,
   RunnerOperationError,
@@ -62,9 +61,16 @@ const encodeBytes = (value: string | Uint8Array) =>
     typeof value === "string" ? new TextEncoder().encode(value) : value,
   );
 
+/**
+ * What the runner provider reads from the deployment's bindings: the
+ * runners' sessions and rows, and the archive store. It is handed them where
+ * the Thread workspaces service is built (ExecutionWorkspaces.fromEnv).
+ */
+export type RunnerBindings = RunnerCallBindings & Pick<Bindings, "DX_STORAGE">;
+
 class RunnerSandboxDriver implements SandboxDriver {
   constructor(
-    private readonly bindings: Bindings,
+    private readonly bindings: RunnerBindings,
     private readonly machineId: string,
     private readonly threadId: string,
   ) {}
@@ -219,10 +225,11 @@ const runnerGuest = (sandbox: Sandbox) => ({
   },
 });
 
-const archived = async (bindings: Bindings, threadId: string) =>
+const archived = async (bindings: RunnerBindings, threadId: string) =>
   (await bindings.DX_STORAGE?.head(runnerArchiveKey(threadId))) != null;
 
 const openRunnerWorkspace = async (
+  bindings: RunnerBindings,
   context: ExecutionContext,
   threadId: string,
   existingOnly: boolean,
@@ -231,7 +238,6 @@ const openRunnerWorkspace = async (
   // A run is admitted before the machine creates, restores, or clones
   // anything (#2585); a reconnect's activation checks the Thread itself.
   await authorize?.();
-  const bindings = env as Bindings;
   const machineId = machineOf(context);
   const driver = new RunnerSandboxDriver(bindings, machineId, threadId);
   // As the local runtime: a new Thread gets its home, and the source
@@ -279,14 +285,18 @@ const openRunnerWorkspace = async (
  * activation restores it. A machine that is offline when its Thread is
  * archived keeps the folder.
  */
-export const runnerExecutionProvider: ExecutionProvider = {
+/** The runner provider, handed the deployment's bindings it reads. */
+export const makeRunnerExecutionProvider = ({
+  bindings,
+}: {
+  readonly bindings: RunnerBindings;
+}): ExecutionProvider => ({
   workspace: {
     create: (context, { threadId }, { authorize }) =>
-      openRunnerWorkspace(context, threadId, false, authorize),
+      openRunnerWorkspace(bindings, context, threadId, false, authorize),
     connect: (context, { threadId }) =>
-      openRunnerWorkspace(context, threadId, true),
+      openRunnerWorkspace(bindings, context, threadId, true),
     async release(context, { threadId }, mode) {
-      const bindings = env as Bindings;
       const machineId = machineOf(context);
       try {
         if (mode === "destroy") {
@@ -325,7 +335,6 @@ export const runnerExecutionProvider: ExecutionProvider = {
   },
   residentDaemon: {
     async install(context, _handle, input) {
-      const bindings = env as Bindings;
       const machineId = machineOf(context);
       const request = (credential: DaemonCredential | undefined) =>
         runnerCall<{ readonly status: "running" | "credential-required" }>(
@@ -349,4 +358,4 @@ export const runnerExecutionProvider: ExecutionProvider = {
       return {};
     },
   },
-};
+});

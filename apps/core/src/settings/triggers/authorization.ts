@@ -199,7 +199,7 @@ export const authorizeTrigger = Effect.fn("authorizeTrigger")(function* (
         ? (install.code.triggers ?? []).some(
             ({ name }) => name === trigger.capabilityName,
           )
-        : install.code.permissions.events.some(
+        : install.code.permissions.hooks.some(
             (event) => event === trigger.event,
           );
     if (!handles) return yield* refuse(db, trigger);

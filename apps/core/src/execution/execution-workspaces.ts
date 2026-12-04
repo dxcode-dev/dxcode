@@ -7,12 +7,20 @@ import {
   type ExecutionProviderId,
   type ExecutionWorkspaces as ExecutionWorkspacesShape,
 } from "../plugins/execution/provider.js";
+import {
+  SourceControl,
+  type SourceControlShape,
+  sourceControlOf,
+} from "../source-control/source-control.js";
 import { makeExecutionActivation } from "./activation.js";
 import { registeredOrbBilling } from "./orb-billing-registration.js";
-import { executionProviders, orbProviderConnectors } from "./orb-providers.js";
+import {
+  executionProvidersFor,
+  orbProviderConnectorsFor,
+} from "./orb-providers.js";
 
 export type { ExecutionWorkspacesShape };
-export { executionProviders };
+export { executionProvidersFor };
 
 /**
  * The Thread workspaces service: every Thread's Orb, through the provider
@@ -35,21 +43,37 @@ export class ExecutionWorkspaces extends Context.Service<
     bindings: Bindings,
     providers: Readonly<
       Partial<Record<ExecutionProviderId, ExecutionProvider>>
-    > = executionProviders,
-  ): Layer.Layer<ExecutionWorkspaces> =>
-    Layer.succeed(
+    > = executionProvidersFor(bindings),
+  ): Layer.Layer<ExecutionWorkspaces> => {
+    let activationSourceControl: SourceControlShape | undefined;
+    return Layer.succeed(
       ExecutionWorkspaces,
       ExecutionWorkspaces.of(
         composeExecutionWorkspaces(
           bindings,
           providers,
-          makeExecutionActivation({ orbBilling: registeredOrbBilling }),
+          makeExecutionActivation(
+            { orbBilling: registeredOrbBilling },
+            {
+              bindings,
+              // Built on first use, once per service, from the same
+              // bindings: activation reads the deployment's source control.
+              sourceControl: () => {
+                activationSourceControl ??= sourceControlOf(
+                  SourceControl.fromEnv(bindings),
+                );
+                return activationSourceControl;
+              },
+            },
+          ),
           undefined,
           undefined,
-          (providerId) => orbProviderConnectors[providerId] !== undefined,
+          (providerId) =>
+            orbProviderConnectorsFor(bindings)[providerId] !== undefined,
         ),
       ),
     );
+  };
 }
 
 /** The service as code receives it: built once where its work starts. */

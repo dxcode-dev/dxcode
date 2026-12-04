@@ -262,15 +262,28 @@ import type { Bindings } from "../http/types.js";
 import { composeExecutionWorkspaces } from "../plugins/execution/provider.js";
 import { FIRST_PARTY_PLUGINS } from "../plugins/registry.js";
 import {
+  SourceControl,
+  sourceControlOf,
+} from "../source-control/source-control.js";
+import {
   makeExecutionActivation,
   withCommandActivity,
   withThreadChanges,
 } from "./activation.js";
 import {
   ExecutionWorkspaces as ExecutionWorkspacesService,
-  executionProviders,
+  executionProvidersFor,
   executionWorkspacesOf,
 } from "./execution-workspaces.js";
+
+/** What activation is handed: the mocked Worker env and its source control. */
+const testDeployment = {
+  bindings: mocks.workerEnv as unknown as Bindings,
+  sourceControl: () =>
+    sourceControlOf(
+      SourceControl.fromEnv(mocks.workerEnv as unknown as Bindings),
+    ),
+};
 
 // The service as the Worker builds it where it starts, from its env.
 const ExecutionWorkspaces = executionWorkspacesOf(
@@ -304,7 +317,9 @@ beforeEach(() => {
 
 it("implements exactly the resident daemon each registered Execution provider claims", () => {
   const execution = FIRST_PARTY_PLUGINS.find(({ id }) => id === "execution");
-  for (const [providerId, implementation] of Object.entries(executionProviders))
+  for (const [providerId, implementation] of Object.entries(
+    executionProvidersFor(mocks.workerEnv),
+  ))
     expect(
       execution?.providers
         .find(({ id }) => id === providerId)
@@ -608,10 +623,10 @@ describe("read-only Orb recovery", () => {
     const fake = provider([handle(true), handle(false)], recover);
 
     await expect(
-      makeExecutionActivation()({ workspace: fake.workspace }).activate(
-        context,
-        { id: threadId },
-      ),
+      makeExecutionActivation(
+        {},
+        testDeployment,
+      )({ workspace: fake.workspace }).activate(context, { id: threadId }),
     ).resolves.toBeDefined();
 
     expect(recover).toHaveBeenCalledOnce();
@@ -662,10 +677,10 @@ describe("read-only Orb recovery", () => {
       );
 
       await expect(
-        makeExecutionActivation()({ workspace: fake.workspace }).activate(
-          context,
-          { id: threadId },
-        ),
+        makeExecutionActivation(
+          {},
+          testDeployment,
+        )({ workspace: fake.workspace }).activate(context, { id: threadId }),
       ).resolves.toBeDefined();
 
       expect(recover).toHaveBeenCalledOnce();
@@ -681,10 +696,10 @@ describe("read-only Orb recovery", () => {
     const fake = provider([handle(true, true), restarted], recover);
 
     await expect(
-      makeExecutionActivation()({ workspace: fake.workspace }).activate(
-        context,
-        { id: threadId },
-      ),
+      makeExecutionActivation(
+        {},
+        testDeployment,
+      )({ workspace: fake.workspace }).activate(context, { id: threadId }),
     ).resolves.toBeDefined();
 
     expect(recover).toHaveBeenCalledWith(
@@ -709,7 +724,10 @@ describe("read-only Orb recovery", () => {
     const recover = vi.fn(async () => ({ files: "unsaved" as const }));
     const fake = provider([handle(true)], recover);
 
-    const cause = await makeExecutionActivation()({ workspace: fake.workspace })
+    const cause = await makeExecutionActivation(
+      {},
+      testDeployment,
+    )({ workspace: fake.workspace })
       .activate(context, { id: threadId })
       .catch((error: unknown) => error);
 
@@ -735,7 +753,10 @@ describe("read-only Orb recovery", () => {
     }));
     const fake = provider([handle(true), handle(true)], recover);
 
-    const cause = await makeExecutionActivation()({ workspace: fake.workspace })
+    const cause = await makeExecutionActivation(
+      {},
+      testDeployment,
+    )({ workspace: fake.workspace })
       .activate(context, { id: threadId })
       .catch((error: unknown) => error);
 
@@ -753,7 +774,10 @@ describe("read-only Orb recovery", () => {
 
   it("says why, without a restart, when the Orb's provider cannot restart it or the restart fails", async () => {
     const unsupported = provider([handle(true)]);
-    const first = await makeExecutionActivation()({
+    const first = await makeExecutionActivation(
+      {},
+      testDeployment,
+    )({
       workspace: unsupported.workspace,
     })
       .activate(context, {
@@ -768,7 +792,10 @@ describe("read-only Orb recovery", () => {
     const failing = provider([handle(true)], async () => {
       throw new Error("container object reset");
     });
-    const second = await makeExecutionActivation()({
+    const second = await makeExecutionActivation(
+      {},
+      testDeployment,
+    )({
       workspace: failing.workspace,
     })
       .activate(context, {
@@ -866,7 +893,10 @@ describe("unresponsive Orb recovery (#1584)", () => {
         } = {
       settled: false,
     };
-    void makeExecutionActivation()({ workspace: fake.workspace })
+    void makeExecutionActivation(
+      {},
+      testDeployment,
+    )({ workspace: fake.workspace })
       .activate(context, { id: threadId })
       .then(
         (value) => {
@@ -1529,8 +1559,8 @@ describe("execution workspace admission", () => {
     });
     const workspaces = composeExecutionWorkspaces(
       mocks.workerEnv,
-      executionProviders,
-      makeExecutionActivation({ prepared }),
+      executionProvidersFor(mocks.workerEnv),
+      makeExecutionActivation({ prepared }, testDeployment),
     );
 
     await expect(

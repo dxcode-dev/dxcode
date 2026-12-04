@@ -1,5 +1,3 @@
-import { env } from "cloudflare:workers";
-import type { Bindings } from "../../http/types.js";
 import type {
   ExecutionResidentDaemonProvider,
   ExecutionWorkspaceHandle,
@@ -7,6 +5,7 @@ import type {
 import { atDaemonInstallationStage } from "../activation.js";
 import { type DaemonGuest, ensureDaemonInGuest } from "./daemon-installer.js";
 import {
+  type DaemonReleaseBindings,
   loadDaemonRelease,
   loadDaemonReleaseMetadata,
 } from "./daemon-release.js";
@@ -21,13 +20,13 @@ export interface DaemonGuestHandle extends ExecutionWorkspaceHandle {
  * (deploy/orb): the guest installer puts dxd in place and `dx-orb-init`
  * supervises it, so the bootstrap needs no root and no provider API beyond
  * commands and file writes. Every provider whose guest runs the Orb can
- * use it as is.
+ * use it as is, handing it the bindings it was built with.
  */
-export const guestResidentDaemon = <
-  Handle extends DaemonGuestHandle,
->(): ExecutionResidentDaemonProvider<Handle> => ({
+export const guestResidentDaemon = <Handle extends DaemonGuestHandle>(
+  /** Where the dxd release is: the provider's bindings, handed in. */
+  bindings: DaemonReleaseBindings,
+): ExecutionResidentDaemonProvider<Handle> => ({
   async install(_context, handle, input) {
-    const bindings = env as Bindings;
     const release = await atDaemonInstallationStage(
       "release",
       loadDaemonReleaseMetadata(bindings),

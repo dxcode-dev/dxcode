@@ -168,10 +168,7 @@ export const activateSourceWorkspace = async (
  * is merely unauthenticated.
  */
 export const ensureProviderClis = async (
-  sourceControl: Pick<
-    SourceControlShape,
-    "cli" | "connectedClis" | "threadOwner"
-  >,
+  sourceControl: Pick<SourceControlShape, "cli" | "connectedClis">,
   threadId: string,
   sandbox: {
     readonly commands: {
@@ -184,12 +181,8 @@ export const ensureProviderClis = async (
       ) => Promise<{ readonly exitCode?: number; readonly stderr?: string }>;
     };
   },
-  // Activation reads it beside the workspace open.
-  connected: Promise<ReadonlyArray<string>> = sourceControl
-    .threadOwner(threadId)
-    .then((owner) =>
-      owner === undefined ? [] : sourceControl.connectedClis(owner),
-    ),
+  // Activation reads it beside the workspace open, from the owner it holds.
+  connected: Promise<ReadonlyArray<string>>,
 ) => {
   let providers: ReadonlyArray<string>;
   try {

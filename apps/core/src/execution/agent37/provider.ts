@@ -1,4 +1,3 @@
-import { env } from "cloudflare:workers";
 import { type Agent37RunnerProfileConfiguration, ThreadId } from "@dx/domain";
 import { Config, ConfigProvider, Effect, Redacted, Schema } from "effect";
 import type { Bindings } from "../../http/types.js";
@@ -14,6 +13,7 @@ import {
   openClaimedSandbox,
   removeStraySandboxes,
 } from "../claimed-sandbox.js";
+import type { DaemonReleaseBindings } from "../guest/daemon-release.js";
 import { orbGuest, orbGuestSandbox } from "../guest/orb-guest-client.js";
 import {
   type DaemonGuestHandle,
@@ -79,7 +79,17 @@ const InactivityMs = Schema.Finite.check(
   Schema.isBetween({ minimum: MIN_INACTIVITY_MS, maximum: MAX_INACTIVITY_MS }),
 );
 
-const inactivityMs = (bindings: Bindings) =>
+/**
+ * What the Agent37 provider reads from the deployment's bindings. It is handed
+ * them where the Thread workspaces service is built (ExecutionWorkspaces.fromEnv).
+ */
+export type Agent37Bindings = Pick<
+  Bindings,
+  "DB" | "DX_WORKSPACE_INACTIVITY_MS"
+> &
+  DaemonReleaseBindings;
+
+const inactivityMs = (bindings: Agent37Bindings) =>
   Effect.runPromise(
     Config.Number("DX_WORKSPACE_INACTIVITY_MS")
       .pipe(Config.withDefault(DEFAULT_WORKSPACE_INACTIVITY_MS))
@@ -253,6 +263,7 @@ const openAgent37Workspace = async (
   threadId: string,
   send: typeof fetch | undefined,
   options: {
+    readonly bindings: Agent37Bindings;
     readonly existingOnly: boolean;
     readonly authorize: () => Promise<void>;
     readonly observeResidency?: (
@@ -260,7 +271,7 @@ const openAgent37Workspace = async (
     ) => void | Promise<void>;
   },
 ): Promise<DaemonGuestHandle> => {
-  const bindings = env as Bindings;
+  const { bindings } = options;
   const profile = agent37Profile(context.profile);
   const api = apiFor(context, send);
   const idleMs =
@@ -396,12 +407,14 @@ export const pauseIdleAgent37Instance = async (
  * there. Archiving sleeps it, the next activation starts it, and
  * destroying deletes it.
  */
-export const makeAgent37ExecutionProvider = (
-  options: { readonly fetch?: typeof fetch } = {},
-): ExecutionProvider<DaemonGuestHandle> => ({
+export const makeAgent37ExecutionProvider = (options: {
+  readonly bindings: Agent37Bindings;
+  readonly fetch?: typeof fetch;
+}): ExecutionProvider<DaemonGuestHandle> => ({
   workspace: {
     create: (context, { threadId }, open) =>
       openAgent37Workspace(context, threadId, options.fetch, {
+        bindings: options.bindings,
         existingOnly: false,
         authorize: open.authorize,
         ...(open.observeResidency === undefined
@@ -410,12 +423,13 @@ export const makeAgent37ExecutionProvider = (
       }),
     connect: (context, { threadId }, open) =>
       openAgent37Workspace(context, threadId, options.fetch, {
+        bindings: options.bindings,
         existingOnly: true,
         authorize: open.authorize,
       }),
     async release(context, { threadId }, mode) {
       agent37Profile(context.profile);
-      const bindings = env as Bindings;
+      const { bindings } = options;
       const db = await Effect.runPromise(decodeD1Binding(bindings.DB));
       const records = executionWorkspaceRecords(db, AGENT37);
       const record = await records.read(threadId);
@@ -439,7 +453,5 @@ export const makeAgent37ExecutionProvider = (
       await records.markLost(threadId);
     },
   },
-  residentDaemon: guestResidentDaemon(),
+  residentDaemon: guestResidentDaemon(options.bindings),
 });
-
-export const agent37ExecutionProvider = makeAgent37ExecutionProvider();

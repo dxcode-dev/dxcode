@@ -24,6 +24,7 @@ import {
   PLUGIN_CODE_EVENTS,
   PLUGIN_CODE_THREAD_GRANTS,
   PLUGIN_CODE_UI_GRANTS,
+  PLUGIN_HOOKS_OLD_KEY,
   PLUGIN_HOST_KINDS,
   PLUGIN_SERVICE_APP_PATH,
   PluginAgentMode,
@@ -37,6 +38,7 @@ import {
   PluginCodeSetting,
   type PluginDataViewEntry,
   PluginDirectTrigger,
+  type PluginEventDeclaration,
   type PluginExport,
   type PluginHostKind,
   PluginMcpPreset,
@@ -48,6 +50,7 @@ import {
   RESERVED_CHANNEL_KINDS,
   RETIRED_PLUGIN_UI_GRANT,
 } from "@dx/domain";
+import { DX_EVENT_EMITTER, PLUGIN_EVENT_NAMES } from "@dxcode/plugin-api";
 import { Effect, Option, Schema } from "effect";
 import { lucideIconExists } from "../../../plugins/icons/icons.js";
 import { everyMs, parseCron } from "../../../plugins/services/schedule-spec.js";
@@ -58,6 +61,7 @@ import {
   skipUnknownFields,
 } from "./bundle-reader.js";
 import { readDxDataViews } from "./dx-data-views.js";
+import { readDxEvents, readDxSubscriptions } from "./dx-events.js";
 import { readDxCallTargets, readDxExports } from "./dx-views.js";
 import {
   type PluginIconFile,
@@ -92,6 +96,8 @@ const blockFields = new Set([
   "panes",
   "views",
   "exports",
+  "events",
+  "subscribes",
   "service",
   "schedules",
   "listeners",
@@ -110,7 +116,9 @@ export const CONTRIBUTES_BUNDLED_ONLY =
   "Dock links, top-level pages, Thread panels drawn by dx, link previews, and artifact kinds come only from plugins built into dx for now. Show a screen with views instead.";
 
 const permissionFields = new Set([
-  "events",
+  "hooks",
+  // The hook list's name before 2026-12-03, read as `hooks`.
+  PLUGIN_HOOKS_OLD_KEY,
   "network",
   "secrets",
   "tools",
@@ -195,6 +203,9 @@ export interface ReadPluginCode {
   readonly viewFiles?: ReadonlyArray<PluginCodeModule>;
   /** Functions other plugins may call. */
   readonly exports?: ReadonlyArray<PluginExport>;
+  /** Events its code emits, and events of other plugins it hears. */
+  readonly events?: ReadonlyArray<PluginEventDeclaration>;
+  readonly subscribes?: ReadonlyArray<string>;
   /** Direct triggers dx makes with the install. */
   readonly triggers?: ReadonlyArray<PluginDirectTrigger>;
   /** Channels it delivers dx's notifications on. */
@@ -413,7 +424,27 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
         `${label}.permissions.${field}`,
         "dx does not grant this permission yet; ignored.",
       );
-  const events = stringList(rawPermissions.events);
+  if (
+    rawPermissions.hooks !== undefined &&
+    rawPermissions[PLUGIN_HOOKS_OLD_KEY] !== undefined
+  )
+    return off(
+      `permissions lists hooks twice: keep hooks and remove ${PLUGIN_HOOKS_OLD_KEY}, its name before 2026-12-03.`,
+    );
+  // A manifest written before the rename names the list `events`. A hook
+  // that became one of dx's events is heard as its subscription.
+  const listed = stringList(
+    rawPermissions.hooks ?? rawPermissions[PLUGIN_HOOKS_OLD_KEY],
+  );
+  const movedHooks = (listed ?? []).filter((hook) =>
+    (PLUGIN_EVENT_NAMES as ReadonlyArray<string>).includes(hook),
+  );
+  const hooks = listed?.filter((hook) => !movedHooks.includes(hook));
+  for (const hook of movedHooks)
+    folder.skip(
+      `${label}.permissions.hooks`,
+      `${hook} is one of dx's events now; dx reads it as subscribes: ["${DX_EVENT_EMITTER}:${hook}"]. Write that instead.`,
+    );
   const network = stringList(rawPermissions.network);
   const secrets = stringList(rawPermissions.secrets);
   const tools = stringList(rawPermissions.tools);
@@ -424,19 +455,19 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
   const models = stringList(rawPermissions.models);
   if (
     models === undefined ||
-    events === undefined ||
+    hooks === undefined ||
     network === undefined ||
     secrets === undefined ||
     tools === undefined ||
     ui === undefined
   )
     return off("Each permission list must be a list of text.");
-  const unknownEvents = events.filter(
-    (event) => !(PLUGIN_CODE_EVENTS as ReadonlyArray<string>).includes(event),
+  const unknownHooks = hooks.filter(
+    (hook) => !(PLUGIN_CODE_EVENTS as ReadonlyArray<string>).includes(hook),
   );
-  if (unknownEvents.length > 0)
+  if (unknownHooks.length > 0)
     return off(
-      `dx has no event named ${unknownEvents.join(", ")}. Events: ${PLUGIN_CODE_EVENTS.join(", ")}.`,
+      `dx has no hook named ${unknownHooks.join(", ")}. Hooks: ${PLUGIN_CODE_EVENTS.join(", ")}.`,
     );
   const unknownUi = ui.filter(
     (grant) =>
@@ -541,7 +572,7 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
     ...(rawPermissions.notifications === true ? ASK_SENDER_EVENTS : []),
   ];
   const permissions = Schema.decodeUnknownOption(PluginCodePermissions)({
-    events: [...new Set([...events, ...implied])],
+    hooks: [...new Set([...hooks, ...implied])],
     network: [...new Set(network.map((host) => host.toLowerCase()))],
     secrets: [...new Set(secrets)],
     tools: [...new Set(tools)],
@@ -569,9 +600,9 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
 
   // Events, `tool.call` gates among them, run in function code or the
   // Thread's Orb; a service may sleep, so it never answers one.
-  if (serviceOnly && permissions.value.events.length > 0)
+  if (serviceOnly && permissions.value.hooks.length > 0)
     return off(
-      `A program on a plugin Orb does not handle events (${permissions.value.events.join(", ")}): its Orb may be asleep when one fires. Handle them in function code (entry) and call the program from there.`,
+      `A program on a plugin Orb does not handle hooks (${permissions.value.hooks.join(", ")}): its Orb may be asleep when one fires. Handle them in function code (entry) and call the program from there.`,
     );
 
   const rawSettings = block.settings ?? [];
@@ -775,6 +806,27 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
     folder.skip(`${label}.${path}`, reason),
   );
   if (!exported.ok) return off(exported.reason);
+  // ─── Events between plugins ───
+  const events = readDxEvents(block.events);
+  if (!events.ok) return off(events.reason);
+  const read = readDxSubscriptions(block.subscribes);
+  if (!read.ok) return off(read.reason);
+  const subscribes = {
+    value: [
+      ...new Set([
+        ...read.value,
+        ...movedHooks.map((hook) => `${DX_EVENT_EMITTER}:${hook}`),
+      ]),
+    ],
+  };
+  if (
+    subscribes.value.length > 0 &&
+    entry === undefined &&
+    !(service?.ok === true && service.value.service !== undefined)
+  )
+    return off(
+      "subscribes needs code that hears the events: an entry module, or a program.",
+    );
   // ─── Direct triggers ───
   const triggers = readDirectTriggers(
     block.triggers,
@@ -816,6 +868,10 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
       settings,
       ...(agentModes.length === 0 ? {} : { agentModes }),
       ...(exported.value === undefined ? {} : { exports: exported.value }),
+      ...(events.value.length === 0 ? {} : { events: events.value }),
+      ...(subscribes.value.length === 0
+        ? {}
+        : { subscribes: subscribes.value }),
       // A draft's views draw in its Thread's panel; their files stay with
       // the draft in the Thread's own object.
       ...(dataViews.length === 0
@@ -873,6 +929,8 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
       ? {}
       : { dataViews, viewFiles: dataViewsRead?.files ?? [] }),
     ...(exported.value === undefined ? {} : { exports: exported.value }),
+    ...(events.value.length === 0 ? {} : { events: events.value }),
+    ...(subscribes.value.length === 0 ? {} : { subscribes: subscribes.value }),
     ...(triggers.value.length === 0 ? {} : { triggers: triggers.value }),
     ...(channels.value.length === 0 ? {} : { channels: channels.value }),
     modules,

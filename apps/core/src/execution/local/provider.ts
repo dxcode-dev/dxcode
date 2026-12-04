@@ -1,8 +1,6 @@
-import { env } from "cloudflare:workers";
 import { SourceControlProviderFailure } from "@dx/domain";
 import type { Sandbox } from "@flue/runtime";
 import { Effect, Redacted } from "effect";
-import type { Bindings } from "../../http/types.js";
 import type {
   DaemonCredential,
   ExecutionProvider,
@@ -13,7 +11,11 @@ import {
   createSourceWorkspaceProgram,
   type SourceWorkspaceProgramConfiguration,
 } from "../../source-control/workspace-assets.js";
-import { localSandboxFactory, requestLocalRuntime } from "./adapter.js";
+import {
+  type LocalRuntimeBindings,
+  localSandboxFactory,
+  requestLocalRuntime,
+} from "./adapter.js";
 
 const localSourceRuntimeBroker = SourceRuntimeBroker.of({
   withCommandEnvironment: () =>
@@ -26,7 +28,10 @@ const localSourceRuntimeBroker = SourceRuntimeBroker.of({
 });
 
 /** The local runtime prepares source against its own fixture remote. */
-const localSourceRuntime = async (bindings: Bindings, threadId: string) => ({
+const localSourceRuntime = async (
+  bindings: LocalRuntimeBindings,
+  threadId: string,
+) => ({
   broker: localSourceRuntimeBroker,
   verifyAssets: () => Effect.succeed({ assets: "stale" as const }),
   program: createSourceWorkspaceProgram(
@@ -65,12 +70,12 @@ const localGuest = (sandbox: Sandbox) => ({
 });
 
 const openLocalWorkspace = async (
+  bindings: LocalRuntimeBindings,
   threadId: string,
   existingOnly: boolean,
   authorize?: () => Promise<void>,
 ): Promise<ExecutionWorkspaceHandle> => {
   await authorize?.();
-  const bindings = env as Bindings;
   const sandbox = await localSandboxFactory(
     bindings,
     existingOnly,
@@ -92,14 +97,19 @@ const openLocalWorkspace = async (
  * no delete operation either, so destroying also only stops the daemon and
  * the development workspace directory stays.
  */
-export const localExecutionProvider: ExecutionProvider = {
+export const makeLocalExecutionProvider = ({
+  bindings,
+}: {
+  readonly bindings: LocalRuntimeBindings;
+}): ExecutionProvider => ({
   workspace: {
     create: (_context, { threadId }, { authorize }) =>
-      openLocalWorkspace(threadId, false, authorize),
-    connect: (_context, { threadId }) => openLocalWorkspace(threadId, true),
+      openLocalWorkspace(bindings, threadId, false, authorize),
+    connect: (_context, { threadId }) =>
+      openLocalWorkspace(bindings, threadId, true),
     async release(_context, { threadId }, mode) {
       await requestLocalRuntime(
-        env as Bindings,
+        bindings,
         threadId,
         mode === "destroy" ? "destroy" : "pause",
         { existingOnly: true },
@@ -111,7 +121,7 @@ export const localExecutionProvider: ExecutionProvider = {
       const request = (credential: DaemonCredential | undefined) =>
         requestLocalRuntime<{
           readonly status: "running" | "credential-required";
-        }>(env as Bindings, input.threadId, "daemon", {
+        }>(bindings, input.threadId, "daemon", {
           existingOnly: true,
           endpoint: input.endpoint,
           ...(credential === undefined
@@ -126,4 +136,4 @@ export const localExecutionProvider: ExecutionProvider = {
       return {};
     },
   },
-};
+});

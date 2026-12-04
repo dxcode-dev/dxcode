@@ -511,3 +511,10 @@ export const openRefusalText = (failure: ThreadOpenRefusal) => {
   ).data?.message;
   return `HTTP ${reply.status}${typeof message === "string" ? `: ${message}` : ""}`;
 };
+
+export {
+  forActiveThread,
+  nativeGitCredentialFor,
+  sourceThreadOf,
+  threadActive,
+} from "./source-thread.js";

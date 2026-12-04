@@ -1,4 +1,3 @@
-import { env } from "cloudflare:workers";
 import type { E2BRunnerProfileConfiguration } from "@dx/domain";
 import { FlueError } from "@flue/runtime";
 import type { Sandbox as E2BSandbox } from "e2b";
@@ -31,13 +30,17 @@ import {
   ensureDaemonInGuest,
 } from "../guest/daemon-installer.js";
 import {
+  type DaemonReleaseBindings,
   loadDaemonRelease,
   loadDaemonReleaseMetadata,
 } from "../guest/daemon-release.js";
 import { parseE2BApiUrl } from "./account.js";
 import { e2b } from "./adapter.js";
 import { prefetchGuestBinaries } from "./guest-prefetch.js";
-import { loadE2BWorkspaceSettings } from "./requirements.js";
+import {
+  type E2BSettingsBindings,
+  loadE2BWorkspaceSettings,
+} from "./requirements.js";
 import {
   connectExistingExecutionWorkspace,
   destroyExecutionWorkspace,
@@ -68,8 +71,17 @@ const e2bProfile = (
 };
 
 /** E2B requirements for one operation, with the context's account key. */
+/**
+ * What the E2B provider reads from the deployment's bindings: its workspace
+ * records, its E2B configuration and key, and the dxd release. It is handed
+ * them where the Thread workspaces service is built (ExecutionWorkspaces.fromEnv).
+ */
+export type E2BBindings = Pick<Bindings, "DB" | "E2B_API_KEY"> &
+  E2BSettingsBindings &
+  DaemonReleaseBindings;
+
 const e2bRequirements = async (
-  bindings: Bindings,
+  bindings: E2BBindings,
   context: ExecutionContext,
 ) => {
   const profile = e2bProfile(context.profile);
@@ -233,6 +245,7 @@ const openE2BWorkspace = async (
   context: ExecutionContext,
   threadId: string,
   options: {
+    readonly bindings: E2BBindings;
     readonly existingOnly: boolean;
     readonly authorize: () => Promise<void>;
     readonly observeResidency?: Parameters<
@@ -240,7 +253,7 @@ const openE2BWorkspace = async (
     >[0]["observeResidency"];
   },
 ): Promise<E2BWorkspaceHandle> => {
-  const bindings = env as Bindings;
+  const { bindings } = options;
   const timing = stepTiming(executionWorkspaceLogger, "e2b_open_timing", {
     threadId,
     existingOnly: options.existingOnly,
@@ -402,6 +415,7 @@ const resolversFor = (api: E2BResolverApi | undefined): E2BResolvers =>
  * archiving pauses the sandbox without its memory, and destroying kills it. Tests pass a fake control-plane API.
  */
 export const makeE2BExecutionProvider = (
+  settings: { readonly bindings: E2BBindings },
   api?: E2BResolverApi,
 ): ExecutionProvider<E2BWorkspaceHandle> => {
   let memoized: E2BResolvers | undefined;
@@ -413,6 +427,7 @@ export const makeE2BExecutionProvider = (
     workspace: {
       create: (context, { threadId }, options) =>
         openE2BWorkspace(resolvers(), context, threadId, {
+          bindings: settings.bindings,
           existingOnly: false,
           authorize: options.authorize,
           observeResidency: options.observeResidency,
@@ -421,11 +436,12 @@ export const makeE2BExecutionProvider = (
       connectAuthorizes: true,
       connect: (context, { threadId }, options) =>
         openE2BWorkspace(resolvers(), context, threadId, {
+          bindings: settings.bindings,
           existingOnly: true,
           authorize: options.authorize,
         }),
       async release(context, { threadId }, mode) {
-        const bindings = env as Bindings;
+        const { bindings } = settings;
         const { requirements } = await e2bRequirements(bindings, context);
         const db = await Effect.runPromise(decodeD1Binding(bindings.DB));
         const options = {
@@ -447,7 +463,7 @@ export const makeE2BExecutionProvider = (
     },
     residentDaemon: {
       async install(_context, handle, input) {
-        const bindings = env as Bindings;
+        const { bindings } = settings;
         const release = await atDaemonInstallationStage(
           "release",
           loadDaemonReleaseMetadata(bindings),
@@ -478,5 +494,3 @@ export const makeE2BExecutionProvider = (
     },
   };
 };
-
-export const e2bExecutionProvider = makeE2BExecutionProvider();

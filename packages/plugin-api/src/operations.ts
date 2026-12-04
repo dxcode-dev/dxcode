@@ -783,7 +783,7 @@ export const PLUGIN_OPERATIONS = {
   "plugins.call": defineOperation({
     ...experimental,
     summary:
-      "Calls a function another plugin exposed, when permissions.plugins lists it. The callee runs with its own permissions, settings, and secrets, and its time counts against this call's own limit.",
+      "Calls a function another plugin exposed, when permissions.plugins lists it. Arguments that do not fit the export's declared `input` schema are refused before it runs; an answer outside its `output` still comes back, and dx audits the mismatch. The callee runs with its own permissions, settings, and secrets, and its time counts against this call's own limit.",
     form: "custom",
     input: Struct({
       plugin: Str,
@@ -812,6 +812,7 @@ export const PLUGIN_OPERATIONS = {
     },
     refusals: [
       "not_granted",
+      "bad_input",
       "too_deep",
       "not_found",
       "timed_out",
@@ -819,6 +820,74 @@ export const PLUGIN_OPERATIONS = {
       "call_ended",
     ],
     limits: PLUGIN_LIMITS["plugins.call"],
+  }),
+
+  "events.emit": defineOperation({
+    since: 2,
+    stability: "experimental",
+    summary:
+      "Tells the other plugins of this install's owner that something happened: an event the manifest declares under `events`, with `data` that fits its `schema`. dx keeps it in an outbox and answers at once; each install of the same workspace (a workspace install) or the same person (a personal install) that lists `<plugin>:<name>` in `subscribes` hears it later, at least once, in no set order, as itself. " +
+      `The same \`key\` again within ${PLUGIN_LIMITS["events.emit"].keyDays} days is \`repeated\` and reaches no one. ` +
+      "An emit inside a handler of another event joins that event's chain: a plugin already in it, or a chain of " +
+      `${PLUGIN_LIMITS["events.emit"].depth}, is refused \`too_deep\`.`,
+    form: "derived",
+    input: Struct({
+      name: textOfAtMost(
+        PLUGIN_LIMITS["events.emit"].nameChars,
+        "An event the manifest declares under `events`, such as `alert.raised`.",
+      ),
+      data: described(
+        Json,
+        `What happened, as JSON that fits the event's declared \`schema\`; at most ${PLUGIN_LIMITS["events.emit"].dataBytes.toLocaleString("en-US")} bytes.`,
+      ),
+      key: textOfAtMost(
+        PLUGIN_LIMITS["events.emit"].keyChars,
+        "Names this occurrence, unique for the event's name, such as `raised.<issue>`: a retry with the same key sends nothing new.",
+      ).check(Schema.isMinLength(1)),
+    }),
+    output: Struct({
+      eventId: described(
+        Str,
+        "The event's id, which each subscriber receives as `event.id`.",
+      ),
+      repeated: described(
+        Bool,
+        "An event of this name with this key was emitted before; nothing new was sent.",
+      ),
+      subscribers: described(
+        Num,
+        "How many installs of this workspace or person subscribe and will hear it; 0 for a repeat.",
+      ),
+    }),
+    args: [{ name: "options", as: "fields" }],
+    grant: "events",
+    permission: "events",
+    runtimes: ["worker", "quickjs", "orb", "program"],
+    review: REVIEW.events,
+    audit: { action: "event.emit", target: "name" },
+    rates: [
+      {
+        rate: "event-emits",
+        max: PLUGIN_LIMITS["events.emit"].perHour,
+        windowMs: HOUR,
+        by: "install",
+        keep: (output) =>
+          (output as { readonly repeated?: unknown } | undefined)?.repeated !==
+          true,
+        refusal: (most) => `A plugin emits at most ${most} events an hour.`,
+      },
+    ],
+    refusals: [
+      "not_granted",
+      "wrong_context",
+      "bad_input",
+      "too_large",
+      "too_deep",
+      "rate_limited",
+      "unavailable",
+      "call_ended",
+    ],
+    limits: PLUGIN_LIMITS["events.emit"],
   }),
 
   // ─── Agents ───

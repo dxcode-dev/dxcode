@@ -1,4 +1,3 @@
-import { env } from "cloudflare:workers";
 import { type BoatRunnerProfileConfiguration, ThreadId } from "@dx/domain";
 import { Config, ConfigProvider, Effect, Redacted, Schema } from "effect";
 import type { Bindings } from "../../http/types.js";
@@ -10,6 +9,7 @@ import type {
 } from "../../plugins/execution/provider.js";
 import { assertThreadLifecycleState } from "../activation.js";
 import { DEFAULT_WORKSPACE_INACTIVITY_MS } from "../activity.js";
+import type { DaemonReleaseBindings } from "../guest/daemon-release.js";
 import { orbGuest, orbGuestSandbox } from "../guest/orb-guest-client.js";
 import {
   type DaemonGuestHandle,
@@ -72,7 +72,14 @@ const InactivityMs = Schema.Finite.check(
   Schema.isBetween({ minimum: MIN_INACTIVITY_MS, maximum: MAX_INACTIVITY_MS }),
 );
 
-const inactivityMs = (bindings: Bindings) =>
+/**
+ * What the Boat provider reads from the deployment's bindings. It is handed
+ * them where the Thread workspaces service is built (ExecutionWorkspaces.fromEnv).
+ */
+export type BoatBindings = Pick<Bindings, "DB" | "DX_WORKSPACE_INACTIVITY_MS"> &
+  DaemonReleaseBindings;
+
+const inactivityMs = (bindings: BoatBindings) =>
   Effect.runPromise(
     Config.Number("DX_WORKSPACE_INACTIVITY_MS")
       .pipe(Config.withDefault(DEFAULT_WORKSPACE_INACTIVITY_MS))
@@ -207,6 +214,7 @@ const openBoatWorkspace = async (
   threadId: string,
   send: typeof fetch | undefined,
   options: {
+    readonly bindings: BoatBindings;
     readonly existingOnly: boolean;
     readonly authorize: () => Promise<void>;
     readonly observeResidency?: (
@@ -214,7 +222,7 @@ const openBoatWorkspace = async (
     ) => void | Promise<void>;
   },
 ): Promise<DaemonGuestHandle> => {
-  const bindings = env as Bindings;
+  const { bindings } = options;
   const profile = boatProfile(context.profile);
   const api = apiFor(context, send);
   const idleMs =
@@ -302,12 +310,14 @@ const reconnect = async (
  * 14 days), and the next activation resumes it on a new machine, where
  * systemd starts the Orb's dx-orb-init again. Destroying deletes it.
  */
-export const makeBoatExecutionProvider = (
-  options: { readonly fetch?: typeof fetch } = {},
-): ExecutionProvider<DaemonGuestHandle> => ({
+export const makeBoatExecutionProvider = (options: {
+  readonly bindings: BoatBindings;
+  readonly fetch?: typeof fetch;
+}): ExecutionProvider<DaemonGuestHandle> => ({
   workspace: {
     create: (context, { threadId }, open) =>
       openBoatWorkspace(context, threadId, options.fetch, {
+        bindings: options.bindings,
         existingOnly: false,
         authorize: open.authorize,
         ...(open.observeResidency === undefined
@@ -316,12 +326,13 @@ export const makeBoatExecutionProvider = (
       }),
     connect: (context, { threadId }, open) =>
       openBoatWorkspace(context, threadId, options.fetch, {
+        bindings: options.bindings,
         existingOnly: true,
         authorize: open.authorize,
       }),
     async release(context, { threadId }, mode) {
       boatProfile(context.profile);
-      const bindings = env as Bindings;
+      const { bindings } = options;
       const db = await Effect.runPromise(decodeD1Binding(bindings.DB));
       const records = executionWorkspaceRecords(db, BOAT);
       const record = await records.read(threadId);
@@ -358,7 +369,5 @@ export const makeBoatExecutionProvider = (
       await records.markLost(threadId);
     },
   },
-  residentDaemon: guestResidentDaemon(),
+  residentDaemon: guestResidentDaemon(options.bindings),
 });
-
-export const boatExecutionProvider = makeBoatExecutionProvider();

@@ -694,10 +694,13 @@ export {
   MAX_PLUGIN_STDIO_ARGS,
   MAX_PLUGIN_STDIO_ENV,
   MAX_PLUGIN_STDIO_VALUE_LENGTH,
+  movedHooksToSubscriptions,
   PLUGIN_ARCHIVED_MODES,
   PLUGIN_CODE_EVENTS,
   PLUGIN_CODE_THREAD_GRANTS,
   PLUGIN_CODE_UI_GRANTS,
+  PLUGIN_EXPORT_INPUT_OLD_KEY,
+  PLUGIN_HOOKS_OLD_KEY,
   PLUGIN_LUCIDE_ICON_PATTERN,
   PLUGIN_PERMISSIONS,
   PluginAgentMode,
@@ -724,6 +727,9 @@ export {
   PluginCodeThreadGrant,
   PluginCodeUiGrant,
   PluginDataViewEntry,
+  PluginEventDeclaration,
+  PluginEventName,
+  PluginEventSubscription,
   PluginExport,
   PluginExportName,
   type PluginIconFileContent,
@@ -738,6 +744,7 @@ export {
   RETIRED_PLUGIN_UI_GRANT,
   removedPluginFeatures,
   StoredPluginBundle,
+  subscriptionParts,
 } from "./settings/plugin-bundle.js";
 export { stdioCommandLine } from "./settings/plugin-bundle-command.js";
 export {
@@ -807,6 +814,11 @@ export {
   pluginHostEntry,
   pluginHostKinds,
 } from "./settings/plugin-host-kind.js";
+export {
+  PLUGIN_SCHEMA_KEYWORDS,
+  pluginSchemaProblem,
+  pluginValueProblem,
+} from "./settings/plugin-json-schema.js";
 export {
   PluginIntegrityConflict,
   PluginInvocationForbidden,

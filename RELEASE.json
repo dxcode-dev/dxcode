@@ -1,5 +1,5 @@
 {
-  "version": "0.2.229",
+  "version": "0.2.230",
   "license": "FSL-1.1-ALv2",
   "baselineSha256": "7847f65a9b20b366a60d52d19ca3cd6bdd1bb09b8cb506659a270f27a21d8877",
   "e2b": {
@@ -7,24 +7,24 @@
     "profileSha256": "414dbecee2d47de36016ea05c736e2edff3a0deb298babf923887ea184a01c10"
   },
   "dxd": {
-    "url": "https://github.com/dxcode-dev/dxcode/releases/download/v0.2.229/dxd-linux-x64",
+    "url": "https://github.com/dxcode-dev/dxcode/releases/download/v0.2.230/dxd-linux-x64",
     "sha256": "58813516e3df9fa38b5ecc53e29cc3bf4164fc1347dbad13abde583a289c807a"
   },
   "runner": {
     "dxd-darwin-arm64": {
-      "url": "https://github.com/dxcode-dev/dxcode/releases/download/v0.2.229/dxd-darwin-arm64",
-      "sha256": "507f337b0539f46c4c2df99c9e8cee66950e9b4a1f0d08dba8462d2937babf90"
+      "url": "https://github.com/dxcode-dev/dxcode/releases/download/v0.2.230/dxd-darwin-arm64",
+      "sha256": "a01237d35a34ac8a58da086f0d7abd89a813af3d38bd97d697bdeae4866da296"
     },
     "dxd-linux-arm64": {
-      "url": "https://github.com/dxcode-dev/dxcode/releases/download/v0.2.229/dxd-linux-arm64",
+      "url": "https://github.com/dxcode-dev/dxcode/releases/download/v0.2.230/dxd-linux-arm64",
       "sha256": "9dd64a4ace22c3d43f07387ddeb431b2a6199999a8cd1602d5b5d1bc8f81dd96"
     },
     "voxl-darwin-arm64": {
-      "url": "https://github.com/dxcode-dev/dxcode/releases/download/v0.2.229/voxl-darwin-arm64",
+      "url": "https://github.com/dxcode-dev/dxcode/releases/download/v0.2.230/voxl-darwin-arm64",
       "sha256": "b0785d81bdeb5e0d6639bac4a9ca1533db4e669f3eea08a2579043bc96d706e9"
     },
     "dx-desktop-darwin-arm64": {
-      "url": "https://github.com/dxcode-dev/dxcode/releases/download/v0.2.229/dx-desktop-darwin-arm64",
+      "url": "https://github.com/dxcode-dev/dxcode/releases/download/v0.2.230/dx-desktop-darwin-arm64",
       "sha256": "2c3ec56d9317bfb3d7053b4189ce5804284cee702a96c53ca42b1402cf0769aa"
     }
   },

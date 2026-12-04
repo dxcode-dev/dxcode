@@ -135,6 +135,11 @@ export const members = activeMemberSql("m.workspace_id", "?1");`,
     "source-control/owner.ts",
     `export const owner = (db, id) => db.prepare("SELECT owner_user_id FROM threads WHERE id = ?").bind(id);`,
   ],
+  "worker-platform-imports": [
+    "mail/later.ts",
+    `import { waitUntil } from "cloudflare:workers";
+export const later = (work) => waitUntil(work);`,
+  ],
 };
 const named = (path, entry) => entry ?? `apps/core/src/${path}`;
 
@@ -281,6 +286,7 @@ export const read = (env: Pick<Bindings, "DB">) => env.DB;`,
       "tool-name-literals": {},
       "contract-handles": {},
       "inner-app-services": {},
+      "owned-table-writes": {},
       "limit-text-literals": {},
       "worker-env-imports": {},
       "service-built-outside-entry": {},
@@ -288,6 +294,7 @@ export const read = (env: Pick<Bindings, "DB">) => env.DB;`,
       "plugin-limit-literals": {},
       "sql-exports-outside-owner": {},
       "source-control-thread-reads": {},
+      "worker-platform-imports": {},
     },
     "A mounted Hono app's fetch and a wrapper's callers count; its forwarding call, comments, owners, tests, Copilot, logger names, type-only cycles, one folder's writes, SQL-like prose, and Bindings in types or a Pick do not",
   );
@@ -351,6 +358,7 @@ export const read = (env: Pick<Bindings, "DB">) => env.DB;`,
       "source-control-thread-reads": {
         "apps/core/src/source-control/owner.ts": 1,
       },
+      "worker-platform-imports": { "apps/core/src/mail/later.ts": 1 },
     }),
   );
   assert.equal(check().status, 0, "The baseline allows today's violations");
@@ -973,6 +981,38 @@ export const used = inner;`,
   rmSync(baseline);
   assert.equal(check("--update").status, 0, "The tree is clean again");
 
+  // The classes an entry point extends, env (its own count), and type-only
+  // imports are not platform imports; any other cloudflare:workers value is.
+  write(
+    "mail/entry-classes.ts",
+    `import { DurableObject, WorkerEntrypoint, type RpcTarget } from "cloudflare:workers";
+import type { waitUntil } from "cloudflare:workers";
+export class Mailbox extends DurableObject {}
+export class Send extends WorkerEntrypoint {}
+export type Later = typeof waitUntil | RpcTarget;`,
+  );
+  write(
+    "mail/rpc.ts",
+    `import * as workers from "cloudflare:workers";
+export const target = workers.RpcTarget;`,
+  );
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0);
+  assert.equal(
+    counts()["worker-platform-imports"]["apps/core/src/mail/entry-classes.ts"],
+    undefined,
+    "Entry classes and type-only imports are not platform imports",
+  );
+  assert.equal(
+    counts()["worker-platform-imports"]["apps/core/src/mail/rpc.ts"],
+    1,
+    "The module as a namespace is",
+  );
+  remove("mail/entry-classes.ts");
+  remove("mail/rpc.ts");
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0, "The tree is clean again");
+
   // A name removed on purpose fails wherever it comes back, whatever the
   // baseline; a threads read outside source-control/ is not counted.
   write(
@@ -1228,6 +1268,42 @@ export interface TokenRenewerHandles { readonly db: D1Database }`,
   remove("source-control/grants.ts");
   contracts();
   assert.equal(check().status, 0, "Contracts of values pass");
+
+  // owned-table-writes holds at zero: only plugins/events/ writes
+  // plugin_event, though table-writes-outside-owner sees plugins/ as one
+  // folder. A read elsewhere does not count.
+  writeMigration(
+    "0001_plugin_event.sql",
+    "CREATE TABLE plugin_event (id TEXT PRIMARY KEY, data_json TEXT);",
+  );
+  write(
+    "plugins/events/outbox.ts",
+    `export const clear = (db, id) => db.prepare("UPDATE plugin_event SET data_json = NULL WHERE id = ?1").bind(id);`,
+  );
+  write(
+    "plugins/services/events.ts",
+    `export const read = (db, id) => db.prepare("SELECT data_json FROM plugin_event WHERE id = ?1").bind(id);`,
+  );
+  const owned = check();
+  assert.equal(
+    owned.status,
+    0,
+    `The owner writes plugin_event and others read it: ${owned.output}`,
+  );
+  write(
+    "plugins/services/events.ts",
+    `export const drop = (db, id) => db.prepare("DELETE FROM plugin_event WHERE id = ?1").bind(id);`,
+  );
+  for (const flags of [[], ["--update"]]) {
+    const refused = check(...flags);
+    assert.equal(refused.status, 1, "owned-table-writes holds at zero");
+    assert.match(refused.output, /hold at zero[\s\S]*- owned-table-writes:/);
+    assert.match(refused.output, /plugins\/services\/events\.ts: 1/);
+    assert.doesNotMatch(refused.output, /plugins\/events\/outbox\.ts: 1/);
+  }
+  remove("plugins/services/events.ts");
+  remove("plugins/events/outbox.ts");
+  assert.equal(check().status, 0, "Without the second writer it passes");
 
   // inner-app-services holds at zero: an app of its own that mounts /v1/
   // routes gives its requests app.ts's services, by inheriting them from the

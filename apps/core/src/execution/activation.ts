@@ -1,4 +1,3 @@
-import { env } from "cloudflare:workers";
 import { SourceControlAccessDenied, ThreadId } from "@dx/domain";
 import { FlueError, type SandboxFactory } from "@flue/runtime";
 import { Effect, Schema } from "effect";
@@ -44,11 +43,7 @@ import {
 import { waitUntil } from "../runtime/wait-until.js";
 import { resolveExecutionEnvironment } from "../settings/environment-variables/execution.js";
 import { withExecutionEnvironment } from "../settings/environment-variables/sandbox.js";
-import {
-  SourceControl,
-  type SourceControlShape,
-  sourceControlOf,
-} from "../source-control/source-control.js";
+import type { SourceControlShape } from "../source-control/source-control.js";
 import {
   SOURCE_WORKSPACE_CWD,
   type SourceWorkspacePreparationPhase,
@@ -433,18 +428,15 @@ export const assertThreadLifecycleState = async (
     throw new Error(`Thread is not ${lifecycleState}.`);
 };
 
-let isolateSourceControl: SourceControlShape | undefined;
-
 /**
- * Source control for this isolate's activations, built once from its env
- * (activations read the deployment's env, not a request's).
+ * What activation reads from the deployment: its bindings, and source control
+ * for its runs. ExecutionWorkspaces.fromEnv hands both in where the Thread
+ * workspaces service is built; source control is built on first use.
  */
-const sourceControlOfEnv = () => {
-  isolateSourceControl ??= sourceControlOf(
-    SourceControl.fromEnv(env as Bindings),
-  );
-  return isolateSourceControl;
-};
+export interface ExecutionActivationDeployment {
+  readonly bindings: Bindings;
+  readonly sourceControl: () => SourceControlShape;
+}
 
 /** Also reads the environment revision in the same round trip (#1493). */
 export const assertThreadActive = async (db: D1Database, threadId: string) => {
@@ -462,9 +454,13 @@ export const assertThreadActive = async (db: D1Database, threadId: string) => {
  * error. Flue keeps a `FlueError`'s type, message, details, and meta on the
  * failed settlement, so the Thread can say why; the message stays in history.
  */
-const admitRunStart = async (db: D1Database, threadId: string) => {
+const admitRunStart = async (
+  sourceControl: () => SourceControlShape,
+  db: D1Database,
+  threadId: string,
+) => {
   try {
-    await sourceControlOfEnv().authorizeRunStart(threadId);
+    await sourceControl().authorizeRunStart(threadId);
   } catch (cause) {
     // A plugin Orb has no source to admit.
     if (
@@ -494,10 +490,11 @@ const admitRunStart = async (db: D1Database, threadId: string) => {
  * awaits them, so an early start leaves no unhandled rejection.
  */
 const startRunAdmission = (
+  sourceControl: () => SourceControlShape,
   db: D1Database,
   threadId: string,
 ): ExecutionRunAdmission => {
-  const admitted = admitRunStart(db, threadId);
+  const admitted = admitRunStart(sourceControl, db, threadId);
   admitted.catch(() => undefined);
   const firstPreparation = readExecutionWorkspaceReadiness(
     db,
@@ -509,9 +506,13 @@ const startRunAdmission = (
 };
 
 /** Starts a run's checks from the deployment's D1. */
-export const admitExecutionRun = (threadId: string): ExecutionRunAdmission =>
+export const admitExecutionRun = (
+  deployment: ExecutionActivationDeployment,
+  threadId: string,
+): ExecutionRunAdmission =>
   startRunAdmission(
-    Effect.runSync(decodeD1Binding((env as Bindings).DB)),
+    deployment.sourceControl,
+    Effect.runSync(decodeD1Binding(deployment.bindings.DB)),
     threadId,
   );
 
@@ -531,9 +532,12 @@ const personCaused = (cause: unknown) =>
  * its target resolution. It settles on its own, so an early start leaves no
  * unhandled rejection; the activation awaits it before the Orb resumes.
  */
-export const admitDaemonActivation = (threadId: string): Promise<void> => {
+export const admitDaemonActivation = (
+  deployment: ExecutionActivationDeployment,
+  threadId: string,
+): Promise<void> => {
   const active = assertThreadActive(
-    Effect.runSync(decodeD1Binding((env as Bindings).DB)),
+    Effect.runSync(decodeD1Binding(deployment.bindings.DB)),
     threadId,
   );
   active.catch(() => undefined);
@@ -737,6 +741,7 @@ const recoverReadOnlyWorkspace = async (
  * saying why when the restart is impossible or the disk still fails.
  */
 const restartReadOnlyOrb = async <Prepared>(input: {
+  readonly bindings: Bindings;
   readonly provider: ExecutionProvider;
   readonly context: ExecutionContext;
   readonly threadId: ThreadId;
@@ -751,8 +756,7 @@ const restartReadOnlyOrb = async <Prepared>(input: {
   readonly prepared: Prepared;
   readonly restart: WorkspaceRestart;
 }> => {
-  const bindings = env as Bindings;
-  const { threadId } = input;
+  const { bindings, threadId } = input;
   const { recovery, rescue } = await recoverReadOnlyWorkspace(
     input.provider,
     input.context,
@@ -863,11 +867,13 @@ export const atDaemonInstallationStage = async <Value>(
 
 /** Core's activation pipeline over one provider's raw handles. */
 export const makeExecutionActivation = (
-  hooks: ExecutionActivationHooks = {},
+  hooks: ExecutionActivationHooks,
+  deployment: ExecutionActivationDeployment,
 ): ExecutionActivationFactory =>
-  Object.assign(activationFor(hooks), {
-    admit: admitExecutionRun,
-    admitDaemon: admitDaemonActivation,
+  Object.assign(activationFor(hooks, deployment), {
+    admit: (threadId: string) => admitExecutionRun(deployment, threadId),
+    admitDaemon: (threadId: string) =>
+      admitDaemonActivation(deployment, threadId),
     released: async (threadId: ThreadId) => {
       await hooks.orbBilling?.orbStopped?.(threadId).catch((error: unknown) => {
         executionWorkspaceLogger.warn(
@@ -883,7 +889,10 @@ export const makeExecutionActivation = (
   });
 
 const activationFor =
-  (hooks: ExecutionActivationHooks) =>
+  (
+    hooks: ExecutionActivationHooks,
+    deployment: ExecutionActivationDeployment,
+  ) =>
   (unbilledProvider: ExecutionProvider): ExecutionActivation => {
     const provider = withOrbBilling(
       unbilledProvider,
@@ -895,7 +904,7 @@ const activationFor =
       existingOnly: boolean,
       started?: ExecutionRunAdmission,
     ): Promise<FlueSandbox> => {
-      const bindings = env as Bindings;
+      const { bindings } = deployment;
       const db = await Effect.runPromise(decodeD1Binding(bindings.DB));
       const threadId = Schema.decodeUnknownSync(ThreadId)(id);
       // A run's source admission reads beside the provider's own reads and
@@ -903,7 +912,7 @@ const activationFor =
       // before it starts or resumes an Orb.
       const admission = existingOnly
         ? undefined
-        : (started ?? startRunAdmission(db, id));
+        : (started ?? startRunAdmission(deployment.sourceControl, db, id));
       const authorize = async () => {
         await Promise.all([assertThreadActive(db, id), admission?.admitted]);
       };
@@ -924,7 +933,7 @@ const activationFor =
       const connectedClis = ownerSettings.then(({ ownerUserId }) =>
         ownerUserId === undefined
           ? []
-          : sourceControlOfEnv().connectedClis(ownerUserId),
+          : deployment.sourceControl().connectedClis(ownerUserId),
       );
       connectedClis.catch(() => undefined);
       const routeFlag = ownerSettings.then(
@@ -1011,7 +1020,7 @@ const activationFor =
         // The Thread's source is read while the Orb opens; a second
         // preparation after a restart reads it again.
         let sourceRecord: ReturnType<typeof readSourceWorkspace> | undefined =
-          readSourceWorkspace(sourceControlOfEnv(), id);
+          readSourceWorkspace(deployment.sourceControl(), id);
         const prepareSource = async (handle: ExecutionWorkspaceHandle) => {
           const source = await handle.development?.source();
           const loadedSource = sourceRecord;
@@ -1029,7 +1038,7 @@ const activationFor =
               {},
               () =>
                 activateSourceWorkspace(
-                  sourceControlOfEnv(),
+                  deployment.sourceControl(),
                   db,
                   id,
                   handle.guest,
@@ -1059,13 +1068,13 @@ const activationFor =
             if (source === undefined)
               await Promise.all([
                 ensureProviderClis(
-                  sourceControlOfEnv(),
+                  deployment.sourceControl(),
                   id,
                   handle.guest,
                   connectedClis,
                 ),
                 cloneAdditionalRepositories(
-                  sourceControlOfEnv(),
+                  deployment.sourceControl(),
                   db,
                   id,
                   handle.guest,
@@ -1130,6 +1139,7 @@ const activationFor =
           // Every write fails until the Orb restarts: restart it once and
           // prepare it again, so this turn runs.
           const restarted = await restartReadOnlyOrb({
+            bindings: deployment.bindings,
             provider,
             context,
             threadId,
@@ -1303,7 +1313,7 @@ const activationFor =
           withCommandActivity(
             withSourceRuntimeAdmission(
               changesFactory,
-              sourceControlOfEnv(),
+              deployment.sourceControl(),
               source,
             ),
             () => handleActivity(threadId, handle),
@@ -1378,7 +1388,7 @@ const activationFor =
       const residentDaemon = provider.residentDaemon;
       if (residentDaemon === undefined)
         throw new Error("The Execution provider hosts no resident daemon.");
-      const bindings = env as Bindings;
+      const { bindings } = deployment;
       const startedAt = Date.now();
       const timing: Record<string, number> = {};
       let markedAt = startedAt;
@@ -1489,7 +1499,7 @@ const activationFor =
           if (input.pluginOrb !== true) {
             const prepareSource = async (target: ExecutionWorkspaceHandle) => {
               await activateSourceWorkspace(
-                sourceControlOfEnv(),
+                deployment.sourceControl(),
                 db,
                 input.threadId,
                 target.guest,
@@ -1502,21 +1512,22 @@ const activationFor =
               mark("source");
               if (source === undefined) {
                 await ensureProviderClis(
-                  sourceControlOfEnv(),
+                  deployment.sourceControl(),
                   input.threadId,
                   target.guest,
-                  // The target read already found the owner.
-                  ...(context.owner === undefined
-                    ? []
-                    : [
-                        sourceControlOfEnv().connectedClis(
-                          context.owner.userId,
-                        ),
-                      ]),
+                  // The owner, as the target read found them (else one read).
+                  (context.owner === undefined
+                    ? readOwnerActivationSettings(db, input.threadId)
+                    : Promise.resolve(ownerActivationSettings(context.owner))
+                  ).then(({ ownerUserId }) =>
+                    ownerUserId === undefined
+                      ? []
+                      : deployment.sourceControl().connectedClis(ownerUserId),
+                  ),
                 );
                 mark("providerClis");
                 await cloneAdditionalRepositories(
-                  sourceControlOfEnv(),
+                  deployment.sourceControl(),
                   db,
                   input.threadId,
                   target.guest,
@@ -1555,6 +1566,7 @@ const activationFor =
               }
               daemonReadOnlyRestartedAt.set(input.threadId, Date.now());
               const restarted = await restartReadOnlyOrb({
+                bindings: deployment.bindings,
                 provider,
                 context,
                 threadId: input.threadId,
@@ -1615,7 +1627,7 @@ const activationFor =
       loadContext: () => Promise<ExecutionContext>,
       threadId: ThreadId,
     ) => {
-      const bindings = env as Bindings;
+      const { bindings } = deployment;
       const context = await loadContext();
       const db = await Effect.runPromise(decodeD1Binding(bindings.DB));
       await assertThreadActive(db, threadId);
@@ -1671,9 +1683,13 @@ const activationFor =
         ),
       prestart: async (context, threadId) => {
         const db = await Effect.runPromise(
-          decodeD1Binding((env as Bindings).DB),
+          decodeD1Binding(deployment.bindings.DB),
         );
-        const admission = startRunAdmission(db, threadId);
+        const admission = startRunAdmission(
+          deployment.sourceControl,
+          db,
+          threadId,
+        );
         const timing = stepTiming(
           executionWorkspaceLogger,
           "execution_prestart_timing",
@@ -1708,7 +1724,7 @@ const activationFor =
             await timing
               .step("assets", () =>
                 installSourceWorkspaceAssets(
-                  sourceControlOfEnv(),
+                  deployment.sourceControl(),
                   threadId,
                   handle.guest,
                 ),

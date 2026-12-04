@@ -3,7 +3,10 @@ import { type RunnerOperation, RunnerOperationError } from "./protocol.js";
 import { machineRemoved as removedAt } from "./repository.js";
 import type { RunnerStatus } from "./session-object.js";
 
-const session = (bindings: Bindings, machineId: string) => {
+/** What calling a runner reads: its sessions and the machines' rows. */
+export type RunnerCallBindings = Pick<Bindings, "RUNNER_SESSION" | "DB">;
+
+const session = (bindings: RunnerCallBindings, machineId: string) => {
   const namespace = bindings.RUNNER_SESSION;
   if (namespace === undefined)
     throw new RunnerOperationError("offline", "Runners are not installed.");
@@ -15,7 +18,7 @@ const session = (bindings: Bindings, machineId: string) => {
  * {@link RunnerOperationError} with the runner's code.
  */
 export const runnerCall = async <Result>(
-  bindings: Bindings,
+  bindings: RunnerCallBindings,
   machineId: string,
   op: RunnerOperation,
   threadId: string,
@@ -42,7 +45,10 @@ export const runnerCall = async <Result>(
   }
 };
 
-const machineRemoved = async (bindings: Bindings, machineId: string) => {
+const machineRemoved = async (
+  bindings: RunnerCallBindings,
+  machineId: string,
+) => {
   if (bindings.DB === undefined) return false;
   try {
     return await removedAt(bindings.DB, machineId);

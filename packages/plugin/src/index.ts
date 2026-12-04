@@ -14,7 +14,7 @@
  *     "dev.dxcode": {
  *       "apiVersion": 1,
  *       "entry": "dev.dxcode/index.js",
- *       "permissions": { "events": ["tool.call"], "network": ["api.acme.com"] }
+ *       "permissions": { "hooks": ["tool.call"], "network": ["api.acme.com"] }
  *     }
  *   }
  * }
@@ -282,7 +282,7 @@ export type PluginEventName = keyof PluginEvents;
 
 /**
  * A handler for one event. It must also be listed in the manifest's
- * `permissions.events`; dx sends no other event. Each handler has 10
+ * `permissions.hooks` (`events` before 2026-12-03); dx sends no other. Each handler has 10
  * seconds; a `trigger.received` handler 25, and a `job.run` or
  * `listener.event` handler the install's call time (5 minutes).
  */
@@ -888,6 +888,24 @@ export type PluginExportHandler = (
   ctx: PluginContext & { readonly calledBy?: PluginExportCaller },
 ) => unknown;
 
+/**
+ * An event another plugin emitted with `ctx.events.emit`, as a subscriber
+ * receives it (wiki/plugin-events-design.md).
+ */
+export interface PluginEmittedEvent<Data = unknown> {
+  /** The same for every try of this event: act once per id. */
+  readonly id: string;
+  /** The plugin that emitted it, such as `log-watch`. */
+  readonly emitter: string;
+  /** Its name in the emitter's manifest, such as `alert.raised`. */
+  readonly name: string;
+  /** The key the emitter gave it. */
+  readonly key: string;
+  readonly emittedAt: string;
+  /** JSON that fits the schema the emitter declares for it. */
+  readonly data: Data;
+}
+
 /** What the entry module's default export receives. */
 export interface PluginAPI {
   readonly apiVersion: typeof PLUGIN_API_VERSION;
@@ -897,6 +915,34 @@ export interface PluginAPI {
    * then by name.
    */
   on<E extends PluginEventName>(event: E, handler: PluginEventHandler<E>): void;
+  /**
+   * Hears an event another plugin of the same workspace or person emits, as
+   * the manifest's `subscribes` names it: `dx.on("log-watch:alert.raised",
+   * handler)`. It may arrive more than once and in any order: act once per
+   * `event.id`. The handler runs as this plugin, with no Thread.
+   */
+  /**
+   * `thread.archived` and `thread.unarchived` are dx's events since step 5:
+   * a handler under the bare name hears `dx:thread.archived`, with the
+   * Thread's id at the top as the hook gave it, in the Thread as its owner.
+   * It may arrive more than once. List it in `subscribes`.
+   */
+  on(
+    event: "thread.archived" | "thread.unarchived",
+    handler: (
+      event: PluginEmittedEvent<{ readonly threadId: string }> & {
+        readonly threadId: string;
+      },
+      ctx: PluginContext,
+    ) => void | Promise<void>,
+  ): void;
+  on(
+    event: `${string}:${string}`,
+    handler: (
+      event: PluginEmittedEvent,
+      ctx: PluginContext,
+    ) => void | Promise<void>,
+  ): void;
   registerTool<Input = Record<string, unknown>>(
     tool: PluginToolDefinition<Input>,
   ): void;

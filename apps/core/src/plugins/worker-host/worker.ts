@@ -31,6 +31,13 @@ const calls = () => import("./worker-calls.js");
 const drafts = () => import("../drafts/orb.js");
 
 /** The compatibility date plugin workers run on. */
+
+/**
+ * What a plugin's `dx.on` handles: one of dx's hooks, or an event another
+ * plugin emits as `subscribes` names it, `<emitter>:<name>`.
+ */
+export type PluginHandlerName = PluginCodeEvent | `${string}:${string}`;
+
 export const PLUGIN_WORKER_COMPATIBILITY_DATE = "2026-08-20";
 
 /** Bump to restart every plugin worker when the runtime module changes. */
@@ -48,7 +55,7 @@ export const pluginWorkerId = (
 
 /** What `describe()` reports about the code. */
 export interface PluginCodeDescription {
-  readonly events: ReadonlyArray<PluginCodeEvent>;
+  readonly events: ReadonlyArray<PluginHandlerName>;
   readonly tools: ReadonlyArray<{
     readonly name: string;
     readonly description: string;
@@ -113,17 +120,21 @@ export const describePlugin = async (
 /** Sends one event to the install's worker and returns its combined result. */
 export const dispatchPluginEvent = async (
   dependencies: PluginHostDependencies,
-  event: PluginCodeEvent,
+  event: PluginHandlerName,
   payload: unknown,
   /** The worker times each handler; this bounds a worker that never answers. */
   timeoutMs?: number,
 ): Promise<unknown> =>
   dependencies.install.draft !== undefined
-    ? (await drafts()).invokeDraft(dependencies, {
-        kind: "event",
-        event,
-        payload,
-      })
+    ? event.includes(":")
+      ? // A draft is installed for no principal, so it hears no event
+        // between plugins (wiki/plugin-events-design.md).
+        Promise.reject(new Error("A draft plugin does not hear events."))
+      : (await drafts()).invokeDraft(dependencies, {
+          kind: "event",
+          event: event as PluginCodeEvent,
+          payload,
+        })
     : (await calls()).dispatchPluginEvent(
         dependencies,
         event,

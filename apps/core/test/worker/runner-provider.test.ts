@@ -4,8 +4,9 @@ import { Redacted, Schema } from "effect";
 import { Hono } from "hono";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  makeRunnerExecutionProvider,
+  type RunnerBindings,
   runnerArchiveKey,
-  runnerExecutionProvider,
 } from "../../src/execution/runner/provider.js";
 import { readExecutionWorkspaceReadiness } from "../../src/execution/workspace-readiness.js";
 import { errorHandler } from "../../src/http/http-errors.js";
@@ -29,6 +30,11 @@ import {
   ownerOnlyOnRunner,
 } from "../../src/runners/thread-gate.js";
 import { TEST_CONFIG_ENCRYPTION_KEYS } from "../../src/testing/bindings.js";
+
+/** The runner provider built from the test Worker's bindings, as ExecutionWorkspaces.fromEnv builds it. */
+const runnerExecutionProvider = makeRunnerExecutionProvider({
+  bindings: env as unknown as RunnerBindings,
+});
 
 /**
  * Runners end to end at the Worker boundary: a person turns runners on,

@@ -92,7 +92,18 @@ export const createSpaceTools = (
   submissionId?: string,
   /** The person whose message this turn answers. */
   requesterUserId?: UserId,
+  /**
+   * Everyone whose message this response has read, the waking one and each
+   * that joined it (`useResponseRequesters`).
+   */
+  responseRequesters: ReadonlyArray<UserId | undefined> = [requesterUserId],
 ): ToolDefinition[] => {
+  // The owner's authority: every message this response read is theirs, so
+  // a member's request never runs as the owner because the owner's message
+  // joined the same response.
+  const ownerAsked = (ownerUserId: string) =>
+    responseRequesters.length > 0 &&
+    responseRequesters.every((id) => id === ownerUserId);
   const callSeed = (toolCallId: string) =>
     toolCallId.trim() === ""
       ? `${spaceThreadId}:${crypto.randomUUID()}`
@@ -528,10 +539,15 @@ export const createSpaceTools = (
         const context = getContext();
         const owner = await space(context);
         // Adding shares the thread's family with every Space member, so
-        // only the owner may ask; a member or an automation cannot.
+        // only the owner may ask; a member or an automation cannot, nor
+        // a response that also read their message.
         if (requesterUserId !== owner.owner_user_id)
           throw new Error(
             "Only the Space's owner can add a thread to it. Ask the owner to add it.",
+          );
+        if (!ownerAsked(owner.owner_user_id))
+          throw new Error(
+            "Only the Space's owner can add a thread to it, and this response also read someone else's message. Ask the owner to post the request again on its own.",
           );
         const threadId = parseThreadReference(data.thread);
         if (threadId === undefined)
@@ -676,13 +692,13 @@ export const createSpaceTools = (
       run: async ({ data }) => {
         const context = getContext();
         const owner = await space(context);
-        // Anyone but the owner reaches only this shared Space's own
-        // threads, never the owner's other private ones.
-        const familyRoot =
-          requesterUserId === owner.owner_user_id
-            ? undefined
-            : (await readCallingThread(context.db, spaceThreadId))
-                .sharedFamilyRoot;
+        // Anyone but the owner, or a response that also read their
+        // message, reaches only this shared Space's own threads, never
+        // the owner's other private ones.
+        const familyRoot = ownerAsked(owner.owner_user_id)
+          ? undefined
+          : (await readCallingThread(context.db, spaceThreadId))
+              .sharedFamilyRoot;
         const matches: Array<{ id: string; title: string }> = [];
         let cursor: string | undefined;
         for (let page = 0; page < 5; page++) {

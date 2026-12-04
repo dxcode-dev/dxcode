@@ -1,4 +1,3 @@
-import { env } from "cloudflare:workers";
 import { type DockerRunnerProfileConfiguration, ThreadId } from "@dx/domain";
 import { Config, ConfigProvider, Effect, Redacted, Schema } from "effect";
 import type { Bindings } from "../../http/types.js";
@@ -10,6 +9,7 @@ import type {
 } from "../../plugins/execution/provider.js";
 import { assertThreadLifecycleState } from "../activation.js";
 import { DEFAULT_WORKSPACE_INACTIVITY_MS } from "../activity.js";
+import type { DaemonReleaseBindings } from "../guest/daemon-release.js";
 import { orbGuest, orbGuestSandbox } from "../guest/orb-guest-client.js";
 import {
   type DaemonGuestHandle,
@@ -50,7 +50,17 @@ const InactivityMs = Schema.Finite.check(
   Schema.isBetween({ minimum: MIN_INACTIVITY_MS, maximum: MAX_INACTIVITY_MS }),
 );
 
-const inactivityMs = (bindings: Bindings) =>
+/**
+ * What the Docker provider reads from the deployment's bindings. It is handed
+ * them where the Thread workspaces service is built (ExecutionWorkspaces.fromEnv).
+ */
+export type DockerBindings = Pick<
+  Bindings,
+  "DB" | "DX_WORKSPACE_INACTIVITY_MS"
+> &
+  DaemonReleaseBindings;
+
+const inactivityMs = (bindings: DockerBindings) =>
   Effect.runPromise(
     Config.Number("DX_WORKSPACE_INACTIVITY_MS")
       .pipe(Config.withDefault(DEFAULT_WORKSPACE_INACTIVITY_MS))
@@ -212,6 +222,7 @@ const openDockerWorkspace = async (
   threadId: string,
   send: typeof fetch | undefined,
   options: {
+    readonly bindings: DockerBindings;
     readonly existingOnly: boolean;
     readonly authorize: () => Promise<void>;
     readonly observeResidency?: (
@@ -219,7 +230,7 @@ const openDockerWorkspace = async (
     ) => void | Promise<void>;
   },
 ): Promise<DaemonGuestHandle> => {
-  const bindings = env as Bindings;
+  const { bindings } = options;
   const profile = dockerProfile(context.profile);
   const api = apiFor(context, send);
   const idleMs = await inactivityMs(bindings);
@@ -295,12 +306,14 @@ const reconnect = async (
  * archiving and the idle deadline stop the sandbox, and the next
  * activation starts it again. Destroying deletes it.
  */
-export const makeDockerExecutionProvider = (
-  options: { readonly fetch?: typeof fetch } = {},
-): ExecutionProvider<DaemonGuestHandle> => ({
+export const makeDockerExecutionProvider = (options: {
+  readonly bindings: DockerBindings;
+  readonly fetch?: typeof fetch;
+}): ExecutionProvider<DaemonGuestHandle> => ({
   workspace: {
     create: (context, { threadId }, open) =>
       openDockerWorkspace(context, threadId, options.fetch, {
+        bindings: options.bindings,
         existingOnly: false,
         authorize: open.authorize,
         ...(open.observeResidency === undefined
@@ -309,12 +322,13 @@ export const makeDockerExecutionProvider = (
       }),
     connect: (context, { threadId }, open) =>
       openDockerWorkspace(context, threadId, options.fetch, {
+        bindings: options.bindings,
         existingOnly: true,
         authorize: open.authorize,
       }),
     async release(context, { threadId }, mode) {
       dockerProfile(context.profile);
-      const bindings = env as Bindings;
+      const { bindings } = options;
       const db = await Effect.runPromise(decodeD1Binding(bindings.DB));
       const records = executionWorkspaceRecords(db, DOCKER);
       const record = await records.read(threadId);
@@ -344,7 +358,5 @@ export const makeDockerExecutionProvider = (
       await records.markLost(threadId);
     },
   },
-  residentDaemon: guestResidentDaemon(),
+  residentDaemon: guestResidentDaemon(options.bindings),
 });
-
-export const dockerExecutionProvider = makeDockerExecutionProvider();

@@ -4,7 +4,6 @@ import {
   PluginLinkPattern,
 } from "@dx/api";
 import {
-  type PluginCodeEvent,
   type PluginHostKind,
   type PluginIconRef,
   pluginHostEntry,
@@ -42,6 +41,7 @@ import {
 import {
   PLUGIN_WORKER_COMPATIBILITY_DATE,
   type PluginCodeDescription,
+  type PluginHandlerName,
   PluginHostUnavailable,
   pluginHostKind,
   pluginWorkerId,
@@ -355,11 +355,15 @@ export const decodePluginDescription = (
   raw: unknown,
 ): PluginCodeDescription => {
   const decoded = Schema.decodeUnknownSync(DescriptionSchema)(raw);
-  const granted = new Set<string>(install.code.permissions.events);
+  // The hooks it lists, and the events of other plugins it subscribes to.
+  const granted = new Set<string>([
+    ...install.code.permissions.hooks,
+    ...(install.code.subscribes ?? []),
+  ]);
   return {
     events: decoded.events.filter((event) =>
       granted.has(event),
-    ) as ReadonlyArray<PluginCodeEvent>,
+    ) as ReadonlyArray<PluginHandlerName>,
     tools: decoded.tools.slice(0, 32).map(withItemIcon(install)),
     // Checked here too: the plugin's isolate is the plugin's to change.
     commands: decoded.commands
@@ -632,7 +636,7 @@ export const withHost = async <A>(
 /** Sends one event to the install's worker and returns its combined result. */
 export const dispatchPluginEvent = (
   dependencies: PluginHostDependencies,
-  event: PluginCodeEvent,
+  event: PluginHandlerName,
   payload: unknown,
   /** The worker times each handler; this bounds a worker that never answers. */
   timeoutMs = Math.max(

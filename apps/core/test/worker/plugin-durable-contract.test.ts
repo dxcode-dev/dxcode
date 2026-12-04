@@ -365,7 +365,7 @@ describe("schedules for function code", () => {
     );
     // Declaring a schedule grants its event.
     const loaded = await loadRunningInstall(env.DB, pluginId);
-    expect(loaded?.code.permissions.events).toContain("job.run");
+    expect(loaded?.code.permissions.hooks).toContain("job.run");
     expect(loaded?.code.service).toBeUndefined();
 
     const start = new Date("2026-11-25T12:00:00.000Z");

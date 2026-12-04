@@ -1,6 +1,7 @@
 import { Effect, Redacted, Result } from "effect";
 import { resolveExecutionEnvironment } from "../../settings/environment-variables/execution.js";
 import type { IssueEvents, IssueReader, SourceEvent } from "../issue-events.js";
+import type { SourceThread } from "../provider.js";
 import type { GitHubEnv } from "./configuration.js";
 import { readGitHubUserAccessToken } from "./control-plane.js";
 import { type GitHubCiFilter, pullSubject, short } from "./issue-tools.js";
@@ -55,39 +56,25 @@ const resolveGitHubToken = async (
 };
 
 /**
- * The token the Thread's `gh` would use and the owner it belongs to, or
- * undefined when the Thread is gone or D1 cannot be read. A token resolved
+ * The token the Thread's `gh` would use, or undefined. A token resolved
  * moments ago is reused while nothing it depends on changed; see
- * `thread-token-cache.ts`. Never rejects.
+ * `thread-token-cache.ts`. The caller checks, in the same call, that the
+ * Thread is active, and never uses the token otherwise. Never rejects.
  */
-const githubTokenForThread = async (
-  env: GitHubEnv,
-  db: D1Database,
-  threadId: string,
-) => {
-  try {
-    const found = await threadToken(db, threadId, "gh", (ownerUserId) =>
-      resolveGitHubToken(env, db, threadId, ownerUserId),
-    );
-    return found === undefined
-      ? undefined
-      : { ownerUserId: found.ownerUserId, token: found.token };
-  } catch {
-    return undefined;
-  }
-};
-
-/** The token the Thread's `gh` would use, or undefined. */
 export const githubToken = async (
   env: GitHubEnv,
   db: D1Database,
-  threadId: string,
-  ownerUserId: string,
+  thread: SourceThread,
 ): Promise<string | undefined> => {
-  const found = await githubTokenForThread(env, db, threadId);
-  return found?.ownerUserId === ownerUserId
-    ? found.token
-    : resolveGitHubToken(env, db, threadId, ownerUserId);
+  try {
+    return (
+      await threadToken(db, thread, "gh", () =>
+        resolveGitHubToken(env, db, thread.threadId, thread.ownerUserId),
+      )
+    )?.token;
+  } catch {
+    return undefined;
+  }
 };
 
 const get = async <T>(token: string, path: string): Promise<T> => {
@@ -384,17 +371,14 @@ export const githubIssueEvents = (
   env: GitHubEnv,
   db: D1Database,
 ): IssueEvents => ({
-  threadReader: async (threadId) => {
-    const found = await githubTokenForThread(env, db, threadId);
-    return found === undefined
-      ? undefined
-      : {
-          ownerUserId: found.ownerUserId,
-          reader: found.token === undefined ? undefined : readerOf(found.token),
-        };
+  threadReader: async (thread) => {
+    const token = await githubToken(env, db, thread);
+    return token === undefined ? undefined : readerOf(token);
   },
+  // Resolved now: a delivery is not the Thread's own call, and its owner's
+  // access is kept for minutes by the caller (`access.ts`).
   ownerReader: async (threadId, ownerUserId) => {
-    const token = await githubToken(env, db, threadId, ownerUserId);
+    const token = await resolveGitHubToken(env, db, threadId, ownerUserId);
     return token === undefined ? undefined : readerOf(token);
   },
   // The dx GitHub App's webhooks bring every subscription event.

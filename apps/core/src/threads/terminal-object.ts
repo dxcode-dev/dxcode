@@ -185,6 +185,7 @@ import { signGitPayload } from "../settings/keys/ssh-ed25519.js";
 import {
   SourceControl,
   type SourceControlShape,
+  type SourceThread,
   sourceControlOf,
   type ThreadGitHost,
 } from "../source-control/source-control.js";
@@ -235,6 +236,7 @@ import type {
   ResidentTerminalTransport,
 } from "./resident-terminal-relay.js";
 import { ResidentTerminals } from "./resident-terminals.js";
+import { nativeGitCredentialFor } from "./source-thread.js";
 
 const ACTIVATION_TIMEOUT_MS = 30_000;
 const TRANSIENT_ACTIVATION_RETRY_MS = 250;
@@ -4134,22 +4136,37 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
   }
 
   /**
-   * The Thread's owner from this object's storage, read from D1 once: a wake
-   * after eviction reads only whether they are connected.
+   * The Thread's owner and Project from this object's storage, read from D1
+   * once: no UPDATE changes either, so a wake after eviction reads neither.
+   * Whether the Thread is active is never kept (`nativeGitCredentialFor`).
    */
-  async #threadOwner(db: D1Database, threadId: string) {
+  async #sourceThread(
+    db: D1Database,
+    threadId: string,
+  ): Promise<SourceThread | undefined> {
     const kept = await this.ctx.storage.get<{
       readonly threadId: string;
       readonly ownerUserId: string;
+      readonly projectId?: string;
     }>(THREAD_OWNER_STORAGE_KEY);
-    if (kept?.threadId === threadId) return kept.ownerUserId;
-    const ownerUserId = await this.#sourceControlWith(db).threadOwner(threadId);
-    if (ownerUserId !== undefined)
-      await this.ctx.storage.put(THREAD_OWNER_STORAGE_KEY, {
+    if (kept?.threadId === threadId && kept.projectId !== undefined)
+      return {
         threadId,
-        ownerUserId,
-      });
-    return ownerUserId;
+        ownerUserId: kept.ownerUserId,
+        projectId: kept.projectId,
+      };
+    const row = await db
+      .prepare("SELECT owner_user_id, project_id FROM threads WHERE id = ?")
+      .bind(threadId)
+      .first<{ owner_user_id: string; project_id: string }>();
+    if (row === null) return undefined;
+    const thread = {
+      threadId,
+      ownerUserId: row.owner_user_id,
+      projectId: row.project_id,
+    };
+    await this.ctx.storage.put(THREAD_OWNER_STORAGE_KEY, thread);
+    return thread;
   }
 
   #readEnvironment(threadId: ThreadId): Promise<EnvironmentReads> {
@@ -4184,8 +4201,10 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
         // Each provider's Git hosts, as they apply to the Thread's owner.
         timed(
           "gitHostsMs",
-          this.#sourceControlWith(db).gitHosts(threadId, () =>
-            this.#threadOwner(db, threadId),
+          this.#sourceControlWith(db).gitHosts(() =>
+            this.#sourceThread(db, threadId).then(
+              (thread) => thread?.ownerUserId,
+            ),
           ),
         ),
       ]).then(([snapshot, signing, gitHosts]) => ({
@@ -4653,8 +4672,10 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
     >,
   ) {
     const db = await Effect.runPromise(decodeD1Binding(this.env.DB));
-    return this.#sourceControlWith(db).nativeGitCredential({
-      threadId,
+    const thread = await this.#sourceThread(db, threadId);
+    if (thread === undefined) return undefined;
+    // An archived or deleted Thread gets none, even with its owner kept.
+    return nativeGitCredentialFor(db, this.#sourceControlWith(db), thread, {
       host: request.host.toLowerCase(),
       ...(request.path === undefined ? {} : { path: request.path }),
     });

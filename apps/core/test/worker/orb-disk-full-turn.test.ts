@@ -8,7 +8,10 @@ import {
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import { makeExecutionActivation } from "../../src/execution/activation.js";
-import { makeE2BExecutionProvider } from "../../src/execution/e2b/provider.js";
+import {
+  type E2BBindings,
+  makeE2BExecutionProvider,
+} from "../../src/execution/e2b/provider.js";
 import type { E2BResolverApi } from "../../src/execution/e2b/resolver.js";
 import type { Bindings } from "../../src/http/types.js";
 import {
@@ -18,7 +21,7 @@ import {
 import { composeExecutionWorkspaces } from "../../src/plugins/execution/provider.js";
 import { TEST_RUNNER_PROFILE_CATALOG } from "../../src/testing/bindings.js";
 import { project, thread } from "./fixtures.js";
-import { runRepositories } from "./runtime.js";
+import { activationDeployment, runRepositories } from "./runtime.js";
 
 /**
  * #1614: a full Orb disk must not keep a new message's turn from starting.
@@ -223,8 +226,13 @@ const startTurn = async (threadId: string, disk: DiskModel) => {
   await seed(threadId);
   const workspaces = composeExecutionWorkspaces(
     workerEnv as unknown as Bindings,
-    { e2b: makeE2BExecutionProvider(fakeE2B(disk)) },
-    makeExecutionActivation(),
+    {
+      e2b: makeE2BExecutionProvider(
+        { bindings: env as unknown as E2BBindings },
+        fakeE2B(disk),
+      ),
+    },
+    makeExecutionActivation({}, activationDeployment()),
   );
   const outcome = await workspaces.sandboxFactory
     .createSandbox({ id: threadId })

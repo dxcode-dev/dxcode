@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { Effect } from "effect";
-import { orbProviderConnectors } from "../../execution/orb-providers.js";
+import { orbProviderConnectorsFor } from "../../execution/orb-providers.js";
 import type { Bindings } from "../../http/types.js";
 import { orbProvidersLogger } from "../../logging.js";
 import { decodeD1Binding } from "../../persistence/d1-binding.js";
@@ -59,10 +59,16 @@ export class OrbProviderPreparationObject extends DurableObject<Bindings> {
           this.env,
           db,
           key.providerId,
-          orbProviderConnectors,
+          orbProviderConnectorsFor(this.env),
           failures,
         )
-      : advanceConnection(this.env, db, key, orbProviderConnectors, failures)
+      : advanceConnection(
+          this.env,
+          db,
+          key,
+          orbProviderConnectorsFor(this.env),
+          failures,
+        )
     ).catch((cause: unknown): PreparationStepOutcome => {
       orbProvidersLogger.error("Orb provider preparation failed to run.", {
         event: "orb_preparation_failed",

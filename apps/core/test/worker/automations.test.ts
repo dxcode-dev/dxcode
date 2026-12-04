@@ -1317,6 +1317,75 @@ describe("GitHub subscriptions", () => {
     );
   });
 
+  it("checks at most 200 followers' access per webhook, and those past it get no title (#2989)", async () => {
+    // 210 Threads link PR 72: each check would cost one GitHub read.
+    const linkers = Array.from({ length: 210 }, (_, index) =>
+      thread(
+        `thr_00000000-0000-4000-8000-0000000c${String(index).padStart(4, "0")}`,
+        ownerProject.id as ProjectId,
+        owner,
+      ),
+    );
+    await runRepositories(
+      Effect.gen(function* () {
+        for (const linker of linkers)
+          yield* (yield* ThreadRepository).insert(linker);
+      }),
+    );
+    const linkedAt = new Date().toISOString();
+    await env.DB.batch(
+      linkers.map((linker) =>
+        env.DB.prepare(
+          `INSERT INTO thread_github_link (thread_id, repository,
+             repository_key, number, kind, subject_json, created_at, verified)
+           VALUES (?, ?, lower(?), 72, 'pull', NULL, ?, 1)`,
+        ).bind(linker.id, REPO, REPO, linkedAt),
+      ),
+    );
+    githubRequests = [];
+    await deliverGitHubWebhook(
+      bindings,
+      Threads.fromEnv(bindings),
+      "pull_request",
+      "edited",
+      {
+        repository: { full_name: REPO },
+        sender: { login: "bob" },
+        pull_request: {
+          number: 72,
+          user: { login: "bob" },
+          head: { sha: SHA, ref: "cap", repo: { full_name: REPO } },
+          title: "Capped title",
+          body: "",
+          state: "open",
+          created_at: "2026-10-01T00:00:00Z",
+        },
+      },
+      undefined,
+      new Date(Date.now() + 30 * 60_000),
+    );
+
+    expect(
+      githubRequests.filter((path) => path === `/repos/${REPO}`),
+    ).toHaveLength(200);
+    const rows = (
+      await env.DB.prepare(
+        `SELECT verified, subject_json FROM thread_github_link
+          WHERE repository_key = lower(?) AND number = 72`,
+      )
+        .bind(REPO)
+        .all<{ verified: number; subject_json: string | null }>()
+    ).results;
+    expect(rows).toHaveLength(210);
+    // The write still lands for the checked ones; the rest keep their
+    // links but get nothing.
+    expect(
+      rows.filter((row) => row.subject_json?.includes("Capped title")),
+    ).toHaveLength(200);
+    expect(rows.filter((row) => row.subject_json === null)).toHaveLength(10);
+    expect(rows.every((row) => row.verified === 1)).toBe(true);
+  });
+
   it("saves a subscribed PR's title on the subscribing Thread only (#2692)", async () => {
     // Another owner's Thread linked PR 71 earlier; they may have lost access.
     const stale = JSON.stringify({ number: 71, title: "Old", state: "open" });

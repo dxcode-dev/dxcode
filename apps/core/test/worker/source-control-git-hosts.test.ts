@@ -4,6 +4,8 @@ import {
   ownerlessGitHosts,
   threadGitHosts,
 } from "../../src/source-control/git-hosts.js";
+import { createSourceControlRegistry } from "../../src/source-control/provider-registry.js";
+import { sourceThreadOf } from "../../src/threads/threads.js";
 
 const github = {
   host: "github.com",
@@ -74,14 +76,24 @@ it("rewrites bitbucket.org only for a Thread whose owner's Bitbucket connection 
     }),
   ]);
 
+  // `connected` reads D1 alone. The owner comes from the caller that holds
+  // the Thread, as the terminal object passes it.
+  const registry = createSourceControlRegistry({ db: env.DB, env: {} });
+  const ownerOf = (threadId: string) => () =>
+    sourceThreadOf(env.DB, threadId).then((thread) => thread?.ownerUserId);
   const hosts = await Promise.all(
-    owners.map((_, index) => threadGitHosts(env.DB, threadOf(index))),
+    owners.map((_, index) =>
+      threadGitHosts(registry, ownerOf(threadOf(index))),
+    ),
   );
 
   expect(hosts).toEqual([[github, bitbucket], [github], [github], [github]]);
   // A Thread D1 does not have is no owner: GitHub's host alone.
   await expect(
-    threadGitHosts(env.DB, "thr_00000000-0000-4000-8000-000000002749"),
+    threadGitHosts(
+      registry,
+      ownerOf("thr_00000000-0000-4000-8000-000000002749"),
+    ),
   ).resolves.toEqual([github]);
   expect(ownerlessGitHosts()).toEqual([github]);
 });

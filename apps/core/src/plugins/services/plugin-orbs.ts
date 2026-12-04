@@ -2,7 +2,7 @@ import { PLUGIN_ORB_UNAVAILABLE_MESSAGE } from "@dx/api";
 import { UserId } from "@dx/domain";
 import { Schema } from "effect";
 import { registeredClosedOrbProviders } from "../../execution/deployment-orbs-registration.js";
-import { orbProviderConnectors } from "../../execution/orb-providers.js";
+import { orbProviderConnectorsFor } from "../../execution/orb-providers.js";
 import type { Bindings } from "../../http/types.js";
 import { hiddenOrbProviders } from "../execution/orb-provider-beta.js";
 import {
@@ -183,7 +183,7 @@ export const ensureInstallPluginOrb = async (
       userId: payerUserId,
       projectId: null,
       runnerProfileId: choice.runnerProfileId,
-      connectors: orbProviderConnectors,
+      connectors: orbProviderConnectorsFor(bindings),
       hiddenProviders: () =>
         hiddenOrbProviders(bindings, {
           userId: Schema.decodeUnknownSync(UserId)(payerUserId),

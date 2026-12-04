@@ -102,7 +102,7 @@ const logWatchManifest = (network: ReadonlyArray<string>) => ({
       apiVersion: 1,
       host: "index.js",
       permissions: {
-        events: ["session.start"],
+        hooks: ["session.start"],
         network,
         secrets: ["GCP_KEY"],
         tools: [],
@@ -119,7 +119,7 @@ const logWatchCode = (network: ReadonlyArray<string>) => ({
   entry: "index.js",
   modules: [{ path: "index.js", bytes: 412, integrity: integrity(20) }],
   permissions: {
-    events: ["session.start"],
+    hooks: ["session.start"],
     network: [...network],
     secrets: ["GCP_KEY"],
     tools: [],
@@ -194,7 +194,7 @@ const deployBoard = (): FixturePlugin => ({
       entry: "index.js",
       modules: [{ path: "index.js", bytes: 300, integrity: integrity(30) }],
       permissions: {
-        events: [],
+        hooks: [],
         network: ["deploys.acme.dev"],
         secrets: [],
         tools: [],
@@ -243,7 +243,7 @@ const uptimePinger = (): FixturePlugin => ({
       entry: "index.js",
       modules: [{ path: "index.js", bytes: 200, integrity: integrity(40) }],
       permissions: {
-        events: [],
+        hooks: [],
         network: ["status.acme.dev"],
         secrets: [],
         tools: [],

@@ -116,7 +116,53 @@ export const AGENT_MENTION = "dx";
 
 const TAG = "dx_message_author";
 const leadingTag = new RegExp(`^<${TAG}\\b([^>]*)/>\\n?`);
-const anyTag = new RegExp(`</?${TAG}\\b[^>]*>\\n?`, "gi");
+/** How a tag starts; either, then a non-word character, opens a tag. */
+const TAG_OPENINGS = [`<${TAG}`, `</${TAG}`];
+const mentionsTag = new RegExp(TAG, "i");
+/** Where `kept` ends with one of `openings`, ignoring case, or -1. */
+const openingAtEnd = (
+  kept: ReadonlyArray<string>,
+  openings: ReadonlyArray<string>,
+) => {
+  for (const opening of openings) {
+    const start = kept.length - opening.length;
+    let matched = start >= 0;
+    for (let i = 0; matched && i < opening.length; i++)
+      matched = kept[start + i]?.toLowerCase() === opening[i];
+    if (matched) return start;
+  }
+  return -1;
+};
+
+const wordCharacter = /\w/;
+
+/**
+ * Removes every tag that starts with one of `openings` (lowercase, such as
+ * `<dx_attachment`) and a non-word character, in one pass. A tag ends at the
+ * first `>` after its opening, and the newline after it goes too. When a tag
+ * closes, the text kept so far is cut back to where it opened: the text
+ * around a removed tag joins in `kept`, and a tag it forms is found at its own
+ * `>`. So the result holds no tag, in time linear in the text.
+ */
+export const stripTags = (text: string, openings: ReadonlyArray<string>) => {
+  const kept: string[] = [];
+  // The first tag opening in `kept` after its last `>`, or -1.
+  let tagStart = -1;
+  for (let i = 0; i < text.length; i++) {
+    const character = text[i] ?? "";
+    if (tagStart === -1 && !wordCharacter.test(character))
+      tagStart = openingAtEnd(kept, openings);
+    if (character !== ">" || tagStart === -1) {
+      kept.push(character);
+      continue;
+    }
+    kept.length = tagStart;
+    tagStart = -1;
+    if (text[i + 1] === "\n") i++;
+  }
+  return kept.join("");
+};
+
 const attribute = /([a-z_]+)="([^"]*)"/g;
 /** A handle (username) and user id never contain spaces or `=`. */
 const mentionPair = /^([^\s=]+)=([^\s=]+)$/;
@@ -180,17 +226,11 @@ export const formatMessageAuthor = ({
   } />\n`;
 
 /**
- * Removes every author tag from text a person wrote, repeating until none is
- * left so a tag split around another tag cannot reassemble.
+ * Removes every author tag from text a person wrote, in one pass, so a tag
+ * split around another tag cannot reassemble.
  */
-export const stripMessageAuthorTags = (text: string) => {
-  let current = text;
-  for (;;) {
-    const next = current.replace(anyTag, "");
-    if (next === current) return current;
-    current = next;
-  }
-};
+export const stripMessageAuthorTags = (text: string) =>
+  mentionsTag.test(text) ? stripTags(text, TAG_OPENINGS) : text;
 
 /**
  * The message as the agent receives it: the author tag, then the body with

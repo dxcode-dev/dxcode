@@ -254,6 +254,12 @@ export interface PluginHostDependencies {
   // ─── Plugin-to-plugin calls ───
   /** The plugins whose calls led here, outermost first. */
   readonly callChain?: ReadonlyArray<string>;
+  /**
+   * The plugins whose emits led to this call, outermost first: set for an
+   * event's handler, and kept through its `plugins.call`, so an emit inside
+   * an export joins the same chain (wiki/plugin-events-design.md, "Loops").
+   */
+  readonly eventChain?: ReadonlyArray<string>;
   /** The plugin whose `ctx.plugins.call` this call serves. */
   readonly calledBy?: string;
   /** What is left of this call's time limit; set by the worker host. */
@@ -358,6 +364,9 @@ export const pluginCallInfo = (
         dependencies.shellGate !== undefined &&
         dependencies.archivedLive !== true,
       plugins: (permissions.plugins ?? []).length > 0,
+      // Declaring an event is the grant to emit it; a repository's or a
+      // draft's plugin is refused `wrong_context` when it does.
+      events: (dependencies.install.code.events ?? []).length > 0,
       viewState:
         (dependencies.install.code.dataViews?.length ?? 0) > 0 &&
         dependencies.install.scope !== "repository",
@@ -452,6 +461,14 @@ export class PluginHost extends RpcTarget {
   constructor(dependencies: PluginHostDependencies) {
     super();
     this.#dependencies = dependencies;
+  }
+
+  /**
+   * The event chain this call runs in, for `events.emit`'s binding. Static,
+   * so the plugin's side of the RPC never sees it.
+   */
+  static eventChainOf(host: PluginHost): ReadonlyArray<string> {
+    return host.#dependencies.eventChain ?? [];
   }
 
   #shell: PluginShellRunner | undefined;

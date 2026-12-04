@@ -51,7 +51,7 @@ const THREAD_GRANT_LABELS = {
  */
 export const pluginGrantRows = {
   permissions: {
-    events: "events",
+    hooks: "hooks",
     network: "network",
     secrets: "secrets",
     tools: "tools",
@@ -82,6 +82,9 @@ export const pluginGrantRows = {
     iconAssets: null,
     dataViews: "views",
     exports: "exports",
+    // Events it tells the owner's other plugins, and events it hears.
+    events: "events",
+    subscribes: "events",
     // Retired fields an old stored version may hold; they grant nothing.
     panes: null,
     views: null,
@@ -97,6 +100,16 @@ export const pluginGrantRows = {
   } as const satisfies {
     readonly [Key in keyof PluginBundleCode]-?: PluginPermission | null;
   },
+};
+
+/** A short, stable hash of a schema's JSON (FNV-1a), for the diff. */
+const shapeHash = (schema: unknown) => {
+  let hash = 2_166_136_261;
+  for (const char of JSON.stringify(schema)) {
+    hash ^= char.charCodeAt(0);
+    hash = Math.imul(hash, 16_777_619);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
 };
 
 const lists = (manifest: Grants) => {
@@ -115,7 +128,18 @@ const lists = (manifest: Grants) => {
                   "runs in each Thread's Orb with its files, environment, and secrets",
                 ]),
           ],
-    events: permissions?.events ?? [],
+    hooks: permissions?.hooks ?? [],
+    // An event's data shape is compared by a short hash of its schema, so
+    // an update that changes it shows, though its name stays.
+    events: [
+      ...(code?.events ?? []).flatMap(({ name, schema }) => [
+        `emits:${name}`,
+        `data:${name}#${shapeHash(schema)}`,
+      ]),
+      ...(code?.subscribes ?? []).map(
+        (subscription) => `hears:${subscription}`,
+      ),
+    ],
     network: permissions?.network ?? [],
     secrets: permissions?.secrets ?? [],
     tools: permissions?.tools ?? [],

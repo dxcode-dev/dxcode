@@ -1,4 +1,5 @@
 import type { MessageAutomation } from "@dx/api";
+import type { SourceThread } from "./provider.js";
 
 /**
  * A provider's part of the issue and event tools dx builds under its name
@@ -307,19 +308,19 @@ export interface IssueReader {
 /** The adapter's part: reads as a Thread's owner, and who opened a PR. */
 export interface IssueEvents {
   /**
-   * The Thread's own reader and its owner, as the Thread's command-line
-   * tool would read; undefined when the Thread is gone or D1 cannot be
-   * read, and `reader` undefined when its owner has no credentials. Never
-   * rejects.
+   * The Thread's own reader, as the Thread's command-line tool would read,
+   * kept for a few minutes; undefined when its owner has no credentials or
+   * D1 cannot be read. The caller checks, in the same call, that the Thread
+   * is active, and never uses the reader otherwise. Never rejects.
    */
-  readonly threadReader: (threadId: string) => Promise<
-    | {
-        readonly ownerUserId: string;
-        readonly reader: IssueReader | undefined;
-      }
-    | undefined
-  >;
-  /** The reader of `ownerUserId`'s credentials for the Thread. */
+  readonly threadReader: (
+    thread: SourceThread,
+  ) => Promise<IssueReader | undefined>;
+  /**
+   * The reader of `ownerUserId`'s credentials for the Thread, resolved now
+   * (not kept): for work that is not the Thread's own, such as a webhook
+   * delivery checking its owner's access.
+   */
   readonly ownerReader: (
     threadId: string,
     ownerUserId: string,

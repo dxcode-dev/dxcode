@@ -18,7 +18,13 @@ const hex = (bytes: ArrayBuffer) =>
     .map((value) => value.toString(16).padStart(2, "0"))
     .join("");
 
-export const loadDaemonReleaseMetadata = (bindings: Bindings) =>
+/** What loading the dxd release reads: its URL and digest. */
+export type DaemonReleaseBindings = Pick<
+  Bindings,
+  "DX_DXD_RELEASE_URL" | "DX_DXD_RELEASE_SHA256"
+>;
+
+export const loadDaemonReleaseMetadata = (bindings: DaemonReleaseBindings) =>
   Effect.runPromise(
     Effect.gen(function* () {
       const value = yield* releaseConfiguration.parse(
@@ -30,7 +36,7 @@ export const loadDaemonReleaseMetadata = (bindings: Bindings) =>
   );
 
 export const loadDaemonRelease = async (
-  bindings: Bindings,
+  bindings: DaemonReleaseBindings,
   fetchRelease: typeof fetch = fetch,
 ) => {
   const configured = await loadDaemonReleaseMetadata(bindings);

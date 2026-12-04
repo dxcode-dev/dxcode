@@ -29,7 +29,7 @@ import {
 import { TEST_RUNNER_PROFILE_CATALOG } from "../../src/testing/bindings.js";
 import { markThreadRewound } from "../../src/threads/message-rewind-flag.js";
 import { project, thread } from "./fixtures.js";
-import { runRepositories } from "./runtime.js";
+import { activationDeployment, runRepositories } from "./runtime.js";
 
 /**
  * Before a message is durable, only authentication, Thread access,
@@ -189,7 +189,7 @@ const orbStart = () => {
         workspace: { create: provider, connect: vi.fn(), release: vi.fn() },
       },
     },
-    makeExecutionActivation(),
+    makeExecutionActivation({}, activationDeployment()),
     [{ providerId: "e2b", capabilities: ["execution.workspace"] }],
   );
   return {

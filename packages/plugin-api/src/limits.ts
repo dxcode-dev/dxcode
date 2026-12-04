@@ -68,6 +68,32 @@ const LIMITS = {
     cwdChars: 512,
   },
   "plugins.call": { depth: 3 },
+  /**
+   * Events between plugins (wiki/plugin-events-design.md): what one emit
+   * may carry, how often, and how dx's outbox delivers it.
+   */
+  "events.emit": {
+    perHour: 600,
+    nameChars: 64,
+    keyChars: 200,
+    /** The event's `data`, as JSON. */
+    dataBytes: 16_384,
+    /** Emitters one event's chain holds: a plugin may not emit twice in it. */
+    depth: 3,
+    /** Days dx keeps an emitted key, so the same key again repeats. */
+    keyDays: 7,
+    /** The longest wait between two tries of one delivery. */
+    maxBackoffMinutes: 15,
+    /** How long dx tries to deliver an event before it gives up. */
+    giveUpMinutes: 60,
+    /** Deliveries one subscriber runs at once. */
+    inFlightPerSubscriber: 4,
+    /** Deliveries one cron sweep starts. */
+    perSweep: 50,
+    /** Events one manifest declares, and events it subscribes to. */
+    declared: 32,
+    subscriptions: 32,
+  },
   "notifications.send": {
     people: 20,
     subjectChars: 100,

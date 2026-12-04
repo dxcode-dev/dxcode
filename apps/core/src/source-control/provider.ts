@@ -208,7 +208,7 @@ export interface SourceControlProvider extends SourceControlProviderFacts {
    * `{ username: "x-access-token", password }`.
    */
   readonly nativeGitCredential: (input: {
-    readonly threadId: string;
+    readonly thread: SourceThread;
     readonly host: string;
     readonly path?: string;
   }) => Promise<GitCredential | undefined>;
@@ -293,6 +293,20 @@ export interface SourceControlProvider extends SourceControlProviderFacts {
    * facts declare `issueTools`.
    */
   readonly issueEvents?: IssueEvents;
+}
+
+/**
+ * A Thread as source control is handed it, by the caller that already holds
+ * it (threads/, execution/, the terminal object): values a Thread never
+ * changes. Source control reads no `threads` row for them. Whether the
+ * Thread is active is the caller's to check on every credential-bearing
+ * call; source control never sees it.
+ * Example: `{ threadId: "thr_…", ownerUserId: "usr_…", projectId: "prj_…" }`.
+ */
+export interface SourceThread {
+  readonly threadId: string;
+  readonly ownerUserId: string;
+  readonly projectId: string;
 }
 
 /** What a person's own connection reaches, as `viewerReaches` answers it. */

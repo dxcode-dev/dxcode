@@ -812,42 +812,50 @@ export const forgetEvent = (db: D1Database, id: string, key: string) =>
 /**
  * One page of the Threads that follow an issue or PR, with their owners:
  * its verified links, and its PR comment subscriptions that did not fail.
- * Ordered by Thread then owner, after `after`.
+ * In turns across owners (`ListenerCursor`), after `after`, so one owner's
+ * many Threads never crowd out another's (#2989). Turns count every link
+ * and subscription, live or not, so a follower that loses access mid-walk
+ * does not renumber the rest.
  */
 export const followersPage = async (
   db: D1Database,
   provider: string,
   repository: string,
   number: number,
-  after: { readonly thread_id: string; readonly owner_user_id: string },
+  after: ListenerCursor,
   limit: number,
 ) =>
   (
     await db
       .prepare(
-        `SELECT thread_id, owner_user_id FROM (
-           SELECT l.thread_id, t.owner_user_id
+        `SELECT thread_id, owner_user_id, id, turn FROM (
+         SELECT thread_id, owner_user_id,
+                thread_id || ' ' || owner_user_id AS id, MAX(live) AS live,
+                ROW_NUMBER() OVER (PARTITION BY owner_user_id
+                                   ORDER BY thread_id) AS turn
+           FROM (
+           SELECT l.thread_id, t.owner_user_id, l.verified = 1 AS live
              FROM thread_github_link AS l JOIN threads AS t ON t.id = l.thread_id
-            WHERE l.repository_key = lower(?1) AND l.number = ?2 AND l.verified = 1
+            WHERE l.repository_key = lower(?1) AND l.number = ?2
               AND l.provider = ?6
-           UNION
-           SELECT thread_id, owner_user_id FROM github_subscription
+           UNION ALL
+           SELECT thread_id, owner_user_id, state != 'failed' AS live
+             FROM github_subscription
             WHERE repository = ?1 COLLATE NOCASE AND filter_kind = 'pr-comments'
               AND json_extract(filter_json, '$.prNumber') = ?2
-              AND state != 'failed' AND provider = ?6)
-          WHERE (thread_id, owner_user_id) > (?3, ?4)
-          ORDER BY thread_id, owner_user_id
+              AND provider = ?6)
+          GROUP BY thread_id, owner_user_id)
+          WHERE live = 1 AND (turn, id) > (?3, ?4)
+          ORDER BY turn, id
           LIMIT ?5`,
       )
-      .bind(
-        repository,
-        number,
-        after.thread_id,
-        after.owner_user_id,
-        limit,
-        provider,
-      )
-      .all<{ thread_id: string; owner_user_id: string }>()
+      .bind(repository, number, after.turn, after.id, limit, provider)
+      .all<{
+        thread_id: string;
+        owner_user_id: string;
+        id: string;
+        turn: number;
+      }>()
   ).results;
 
 /**

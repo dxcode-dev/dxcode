@@ -23,12 +23,3 @@ export const connectedProviders = async (
     answers[index] === true ? [adapter.descriptor.provider] : [],
   );
 };
-
-/** The Thread's owner, or `undefined` for a Thread D1 does not have. */
-export const readThreadOwner = async (db: D1Database, threadId: string) =>
-  (
-    await db
-      .prepare("SELECT owner_user_id FROM threads WHERE id = ?")
-      .bind(threadId)
-      .first<{ owner_user_id: string }>()
-  )?.owner_user_id;

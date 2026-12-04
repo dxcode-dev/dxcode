@@ -38,7 +38,8 @@ import { seedSpaceUsers } from "./space-users.js";
  * the owner's, or leaves its started threads behind; `set_thread_status` writes a child's card;
  * `archive_threads` archives without a dry run's count, touches the Space
  * itself, another person's thread, or, for a member, the owner's threads
- * outside the Space; identity and members name the wrong
+ * outside the Space; either runs as the owner for a member's request
+ * because the owner's message joined the same response; identity and members name the wrong
  * people; the docs search finds nothing for a plain question; a child
  * started for a post forgets the post or its author.
  */
@@ -170,12 +171,15 @@ const toolsFor = (
   spaceId: string,
   requester?: UserId,
   submissionId = "sub_turn",
+  /** Everyone whose message the response read; the requester alone by default. */
+  responseRequesters?: ReadonlyArray<UserId | undefined>,
 ) => {
   const tools = createSpaceTools(
     spaceId,
     () => ({ db: env.DB, bindings, threads: toolThreadsService }),
     submissionId,
     requester,
+    responseRequesters,
   );
   return Object.fromEntries(tools.map((tool) => [tool.name, tool])) as Record<
     string,
@@ -873,6 +877,58 @@ describe("The Space agent's management tools", () => {
     expect((await threadRow(inSpace))?.lifecycle_state).toBe("archived");
     expect((await threadRow(secret))?.lifecycle_state).toBe("active");
     expect((await threadRow(sharedElsewhere))?.lifecycle_state).toBe("active");
+  });
+
+  it("never acts as the owner for a member's request the owner's message joined", async () => {
+    const spaceId = await createSpace();
+    const secret = await ordinaryThread("Merger private");
+    const inSpace = await ordinaryThread("Merger in space");
+    await call(toolsFor(spaceId, owner), "add_thread_to_space", {
+      thread: inSpace,
+    });
+    const stale = () =>
+      env.DB.prepare(
+        "UPDATE threads SET last_activity_at = '2026-01-01T00:00:00.000Z', updated_at = '2026-01-01T00:00:00.000Z' WHERE id IN (?, ?)",
+      )
+        .bind(secret, inSpace)
+        .run();
+    const query = "updated_before:30d archived:false";
+    // A member asked, then the owner's message joined: the newest message
+    // is the owner's, but the response also read the member's (or an
+    // automation's).
+    for (const joined of [member, undefined]) {
+      await stale();
+      const tools = toolsFor(spaceId, owner, "sub_turn", [joined, owner]);
+      await expect(
+        call(tools, "add_thread_to_space", { thread: secret }),
+      ).rejects.toThrow(/only the space's owner.*someone else's message/i);
+      expect(await threadRow(secret)).toMatchObject({
+        parent_thread_id: null,
+      });
+      expect(
+        await call(tools, "archive_threads", { query, dryRun: true }),
+      ).toEqual({ dryRun: true, count: 1, sample: ["Merger in space"] });
+      expect(
+        await call(tools, "archive_threads", { query, dryRun: false }),
+      ).toMatchObject({ archived: 1 });
+      expect((await threadRow(secret))?.lifecycle_state).toBe("active");
+      await ownerRequest(
+        { bindings, ownerUserId: owner },
+        "PATCH",
+        `/v1/threads/${inSpace}/archive`,
+        { archived: false },
+      );
+    }
+    // A response that read only the owner's messages keeps their authority.
+    await stale();
+    const ownerOnly = toolsFor(spaceId, owner, "sub_turn", [owner]);
+    expect(
+      await call(ownerOnly, "archive_threads", { query, dryRun: true }),
+    ).toMatchObject({ count: 2 });
+    await call(ownerOnly, "add_thread_to_space", { thread: secret });
+    expect(await threadRow(secret)).toMatchObject({
+      parent_thread_id: spaceId,
+    });
   });
 
   it("archives the owner's matching threads only after a dry run", async () => {

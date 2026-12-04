@@ -12,8 +12,6 @@ export const PLUGIN_HOOK_NAMES = [
   "tool.result",
   "trigger.received",
   "changes.prompt",
-  "thread.archived",
-  "thread.unarchived",
   "job.run",
   "listener.event",
   "trigger.request",

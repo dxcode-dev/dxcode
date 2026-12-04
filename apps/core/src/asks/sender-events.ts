@@ -42,7 +42,7 @@ const runInstall = async (
     import("../plugins/limits.js"),
   ]);
   const install = await loadRunningInstall(db, pluginId);
-  if (install === undefined || !install.code.permissions.events.includes(event))
+  if (install === undefined || !install.code.permissions.hooks.includes(event))
     return;
   const owner = actingUserOf(install);
   if (owner === undefined) return;

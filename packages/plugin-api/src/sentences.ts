@@ -20,6 +20,10 @@ export interface PluginReviewManifest {
     readonly models?: ReadonlyArray<string> | undefined;
     readonly plugins?: ReadonlyArray<string> | undefined;
   };
+  /** The events it declares, which `events.emit` sends. */
+  readonly events?:
+    | ReadonlyArray<{ readonly name: string; readonly description: string }>
+    | undefined;
   readonly agentModes?: ReadonlyArray<{ readonly label: string }> | undefined;
 }
 
@@ -64,6 +68,8 @@ export const REVIEW = {
   quickActions: sentence("Adds buttons above the message box"),
   plugins: (({ permissions }) =>
     `Calls the ${listInWords(permissions.plugins ?? [])} ${(permissions.plugins ?? []).length === 1 ? "plugin" : "plugins"}`) as PluginOperationReview,
+  events: (({ events }) =>
+    `Tells your other plugins when ${listInWords((events ?? []).map(({ name, description }) => `${description.replace(/\.$/, "").replace(/^./, (first) => first.toLowerCase())} (${name})`))}`) as PluginOperationReview,
   // What every install may do, which the install review does not list.
   log: sentence("Writes to dx's log"),
   storage: sentence("Keeps its own data in dx"),

@@ -5,7 +5,10 @@ import { Hono } from "hono";
 import { beforeEach, describe, expect, it } from "vitest";
 import orbInstall from "../../../../deploy/orb/install.sh?raw";
 import { makeBoatConnector } from "../../src/execution/boat/connector.js";
-import { makeBoatExecutionProvider } from "../../src/execution/boat/provider.js";
+import {
+  type BoatBindings,
+  makeBoatExecutionProvider,
+} from "../../src/execution/boat/provider.js";
 import { resolveExecutionTarget } from "../../src/execution/runner-profiles/execution.js";
 import { errorHandler } from "../../src/http/http-errors.js";
 import { requestId } from "../../src/http/request-id.js";
@@ -310,6 +313,7 @@ describe("Boat in a person's own account", () => {
     });
 
     const provider = makeBoatExecutionProvider({
+      bindings: env as unknown as BoatBindings,
       fetch: fakeBoat(world) as typeof fetch,
     });
     const context: ExecutionContext = {
@@ -492,6 +496,7 @@ describe("Boat in a person's own account", () => {
     await prepare();
     const { target } = await pinThread(threadId);
     const provider = makeBoatExecutionProvider({
+      bindings: env as unknown as BoatBindings,
       fetch: fakeBoat(world) as typeof fetch,
     });
     const context: ExecutionContext = {

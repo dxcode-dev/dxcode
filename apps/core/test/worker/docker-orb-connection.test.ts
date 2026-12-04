@@ -7,7 +7,10 @@ import publicImage from "../../../../deploy/orb/public-image.json" with {
   type: "json",
 };
 import { makeDockerConnector } from "../../src/execution/docker/connector.js";
-import { makeDockerExecutionProvider } from "../../src/execution/docker/provider.js";
+import {
+  type DockerBindings,
+  makeDockerExecutionProvider,
+} from "../../src/execution/docker/provider.js";
 import { resolveExecutionTarget } from "../../src/execution/runner-profiles/execution.js";
 import { errorHandler } from "../../src/http/http-errors.js";
 import { requestId } from "../../src/http/request-id.js";
@@ -707,6 +710,7 @@ describe("Docker Cloud Sandboxes in a person's own account", () => {
     // the size's CPU and memory, with a stop deadline of one idle window,
     // and records it in D1.
     const provider = makeDockerExecutionProvider({
+      bindings: env as unknown as DockerBindings,
       fetch: fakeDocker(world) as typeof fetch,
     });
     const context: ExecutionContext = {

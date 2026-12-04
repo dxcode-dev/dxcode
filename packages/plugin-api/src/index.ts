@@ -4,6 +4,17 @@
  * `ctx`, the hosts' allowlists, and the install review are derived from it.
  */
 
+export {
+  DX_EVENT_EMITTER,
+  defineEvent,
+  PLUGIN_EVENT_NAME,
+  PLUGIN_EVENT_NAMES,
+  PLUGIN_EVENTS,
+  type PluginEventAudience,
+  type PluginEventName,
+  type PluginEventSpec,
+  type PluginEventsAreNotHooks,
+} from "./events.js";
 export { PLUGIN_HOOK_NAMES, type PluginHookName } from "./hook-names.js";
 export {
   CONVERSATION_REPLY_REASONS,

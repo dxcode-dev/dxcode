@@ -88,10 +88,14 @@ export const COUNTS = {
     "Top-level folders of apps/core/src with no entry file: no X/X.ts and no entry in MODULE_ENTRIES. Listed by folder. A new folder arrives with its entry file, so entry-bypass keeps its inner files private from the start; an existing one gains an entry when its owner gives it one.",
   "limit-text-literals":
     'Numbers (in digits or words, or "a"/"an" before a duration) followed by a unit (characters, seconds, minutes, hours, days) written in a string or template text in packages/plugin-api/src/hooks.ts, operations.ts, or packages/client/src. A limit an operation or hook states is a number in PLUGIN_LIMITS: write the sentence with a template that reads it, such as PLUGIN_LIMITS["threads.post"].textChars before the word characters.',
+  "owned-table-writes":
+    "Writes (INSERT, REPLACE, UPDATE, DELETE) of a table that one folder below the top level owns, from a file outside that folder. TABLE_OWNERS lists them, such as plugin_event, which only plugins/events/ writes (wiki/plugin-events-design.md). table-writes-outside-owner counts only top-level folders, so it cannot see a second writer inside plugins/. Call the owning folder's function instead of writing its table.",
   "inner-app-services":
     'Files that mount /v1/ routes on a Hono app of their own (`.route("/v1/…", …)`) and give its requests none of the services app.ts gives every request: no call of inheritRequestServices (http/request-services.ts) for an app that runs inside a request, and not both provideThreads and provideLinkedAccounts as middleware for one that is a request of its own. A route there takes a service app.ts provided and finds none (linkedAccountsOf throws). Copy them from the request it runs inside with inheritRequestServices, or provide them as app.ts does.',
   "worker-env-imports":
     "Files outside the Worker's entry (app.ts, cloudflare.ts) that read env from cloudflare:workers: a named env import, or env on a namespace import. A module that reads the platform's env at load is state an installation on another platform cannot hand it. Take what the code needs as a parameter, or a service built where the Worker or a Durable Object starts.",
+  "worker-platform-imports":
+    "Files outside the Worker's entry (app.ts, cloudflare.ts) that import a platform value from cloudflare:workers other than env (counted by worker-env-imports) and the classes an entry point extends (DurableObject, WorkerEntrypoint, WorkflowEntrypoint): such as waitUntil, RpcTarget, or the module as a namespace. A module that holds the platform's handle cannot run where another platform hands it in. Take it as a parameter from the entry point that starts the work.",
   "source-control-thread-reads":
     "Reads of the threads table (FROM or JOIN threads, in a string or template) in source-control/. Source control answers questions about repositories and connections and is handed the Thread's ids and owner; dx picks the Thread (#2947 moved openingThread to automations/). Take the value as a parameter instead of reading threads.",
   "tool-name-literals":
@@ -152,7 +156,16 @@ export const CONTRACTS = {
   "source-control/token-renewal.ts": ["ProviderTokenRenewal"],
 };
 /** Counts at zero that may never rise again: --update cannot record them. */
-const ZERO_COUNTS = ["contract-handles", "inner-app-services"];
+const ZERO_COUNTS = [
+  "contract-handles",
+  "inner-app-services",
+  "owned-table-writes",
+];
+/** Tables one folder below the top level writes, and the folder. */
+const TABLE_OWNERS = {
+  plugin_event: "plugins/events",
+  plugin_event_delivery: "plugins/events",
+};
 /**
  * Members a contract may not have: a Worker secret's name, and the names of
  * the deployment's D1 objects, are the installation's, not the provider's.
@@ -2071,6 +2084,57 @@ const comparedNumbers = (ast) => {
 };
 
 /** Whether a file reads `env` from cloudflare:workers. */
+/** Classes an entry point extends: a Durable Object or a Worker entrypoint. */
+const ENTRY_CLASSES = new Set([
+  "DurableObject",
+  "WorkerEntrypoint",
+  "WorkflowEntrypoint",
+]);
+
+/**
+ * Whether a file imports a platform value from cloudflare:workers other
+ * than env and the classes an entry point extends; type-only imports do not
+ * count.
+ */
+const importsWorkerPlatform = (ast) => {
+  const namespaces = new Set();
+  for (const statement of ast.program.body) {
+    if (
+      statement.type !== "ImportDeclaration" ||
+      statement.source.value !== "cloudflare:workers" ||
+      statement.importKind === "type"
+    )
+      continue;
+    for (const specifier of statement.specifiers) {
+      if (specifier.type === "ImportNamespaceSpecifier")
+        namespaces.add(specifier.local.name);
+      if (
+        specifier.type === "ImportSpecifier" &&
+        specifier.importKind !== "type" &&
+        propertyName(specifier.imported) !== "env" &&
+        !ENTRY_CLASSES.has(propertyName(specifier.imported))
+      )
+        return true;
+    }
+  }
+  if (namespaces.size === 0) return false;
+  // On a namespace, any member but env and the entry classes counts.
+  let found = false;
+  traverse(ast, {
+    MemberExpression(node) {
+      const { object, property } = node.node;
+      if (
+        object.type === "Identifier" &&
+        namespaces.has(object.name) &&
+        propertyName(property) !== "env" &&
+        !ENTRY_CLASSES.has(propertyName(property))
+      )
+        found = true;
+    },
+  });
+  return found;
+};
+
 const readsWorkerEnv = (ast) => {
   const namespaces = new Set();
   let reads = false;
@@ -2185,6 +2249,14 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
     record("route-calls", routeCalls(ast, absolutePath));
     if (INNER_APPS_WITHOUT_ROUTES[sourcePath] === undefined)
       record("inner-app-services", innerAppWithoutServices(ast));
+    record(
+      "owned-table-writes",
+      [...writtenTables(ast, tables)].filter(
+        (table) =>
+          Object.hasOwn(TABLE_OWNERS, table) &&
+          !sourcePath.startsWith(`${TABLE_OWNERS[table]}/`),
+      ).length,
+    );
     if (module !== HARNESS_OWNER)
       record("harness-by-model-id", readsHarness(ast));
     record(
@@ -2213,6 +2285,8 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
       );
     if (!COMPOSITION_ROOTS.includes(sourcePath) && readsWorkerEnv(ast))
       record("worker-env-imports", 1);
+    if (!COMPOSITION_ROOTS.includes(sourcePath) && importsWorkerPlatform(ast))
+      record("worker-platform-imports", 1);
     const tableReader = readsOperationTable(ast);
     if (tableReader && sourcePath.startsWith(PLUGIN_MODULE))
       bindingFolders.add(dirname(sourcePath));

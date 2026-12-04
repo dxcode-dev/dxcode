@@ -1,5 +1,6 @@
 import {
   listInWords,
+  PLUGIN_EVENTS,
   PLUGIN_OPERATIONS,
   PLUGIN_PERMISSION_REVIEW,
 } from "@dxcode/plugin-api";
@@ -17,6 +18,7 @@ import {
   isPluginRebuildMessage,
   pluginThreadGrants,
   RETIRED_PLUGIN_UI_GRANT,
+  subscriptionParts,
 } from "./plugin-bundle.js";
 import {
   channelAddress,
@@ -208,10 +210,16 @@ export const pluginCapabilities = (
     if (grant !== RETIRED_PLUGIN_UI_GRANT) add(`ui:${grant}`, UI_TEXT[grant]);
   // The notifications and channel lines above already say what a plugin
   // hears about its asks and deliveries.
-  for (const event of permissions.events)
-    if (!SAID_ELSEWHERE.has(event)) add(`event:${event}`, EVENT_TEXT[event]);
+  for (const hook of permissions.hooks)
+    if (!SAID_ELSEWHERE.has(hook)) add(`hook:${hook}`, EVENT_TEXT[hook]);
   if ((permissions.plugins ?? []).length > 0)
     add("plugins", review.plugins.install(code));
+  // Events between plugins: what it tells the owner's other plugins, and
+  // what it hears from them (wiki/plugin-events-design.md).
+  if ((code.events ?? []).length > 0)
+    add("events", review.events.install(code));
+  for (const subscription of code.subscribes ?? [])
+    add(`subscribes:${subscription}`, subscriptionText(subscription));
   if ((code.exports ?? []).length > 0)
     add(
       "exports",
@@ -228,6 +236,31 @@ export const pluginCapabilities = (
       `Needs you to set ${listInWords(required.map(({ label }) => label))}`,
     );
   return out;
+};
+
+/** An event the plugin hears, as the install review says it. */
+const subscriptionText = (subscription: string) => {
+  const { emitter, name, dx } = subscriptionParts(subscription);
+  if (!dx)
+    return `Acts when the ${emitter} plugin says ${name}, as this plugin`;
+  // One of dx's events says it as the hook it replaced did.
+  return Object.hasOwn(PLUGIN_EVENTS, name)
+    ? PLUGIN_EVENTS[name as keyof typeof PLUGIN_EVENTS].review
+    : `Acts when dx says ${name}, as this plugin`;
+};
+
+/**
+ * One value of the `events` row the update review compares: an event it
+ * emits, the shape of one's data, or an event it hears.
+ */
+const eventChangeText = (value: string) => {
+  if (value.startsWith("emits:"))
+    return review.events.change(value.slice("emits:".length));
+  if (value.startsWith("data:"))
+    return `The shape of ${value.slice("data:".length).split("#", 1)[0]}'s data`;
+  if (value.startsWith("hears:"))
+    return subscriptionText(value.slice("hears:".length));
+  return value;
 };
 
 /** A channel a plugin provides, as the install review says it. */
@@ -263,7 +296,7 @@ export const pluginPermissionChangeText = (
       return value === "runs code"
         ? "Runs its own code"
         : `${value[0]?.toUpperCase() ?? ""}${value.slice(1)}`;
-    case "events":
+    case "hooks":
       return value in EVENT_TEXT
         ? EVENT_TEXT[value as PluginCodeEvent]
         : `Runs on ${value}`;
@@ -299,6 +332,8 @@ export const pluginPermissionChangeText = (
       return value;
     case "exports":
       return `Lets other plugins call ${value}`;
+    case "events":
+      return eventChangeText(value);
     case "hosts":
       return HOST_CHANGE_TEXT[value] ?? "Runs in a new place";
     case "service":

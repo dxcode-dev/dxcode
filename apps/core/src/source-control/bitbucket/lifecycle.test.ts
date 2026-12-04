@@ -34,7 +34,10 @@ import {
 } from "./control-plane.js";
 import { bitbucketGitGatewayRoutes } from "./git-gateway.js";
 import { BitbucketProviderError } from "./provider-http.js";
-import { bitbucketRuntimeBroker } from "./runtime.js";
+import {
+  bitbucketNativeGitCredential,
+  bitbucketRuntimeBroker,
+} from "./runtime.js";
 import { sweepBitbucketRenewals } from "./token-renewer.js";
 
 const userId = "user-one";
@@ -1282,30 +1285,37 @@ describe("Bitbucket OAuth and source lifecycle with migrated SQLite", () => {
       ),
     );
     // A native Git lease follows the owner's connection to any repository.
-    await Effect.runPromise(
-      bitbucketRuntimeBroker(f.db, {
-        ...bindings,
-      }).withCommandEnvironment(
-        threadId,
-        userId,
-        { operation: "contents-push", invocationSource: "git-helper" },
-        (environment) =>
-          Effect.promise(async () => {
-            const response = await app.request(
-              "https://dx.example/api/source/bitbucket/git/elsewhere/other/info/refs?service=git-receive-pack",
-              {
-                headers: {
-                  authorization: `Basic ${btoa(`dx:${environment.DX_BITBUCKET_GIT_TOKEN}`)}`,
-                },
-              },
-              { ...bindings, DB: f.db },
-            );
-            expect(response.status).toBe(200);
-            expect(upstream.at(-1)?.url).toBe(
-              "https://bitbucket.org/elsewhere/other.git/info/refs?service=git-receive-pack",
-            );
-          }),
+    // Only the native credential path mints one, for a caller that holds the
+    // Thread and checked it is active first; the broker refuses it elsewhere.
+    await expect(
+      Effect.runPromise(
+        bitbucketRuntimeBroker(f.db, { ...bindings }).withCommandEnvironment(
+          threadId,
+          userId,
+          { operation: "contents-push", invocationSource: "git-helper" },
+          (environment) => Effect.succeed(environment),
+        ),
       ),
+    ).rejects.toMatchObject({ reason: "unsupported-capability" });
+    const credential = await bitbucketNativeGitCredential(f.db, {
+      ...bindings,
+    })({
+      thread: { threadId, ownerUserId: userId, projectId },
+      host: new URL(bindings.DX_AUTH_URL as string).host,
+      path: "api/source/bitbucket/git/elsewhere/other/info/refs",
+    });
+    const response = await app.request(
+      "https://dx.example/api/source/bitbucket/git/elsewhere/other/info/refs?service=git-receive-pack",
+      {
+        headers: {
+          authorization: `Basic ${btoa(`dx:${credential?.password}`)}`,
+        },
+      },
+      { ...bindings, DB: f.db },
+    );
+    expect(response.status).toBe(200);
+    expect(upstream.at(-1)?.url).toBe(
+      "https://bitbucket.org/elsewhere/other.git/info/refs?service=git-receive-pack",
     );
   });
 });

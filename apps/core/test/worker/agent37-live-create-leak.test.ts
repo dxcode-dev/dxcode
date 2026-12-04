@@ -4,9 +4,15 @@ import { Redacted } from "effect";
 import { http, passthrough } from "msw";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { agent37Api } from "../../src/execution/agent37/api.js";
-import { makeAgent37ExecutionProvider } from "../../src/execution/agent37/provider.js";
+import {
+  type Agent37Bindings,
+  makeAgent37ExecutionProvider,
+} from "../../src/execution/agent37/provider.js";
 import type { ExecutionContext } from "../../src/plugins/execution/provider.js";
 import { network } from "./network-boundary.js";
+
+/** The test Worker's bindings, as ExecutionWorkspaces.fromEnv hands the Worker's in. */
+const agent37Bindings = env as unknown as Agent37Bindings;
 
 /**
  * Replays, on a real Agent37 account, how a new Thread leaked an instance
@@ -129,6 +135,7 @@ describe.skipIf(apiKey === undefined || template === undefined)(
       const creates = { count: 0 };
       const open = (cancel: boolean) =>
         makeAgent37ExecutionProvider({
+          bindings: agent37Bindings,
           fetch: sender(cancel, creates),
         }).workspace.create(
           context(),
@@ -182,6 +189,7 @@ describe.skipIf(apiKey === undefined || template === undefined)(
       const creates = { count: 0 };
       const open = () =>
         makeAgent37ExecutionProvider({
+          bindings: agent37Bindings,
           fetch: sender(false, creates),
         }).workspace.create(
           context(),
@@ -215,7 +223,9 @@ describe.skipIf(apiKey === undefined || template === undefined)(
     it("opens a VM size as an Agent37 VM", async ({ annotate }) => {
       const threadId = await thread();
       const vmSize = AGENT37_ORB_SIZES.find(({ id }) => id === "a37.vm-small");
-      const handle = await makeAgent37ExecutionProvider().workspace.create(
+      const handle = await makeAgent37ExecutionProvider({
+        bindings: agent37Bindings,
+      }).workspace.create(
         context(vmSize),
         { threadId: threadId as never },
         { authorize: async () => {} },

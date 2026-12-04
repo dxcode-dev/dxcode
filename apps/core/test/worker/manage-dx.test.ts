@@ -49,7 +49,9 @@ import { runRepositories } from "./runtime.js";
  * - an update applies without showing its diff, or changes the wrong plugin;
  * - a card's plan stays in D1 after it ends, or applies twice;
  * - a Project script changes without an audit row, waits on a card, or
- *   changes for someone who may not manage the Project.
+ *   changes for someone who may not manage the Project;
+ * - a teammate's turn in a shared Thread reads the owner's other Projects'
+ *   variables or Orb scripts.
  */
 
 const origin = "http://dx.test";
@@ -1465,6 +1467,66 @@ describe("manage_dx", () => {
       )({ topic: "skills", operation: "disable", name: "standup" }),
     ).toContain("Turned off the skill standup");
     expect(await promptCount(who)).toBe(before);
+  });
+
+  it("keeps a teammate's turn in a shared Thread to that Thread's Project", async () => {
+    const who = await owner();
+    const other = project(
+      `prj_${crypto.randomUUID()}`,
+      who.userId,
+      "Private elsewhere",
+    );
+    await runRepositories(
+      Effect.gen(function* () {
+        yield* (yield* ProjectRepository).insert(other);
+      }),
+    );
+    const teammate = toolFor(who.threadId, "usr_teammate" as UserId);
+    const ownersTurn = toolFor(who.threadId, who.userId);
+    const elsewhere = [
+      {
+        topic: "variables",
+        operation: "list",
+        scope: "project",
+        project_id: other.id,
+      },
+      { topic: "project_scripts", operation: "list", project_id: other.id },
+    ];
+    // Unshared, only the owner is in the Thread: reads reach their Projects.
+    for (const data of elsewhere) await teammate(data);
+    await env.DB.prepare(
+      "UPDATE threads SET visibility = 'workspace', workspace_access = 'contribute' WHERE id = ?",
+    )
+      .bind(who.threadId)
+      .run();
+    for (const data of elsewhere) {
+      await expect(teammate(data)).rejects.toThrow(
+        /only the owner's own message can name another Project/,
+      );
+      await ownersTurn(data);
+    }
+    // The Thread's own Project, named or not, stays readable.
+    for (const project_id of [undefined, who.projectId]) {
+      expect(
+        JSON.parse(
+          await teammate({
+            topic: "variables",
+            operation: "list",
+            scope: "project",
+            ...(project_id === undefined ? {} : { project_id }),
+          }),
+        ),
+      ).toMatchObject({ variables: [] });
+      expect(
+        JSON.parse(
+          await teammate({
+            topic: "project_scripts",
+            operation: "list",
+            ...(project_id === undefined ? {} : { project_id }),
+          }),
+        ),
+      ).toMatchObject({ project: "Assistant" });
+    }
   });
 
   it("lets only the owner answer a card", async () => {

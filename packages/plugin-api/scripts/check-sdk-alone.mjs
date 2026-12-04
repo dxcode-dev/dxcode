@@ -41,7 +41,10 @@ const EXAMPLE_ERRORS = {
   "examples/log-watch-alerts/dev.dxcode/index.js: TS2739": 4,
   "examples/log-watch-alerts/dev.dxcode/store.js: TS2339": 1,
   "examples/phone-calls/dev.dxcode/vobiz.js: TS2339": 1,
-  "examples/thread-scribe/dev.dxcode/index.js: TS2345": 1,
+  // The same error as before: `dx.on` gained an overload for events of
+  // other plugins (step 5), so TypeScript reports "no overload matches"
+  // (TS2769) where it reported the argument (TS2345).
+  "examples/thread-scribe/dev.dxcode/index.js: TS2769": 1,
 };
 
 const sample = `import { definePlugin, type ShellResult, type ThreadInfo } from "@dxcode/plugin";

@@ -1,12 +1,12 @@
 import {
   type ListMessageReactionsResponse,
+  MAX_REACTIONS_PER_PERSON,
   type MessageReaction,
   type MessageReactionErrorCode,
   MessageReactionErrorResponseSchema,
   MessageReactionSchema,
   type MessageReactions,
   type MessageReactionsResponse,
-  MAX_REACTIONS_PER_PERSON,
   REACTED_MESSAGE_ID_PATTERN,
 } from "@dx/api";
 import type { ThreadId } from "@dx/domain";

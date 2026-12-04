@@ -7,6 +7,7 @@
   "sideEffects": false,
   "exports": {
     ".": "./src/index.ts",
+    "./events": "./src/event-names.ts",
     "./hook-names": "./src/hook-names.ts",
     "./hook-reviews": "./src/hook-reviews.ts",
     "./limits": "./src/limits.ts"

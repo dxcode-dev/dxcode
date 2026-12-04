@@ -35,7 +35,7 @@ import {
   registeredOrbsUnavailableNotice,
 } from "../../execution/deployment-orbs-registration.js";
 import { pauseConnectionOrbs } from "../../execution/idle-deadlines.js";
-import { orbProviderConnectors } from "../../execution/orb-providers.js";
+import { orbProviderConnectorsFor } from "../../execution/orb-providers.js";
 import { loadRunnerProfileCatalog } from "../../execution/runner-profiles/catalog.js";
 import { readBoundedJson } from "../../http/bounded-body.js";
 import type { AppEnv, Bindings } from "../../http/types.js";
@@ -788,7 +788,8 @@ const mount = (
   resolveTarget: (c: Context<AppEnv>, db: D1Database) => Promise<ScopeTarget>,
   options: OrbProviderRouteOptions,
 ) => {
-  const connectors = options.connectors ?? orbProviderConnectors;
+  const connectorsOf = (c: Context<AppEnv>) =>
+    options.connectors ?? orbProviderConnectorsFor(c.env);
   // How the deployment presents its accounts, read per request: its admin
   // can change which accounts run its named sizes.
   const presentation = (bindings: Bindings) =>
@@ -820,15 +821,15 @@ const mount = (
         c.env,
         db,
         scope,
-        await orbProviderRecipes(connectors),
-        connectors,
+        await orbProviderRecipes(connectorsOf(c)),
+        connectorsOf(c),
       );
       return listData(
         c.env,
         db,
         target,
         scope,
-        connectors,
+        connectorsOf(c),
         await presentation(c.env),
         await hiddenOrbProviders(c.env, c.get("principal")),
         await closedOrbProviders(c.env, c.get("principal").userId),
@@ -848,7 +849,7 @@ const mount = (
       db,
       target,
       await loadScope(db, c.get("principal").userId, null, target),
-      connectors,
+      connectorsOf(c),
       await presentation(c.env),
       await hiddenOrbProviders(c.env, c.get("principal")),
       await closedOrbProviders(c.env, c.get("principal").userId),
@@ -1079,7 +1080,7 @@ const mount = (
         db,
         "orb-provider.connection.set",
       );
-      const connector = await connectableProvider(c, connectors, true);
+      const connector = await connectableProvider(c, connectorsOf(c), true);
       const key: OrbConnectionKey = {
         scope: target.scope,
         targetId: target.targetId,
@@ -1111,7 +1112,7 @@ const mount = (
         db,
         "orb-provider.connection.set",
       );
-      const connector = await connectableProvider(c, connectors, true);
+      const connector = await connectableProvider(c, connectorsOf(c), true);
       const own = (
         target.scope === "personal" ? scope.personal : scope.workspace
       ).filter(({ providerId }) => providerId === connector.providerId);
@@ -1172,7 +1173,7 @@ const mount = (
         db,
         "orb-provider.connection.set",
       );
-      const connector = await connectableProvider(c, connectors, true);
+      const connector = await connectableProvider(c, connectorsOf(c), true);
       const key: OrbConnectionKey = {
         scope: target.scope,
         targetId: target.targetId,
@@ -1222,7 +1223,7 @@ const mount = (
         db,
         "orb-provider.connection.retry",
       );
-      const connector = await connectableProvider(c, connectors, true);
+      const connector = await connectableProvider(c, connectorsOf(c), true);
       const key: OrbConnectionKey = {
         scope: target.scope,
         targetId: target.targetId,
@@ -1256,7 +1257,7 @@ const mount = (
         db,
         "orb-provider.connection.delete",
       );
-      const connector = await connectableProvider(c, connectors);
+      const connector = await connectableProvider(c, connectorsOf(c));
       const key: OrbConnectionKey = {
         scope: target.scope,
         targetId: target.targetId,
@@ -1290,7 +1291,8 @@ export const makeWorkspaceOrbProviderRoutes = (
   options: OrbProviderRouteOptions = {},
 ) => {
   const router = new Hono<AppEnv>();
-  const connectors = options.connectors ?? orbProviderConnectors;
+  const connectorsOf = (c: Context<AppEnv>) =>
+    options.connectors ?? orbProviderConnectorsFor(c.env);
   // How the deployment presents its accounts, read per request: its admin
   // can change which accounts run its named sizes.
   const presentation = (bindings: Bindings) =>
@@ -1343,7 +1345,7 @@ export const makeWorkspaceOrbProviderRoutes = (
         db,
         target,
         await loadScope(db, principal.userId, null, target),
-        connectors,
+        connectorsOf(c),
         await presentation(c.env),
         await hiddenOrbProviders(c.env, c.get("principal")),
         await closedOrbProviders(c.env, c.get("principal").userId),

@@ -20,7 +20,7 @@ import {
 } from "../../src/plugins/execution/provider.js";
 import { TEST_RUNNER_PROFILE_CATALOG } from "../../src/testing/bindings.js";
 import { project, thread } from "./fixtures.js";
-import { runRepositories } from "./runtime.js";
+import { activationDeployment, runRepositories } from "./runtime.js";
 
 /**
  * A run's Orb start through Core's real activation pipeline and composition
@@ -88,7 +88,7 @@ const orbStart = (policy: OrbBillingPolicy) => {
         workspace: { create: provider, connect: vi.fn(), release: vi.fn() },
       },
     },
-    makeExecutionActivation({ orbBilling: policy }),
+    makeExecutionActivation({ orbBilling: policy }, activationDeployment()),
     [{ providerId: "e2b", capabilities: ["execution.workspace"] }],
   );
   return {
@@ -500,13 +500,16 @@ describe("Orb billing policy, in workerd with real D1", () => {
   it("tells the policy when Core releases an Orb, so its time ends there, and never fails the release when the policy fails", async () => {
     const stopped: string[] = [];
     const released = (orbStopped: OrbBillingPolicy["orbStopped"]) =>
-      makeExecutionActivation({
-        orbBilling: {
-          admitOrbStart: async () => ({ outcome: "meter" }),
-          recordUsage: async () => "continue",
-          orbStopped,
+      makeExecutionActivation(
+        {
+          orbBilling: {
+            admitOrbStart: async () => ({ outcome: "meter" }),
+            recordUsage: async () => "continue",
+            orbStopped,
+          },
         },
-      }).released?.(billedThread.id);
+        activationDeployment(),
+      ).released?.(billedThread.id);
     await released(async (threadId) => {
       stopped.push(threadId);
     });
@@ -541,15 +544,18 @@ describe("Orb billing policy, in workerd with real D1", () => {
             },
           },
         },
-        makeExecutionActivation({
-          orbBilling: {
-            admitOrbStart: async () => ({ outcome: "meter" }),
-            recordUsage: async () => "continue",
-            startFailed: async (request) => {
-              failed.push(request);
+        makeExecutionActivation(
+          {
+            orbBilling: {
+              admitOrbStart: async () => ({ outcome: "meter" }),
+              recordUsage: async () => "continue",
+              startFailed: async (request) => {
+                failed.push(request);
+              },
             },
           },
-        }),
+          activationDeployment(),
+        ),
         [{ providerId: "e2b", capabilities: ["execution.workspace"] }],
       );
       await expect(

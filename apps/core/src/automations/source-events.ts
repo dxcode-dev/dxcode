@@ -567,8 +567,12 @@ const followPullRequest = async (
  * credentials to check with, or any other failure, such as a bad token, an
  * SSO block, or an outage, says nothing of access: that Thread keeps them,
  * so a merge still ships it, but gets no new content.
+ *
+ * Each check may cost a provider read, so one webhook checks at most
+ * `FOLLOWERS_PER_WEBHOOK`, in turns across owners (#2989). Those past it
+ * are unconfirmed: they keep their links but get no new content.
  */
-const FOLLOWERS_PER_PAGE = 50;
+const FOLLOWERS_PER_WEBHOOK = 200;
 const confirmedFollowers = async (
   { db, events, provider }: Delivery,
   repository: string,
@@ -577,61 +581,58 @@ const confirmedFollowers = async (
 ) => {
   const confirmed = new Set<string>();
   const unconfirmed = new Set<string>();
-  let after = { thread_id: "", owner_user_id: "" };
-  for (;;) {
-    const page = await followersPage(
-      db,
-      provider.id,
-      repository,
-      number,
-      after,
-      FOLLOWERS_PER_PAGE,
-    );
-    await Promise.all(
-      page.map(async (follower) => {
-        const reads = await ownerReadsRepository(
-          provider.id,
-          events,
-          follower.thread_id,
-          follower.owner_user_id,
-          repository,
-          now.getTime(),
-        ).catch((cause) => {
-          automationLogger.info("Checking a linked Thread's access failed.", {
-            event: `${provider.id}_link_access_check_failed`,
-            threadId: follower.thread_id,
-            cause,
+  const { left } = await inTurns(
+    FOLLOWERS_PER_WEBHOOK,
+    (after, limit) =>
+      followersPage(db, provider.id, repository, number, after, limit),
+    (page) =>
+      Promise.all(
+        page.map(async (follower) => {
+          const reads = await ownerReadsRepository(
+            provider.id,
+            events,
+            follower.thread_id,
+            follower.owner_user_id,
+            repository,
+            now.getTime(),
+          ).catch((cause) => {
+            automationLogger.info("Checking a linked Thread's access failed.", {
+              event: `${provider.id}_link_access_check_failed`,
+              threadId: follower.thread_id,
+              cause,
+            });
+            return "unknown" as const;
           });
-          return "unknown" as const;
-        });
-        if (reads === true) {
-          confirmed.add(follower.thread_id);
-          return;
-        }
-        unconfirmed.add(follower.thread_id);
-        if (reads !== false) return;
-        await loseRepositoryAccess(
-          db,
-          provider.id,
-          follower.thread_id,
-          follower.owner_user_id,
-          repository,
-          lostAccessDetail(provider, repository),
-          now,
-        );
-        automationLogger.info(
-          `A linked Thread's owner lost ${provider.displayName} access.`,
-          {
-            event: `${provider.id}_link_access_lost`,
-            threadId: follower.thread_id,
-          },
-        );
-      }),
+          if (reads === true) {
+            confirmed.add(follower.thread_id);
+            return;
+          }
+          unconfirmed.add(follower.thread_id);
+          if (reads !== false) return;
+          await loseRepositoryAccess(
+            db,
+            provider.id,
+            follower.thread_id,
+            follower.owner_user_id,
+            repository,
+            lostAccessDetail(provider, repository),
+            now,
+          );
+          automationLogger.info(
+            `A linked Thread's owner lost ${provider.displayName} access.`,
+            {
+              event: `${provider.id}_link_access_lost`,
+              threadId: follower.thread_id,
+            },
+          );
+        }),
+      ),
+  );
+  if (left !== undefined)
+    automationLogger.warn(
+      `A webhook checked only ${FOLLOWERS_PER_WEBHOOK} followers' access.`,
+      { event: `${provider.id}_followers_capped` },
     );
-    const last = page.at(-1);
-    if (last === undefined || page.length < FOLLOWERS_PER_PAGE) break;
-    after = last;
-  }
   return [...confirmed].filter((threadId) => !unconfirmed.has(threadId));
 };
 

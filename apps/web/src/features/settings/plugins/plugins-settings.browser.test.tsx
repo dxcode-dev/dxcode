@@ -102,7 +102,7 @@ const code = {
     { path: "dev.dxcode/index.js", bytes: 10, integrity: "a".repeat(64) },
   ],
   permissions: {
-    events: ["tool.call"],
+    hooks: ["tool.call"],
     network: ["api.example.com"],
     secrets: [],
     tools: [],

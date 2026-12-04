@@ -44,7 +44,7 @@ const installOf = (row: InstallRow): PluginInstallRecord | undefined => {
   // Code that takes webhook deliveries, or answers direct triggers.
   if (
     Option.isNone(code) ||
-    (!code.value.permissions.events.includes(CODE_TRIGGER_EVENT) &&
+    (!code.value.permissions.hooks.includes(CODE_TRIGGER_EVENT) &&
       (code.value.triggers?.length ?? 0) === 0)
   )
     return undefined;
@@ -181,7 +181,7 @@ const capabilitiesOf = (
         idempotent: false,
         deliveryMode: "direct",
       } as unknown as TriggerPluginCapabilityData);
-    if (!install.code.permissions.events.includes(CODE_TRIGGER_EVENT)) continue;
+    if (!install.code.permissions.hooks.includes(CODE_TRIGGER_EVENT)) continue;
     capabilities.push({
       pluginId: install.pluginId,
       pluginName: install.name,

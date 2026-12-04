@@ -136,14 +136,25 @@ export const createProviderTools = (
   ) => {
     const context = scope.getContext();
     const events = eventsOf(context);
-    const own = events.threadReader(callingThreadId);
+    // The reader and the calling Thread (whether it is active, read every
+    // call) together: the reader is never used for an archived or deleted
+    // Thread, even with its owner and Project kept.
+    const own = scope
+      .sourceThread(context)
+      .then((thread) =>
+        thread === undefined ? undefined : events.threadReader(thread),
+      );
+    own.catch(() => undefined);
     const owner = await scope.readOwner(context);
-    return use(context, owner, async (threadId) => {
-      const found = threadId === callingThreadId ? await own : undefined;
-      return found?.ownerUserId === owner.ownerUserId
-        ? found.reader
-        : events.ownerReader(threadId, owner.ownerUserId);
-    });
+    if (!owner.active)
+      throw new Error(
+        "This Thread is archived or deleted, so it reads nothing with its owner's credentials.",
+      );
+    return use(context, owner, async (threadId) =>
+      threadId === callingThreadId
+        ? own
+        : events.ownerReader(threadId, owner.ownerUserId),
+    );
   };
 
   const ownSubscription = async (

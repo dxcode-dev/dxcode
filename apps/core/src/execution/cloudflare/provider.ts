@@ -1,4 +1,3 @@
-import { env } from "cloudflare:workers";
 import {
   type CloudflareRunnerProfileConfiguration,
   ThreadId,
@@ -22,6 +21,7 @@ import type {
 import { markRunFailure } from "../../runtime/run-failure.js";
 import { assertThreadLifecycleState } from "../activation.js";
 import { DEFAULT_WORKSPACE_INACTIVITY_MS } from "../activity.js";
+import type { DaemonReleaseBindings } from "../guest/daemon-release.js";
 import {
   type OrbGuestClient,
   orbGuest,
@@ -182,7 +182,19 @@ const InactivityMs = Schema.Finite.check(
   Schema.isBetween({ minimum: MIN_INACTIVITY_MS, maximum: MAX_INACTIVITY_MS }),
 );
 
-const inactivityMs = (bindings: Bindings) =>
+/**
+ * What the Cloudflare provider reads from the deployment's bindings: its
+ * container namespace, its workspace records and archive store, and the idle
+ * timeout. It is handed them where the Thread workspaces service is built
+ * (ExecutionWorkspaces.fromEnv).
+ */
+export type CloudflareBindings = Pick<
+  Bindings,
+  "DB" | "DX_STORAGE" | "ORB_CONTAINER" | "DX_WORKSPACE_INACTIVITY_MS"
+> &
+  DaemonReleaseBindings;
+
+const inactivityMs = (bindings: CloudflareBindings) =>
   Effect.runPromise(
     Config.Number("DX_WORKSPACE_INACTIVITY_MS")
       .pipe(Config.withDefault(DEFAULT_WORKSPACE_INACTIVITY_MS))
@@ -222,7 +234,7 @@ const readRecord = async (
  */
 const orbContainer = (
   context: ExecutionContext,
-  bindings: Bindings,
+  bindings: CloudflareBindings,
   threadId: string,
   at: {
     readonly sandboxId?: string | null;
@@ -286,7 +298,7 @@ const MAX_HOPS = 1_000;
  */
 const currentOrbContainer = async (
   context: ExecutionContext,
-  bindings: Bindings,
+  bindings: CloudflareBindings,
   threadId: string,
   sandboxId: string | null,
 ) => {
@@ -308,7 +320,7 @@ const currentOrbContainer = async (
  */
 const onCurrentOrb = async <A>(
   context: ExecutionContext,
-  bindings: Bindings,
+  bindings: CloudflareBindings,
   threadId: string,
   sandboxId: string | null,
   act: (stub: OrbContainerRpc) => Promise<A>,
@@ -432,6 +444,7 @@ const handleFor = (
  * next activation tries again.
  */
 const restoreRescue = async (
+  bindings: CloudflareBindings,
   stub: OrbContainerStub,
   threadId: string,
   idleMs: number,
@@ -468,7 +481,7 @@ const restoreRescue = async (
     }
     if (offset !== rescue.size) return undefined;
     const restored = await restoreUnsavedWork(
-      env as Bindings,
+      bindings,
       threadId,
       handleFor(stub, idleMs, undefined).guest,
       {
@@ -506,6 +519,7 @@ const openCloudflareWorkspace = async (
   context: ExecutionContext,
   threadId: string,
   options: {
+    readonly bindings: CloudflareBindings;
     readonly existingOnly: boolean;
     readonly authorize: () => Promise<void>;
     readonly observeResidency?: (
@@ -542,7 +556,7 @@ const openCloudflareWorkspaceTimed = async (
   profile: ReturnType<typeof cloudflareProfile>,
   timing: StepTiming,
 ): Promise<CloudflareWorkspaceHandle> => {
-  const bindings = env as Bindings;
+  const { bindings } = options;
   const idleMs = await timing.step("inactivity", () => inactivityMs(bindings));
   const db = await Effect.runPromise(decodeD1Binding(bindings.DB));
   const records = executionWorkspaceRecords(db, CLOUDFLARE);
@@ -633,6 +647,7 @@ const openCloudflareWorkspaceTimed = async (
       }
       if (result.kind === "ready" && result.unsavedStop !== undefined) {
         const restored = await restoreRescue(
+          bindings,
           stub,
           id,
           idleMs,
@@ -849,88 +864,91 @@ const openCloudflareWorkspaceTimed = async (
  * next activation restores it (dxd restarts from the image entrypoint).
  * Destroying stops it and forgets the snapshot.
  */
-export const cloudflareExecutionProvider: ExecutionProvider<CloudflareWorkspaceHandle> =
-  {
-    workspace: {
-      create: (context, { threadId }, options) => {
-        const { onPreparationPhase } = options as CloudflareOpenPhaseReporter;
-        return openCloudflareWorkspace(context, threadId, {
-          existingOnly: false,
-          authorize: options.authorize,
-          ...(options.observeResidency === undefined
-            ? {}
-            : { observeResidency: options.observeResidency }),
-          ...(onPreparationPhase === undefined ? {} : { onPreparationPhase }),
-        });
-      },
-      // Its open reads the record beside `authorize`, then resumes.
-      connectAuthorizes: true,
-      connect: (context, { threadId }, options) =>
-        openCloudflareWorkspace(context, threadId, {
-          existingOnly: true,
-          authorize: options.authorize,
-        }),
-      async release(context, { threadId }, mode) {
-        cloudflareProfile(context.profile);
-        const bindings = env as Bindings;
-        const db = await Effect.runPromise(decodeD1Binding(bindings.DB));
-        const records = executionWorkspaceRecords(db, CLOUDFLARE);
-        const record = await readRecord(records, threadId);
-        if (record.state === "uninitialized") return;
-        if (record.provider !== CLOUDFLARE) throw unavailable("other provider");
-        // The provider no longer has the container: nothing runs.
-        if (record.state === "lost") return;
-        if (mode === "archive") {
-          // Archived while the first activation still starts the Orb: the
-          // object stops it once the start ends, without holding the
-          // archive for it (#1740).
-          if (record.state !== "initialized" && record.state !== "provisioning")
-            throw unavailable(record.state);
-          await assertThreadLifecycleState(db, threadId, "archived");
-          const stopped = await onCurrentOrb(
-            context,
-            bindings,
-            threadId,
-            record.providerSandboxId,
-            (stub) =>
-              stub.pause({
-                threadId,
-                ...(record.state === "provisioning" ? { defer: true } : {}),
-              }),
-          );
-          return stopped === "stopping" ? "stopping" : undefined;
-        }
-        // Provisioning or conflict fails closed, as on E2B.
-        if (record.state !== "initialized") throw unavailable(record.state);
-        await onCurrentOrb(
-          context,
-          bindings,
-          threadId,
-          record.providerSandboxId,
-          (stub) => stub.destroy(),
-        );
-        await records.markLost(threadId);
-      },
-      async recover(context, { threadId }, options) {
-        cloudflareProfile(context.profile);
-        const bindings = env as Bindings;
-        const db = await Effect.runPromise(decodeD1Binding(bindings.DB));
-        const record = await readRecord(
-          executionWorkspaceRecords(db, CLOUDFLARE),
-          threadId,
-        );
-        if (record.provider !== CLOUDFLARE) throw unavailable("other provider");
-        if (record.state !== "initialized") throw unavailable(record.state);
-        const { stub } = await currentOrbContainer(
-          context,
-          bindings,
-          threadId,
-          record.providerSandboxId,
-        );
-        return stub.recover(options);
-      },
+export const makeCloudflareExecutionProvider = ({
+  bindings,
+}: {
+  readonly bindings: CloudflareBindings;
+}): ExecutionProvider<CloudflareWorkspaceHandle> => ({
+  workspace: {
+    create: (context, { threadId }, options) => {
+      const { onPreparationPhase } = options as CloudflareOpenPhaseReporter;
+      return openCloudflareWorkspace(context, threadId, {
+        bindings,
+        existingOnly: false,
+        authorize: options.authorize,
+        ...(options.observeResidency === undefined
+          ? {}
+          : { observeResidency: options.observeResidency }),
+        ...(onPreparationPhase === undefined ? {} : { onPreparationPhase }),
+      });
     },
-    // The same guest installer as E2B: the standard Orb image's entrypoint
-    // supervises dxd, so the bootstrap needs no root and no systemd.
-    residentDaemon: guestResidentDaemon(),
-  };
+    // Its open reads the record beside `authorize`, then resumes.
+    connectAuthorizes: true,
+    connect: (context, { threadId }, options) =>
+      openCloudflareWorkspace(context, threadId, {
+        bindings,
+        existingOnly: true,
+        authorize: options.authorize,
+      }),
+    async release(context, { threadId }, mode) {
+      cloudflareProfile(context.profile);
+      const db = await Effect.runPromise(decodeD1Binding(bindings.DB));
+      const records = executionWorkspaceRecords(db, CLOUDFLARE);
+      const record = await readRecord(records, threadId);
+      if (record.state === "uninitialized") return;
+      if (record.provider !== CLOUDFLARE) throw unavailable("other provider");
+      // The provider no longer has the container: nothing runs.
+      if (record.state === "lost") return;
+      if (mode === "archive") {
+        // Archived while the first activation still starts the Orb: the
+        // object stops it once the start ends, without holding the
+        // archive for it (#1740).
+        if (record.state !== "initialized" && record.state !== "provisioning")
+          throw unavailable(record.state);
+        await assertThreadLifecycleState(db, threadId, "archived");
+        const stopped = await onCurrentOrb(
+          context,
+          bindings,
+          threadId,
+          record.providerSandboxId,
+          (stub) =>
+            stub.pause({
+              threadId,
+              ...(record.state === "provisioning" ? { defer: true } : {}),
+            }),
+        );
+        return stopped === "stopping" ? "stopping" : undefined;
+      }
+      // Provisioning or conflict fails closed, as on E2B.
+      if (record.state !== "initialized") throw unavailable(record.state);
+      await onCurrentOrb(
+        context,
+        bindings,
+        threadId,
+        record.providerSandboxId,
+        (stub) => stub.destroy(),
+      );
+      await records.markLost(threadId);
+    },
+    async recover(context, { threadId }, options) {
+      cloudflareProfile(context.profile);
+      const db = await Effect.runPromise(decodeD1Binding(bindings.DB));
+      const record = await readRecord(
+        executionWorkspaceRecords(db, CLOUDFLARE),
+        threadId,
+      );
+      if (record.provider !== CLOUDFLARE) throw unavailable("other provider");
+      if (record.state !== "initialized") throw unavailable(record.state);
+      const { stub } = await currentOrbContainer(
+        context,
+        bindings,
+        threadId,
+        record.providerSandboxId,
+      );
+      return stub.recover(options);
+    },
+  },
+  // The same guest installer as E2B: the standard Orb image's entrypoint
+  // supervises dxd, so the bootstrap needs no root and no systemd.
+  residentDaemon: guestResidentDaemon(bindings),
+});

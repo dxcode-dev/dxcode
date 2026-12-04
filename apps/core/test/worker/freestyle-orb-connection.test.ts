@@ -10,7 +10,10 @@ import { Hono } from "hono";
 import { beforeEach, describe, expect, it } from "vitest";
 import orbInstall from "../../../../deploy/orb/install.sh?raw";
 import { makeFreestyleConnector } from "../../src/execution/freestyle/connector.js";
-import { makeFreestyleExecutionProvider } from "../../src/execution/freestyle/provider.js";
+import {
+  type FreestyleBindings,
+  makeFreestyleExecutionProvider,
+} from "../../src/execution/freestyle/provider.js";
 import { resolveExecutionTarget } from "../../src/execution/runner-profiles/execution.js";
 import { errorHandler } from "../../src/http/http-errors.js";
 import { requestId } from "../../src/http/request-id.js";
@@ -542,6 +545,9 @@ describe("Freestyle in a person's own account", () => {
     // The provider creates the Thread's VM from the pinned snapshot, with a
     // run budget of one idle window, and records it in D1.
     const provider = makeFreestyleExecutionProvider({
+      // The test Worker's bindings, as ExecutionWorkspaces.fromEnv hands
+      // the Worker's in.
+      bindings: env as unknown as FreestyleBindings,
       fetch: fakeFreestyle(world) as typeof fetch,
     });
     const context: ExecutionContext = {

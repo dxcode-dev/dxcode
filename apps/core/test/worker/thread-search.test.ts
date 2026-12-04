@@ -671,6 +671,26 @@ describe("Thread search with real D1 and per-owner FTS5 indexes", () => {
     await expect(search("snoozed:soon")).rejects.toThrow(/true or false/);
   });
 
+  // #2993: a pin is the owner's, as in the sidebar; members never learn it.
+  it("shows a pin only to the Thread's owner", async () => {
+    const shared = await seed(owner, ids.ownerPersonal, "Pinned", ["plover"], {
+      pinned_at: "2026-10-02T00:00:00.000Z",
+      workspace_access: "view",
+      shared_workspace_id: workspaceId,
+    });
+
+    const [own] = (await search("plover")).items;
+    expect(own?.pinned_at).not.toBeNull();
+    expect(await found("plover pinned:true")).toEqual([shared.id]);
+
+    const asMember = { userId: member };
+    const [seen] = (await search("plover", asMember)).items;
+    expect(seen?.id).toBe(shared.id);
+    expect(seen?.pinned_at).toBeNull();
+    expect(await found("plover pinned:true", asMember)).toEqual([]);
+    expect(await found("plover pinned:false", asMember)).toEqual([shared.id]);
+  });
+
   it("is idempotent, follows renames, forgets dropped Threads, and snippets text", async () => {
     const renamed = await seed(owner, ids.ownerPersonal, "Gannet plan", [
       "Investigated apps/web/src/sidebar.tsx for the pelican bug",

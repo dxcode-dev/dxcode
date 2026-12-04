@@ -1,0 +1,155 @@
+import { env } from "cloudflare:test";
+import {
+  PluginBundleRepository,
+  type PluginId,
+  type PluginTarget,
+  StoredPluginBundle,
+} from "@dx/domain";
+import { Effect, Schema } from "effect";
+import { expect } from "vitest";
+import type { Bindings } from "../../src/http/types.js";
+import type { PluginInstallRecord } from "../../src/plugins/worker-host/host.js";
+import { listPrincipalCodePluginInstalls } from "../../src/plugins/worker-host/resolve.js";
+import { dispatchPluginEvent } from "../../src/plugins/worker-host/worker.js";
+import { readPluginBundle } from "../../src/settings/plugins/bundles/read-bundle.js";
+import { PluginBundleRepositoryD1 } from "../../src/settings/plugins/bundles/repository-d1.js";
+import { readZipArchive } from "../../src/settings/plugins/bundles/zip.js";
+import { buildZip } from "../../src/settings/plugins/bundles/zip-fixture.js";
+import { TEST_CONFIG_ENCRYPTION_KEYS } from "../../src/testing/bindings.js";
+
+/**
+ * Plugins with code, installed through the manifest reader and the bundle
+ * repository as an upload is, and run in real Dynamic Workers: what the
+ * events and exports tests share.
+ */
+
+const origin = "http://dx.test";
+export const bindings = {
+  DB: env.DB,
+  LOADER: (env as unknown as { LOADER: WorkerLoader }).LOADER,
+  DX_ENV: "local",
+  DX_AUTH_URL: origin,
+  DX_AUTH_TRUSTED_ORIGINS: origin,
+  DX_CONFIG_ENCRYPTION_KEYS: TEST_CONFIG_ENCRYPTION_KEYS,
+  BETTER_AUTH_SECRET: "plugin-events-secret-0000000000000000",
+} as unknown as Bindings;
+
+let installs = 0;
+export const install = async (
+  plugin: {
+    readonly name: string;
+    readonly block: Readonly<Record<string, unknown>>;
+    readonly code: string;
+  },
+  target: PluginTarget,
+  installedBy: string,
+) => {
+  installs += 1;
+  const { permissions, ...block } = plugin.block as {
+    readonly permissions?: Readonly<Record<string, unknown>>;
+  };
+  const bundle = await Effect.runPromise(
+    readZipArchive(
+      await buildZip([
+        {
+          name: "plugin.json",
+          content: JSON.stringify({
+            $schema:
+              "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+            name: plugin.name,
+            displayName: plugin.name,
+            version: "1.0.0",
+            description: "Events test plugin.",
+            extensions: {
+              "dev.dxcode": {
+                apiVersion: 1,
+                entry: "dev.dxcode/index.js",
+                permissions: { ...permissions },
+                ...block,
+              },
+            },
+          }),
+        },
+        { name: "dev.dxcode/index.js", content: plugin.code },
+      ]),
+      { maxArchiveBytes: 16 * 1024 * 1024, maxEntries: 1_000 },
+    ).pipe(
+      Effect.flatMap((archive) =>
+        readPluginBundle(archive, { root: "", fallbackName: plugin.name }),
+      ),
+    ),
+  );
+  expect(
+    bundle.manifest.code,
+    `${plugin.name}'s code layer is on: ${JSON.stringify(bundle.manifest.skipped)}`,
+  ).toBeDefined();
+  const id =
+    `plg_00000000-0000-4000-8000-${String(700 + installs).padStart(12, "0")}` as PluginId;
+  const now = "2026-12-03T12:00:00.000Z";
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const repository = yield* PluginBundleRepository;
+      yield* repository.insert(
+        Schema.decodeUnknownSync(StoredPluginBundle)({
+          id,
+          target,
+          name: bundle.manifest.name,
+          enabled: true,
+          version: bundle.version,
+          manifest: bundle.manifest,
+          source: { type: "zip", label: "fixture.zip" },
+          integrity: bundle.integrity,
+          installedAt: now,
+          installedByUserId: installedBy,
+          updatedAt: now,
+        }),
+        bundle.codeModules,
+      );
+    }).pipe(
+      Effect.provide(
+        PluginBundleRepositoryD1(env.DB, { triggerSecret: undefined }),
+      ),
+    ),
+  );
+  return id;
+};
+
+export const stored = async (pluginId: string, key: string) => {
+  const row = await env.DB.prepare(
+    "SELECT value_json FROM plugin_install_storage WHERE plugin_id = ?1 AND key = ?2",
+  )
+    .bind(pluginId, key)
+    .first<{ value_json: string }>();
+  return row === null ? undefined : (JSON.parse(row.value_json) as unknown);
+};
+
+export const recordOf = async (
+  principal: { readonly scope: "workspace" | "personal"; targetId: string },
+  name: string,
+): Promise<PluginInstallRecord> => {
+  const found = (await listPrincipalCodePluginInstalls(env.DB, principal)).find(
+    (install) => install.name === name,
+  );
+  if (found === undefined) throw new Error(`${name} is not installed.`);
+  return found;
+};
+
+/** Runs an emitter's `job.run`, as a schedule does, with a plan to emit. */
+export const runJob = async (
+  record: PluginInstallRecord,
+  owner: string,
+  plan: ReadonlyArray<unknown>,
+) =>
+  dispatchPluginEvent(
+    {
+      db: env.DB,
+      bindings,
+      install: record,
+      ownerUserId: owner,
+      requestId: `job_${crypto.randomUUID()}`,
+      ...(record.scope === "workspace" ? { workspaceId: record.targetId } : {}),
+    },
+    "job.run",
+    { name: "tick", scheduledAt: new Date().toISOString(), plan },
+    30_000,
+  );

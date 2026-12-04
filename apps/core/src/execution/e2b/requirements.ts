@@ -63,8 +63,17 @@ const e2bWorkspaceConfiguration = Config.all({
  * Thread's account: the deployment's `E2B_API_KEY`, or a person's or
  * workspace's connection on a deployment that installed no E2B.
  */
+/** What E2B's workspace settings read: the deployment's E2B configuration. */
+export type E2BSettingsBindings = Pick<
+  Bindings,
+  | "DX_ENV"
+  | "DX_E2B_TEMPLATE"
+  | "DX_E2B_TIMEOUT_MS"
+  | "DX_WORKSPACE_INACTIVITY_MS"
+>;
+
 export const loadE2BWorkspaceSettings = Effect.fn("loadE2BWorkspaceSettings")(
-  function* (bindings: Bindings, templateOverride?: string) {
+  function* (bindings: E2BSettingsBindings, templateOverride?: string) {
     const configuration = yield* e2bWorkspaceConfiguration.parse(
       ConfigProvider.fromUnknown(bindings),
     );
@@ -92,7 +101,10 @@ export const loadE2BWorkspaceSettings = Effect.fn("loadE2BWorkspaceSettings")(
 
 /** The deployment's own E2B: its settings and `E2B_API_KEY`. */
 export const loadE2BRequirements = Effect.fn("loadE2BRequirements")(
-  function* (bindings: Bindings, templateOverride?: string) {
+  function* (
+    bindings: E2BSettingsBindings & Pick<Bindings, "E2B_API_KEY">,
+    templateOverride?: string,
+  ) {
     const apiKey = yield* Config.Redacted("E2B_API_KEY").parse(
       ConfigProvider.fromUnknown(bindings),
     );

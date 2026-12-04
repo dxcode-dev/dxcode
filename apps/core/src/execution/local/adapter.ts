@@ -17,7 +17,15 @@ interface LocalRuntimeRequirements {
   readonly token: Redacted.Redacted<string>;
 }
 
-const requirements = (bindings: Bindings): LocalRuntimeRequirements => {
+/** What the local runtime reads: its URL and token. */
+export type LocalRuntimeBindings = Pick<
+  Bindings,
+  "DX_LOCAL_RUNTIME_URL" | "DX_LOCAL_RUNTIME_TOKEN"
+>;
+
+const requirements = (
+  bindings: LocalRuntimeBindings,
+): LocalRuntimeRequirements => {
   const rawUrl = bindings.DX_LOCAL_RUNTIME_URL;
   const token = bindings.DX_LOCAL_RUNTIME_TOKEN;
   if (rawUrl === undefined || token === undefined || token.length < 32)
@@ -36,7 +44,9 @@ const requirements = (bindings: Bindings): LocalRuntimeRequirements => {
   return { url: url.toString(), token: Redacted.make(token) };
 };
 
-export const validateLocalRuntimeConfiguration = (bindings: Bindings): void => {
+export const validateLocalRuntimeConfiguration = (
+  bindings: LocalRuntimeBindings,
+): void => {
   requirements(bindings);
 };
 
@@ -169,7 +179,7 @@ class LocalSandboxDriver implements SandboxDriver {
 }
 
 export const localSandboxFactory = (
-  bindings: Bindings,
+  bindings: LocalRuntimeBindings,
   existingOnly = false,
 ): SandboxFactory => ({
   async createSandbox({ id }): Promise<Sandbox> {
@@ -184,7 +194,7 @@ export const localSandboxFactory = (
 });
 
 export const requestLocalRuntime = async <Result>(
-  bindings: Bindings,
+  bindings: LocalRuntimeBindings,
   threadId: string,
   operation: string,
   body: unknown,

@@ -1,6 +1,12 @@
+import { FLUE_MAX_IMAGE_DATA_LENGTH, MAX_IMAGES_PER_MESSAGE } from "@dx/api";
 import { ThreadId, type UserId } from "@dx/domain";
 import { Option, Schema } from "effect";
 import type { Context, MiddlewareHandler } from "hono";
+import {
+  MAX_JSON_REQUEST_BYTES,
+  RequestBodyTooLarge,
+  readBoundedJson,
+} from "../http/bounded-body.js";
 import type { AppEnv } from "../http/types.js";
 import { threadSharingLogger } from "../logging.js";
 import {
@@ -57,6 +63,10 @@ export const shareThreadReads: MiddlewareHandler<AppEnv> = async (
     );
   return next();
 };
+
+/** A message may carry inline images beside its text, as at Thread creation. */
+const MAX_MESSAGE_REQUEST_BYTES =
+  MAX_IMAGES_PER_MESSAGE * FLUE_MAX_IMAGE_DATA_LENGTH + MAX_JSON_REQUEST_BYTES;
 
 const rejectDelivery = (context: Context<AppEnv>, message: string) =>
   context.json(
@@ -121,10 +131,17 @@ export const attributeSubmission: MiddlewareHandler<AppEnv> = async (
   // Read the route parameter before `next()`: afterwards it belongs to the
   // downstream Flue router.
   const threadId = context.req.param("threadId") ?? "";
-  const delivered: unknown = await context.req.raw
-    .clone()
-    .json()
-    .catch(() => undefined);
+  let delivered: unknown;
+  try {
+    delivered = await readBoundedJson(
+      context.req.raw.clone() as Request,
+      MAX_MESSAGE_REQUEST_BYTES,
+    );
+  } catch (error) {
+    // An unread body would reach Flue without its author tag.
+    if (error instanceof RequestBodyTooLarge)
+      return rejectDelivery(context, "This message is too large to send.");
+  }
   const spacePost = context.get("spacePost");
   const admission = await admitThreadMessage({
     env: context.env,

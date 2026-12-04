@@ -18,7 +18,12 @@
  * its own module state.
  */
 
-import { PLUGIN_HOOKS, PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
+import {
+  DX_EVENT_EMITTER,
+  PLUGIN_EVENT_NAMES,
+  PLUGIN_HOOKS,
+  PLUGIN_OPERATIONS,
+} from "@dxcode/plugin-api";
 
 export const RUNTIME_MODULE = "dx-plugin-runtime.js";
 /** The module `import "@dxcode/plugin"` is pointed at. */
@@ -63,9 +68,17 @@ const FIRST_ANSWER_EVENTS = Object.entries(PLUGIN_HOOKS)
   .filter(([, hook]) => "firstAnswers" in hook)
   .map(([name]) => name);
 
+/**
+ * An event another plugin emitted, or one of dx's, as `subscribes` names it:
+ * `<emitter>:<name>` (wiki/plugin-events-design.md). Its handler gets the
+ * call's limit, as a schedule's run does.
+ */
+export const isPluginEventName = (event: string) =>
+  /^[a-z0-9][a-z0-9.-]*:[a-z][a-z0-9.-]*$/.test(event);
+
 /** How long one handler of `event` has, in a call that gets `callMs`. */
 export const handlerTimeoutMs = (event: string, callMs: number | undefined) =>
-  CALL_LIMIT_EVENTS.includes(event)
+  CALL_LIMIT_EVENTS.includes(event) || isPluginEventName(event)
     ? (callMs ?? HANDLER_TIMEOUT_MS)
     : TRIGGER_EVENTS.includes(event)
       ? TRIGGER_HANDLER_TIMEOUT_MS
@@ -172,9 +185,14 @@ const inputOf = (name, values) => {
   return { ...fields, ...input };
 };
 const EVENTS = new Set(${JSON.stringify(Object.keys(PLUGIN_HOOKS))});
+// Hooks that became dx's events: a handler under the bare name hears the
+// event (wiki/plugin-events-design.md, "dx's own events").
+const MOVED = new Set(${JSON.stringify(PLUGIN_EVENT_NAMES)});
+// isPluginEventName, in the worker: an event another plugin emitted.
+const PLUGIN_EVENT = /^[a-z0-9][a-z0-9.-]*:[a-z][a-z0-9.-]*$/;
 // handlerTimeoutMs, in the worker.
 const handlerMs = (event, callMs) =>
-  ${JSON.stringify(CALL_LIMIT_EVENTS)}.includes(event) ? (callMs ?? ${HANDLER_TIMEOUT_MS})
+  ${JSON.stringify(CALL_LIMIT_EVENTS)}.includes(event) || PLUGIN_EVENT.test(event) ? (callMs ?? ${HANDLER_TIMEOUT_MS})
   : ${JSON.stringify(TRIGGER_EVENTS)}.includes(event) ? ${TRIGGER_HANDLER_TIMEOUT_MS}
   : ${HANDLER_TIMEOUT_MS};
 const TOOL_NAME = /^[a-z][a-z0-9_]{0,47}$/;
@@ -229,7 +247,8 @@ const api = Object.freeze({
   apiVersion: 1,
   on(event, handler) {
     if (sealed) throw new Error("Register handlers while the plugin starts, not later.");
-    if (!EVENTS.has(event)) throw new Error("dx has no event named " + String(event) + ".");
+    if (MOVED.has(event)) event = "${DX_EVENT_EMITTER}:" + event;
+    if (!EVENTS.has(event) && !PLUGIN_EVENT.test(String(event))) throw new Error("dx has no hook named " + String(event) + ", and it is not an event another plugin emits (<plugin>:<name>).");
     if (typeof handler !== "function") throw new TypeError("An event handler must be a function.");
     const list = handlers.get(event) ?? [];
     list.push(handler);
@@ -542,6 +561,8 @@ const context = (call, dx, time) => {
   if (derived.accounts !== undefined) ctx.accounts = Object.freeze(derived.accounts);
   // Messages from outside conversations on a kind it receives.
   if (derived.conversations !== undefined) ctx.conversations = Object.freeze(derived.conversations);
+  // Events it emits to the other plugins of its workspace or person.
+  if (derived.events !== undefined) ctx.events = Object.freeze(derived.events);
   if (call.grants.plugins) {
     ctx.plugins = Object.freeze({
       // dx checks the grant and both installs, and audits it.
@@ -549,7 +570,7 @@ const context = (call, dx, time) => {
         const budgetMs = time.remainingMs();
         return host.call("plugins.call", { plugin: String(plugin), fn: String(fn), args: plain(args) ?? null, ...(budgetMs === undefined ? {} : { budgetMs }) }).catch((error) => {
           const message = error instanceof Error ? error.message : String(error);
-          const refused = /^\\[(not-permitted|not-installed|not-exported|cycle)\\] /.exec(message);
+          const refused = /^\\[(bad-input|not-permitted|not-installed|not-exported|cycle)\\] /.exec(message);
           if (refused === null) throw error;
           const wrapped = new Error(message);
           wrapped.name = "PluginCallRefused";

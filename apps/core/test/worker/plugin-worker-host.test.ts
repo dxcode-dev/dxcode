@@ -710,7 +710,7 @@ describe("plugin code on Dynamic Workers", () => {
     expect(good.manifest.code).toMatchObject({
       entry: "dev.dxcode/index.js",
       permissions: {
-        events: ["tool.call", "tool.result", "agent.end", "agent.start"],
+        hooks: ["tool.call", "tool.result", "agent.end", "agent.start"],
         network: ["api.example.com"],
         secrets: [],
         ai: false,

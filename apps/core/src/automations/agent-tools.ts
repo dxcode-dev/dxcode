@@ -5,6 +5,7 @@ import { publishNotification } from "../notifications/notifications.js";
 import {
   issueToolProviders,
   type SourceControlShape,
+  type SourceThread,
 } from "../source-control/source-control.js";
 import {
   agentModeSelection,
@@ -16,7 +17,7 @@ import {
   type CallingThread,
   readCallingThread,
 } from "../threads/calling-thread.js";
-import type { ThreadsLayer } from "../threads/threads.js";
+import { sourceThreadOf, type ThreadsLayer } from "../threads/threads.js";
 import { automationCreator } from "./creator.js";
 import {
   createProviderTools,
@@ -39,6 +40,13 @@ export interface AutomationToolScope {
   readonly getContext: () => ThreadToolsContext;
   /** Reads the calling Thread's owner in `context`. */
   readonly readOwner: (context: ThreadToolsContext) => Promise<CallingThread>;
+  /**
+   * The calling Thread's owner and Project as source control takes them,
+   * kept in the isolate once read (`sourceThreadOf`).
+   */
+  readonly sourceThread: (
+    context: ThreadToolsContext,
+  ) => Promise<SourceThread | undefined>;
   /** The calling Thread's owner, with the context it was read in. */
   readonly withOwner: <T>(
     use: (context: ThreadToolsContext, owner: CallingThread) => Promise<T>,
@@ -158,6 +166,7 @@ export const createAutomationTools = (
     callingThreadId,
     getContext,
     readOwner: (context) => readCallingThread(context.db, callingThreadId),
+    sourceThread: (context) => sourceThreadOf(context.db, callingThreadId),
     withOwner,
     targetThread,
     creator,

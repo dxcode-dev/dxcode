@@ -294,14 +294,12 @@ await expect(
       { kind: "chat", title: "Proof Chat", address: "account" },
       { kind: "phone", title: "Phone", address: "phone" },
     ]) &&
-    reviewed.body.data.manifest.code.permissions.events.includes(
-      "account.link",
-    ),
+    reviewed.body.data.manifest.code.permissions.hooks.includes("account.link"),
   `The manifest did not read as declared: ${review}`,
 );
 step("A: installed the plugin; dx read both kinds and granted account.link", {
   channels: declared,
-  events: reviewed.body.data.manifest.code.permissions.events,
+  events: reviewed.body.data.manifest.code.permissions.hooks,
 });
 
 const channels = await call("/v1/notifications/channels");

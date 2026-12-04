@@ -9,13 +9,16 @@ import { RateLimitError, SandboxError } from "e2b";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import { makeExecutionActivation } from "../../src/execution/activation.js";
-import { makeE2BExecutionProvider } from "../../src/execution/e2b/provider.js";
+import {
+  type E2BBindings,
+  makeE2BExecutionProvider,
+} from "../../src/execution/e2b/provider.js";
 import type { E2BResolverApi } from "../../src/execution/e2b/resolver.js";
 import type { Bindings } from "../../src/http/types.js";
 import { composeExecutionWorkspaces } from "../../src/plugins/execution/provider.js";
 import { TEST_RUNNER_PROFILE_CATALOG } from "../../src/testing/bindings.js";
 import { project, thread } from "./fixtures.js";
-import { runRepositories } from "./runtime.js";
+import { activationDeployment, runRepositories } from "./runtime.js";
 
 /**
  * A server with no room for an Orb: a self-hosted E2B-compatible server
@@ -84,8 +87,13 @@ const startTurn = async (
   ).run();
   const workspaces = composeExecutionWorkspaces(
     workerEnv as unknown as Bindings,
-    { e2b: makeE2BExecutionProvider(refusingE2B(creates, refusal)) },
-    makeExecutionActivation(),
+    {
+      e2b: makeE2BExecutionProvider(
+        { bindings: env as unknown as E2BBindings },
+        refusingE2B(creates, refusal),
+      ),
+    },
+    makeExecutionActivation({}, activationDeployment()),
   );
   return workspaces.sandboxFactory.createSandbox({ id: threadId }).then(
     () => {

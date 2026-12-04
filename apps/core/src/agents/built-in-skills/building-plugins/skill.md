@@ -57,7 +57,7 @@ mcp.json                   # remote MCP servers: optional
   - `tools`: dx tools `ctx.tools.call` may call.
   - `threads`: a list of `create`, `read`, and `post`. `create` gives `ctx.threads.create({ prompt, projectId, title, type })` in calls that run outside any Thread: a webhook handler (see [Webhooks](#webhooks-triggerreceived)). `type` names one of the plugin's views whose `show` includes `app`. `read` gives `ctx.thread.info()` and `ctx.thread.messages({ limit })` (at most 20, latest first by page), and `ctx.threads.get(id)` for another Thread the owner can open. `post` gives `ctx.thread.note(text)`, shown to everyone with no model call, and `ctx.thread.appendUserMessage(text)`, which the agent answers. Posts show as the plugin's. `agent.start` events carry `event.author`; skip `author.kind === "plugin"` so a plugin never answers its own posts. For a personal or workspace install, `create` also gives `ctx.threads.open({ key, prompt, title, projectId })` from any call (see [Schedules, listeners, state, and Threads](#schedules-listeners-state-and-threads)).
   - `shell`: `true` for `ctx.$` and `ctx.exec`, shell commands (git, gh, scripts) in the Thread's Orb, in its checkout. Not in webhook handlers: they have no Thread.
-  - `events`: the events the code handles with `dx.on`; dx sends no other. See [Events](#events).
+  - `hooks`: the hooks the code handles with `dx.on`; dx sends no other. See [Events](#events). A manifest written before 2026-12-03 calls it `events`; dx still reads that, but write `hooks`.
   - `ui`: `prompt`, `notify`, `quick-action`.
   - `plugins`: other plugins' names `ctx.plugins.call(plugin, fn, args)` may call; see [plugin calls](#thread-types-and-plugin-calls).
   - `notifications`: `true` for `ctx.notifications.send`, an alert about a Thread to people; see [Notifying people and phone channels](#notifying-people-and-phone-channels).
@@ -186,7 +186,20 @@ State is drawn as text, never HTML. In a Thread shared with others, a personal p
 
 A view described as data with `show: ["app"]` is the only kind of Thread type: it draws a Thread's main area with the chat beside it. People pick it when they start a Thread, and code starts one with `ctx.threads.create({ prompt, title, type: "<plugin>/<view id>" })`.
 
-To let other plugins call it, a plugin lists `exports: [{ name, description }]` and publishes them with `dx.expose({ name: async (args, ctx) => … })`. A caller lists the callee under `permissions.plugins` and calls `await ctx.plugins.call("incident", "status", args)`. A refusal rejects with an error named `PluginCallRefused`, whose `code` is `not-permitted`, `cycle` (a loop, or more than 3 deep), `not-installed`, or `not-exported`. The callee runs with its own grants and secrets, sees `ctx.calledBy.plugin`, and spends the caller's remaining time. Repository plugins neither call nor are called.
+To let other plugins call it, a plugin lists `exports: [{ name, description, input, output }]` and publishes them with `dx.expose({ name: async (args, ctx) => … })`. `input` and `output` are optional JSON Schemas in the subset events use (see [Events between plugins](#events-between-plugins)): dx refuses a call whose arguments do not fit `input` before the export runs, and an answer outside `output` still reaches the caller while dx audits it. An `input` outside the subset is refused at install; `inputSchema`, its name before 2026-12-03, is still read, and one outside the subset stays unchecked. A caller lists the callee under `permissions.plugins` and calls `await ctx.plugins.call("incident", "status", args)`. A refusal rejects with an error named `PluginCallRefused`, whose `code` is `bad-input` (the arguments do not fit `input`), `not-permitted`, `cycle` (a loop, or more than 3 deep), `not-installed`, or `not-exported`. The callee runs with its own grants and secrets, sees `ctx.calledBy.plugin`, and spends the caller's remaining time. Repository plugins neither call nor are called.
+
+## Events between plugins
+
+One plugin tells the others of the same workspace, or the same person, that something happened, and none imports the others. Example: Log Watch emits `alert.raised`; an on-call plugin and the Slack plugin each react.
+
+- **Emit.** Declare each event in `extensions["dev.dxcode"].events`: `[{ "name": "alert.raised", "description": "An alert found a new issue.", "schema": { "type": "object", "required": ["alertId"], "properties": { "alertId": { "type": "string" } } } }]`. Then `await ctx.events.emit({ name: "alert.raised", data: { alertId }, key: "raised." + issueId })` answers `{ eventId, repeated }` at once. The same `key` again within 7 days is `repeated` and reaches no one. dx refuses an undeclared name (`not_granted`), data outside the schema (`bad_input`), data over 16 KB (`too_large`), and more than 600 emits an hour. A program emits with `POST $DX_API/events.emit`.
+- **Schema.** A JSON Schema subset: `type`, `properties`, `required`, `items`, `enum`, `const`, `minimum`, `maximum`, `maxLength`, `maxItems`, `additionalProperties` (true or false), `description`. No `$ref` and no `pattern`; the manifest is refused otherwise.
+- **Hear.** List `"subscribes": ["log-watch:alert.raised"]` and handle `dx.on("log-watch:alert.raised", async (event, ctx) => …)`. `event` is `{ id, emitter, name, key, emittedAt, data }`. A plugin with a program hears it there as `POST /events/log-watch:alert.raised`, which wakes its Orb. The emitter need not be installed yet: the subscription waits for it.
+- **Who hears.** Only installs of the emitter's own principal. A workspace install's event reaches that workspace's installs, never a member's personal plugin; a personal install's reaches only its person's own plugins. A repository's plugin or a draft neither emits (`wrong_context`) nor hears.
+- **Delivery.** At least once, in no set order, from dx's minute cron: within about a minute, retried with backoff up to 15 minutes apart until the handler returns, for an hour. Act once per `event.id`, such as `ctx.notifications.send({ …, key: event.id })`. A slow or failing handler costs the emitter nothing.
+- **As whom.** The handler runs as its own plugin, with its own grants, no Thread, and no caller. Its `ctx.plugins.call` reaches only its own principal's installs.
+- **Loops.** An emit inside a handler joins the event's chain: a plugin that already emitted in it, or a chain of 3, is refused `too_deep`.
+- **dx's own events.** `thread.archived` and `thread.unarchived` are events, not hooks: list `"subscribes": ["dx:thread.archived"]` and handle `dx.on("dx:thread.archived", …)`. Each install in the Thread that subscribes hears it at least once, after the agent stopped and waiting prompts were cancelled, in the Thread as its owner, with no Orb: clean up, such as stopping a device. `event.data.threadId` names the Thread, and `event.threadId` too. A manifest that still lists them under `hooks`, and `dx.on("thread.archived", …)`, are read as the subscription.
 
 ## Icon and archived Threads
 
@@ -208,7 +221,7 @@ Give every plugin an icon in `extensions["dev.dxcode"]`; dx shows it on the Plug
 
 ## Events
 
-`dx.on(event, handler)` runs `handler(event, ctx)` for each event the manifest lists in `permissions.events`. Each handler has 10 seconds (`trigger.received` 25, `job.run` and `listener.event` 5 minutes, `changes.prompt` 8 shared by all plugins); several run in order (workspace installs, then personal, then repository plugins, then by name).
+`dx.on(event, handler)` runs `handler(event, ctx)` for each hook the manifest lists in `permissions.hooks`. Each handler has 10 seconds (`trigger.received` 25, `job.run` and `listener.event` 5 minutes, `changes.prompt` 8 shared by all plugins); several run in order (workspace installs, then personal, then repository plugins, then by name).
 
 | Event | When | Payload (`event`) | Handler may return |
 | --- | --- | --- | --- |
@@ -231,8 +244,6 @@ Give every plugin an icon in `extensions["dev.dxcode"]`; dx shows it on the Plug
 | `job.run` | A manifest schedule is due, for a plugin with no `service`. No Thread, 5 minutes | `{ name, scheduledAt }` | nothing |
 | `listener.event` | A message arrived on a manifest listener's `url`. No Thread, one at a time, 5 minutes | `{ name, data }` | nothing |
 | `changes.prompt` | The Changes pane builds its ship prompt | `{ threadId, action, baseBranch?, prompt }` | `{ prompt }` replaces it (at most 10,000 characters, 8 s for all plugins) |
-| `thread.archived` | The Thread was archived: the agent stopped and waiting prompts were cancelled. Once, no Orb | `{ threadId }` | nothing; clean up, such as stopping a device |
-| `thread.unarchived` | The Thread was restored. Once, no Orb | `{ threadId }` | nothing |
 
 `tool.call` decides whether a call runs. Return nothing or `{ action: "allow" }` to let it run; `{ action: "reject-and-continue", message }` to skip it and tell the agent why; `{ action: "modify", input }` to run it with a new input; `{ action: "synthesize", output }` to skip it and return `output` as its result. The first handler that does not allow wins, and a handler that throws or times out rejects the call. Tool names are what the model sees: `shell_command`, `edit_file`, `create_file`, and so on (`Bash`, `Edit`, `Write` in Claude Code mode), so match both when it matters.
 
@@ -282,7 +293,7 @@ dx.on("listener.event", async ({ name, data }, ctx) => {
 });
 ```
 
-- `schedules`: `every` (1m to 30d) or five-field UTC `cron`. Each occurrence sends `job.run`; a missed one runs once. Each run has 5 minutes. Declaring schedules grants the event: no need to list `job.run` in `events`.
+- `schedules`: `every` (1m to 30d) or five-field UTC `cron`. Each occurrence sends `job.run`; a missed one runs once. Each run has 5 minutes. Declaring schedules grants the event: no need to list `job.run` in `hooks`.
 - `listeners` with `url`: dx keeps a `wss://` WebSocket or `https://` server-sent event stream open on a host `permissions.network` lists, refuses redirects, reconnects with a backoff, and sends each message as `listener.event` (JSON when it parses), one at a time, at most 100 waiting. A listener with `run` (a command) needs a `service`.
 - `ctx.storage` is the install's state: the store a service reads with `/state`.
 - `ctx.threads.open({ key, prompt, title, projectId })` opens a Thread as the install's person; with `key`, the Thread already open for it comes back (`created: false`), so a repeated alert opens one Thread. At most 20 new Threads an hour. `ctx.threads.post(threadId, text, { wake })` adds a note to a Thread it opened, or with `wake: true` and the `post` grant, a message the agent answers.
@@ -295,7 +306,7 @@ dx.on("listener.event", async ({ name, data }, ctx) => {
 
 A webhook lets another service start work in dx: a deploy finished, a form was filled in, an alert fired. The handler runs before any Thread exists, as the person who created the trigger, so `ctx` has no `thread`, `ui`, or `$`; it starts Threads with `ctx.threads.create`.
 
-`plugin.json` permissions: `"events": ["trigger.received"]` and `"threads": ["create"]`, plus any `network` and `secrets` the handler itself uses.
+`plugin.json` permissions: `"hooks": ["trigger.received"]` and `"threads": ["create"]`, plus any `network` and `secrets` the handler itself uses.
 
 ```js
 /** @param {import("@dxcode/plugin").PluginAPI} dx */

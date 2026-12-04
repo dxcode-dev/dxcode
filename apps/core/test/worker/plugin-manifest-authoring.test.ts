@@ -152,7 +152,7 @@ describe("a plugin written from the building-plugins skill", () => {
       { name: "deploys", url: "wss://events.example.com/deploys" },
     ]);
     // Declaring them grants their events, so dx sends them.
-    expect(code.permissions.events).toEqual(
+    expect(code.permissions.hooks).toEqual(
       expect.arrayContaining(["job.run", "listener.event"]),
     );
     expect(code.permissions.threads).toEqual(["create", "post"]);

@@ -25,6 +25,7 @@ const CHANGE: Partial<
   agents: (value) => value,
   shell: () => "Runs commands in each Thread's Orb, as you",
   plugins: (value) => `Calls the ${value} plugin`,
+  events: (value) => `Tells your other plugins about ${value}`,
 };
 
 /** The first operation's sentence under each permission, in table order. */
@@ -62,6 +63,7 @@ export const PLUGIN_PERMISSION_REVIEW = Object.fromEntries(
       "ui:notify",
       "ui:quick-action",
       "plugins",
+      "events",
     ] as const
   ).map((permission) => [
     permission,

@@ -306,7 +306,7 @@ describe("plugin updates", () => {
       widens: true,
       changes: [
         // A schedule grants its event.
-        { permission: "events", added: ["job.run"], removed: [] },
+        { permission: "hooks", added: ["job.run"], removed: [] },
         {
           permission: "service",
           added: ["runs check every 15m"],

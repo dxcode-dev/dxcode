@@ -1,3 +1,4 @@
+import { pluginSchemaProblem, pluginValueProblem } from "@dx/domain";
 import { PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
 import { getLogger } from "@logtape/logtape";
 import { insertPluginAudit } from "../audit/audit.js";
@@ -22,6 +23,10 @@ import { callPluginExport } from "../worker-host/worker.js";
  *    shorter than {@link MAX_PLUGIN_CALL_DEPTH}.
  * 3. `not-installed`: the callee is installed and on for the call's owner.
  * 4. `not-exported`: the callee's manifest `exports` lists `fn`.
+ * 5. `bad-input`: the arguments fit the export's `input` schema, when it
+ *    declares one dx checks (wiki/plugin-events-design.md, "Typed
+ *    exports"). An answer outside its `output` still reaches the caller,
+ *    since the callee's work is done; dx audits and logs the mismatch.
  *
  * A member who can write in the Thread reaches the owner's personal
  * plugins through a call as the owner does; `ctx.caller` names them.
@@ -36,6 +41,7 @@ export const MAX_PLUGIN_CALL_DEPTH =
   PLUGIN_OPERATIONS["plugins.call"].limits.depth;
 
 export type PluginCallRefusedCode =
+  | "bad-input"
   | "not-permitted"
   | "not-installed"
   | "not-exported"
@@ -45,11 +51,13 @@ export class PluginCallRefused extends Error {
   override readonly name = "PluginCallRefused";
   /** The plugin operation's refusal for this code. */
   get refusal() {
-    return this.code === "not-permitted"
-      ? "not_granted"
-      : this.code === "cycle"
-        ? "too_deep"
-        : "not_found";
+    return this.code === "bad-input"
+      ? "bad_input"
+      : this.code === "not-permitted"
+        ? "not_granted"
+        : this.code === "cycle"
+          ? "too_deep"
+          : "not_found";
   }
   constructor(
     readonly code: PluginCallRefusedCode,
@@ -165,11 +173,24 @@ export const callPlugin = async (
       "not-installed",
       `${plugin} is not installed, or is off, for this Thread's owner.`,
     );
-  if (!(callee.code.exports ?? []).some(({ name }) => name === fn))
+  const declared = (callee.code.exports ?? []).find(({ name }) => name === fn);
+  if (declared === undefined)
     return refuse(
       "not-exported",
       `${plugin} does not export ${fn}; its manifest's exports lists ${(callee.code.exports ?? []).map(({ name }) => name).join(", ") || "nothing"}.`,
     );
+  // Only a schema in the subset is checked: an old `inputSchema` outside it
+  // stays unchecked, so the export keeps working.
+  const checks = (schema: unknown) =>
+    schema !== undefined && pluginSchemaProblem(schema) === undefined;
+  if (checks(declared.input)) {
+    const problem = pluginValueProblem(declared.input, args ?? null);
+    if (problem !== undefined)
+      return refuse(
+        "bad-input",
+        `${plugin}.${fn}'s arguments do not fit its input schema: ${problem}`,
+      );
+  }
   // The callee spends the caller's time: the lower of the host call's limit
   // and the calling handler's own, as its isolate measured it.
   const ms = Math.min(
@@ -211,6 +232,10 @@ export const callPlugin = async (
           : {}),
         callChain: chain,
         calledBy: caller.name,
+        // An emit inside the export joins the caller's event chain.
+        ...(dependencies.eventChain === undefined
+          ? {}
+          : { eventChain: dependencies.eventChain }),
         ...(dependencies.waitUntil === undefined
           ? {}
           : { waitUntil: dependencies.waitUntil }),
@@ -222,6 +247,24 @@ export const callPlugin = async (
       args,
       ms,
     );
+    if (checks(declared.output)) {
+      const problem = pluginValueProblem(declared.output, result ?? null);
+      if (problem !== undefined) {
+        logger.warn(
+          `${plugin}.${fn} answered outside its output schema: ${problem}`,
+          {
+            event: "plugin_call_output_mismatch",
+            installId: callee.pluginId,
+            plugin,
+            fn,
+            caller: caller.name,
+          },
+        );
+        await record("success", { outputMismatch: problem }).catch(
+          () => undefined,
+        );
+      }
+    }
     return result ?? null;
   } catch (error) {
     const reason =

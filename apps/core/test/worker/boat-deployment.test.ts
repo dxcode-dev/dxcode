@@ -4,7 +4,10 @@ import { Effect, Redacted, Schema } from "effect";
 import { Hono } from "hono";
 import { beforeEach, describe, expect, it } from "vitest";
 import { makeBoatConnector } from "../../src/execution/boat/connector.js";
-import { makeBoatExecutionProvider } from "../../src/execution/boat/provider.js";
+import {
+  type BoatBindings,
+  makeBoatExecutionProvider,
+} from "../../src/execution/boat/provider.js";
 import type { DeploymentOrbs } from "../../src/execution/deployment-orbs.js";
 import { loadRunnerProfileCatalog } from "../../src/execution/runner-profiles/catalog.js";
 import { resolveExecutionTarget } from "../../src/execution/runner-profiles/execution.js";
@@ -209,6 +212,7 @@ describe("Boat on the deployment's own account", () => {
     expect(target.profile).toMatchObject({ adapter: "boat", snapshot });
 
     const provider = makeBoatExecutionProvider({
+      bindings: env as unknown as BoatBindings,
       fetch: fakeBoat(world) as typeof fetch,
     });
     const context: ExecutionContext = {
@@ -320,6 +324,7 @@ describe("Boat on the deployment's own account", () => {
       withBoat,
       {
         boat: makeBoatExecutionProvider({
+          bindings: env as unknown as BoatBindings,
           fetch: fakeBoat(world) as typeof fetch,
         }),
       },
@@ -348,6 +353,7 @@ describe("Boat on the deployment's own account", () => {
     ).rejects.toThrow("Orb started.");
     expect(contexts[0]?.inactivityMs).toBe(3_600_000);
     const handle = await makeBoatExecutionProvider({
+      bindings: env as unknown as BoatBindings,
       fetch: fakeBoat(world) as typeof fetch,
     }).workspace.create(
       contexts[0] as ExecutionContext,

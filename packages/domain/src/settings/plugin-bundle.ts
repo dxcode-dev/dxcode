@@ -1,6 +1,13 @@
 // The names only: the hooks' schemas stay out of the web app's first load.
+import {
+  DX_EVENT_EMITTER,
+  type PluginEventName as DxEventName,
+  PLUGIN_EVENT_NAME,
+  PLUGIN_EVENT_NAMES,
+} from "@dxcode/plugin-api/events";
 import { PLUGIN_HOOK_NAMES } from "@dxcode/plugin-api/hook-names";
-import { Context, type Effect, Schema } from "effect";
+import { PLUGIN_LIMITS } from "@dxcode/plugin-api/limits";
+import { Context, type Effect, Schema, SchemaTransformation } from "effect";
 import type { PersistenceUnavailable } from "../persistence/errors.js";
 import { Timestamp } from "../persistence/timestamp.js";
 import {
@@ -362,16 +369,97 @@ export const MAX_PLUGIN_EXPORTS = 16;
 /** At most this many plugins one plugin may call. */
 export const MAX_PLUGIN_CALL_TARGETS = 8;
 
-export const PluginExport = Schema.Struct({
+const PluginExportFields = Schema.Struct({
   name: PluginExportName,
   description: Schema.String.check(
     Schema.isMinLength(1),
     Schema.isMaxLength(300),
   ),
-  inputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+  /**
+   * The JSON Schema its arguments fit, in the subset `plugin-json-schema.ts`
+   * checks: dx refuses a `plugins.call` whose arguments do not fit, before
+   * the export runs (wiki/plugin-events-design.md, "Typed exports").
+   */
+  input: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+  /** The JSON Schema its answer fits; an answer outside it is audited. */
+  output: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
 });
 
+/**
+ * `input`'s name before 2026-12-03. A manifest or a stored version may
+ * still carry it; it is read as `input` and never written.
+ */
+export const PLUGIN_EXPORT_INPUT_OLD_KEY = "inputSchema";
+
+/**
+ * A function other plugins call. Decodes `input`, or the old `inputSchema`
+ * when `input` is absent, so an export installed before the rename keeps
+ * its schema; encodes `input` only.
+ */
+export const PluginExport = Schema.Record(Schema.String, Schema.Unknown).pipe(
+  Schema.decodeTo(
+    PluginExportFields,
+    SchemaTransformation.transform({
+      decode: (raw) => {
+        const { [PLUGIN_EXPORT_INPUT_OLD_KEY]: old, ...rest } = raw;
+        return (
+          rest.input === undefined && old !== undefined
+            ? { ...rest, input: old }
+            : rest
+        ) as typeof PluginExportFields.Encoded;
+      },
+      encode: (value) => value,
+    }),
+  ),
+);
+
 export type PluginExport = typeof PluginExport.Type;
+
+/** An event's name, such as `alert.raised`. */
+export const PluginEventName = Schema.String.check(
+  Schema.isMinLength(3),
+  Schema.isMaxLength(PLUGIN_LIMITS["events.emit"].nameChars),
+  Schema.isPattern(PLUGIN_EVENT_NAME),
+);
+
+/**
+ * An event the plugin emits with `ctx.events.emit` (wiki/plugin-events-
+ * design.md): its name, the install review's description, and the JSON
+ * Schema its data fits, in the subset `plugin-json-schema.ts` checks.
+ */
+export const PluginEventDeclaration = Schema.Struct({
+  name: PluginEventName,
+  description: Schema.String.check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(300),
+  ),
+  schema: Schema.Record(Schema.String, Schema.Unknown),
+});
+
+export type PluginEventDeclaration = typeof PluginEventDeclaration.Type;
+
+/** `<plugin>:<event>`, or `dx:<event>` for one of dx's own events. */
+const SUBSCRIPTION = new RegExp(
+  `^(?!.*(?:--|\\.\\.))[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?:${PLUGIN_EVENT_NAME.source.slice(1, -1)}$`,
+);
+
+/** An event the plugin hears: `log-watch:alert.raised`. */
+export const PluginEventSubscription = Schema.String.check(
+  Schema.isMaxLength(64 + 1 + PLUGIN_LIMITS["events.emit"].nameChars),
+  Schema.isPattern(SUBSCRIPTION),
+);
+
+export type PluginEventSubscription = typeof PluginEventSubscription.Type;
+
+/** The emitter and the event a subscription names. */
+export const subscriptionParts = (subscription: string) => {
+  const colon = subscription.indexOf(":");
+  return {
+    emitter: subscription.slice(0, colon),
+    name: subscription.slice(colon + 1),
+    dx: subscription.slice(0, colon) === DX_EVENT_EMITTER,
+  };
+};
 
 /** A Thread type as stored on a Thread: `<plugin name>/<type id>`. */
 export const PluginThreadTypeRef = Schema.String.check(
@@ -386,8 +474,14 @@ export type PluginThreadTypeRef = typeof PluginThreadTypeRef.Type;
  * and shown before install. A capability not listed has no object in the
  * plugin's context.
  */
-export const PluginCodePermissions = Schema.Struct({
-  events: Schema.Array(PluginCodeEvent).check(Schema.isMaxLength(16)),
+const PluginCodePermissionFields = Schema.Struct({
+  /**
+   * The hooks the code handles. A manifest or a stored version written
+   * before 2026-12-03 names this list `events`; `PluginCodePermissions`
+   * reads that key as this one (wiki/plugin-events-design.md, "Installed
+   * plugins survive each breaking change").
+   */
+  hooks: Schema.Array(PluginCodeEvent).check(Schema.isMaxLength(16)),
   /** Hosts `ctx.fetch` may reach; `*.example.com` covers subdomains. */
   network: Schema.Array(PluginCodeHost).check(Schema.isMaxLength(128)),
   /** Secret names from Secrets & Env Vars, in the install's scope. */
@@ -451,6 +545,37 @@ export const PluginCodePermissions = Schema.Struct({
   ),
 });
 
+/**
+ * The hook list's name before 2026-12-03. Every stored version and older
+ * manifest may still carry it, so it is read as `hooks` and never written.
+ */
+export const PLUGIN_HOOKS_OLD_KEY = "events";
+
+/**
+ * What a plugin's code may reach. Decodes `hooks`, or the old `events` when
+ * `hooks` is absent, so a version installed before the rename keeps its
+ * hooks; encodes `hooks` only.
+ */
+export const PluginCodePermissions = Schema.Record(
+  Schema.String,
+  Schema.Unknown,
+).pipe(
+  Schema.decodeTo(
+    PluginCodePermissionFields,
+    SchemaTransformation.transform({
+      decode: (input) => {
+        const { [PLUGIN_HOOKS_OLD_KEY]: old, ...rest } = input;
+        return (
+          rest.hooks === undefined && old !== undefined
+            ? { ...rest, hooks: old }
+            : rest
+        ) as typeof PluginCodePermissionFields.Encoded;
+      },
+      encode: (output) => output,
+    }),
+  ),
+);
+
 export type PluginCodePermissions = typeof PluginCodePermissions.Type;
 
 /**
@@ -460,6 +585,7 @@ export type PluginCodePermissions = typeof PluginCodePermissions.Type;
  */
 export const PLUGIN_PERMISSIONS = [
   "code",
+  "hooks",
   "events",
   "network",
   "secrets",
@@ -558,7 +684,7 @@ export type PluginCodeBinary = typeof PluginCodeBinary.Type;
  * dx runs in an isolated Cloudflare Dynamic Worker. `modules` lists every
  * module stored with the version, entry first.
  */
-export const PluginBundleCode = Schema.Struct({
+const PluginBundleCodeFields = Schema.Struct({
   apiVersion: Schema.Literal(1),
   host: Schema.Literal("worker"),
   /**
@@ -618,6 +744,18 @@ export const PluginBundleCode = Schema.Struct({
   exports: Schema.optional(
     Schema.Array(PluginExport).check(Schema.isMaxLength(MAX_PLUGIN_EXPORTS)),
   ),
+  /** Events its code emits with `ctx.events.emit`. */
+  events: Schema.optional(
+    Schema.Array(PluginEventDeclaration).check(
+      Schema.isMaxLength(PLUGIN_LIMITS["events.emit"].declared),
+    ),
+  ),
+  /** Events of other plugins, or dx's, its code hears with `dx.on`. */
+  subscribes: Schema.optional(
+    Schema.Array(PluginEventSubscription).check(
+      Schema.isMaxLength(PLUGIN_LIMITS["events.emit"].subscriptions),
+    ),
+  ),
   /**
    * Direct triggers: URLs dx creates with the install whose requests reach
    * the code as `trigger.request` and whose reply answers the caller.
@@ -667,6 +805,57 @@ export const PluginBundleCode = Schema.Struct({
   views: Schema.optional(Schema.Unknown),
   paneConnect: Schema.optional(Schema.Unknown),
 });
+
+/**
+ * A hook that became one of dx's events (step 5, wiki/plugin-events-
+ * design.md): a manifest or a stored version that lists it as a hook hears
+ * it as `subscribes: ["dx:<name>"]`, so it keeps working after the move.
+ */
+const isMovedHook = (name: unknown): name is DxEventName =>
+  (PLUGIN_EVENT_NAMES as ReadonlyArray<unknown>).includes(name);
+
+/** Moves hooks that became dx's events into `subscribes`, in a raw code layer. */
+export const movedHooksToSubscriptions = (
+  code: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> => {
+  const permissions = code.permissions;
+  if (typeof permissions !== "object" || permissions === null) return code;
+  const raw = permissions as Readonly<Record<string, unknown>>;
+  const key = raw.hooks !== undefined ? "hooks" : PLUGIN_HOOKS_OLD_KEY;
+  const hooks = raw[key];
+  if (!Array.isArray(hooks) || !hooks.some(isMovedHook)) return code;
+  const subscribes = Array.isArray(code.subscribes) ? code.subscribes : [];
+  return {
+    ...code,
+    permissions: { ...raw, [key]: hooks.filter((hook) => !isMovedHook(hook)) },
+    subscribes: [
+      ...new Set([
+        ...subscribes,
+        ...hooks
+          .filter(isMovedHook)
+          .map((hook) => `${DX_EVENT_EMITTER}:${hook}`),
+      ]),
+    ],
+  };
+};
+
+/**
+ * dx's code layer. Decodes a stored version whose hook list names a hook
+ * that became one of dx's events as its subscription; encodes as it is.
+ */
+export const PluginBundleCode = Schema.Record(
+  Schema.String,
+  Schema.Unknown,
+).pipe(
+  Schema.decodeTo(
+    PluginBundleCodeFields,
+    SchemaTransformation.transform({
+      decode: (raw) =>
+        movedHooksToSubscriptions(raw) as typeof PluginBundleCodeFields.Encoded,
+      encode: (value) => value,
+    }),
+  ),
+);
 
 export type PluginBundleCode = typeof PluginBundleCode.Type;
 

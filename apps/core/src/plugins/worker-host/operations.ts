@@ -427,6 +427,23 @@ const BINDINGS: { readonly [Name in PluginOperationName]: Binding<Name> } = {
   },
   "host.call": (call, { kind, fn, args }) =>
     hostOf(call).hostCall(text(kind), text(fn), args ?? null),
+  "events.emit": async (call, { name, data, key }) => {
+    const [{ emitPluginEvent, runningChainOf }, { PluginHost }] =
+      await Promise.all([import("../events/outbox.js"), import("./host.js")]);
+    return emitPluginEvent(
+      call.db,
+      {
+        install: call.install,
+        // Code inside dx carries its chain on its host; a program's emit
+        // joins the chain of a delivery it is running.
+        chain:
+          call.host === undefined
+            ? await runningChainOf(call.db, call.install.pluginId)
+            : PluginHost.eventChainOf(call.host),
+      },
+      { name: text(name), data, key: text(key) },
+    );
+  },
   "plugins.call": (call, { plugin, fn, args, budgetMs }) =>
     hostOf(call).pluginCall(text(plugin), text(fn), args ?? null, budgetMs),
   "agents.run": (call, { definition, message, options }) =>
@@ -575,6 +592,7 @@ export const programGrants = (
     threadOpen: installed && threads.has("create"),
     threadPostOwn: installed && (threads.has("create") || threads.has("post")),
     identity: installed,
+    events: (install.code.events ?? []).length > 0,
   };
 };
 

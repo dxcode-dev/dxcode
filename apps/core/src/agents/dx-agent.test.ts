@@ -15,6 +15,10 @@ const hooks = vi.hoisted(() => ({
   useInitialData: vi.fn(),
   useAgentFinish: vi.fn(),
   useAgentStart: vi.fn(),
+  usePersistentState: vi.fn((_name: string, value: unknown) => [
+    value,
+    vi.fn(),
+  ]),
   useMcpConnection: vi.fn(),
   useModel: vi.fn(),
   useResponseStart: vi.fn(),

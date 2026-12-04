@@ -75,7 +75,7 @@ export const applyChangesPromptPlugins = async (
     const installs = (
       await listThreadCodePluginInstalls(db, input.threadId)
     ).filter((install) =>
-      install.code.permissions.events.includes("changes.prompt"),
+      install.code.permissions.hooks.includes("changes.prompt"),
     );
     if (installs.length === 0) return unchanged;
     const plugins = (await describeCodePlugins(bindings, db, installs)).filter(

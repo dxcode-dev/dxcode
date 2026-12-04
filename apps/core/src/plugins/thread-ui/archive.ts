@@ -1,25 +1,18 @@
-import type { PluginCodeEvent } from "@dx/domain";
 import { getLogger } from "@logtape/logtape";
 import type { Bindings } from "../../http/types.js";
-import { mapPluginsLimited } from "../worker-host/concurrency.js";
-import { listThreadCodePluginInstalls } from "../worker-host/resolve.js";
-import { dispatchPluginEvent } from "../worker-host/worker.js";
 import { wakePromptWaiter } from "./prompt-wake.js";
 import { invalidatePluginUi } from "./store.js";
 
 /**
- * What plugins hear when a Thread is archived or restored.
- * On archive, prompts still waiting are cancelled, since answering them
- * needs the agent, and every install handling `thread.archived` gets it once
- * to clean up (stop devices, say). On restore, those
- * handling `thread.unarchived` get it. Each handler has 10 seconds and no
- * Orb: the call carries no tool runner and no shell gate.
+ * What plugins hear when a Thread is archived or restored. On archive,
+ * prompts still waiting are cancelled at once, since answering them needs
+ * the agent. Then dx's event `thread.archived` or `thread.unarchived`
+ * (`PLUGIN_EVENTS`) goes through the events outbox to each install in the
+ * Thread that subscribes, at least once, in the Thread as its owner, with
+ * no Orb: the call carries no tool runner and no shell gate.
  */
 
 const logger = getLogger(["dx", "plugins", "archive"]);
-
-/** Each plugin's handlers have this long. */
-export const ARCHIVE_EVENT_TIMEOUT_MS = 10_000;
 
 /** Cancels the Thread's waiting prompts; their calls read them as gone. */
 export const cancelWaitingPrompts = async (
@@ -49,14 +42,10 @@ export const notifyPluginsOfArchive = async (
 ) => {
   const db = bindings.DB;
   if (db === undefined) return;
-  const event: PluginCodeEvent = input.archived
-    ? "thread.archived"
-    : "thread.unarchived";
   const started = Date.now();
-  const [cancelled, installs] = await Promise.all([
-    input.archived ? cancelWaitingPrompts(db, input.threadId) : 0,
-    listThreadCodePluginInstalls(db, input.threadId),
-  ]);
+  const cancelled = input.archived
+    ? await cancelWaitingPrompts(db, input.threadId)
+    : 0;
   if (cancelled > 0) {
     logger.info("Archived Thread's waiting plugin prompts cancelled.", {
       event: "plugin_prompts_cancelled_on_archive",
@@ -67,45 +56,24 @@ export const notifyPluginsOfArchive = async (
     });
     await invalidatePluginUi(bindings, input.threadId).catch(() => undefined);
   }
-  // Under the per-request Dynamic Worker limit, as describing them is.
-  await mapPluginsLimited(
-    installs.filter((install) =>
-      install.code.permissions.events.includes(event),
-    ),
-    async (install) => {
-      const callStarted = Date.now();
-      let outcome = "ok";
-      let error: string | undefined;
-      try {
-        await dispatchPluginEvent(
-          {
-            db,
-            bindings,
-            install,
-            threadId: input.threadId,
-            ownerUserId: input.ownerUserId,
-          },
-          event,
-          { threadId: input.threadId },
-          ARCHIVE_EVENT_TIMEOUT_MS,
-        );
-      } catch (cause) {
-        outcome = "failed";
-        error =
-          cause instanceof Error ? cause.message.slice(0, 500) : String(cause);
-      }
-      logger.info(`Plugin ${install.name} heard ${event}.`, {
-        event: "plugin_archive_event",
-        pluginEvent: event,
-        requestId: input.requestId,
-        threadId: input.threadId,
-        installId: install.pluginId,
-        host: "worker",
-        scope: install.scope,
-        outcome,
-        ms: Date.now() - callStarted,
-        ...(error === undefined ? {} : { error }),
-      });
-    },
-  );
+  // dx's event: the minute cron delivers it to each install in the Thread
+  // that subscribes, at least once (plugins/events/outbox.ts). The request
+  // names the occurrence, so a retried archive sends it once.
+  const { emitThreadEvent } = await import("../events/outbox.js");
+  const name = input.archived ? "thread.archived" : "thread.unarchived";
+  const emitted = await emitThreadEvent(db, {
+    name,
+    threadId: input.threadId,
+    ownerUserId: input.ownerUserId,
+    key: `${input.threadId}:${input.requestId}`,
+  });
+  logger.info(`dx sent ${name}.`, {
+    event: "plugin_archive_event",
+    pluginEvent: name,
+    requestId: input.requestId,
+    threadId: input.threadId,
+    eventId: emitted.eventId,
+    subscribers: emitted.subscribers,
+    ms: Date.now() - started,
+  });
 };

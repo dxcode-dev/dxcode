@@ -28,10 +28,7 @@
 // on its own (workspaceDiskCleanup) and retries, and a disk that is still
 // full starts the turn in recovery mode (see recovery.ts).
 
-import {
-  diskCaches,
-  diskShellFunctions,
-} from "../execution/disk-cleanup-script.js";
+import { diskShellFunctions } from "../execution/disk-cleanup-script.js";
 import { markRunFailure } from "../runtime/run-failure.js";
 import { isDiskFailingText } from "./read-only.js";
 
@@ -67,10 +64,16 @@ export interface WorkspaceDiskReading {
   readonly after?: "cleaned" | "recovery";
 }
 
-/** Package-manager caches the guard may clear; see disk-cleanup-script.ts. */
-export const WORKSPACE_DISK_CACHES = diskCaches("/home/user");
-
-const diskFunctions = diskShellFunctions("/home/user", START_BYTES / KIB);
+/**
+ * The disk script's shell functions (disk-cleanup-script.ts), built on first
+ * use rather than at load: orb-disk/ is loaded while execution/ is, so it
+ * reads nothing from execution/ until a guard script is asked for.
+ */
+let builtDiskFunctions: string | undefined;
+const diskFunctions = () => {
+  builtDiskFunctions ??= diskShellFunctions("/home/user", START_BYTES / KIB);
+  return builtDiskFunctions;
+};
 
 const STATE_DIRECTORY = "/home/user/.local/state";
 
@@ -89,7 +92,7 @@ const reading = (full: string) =>
  * `reserve` is false for the local runtime, whose home is a developer's disk.
  */
 export const workspaceDiskGuard = (reserve: boolean) =>
-  `${diskFunctions}dx_disk_full=0
+  `${diskFunctions()}dx_disk_full=0
 dx_disk_free="$(dx_disk_kib)"
 if [ -n "$dx_disk_free" ] && [ "$dx_disk_free" -lt ${RELEASE_BELOW_BYTES / KIB} ]; then
   dx_disk_full=1
@@ -115,7 +118,7 @@ ${writeCheck}${reading("$dx_disk_full")}`;
  * mode turn starts there.
  */
 export const workspaceDiskCleanup = () =>
-  `${diskFunctions}dx_disk_clean
+  `${diskFunctions()}dx_disk_clean
 ${reading("1")}if [ -d ${SOURCE_CHECKOUT_PATH}/.git ]; then echo dx-checkout >&2; fi
 `;
 

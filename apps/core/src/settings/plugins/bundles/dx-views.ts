@@ -1,8 +1,10 @@
 import {
   MAX_PLUGIN_CALL_TARGETS,
   MAX_PLUGIN_EXPORTS,
+  PLUGIN_EXPORT_INPUT_OLD_KEY,
   PluginExport,
   PluginName,
+  pluginSchemaProblem,
 } from "@dx/domain";
 import { Option, Schema } from "effect";
 import { isRecord, skipUnknownFields } from "./bundle-reader.js";
@@ -29,7 +31,7 @@ interface FieldRule {
 
 const EXPORT_RULES: Readonly<Record<string, FieldRule>> = {
   name: {
-    check: Schema.is(PluginExport.fields.name),
+    check: Schema.is(PluginExport.to.fields.name),
     expected: "a letter, then letters, digits, and underscores, at most 48",
     required: true,
   },
@@ -39,7 +41,18 @@ const EXPORT_RULES: Readonly<Record<string, FieldRule>> = {
     expected: "1 to 300 characters",
     required: true,
   },
-  inputSchema: {
+  input: {
+    check: isRecord,
+    expected: "a JSON Schema object",
+    required: false,
+  },
+  output: {
+    check: isRecord,
+    expected: "a JSON Schema object",
+    required: false,
+  },
+  // `input`'s name before 2026-12-03, read as `input`.
+  [PLUGIN_EXPORT_INPUT_OLD_KEY]: {
     check: isRecord,
     expected: "a JSON Schema object",
     required: false,
@@ -94,6 +107,34 @@ export const readDxExports = (
     const decoded = Schema.decodeUnknownOption(PluginExport)(item);
     if (Option.isNone(decoded))
       return { ok: false, reason: `${label} is malformed.` };
+    // A schema dx checks is in the subset; a new one outside it is refused,
+    // since its author meant it to be checked. An old `inputSchema` dx
+    // cannot check stays, unchecked, so an export installed before
+    // checking began keeps working (wiki/plugin-events-design.md).
+    const fields = item as Readonly<Record<string, unknown>>;
+    for (const key of ["input", "output"] as const) {
+      const problem =
+        fields[key] === undefined
+          ? undefined
+          : pluginSchemaProblem(fields[key], `${label}.${key}`);
+      if (problem !== undefined)
+        return {
+          ok: false,
+          reason: `${problem} dx does not check a schema outside its subset.`,
+        };
+    }
+    if (fields.input === undefined) {
+      const old = fields[PLUGIN_EXPORT_INPUT_OLD_KEY];
+      const problem =
+        old === undefined
+          ? undefined
+          : pluginSchemaProblem(old, `${label}.${PLUGIN_EXPORT_INPUT_OLD_KEY}`);
+      if (problem !== undefined)
+        skip(
+          `${label}.${PLUGIN_EXPORT_INPUT_OLD_KEY}`,
+          `${problem} dx does not check this export's arguments; write input in the subset to have them checked.`,
+        );
+    }
     if (value.some(({ name }) => name === decoded.value.name))
       return {
         ok: false,

@@ -24,6 +24,11 @@ export interface CallingThread {
   /** The Thread is a Space: the children it starts record who asked. */
   readonly space: boolean;
   /**
+   * The Thread is active now, read on every call: a tool that uses a
+   * provider credential refuses one that is archived or deleted.
+   */
+  readonly active: boolean;
+  /**
    * What a child starts on when the caller names no agent mode: a Space's
    * thread model when it set one, else the caller's own selection.
    */
@@ -38,7 +43,7 @@ export const readCallingThread = async (
   const row = await db
     .prepare(
       `SELECT t.owner_user_id, t.project_id, t.model_selection,
-         t.parent_thread_id, t.workspace_access, t.kind,
+         t.parent_thread_id, t.workspace_access, t.kind, t.lifecycle_state,
          p.name = ? AND p.owner_user_id = t.owner_user_id AS projectless,
          s.thread_model, s.thread_thinking
        FROM threads t LEFT JOIN projects p ON p.id = t.project_id
@@ -53,6 +58,7 @@ export const readCallingThread = async (
       parent_thread_id: string | null;
       workspace_access: string | null;
       kind: string | null;
+      lifecycle_state: string;
       projectless: number | null;
       thread_model: string | null;
       thread_thinking: string | null;
@@ -74,6 +80,7 @@ export const readCallingThread = async (
     ...(shared ? { sharedFamilyRoot: row.parent_thread_id ?? threadId } : {}),
     projectless: row.projectless === 1,
     space: row.kind === "space",
+    active: row.lifecycle_state === "active",
     childSelection:
       // Absent before the Space column exists, as in older test rows.
       typeof row.thread_model === "string" &&

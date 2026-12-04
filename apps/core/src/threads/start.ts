@@ -55,7 +55,7 @@ import {
 } from "../execution/deployment-orbs.js";
 import { registeredClosedOrbProviders } from "../execution/deployment-orbs-registration.js";
 import type { ExecutionWorkspacesShape } from "../execution/execution-workspaces.js";
-import { orbProviderConnectors } from "../execution/orb-providers.js";
+import { orbProviderConnectorsFor } from "../execution/orb-providers.js";
 import {
   loadRunnerProfileCatalog,
   type RunnerProfileConfigurationUnavailable,
@@ -1019,7 +1019,7 @@ const startThread = async (
                         ...(input.runnerMachineId === undefined
                           ? {}
                           : { runnerMachineId: input.runnerMachineId }),
-                        connectors: orbProviderConnectors,
+                        connectors: orbProviderConnectorsFor(env),
                         ...(unofferedOrb &&
                         requestedRunnerProfileId !== undefined
                           ? {

@@ -19,10 +19,16 @@ import {
 import { readGitHubUserAccessToken } from "../../src/source-control/github/control-plane.js";
 import { threadToken } from "../../src/source-control/github/thread-token-cache.js";
 import {
+  githubToken,
   SourceControl,
   sourceControlOf,
 } from "../../src/source-control/source-control.js";
 import { createTestBindings } from "../../src/testing/bindings.js";
+import {
+  forActiveThread,
+  nativeGitCredentialFor,
+  sourceThreadOf,
+} from "../../src/threads/threads.js";
 import { countD1Calls, summarizeD1Calls } from "./d1-call-counter.js";
 import { project, thread } from "./fixtures.js";
 import { runRepositories } from "./runtime.js";
@@ -239,15 +245,29 @@ const tokensSince = (start: number) =>
   github.slice(start).map(({ token }) => token);
 
 /** Native Git's credential for github.com, as `ThreadExecutionObject` asks. */
-const gitCredential = (threadId: string) =>
-  threadToken(
-    counter.db,
-    threadId,
-    "connection",
-    (ownerUserId) =>
-      readGitHubUserAccessToken(bindings, counter.db, ownerUserId),
-    { activeOnly: true },
+/** The token cache as native Git reads it, from the Thread's kept values. */
+const gitCredential = async (threadId: string) => {
+  const thread = await sourceThreadOf(counter.db, threadId);
+  if (thread === undefined) return undefined;
+  return threadToken(counter.db, thread, "connection", () =>
+    readGitHubUserAccessToken(bindings, counter.db, thread.ownerUserId),
   );
+};
+
+/** view_media's GitHub token, as the agent reads it (dx-agent.ts). */
+const viewMediaToken = (threadId: string) =>
+  forActiveThread(counter.db, threadId, (thread) =>
+    githubToken(bindings, counter.db, thread),
+  );
+
+/** A native Git credential as the terminal object issues it. */
+const issuedCredential = async (threadId: string) => {
+  const thread = await sourceThreadOf(counter.db, threadId);
+  if (thread === undefined) return undefined;
+  return nativeGitCredentialFor(counter.db, sourceControl, thread, {
+    host: "github.com",
+  });
+};
 
 describe("GitHub tool credentials", () => {
   it("revoking GitHub mid-turn stops the next tool call and git credential from using the token", async () => {
@@ -405,19 +425,42 @@ describe("GitHub tool credentials", () => {
     expect((await gitCredential(threadId))?.cached).toBe(false);
   });
 
-  it("gives an archived Thread no git credential, even right after a warm one", async () => {
-    const owner = await signUp();
-    await connect(owner.id, "ghu_archived");
-    const { threadId } = await addProjectAndThread(owner.id, 400 + runs);
-    await gitCredential(threadId);
-    expect((await gitCredential(threadId))?.cached).toBe(true);
-    await env.DB.prepare(
-      "UPDATE threads SET lifecycle_state = 'archived' WHERE id = ?",
-    )
-      .bind(threadId)
-      .run();
-    expect((await gitCredential(threadId))?.token).toBeUndefined();
-  });
+  // Whether a Thread is active moved to the caller that holds it, which
+  // reads it on every call while owner and Project stay kept: neither the
+  // native Git credential nor a GitHub tool reaches an archived or deleted
+  // Thread, even right after a warm call.
+  it.each(["archived", "deleted"])(
+    "gives a Thread %s after a warm call no git credential, GitHub token, or GitHub tool call",
+    async (state) => {
+      const owner = await signUp();
+      await connect(owner.id, `ghu_${state}`);
+      const { threadId } = await addProjectAndThread(
+        owner.id,
+        (state === "archived" ? 400 : 450) + runs,
+      );
+      const call = turn(threadId);
+      await call("link_github_issue", { repository: REPO, number: 5 });
+      expect(await issuedCredential(threadId)).toEqual({
+        username: "x-access-token",
+        password: `ghu_${state}`,
+      });
+      expect((await gitCredential(threadId))?.cached).toBe(true);
+      // view_media's GitHub attachments read with the same token.
+      expect(await viewMediaToken(threadId)).toBe(`ghu_${state}`);
+      await env.DB.prepare(
+        "UPDATE threads SET lifecycle_state = ? WHERE id = ?",
+      )
+        .bind(state, threadId)
+        .run();
+      expect(await issuedCredential(threadId)).toBeUndefined();
+      expect(await viewMediaToken(threadId)).toBeUndefined();
+      const before = github.length;
+      await expect(
+        call("link_github_issue", { repository: REPO, number: 5 }),
+      ).rejects.toThrow(/archived or deleted/);
+      expect(tokensSince(before)).toEqual([]);
+    },
+  );
 
   it("answers a warm link_github_issue in 2 serial D1 round trips and one GitHub request", async () => {
     const owner = await signUp();

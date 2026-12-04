@@ -49,6 +49,18 @@ export const bitbucketCommandEnvironment = (
 export const bitbucketRuntimeBroker = (
   db: D1Database,
   bindings: BitbucketEnv,
+): SourceRuntimeBrokerShape => brokerOf(db, bindings, false);
+
+/**
+ * The broker, which mints a native Git lease (`git-helper`) only for
+ * `bitbucketNativeGitCredential`: that lease skips the Thread's source
+ * authority, so only the native credential path, whose caller passes the
+ * Thread's owner and checks it is active first, may ask for one.
+ */
+const brokerOf = (
+  db: D1Database,
+  bindings: BitbucketEnv,
+  nativeLease: boolean,
 ): SourceRuntimeBrokerShape =>
   SourceRuntimeBroker.of({
     withCommandEnvironment: (
@@ -70,6 +82,8 @@ export const bitbucketRuntimeBroker = (
           if (!origin.startsWith("https://"))
             throw sourceAccessDenied("provider-disabled", "reconfigure");
           const native = request.invocationSource === "git-helper";
+          if (native && !nativeLease)
+            throw sourceAccessDenied("unsupported-capability", "reconfigure");
           const authority = native
             ? undefined
             : await withHealedSource(
@@ -93,16 +107,10 @@ export const bitbucketRuntimeBroker = (
             targetRepositoryId !== authority.providerRepositoryId
           )
             throw sourceAccessDenied("repository-not-selected", "rebind");
-          if (
-            native &&
-            (await db
-              .prepare(
-                "SELECT 1 AS live FROM threads WHERE id = ? AND owner_user_id = ? AND lifecycle_state = 'active'",
-              )
-              .bind(threadId, actorUserId)
-              .first()) === null
-          )
-            throw sourceAccessDenied("source-not-found", "retry");
+          // A native lease (`git-helper`) comes only from
+          // `bitbucketNativeGitCredential` (`brokerOf`), whose caller holds
+          // the Thread, passes its owner as the actor, and checked that the
+          // Thread is active before asking.
           const service = await bitbucketControlPlaneFor(db, bindings);
           const connection = await service.withConnection(
             actorUserId,
@@ -195,38 +203,33 @@ export const bitbucketNativeGitCredential =
     db: D1Database,
     bindings: BitbucketEnv,
   ): SourceControlProvider["nativeGitCredential"] =>
-  async ({ threadId, host, path }) => {
+  async ({ thread, host, path }) => {
     const legacy =
       host !== "bitbucket.org" &&
       `/${path ?? ""}`.startsWith(`${BITBUCKET_GIT_PATH}/`) &&
       host === new URL(bindings.DX_AUTH_URL as string).host.toLowerCase();
     if (host !== "bitbucket.org" && !legacy) return undefined;
-    const thread = await db
-      .prepare(
-        "SELECT owner_user_id FROM threads WHERE id = ? AND lifecycle_state = 'active' LIMIT 1",
-      )
-      .bind(threadId)
-      .first<{ owner_user_id: string }>();
-    if (thread === null) return undefined;
+    // The caller holds the Thread and checks, in this same call, that it is
+    // active; the credential is the owner's own connection.
     if (!legacy) {
       const control = await bitbucketControlPlaneFor(db, bindings);
       const password = await control.withConnection(
-        thread.owner_user_id,
+        thread.ownerUserId,
         undefined,
         async (token) => token,
       );
       threadDaemonLogger.info("Native Bitbucket credential issued.", {
         event: "native_git_credential",
-        threadId,
-        actorUserId: thread.owner_user_id,
+        threadId: thread.threadId,
+        actorUserId: thread.ownerUserId,
         provider: "bitbucket",
       });
       return { username: "x-token-auth", password };
     }
     const environment = await Effect.runPromise(
-      bitbucketRuntimeBroker(db, bindings).withCommandEnvironment(
-        threadId,
-        thread.owner_user_id,
+      brokerOf(db, bindings, true).withCommandEnvironment(
+        thread.threadId,
+        thread.ownerUserId,
         { operation: "contents-push", invocationSource: "git-helper" },
         (value) => Effect.succeed(value),
       ),

@@ -1,6 +1,8 @@
 import {
   isStdioMcpServer,
+  PLUGIN_EXPORT_INPUT_OLD_KEY,
   type PluginCodeModuleContent,
+  pluginSchemaProblem,
   type SkillRepositoryShape,
   type SkillResource,
   type SkillWithVersion,
@@ -143,7 +145,27 @@ export const pluginExportFiles = (input: {
                       }),
                   ...(manifest.code.exports === undefined
                     ? {}
-                    : { exports: manifest.code.exports }),
+                    : {
+                        // A schema dx does not check goes back under its
+                        // old name, so the export reads as it was installed.
+                        exports: manifest.code.exports.map(
+                          ({ input, ...rest }) =>
+                            input === undefined
+                              ? rest
+                              : pluginSchemaProblem(input) === undefined
+                                ? { ...rest, input }
+                                : {
+                                    ...rest,
+                                    [PLUGIN_EXPORT_INPUT_OLD_KEY]: input,
+                                  },
+                        ),
+                      }),
+                  ...(manifest.code.events === undefined
+                    ? {}
+                    : { events: manifest.code.events }),
+                  ...(manifest.code.subscribes === undefined
+                    ? {}
+                    : { subscribes: manifest.code.subscribes }),
                   ...(manifest.code.triggers === undefined
                     ? {}
                     : { triggers: manifest.code.triggers }),

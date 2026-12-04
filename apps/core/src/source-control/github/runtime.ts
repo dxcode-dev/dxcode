@@ -74,21 +74,18 @@ export const githubRuntimeBroker =
 /** github.com receives the Thread owner's GitHub App user token. */
 export const githubNativeGitCredential =
   ({ db, env }: GitHubHandles): SourceControlProvider["nativeGitCredential"] =>
-  async ({ threadId, host }) => {
+  async ({ thread, host }) => {
     if (host !== "github.com") return undefined;
     // One D1 round trip while the token resolved moments ago still stands.
-    const issued = await threadToken(
-      db,
-      threadId,
-      "connection",
-      (ownerUserId) => readGitHubUserAccessToken(env, db, ownerUserId),
-      { activeOnly: true },
+    // The caller checks, in this same call, that the Thread is active.
+    const issued = await threadToken(db, thread, "connection", () =>
+      readGitHubUserAccessToken(env, db, thread.ownerUserId),
     );
-    if (issued?.token === undefined) return undefined;
+    if (issued.token === undefined) return undefined;
     threadDaemonLogger.info("Native GitHub credential issued.", {
       event: "native_git_credential",
-      threadId,
-      actorUserId: issued.ownerUserId,
+      threadId: thread.threadId,
+      actorUserId: thread.ownerUserId,
       provider: "github",
       cached: issued.cached,
     });

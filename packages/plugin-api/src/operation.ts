@@ -42,6 +42,8 @@ export interface PluginCallGrants {
   readonly agents: boolean;
   /** `ctx.plugins.call`, when `permissions.plugins` lists any. */
   readonly plugins?: boolean;
+  /** `ctx.events.emit`, when the manifest declares any `events`. */
+  readonly events?: boolean;
   /** `ctx.views.set`: the install declares views described as data. */
   readonly viewState?: boolean;
   // ─── Install actions (one contract with a program's DX_API) ───
@@ -145,7 +147,8 @@ export type PluginReviewPermission =
   | "ui:prompt"
   | "ui:notify"
   | "ui:quick-action"
-  | "plugins";
+  | "plugins"
+  | "events";
 
 /**
  * One positional argument of the `ctx` method, and how it fills the input.

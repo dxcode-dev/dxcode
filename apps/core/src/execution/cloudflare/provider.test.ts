@@ -3,6 +3,7 @@ import { Schema } from "effect";
 import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { ExecutionContext } from "../../plugins/execution/provider.js";
 import { classifyRunFailure } from "../../runtime/run-failure.js";
+import type { CloudflareBindings } from "./provider.js";
 
 const mocks = vi.hoisted(() => ({
   workerEnv: {} as Record<string, unknown>,
@@ -10,8 +11,13 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("cloudflare:workers", () => ({ env: mocks.workerEnv }));
 
-const { cloudflareExecutionProvider, CLOUDFLARE_OPEN_TIMEOUT_MS } =
+const { makeCloudflareExecutionProvider, CLOUDFLARE_OPEN_TIMEOUT_MS } =
   await import("./provider.js");
+// The provider handed the Worker's bindings, as ExecutionWorkspaces.fromEnv
+// hands them; each test fills the same object in place.
+const cloudflareExecutionProvider = makeCloudflareExecutionProvider({
+  bindings: mocks.workerEnv as unknown as CloudflareBindings,
+});
 const { takeUnsavedStop, unsavedStopNote } = await import(
   "../../orb-disk/unsaved-stop.js"
 );

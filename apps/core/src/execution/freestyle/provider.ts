@@ -1,4 +1,3 @@
-import { env } from "cloudflare:workers";
 import { type FreestyleRunnerProfileConfiguration, ThreadId } from "@dx/domain";
 import { Config, ConfigProvider, Effect, Redacted, Schema } from "effect";
 import type { Bindings } from "../../http/types.js";
@@ -10,6 +9,7 @@ import type {
 } from "../../plugins/execution/provider.js";
 import { assertThreadLifecycleState } from "../activation.js";
 import { DEFAULT_WORKSPACE_INACTIVITY_MS } from "../activity.js";
+import type { DaemonReleaseBindings } from "../guest/daemon-release.js";
 import { orbGuest, orbGuestSandbox } from "../guest/orb-guest-client.js";
 import {
   type DaemonGuestHandle,
@@ -48,7 +48,18 @@ const InactivityMs = Schema.Finite.check(
   Schema.isBetween({ minimum: MIN_INACTIVITY_MS, maximum: MAX_INACTIVITY_MS }),
 );
 
-const inactivityMs = (bindings: Bindings) =>
+/**
+ * What the Freestyle provider reads from the deployment's bindings: its
+ * workspace records and the idle timeout. It is handed them where the
+ * Thread workspaces service is built (ExecutionWorkspaces.fromEnv).
+ */
+export type FreestyleBindings = Pick<
+  Bindings,
+  "DB" | "DX_WORKSPACE_INACTIVITY_MS"
+> &
+  DaemonReleaseBindings;
+
+const inactivityMs = (bindings: FreestyleBindings) =>
   Effect.runPromise(
     Config.Number("DX_WORKSPACE_INACTIVITY_MS")
       .pipe(Config.withDefault(DEFAULT_WORKSPACE_INACTIVITY_MS))
@@ -183,6 +194,7 @@ const openFreestyleWorkspace = async (
   threadId: string,
   send: typeof fetch | undefined,
   options: {
+    readonly bindings: FreestyleBindings;
     readonly existingOnly: boolean;
     readonly authorize: () => Promise<void>;
     readonly observeResidency?: (
@@ -190,7 +202,7 @@ const openFreestyleWorkspace = async (
     ) => void | Promise<void>;
   },
 ): Promise<DaemonGuestHandle> => {
-  const bindings = env as Bindings;
+  const { bindings } = options;
   const profile = freestyleProfile(context.profile);
   const api = apiFor(context, send);
   const idleMs = await inactivityMs(bindings);
@@ -256,12 +268,14 @@ const reconnect = async (
  * run deadline pause the VM with its memory, and the next activation
  * resumes the same processes. Destroying deletes the VM.
  */
-export const makeFreestyleExecutionProvider = (
-  options: { readonly fetch?: typeof fetch } = {},
-): ExecutionProvider<DaemonGuestHandle> => ({
+export const makeFreestyleExecutionProvider = (options: {
+  readonly bindings: FreestyleBindings;
+  readonly fetch?: typeof fetch;
+}): ExecutionProvider<DaemonGuestHandle> => ({
   workspace: {
     create: (context, { threadId }, open) =>
       openFreestyleWorkspace(context, threadId, options.fetch, {
+        bindings: options.bindings,
         existingOnly: false,
         authorize: open.authorize,
         ...(open.observeResidency === undefined
@@ -270,13 +284,13 @@ export const makeFreestyleExecutionProvider = (
       }),
     connect: (context, { threadId }, open) =>
       openFreestyleWorkspace(context, threadId, options.fetch, {
+        bindings: options.bindings,
         existingOnly: true,
         authorize: open.authorize,
       }),
     async release(context, { threadId }, mode) {
       freestyleProfile(context.profile);
-      const bindings = env as Bindings;
-      const db = await Effect.runPromise(decodeD1Binding(bindings.DB));
+      const db = await Effect.runPromise(decodeD1Binding(options.bindings.DB));
       const records = executionWorkspaceRecords(db, FREESTYLE);
       const record = await records.read(threadId);
       if (record === null) throw unavailable("no workspace record");
@@ -300,7 +314,5 @@ export const makeFreestyleExecutionProvider = (
       await records.markLost(threadId);
     },
   },
-  residentDaemon: guestResidentDaemon(),
+  residentDaemon: guestResidentDaemon(options.bindings),
 });
-
-export const freestyleExecutionProvider = makeFreestyleExecutionProvider();

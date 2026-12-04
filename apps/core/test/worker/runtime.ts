@@ -17,6 +17,11 @@ import type { AppEnv, Bindings } from "../../src/http/types.js";
 import { ProjectRepositoryD1 } from "../../src/projects/repository-d1.js";
 import { PersonalAgentInstructionsRepositoryD1 } from "../../src/settings/agent-instructions/repository-d1.js";
 import { WorkspaceRepositoryD1 } from "../../src/settings/workspace/repository-d1.js";
+import {
+  SourceControl,
+  type SourceControlShape,
+  sourceControlOf,
+} from "../../src/source-control/source-control.js";
 import { ThreadRepositoryD1 } from "../../src/threads/repository-d1.js";
 
 const RepositoriesD1 = Layer.mergeAll(
@@ -52,4 +57,21 @@ export const provideExecutionWorkspaces: MiddlewareHandler<AppEnv> = async (
   );
   context.set("executionWorkspaces", testExecutionWorkspaces);
   await next();
+};
+
+/**
+ * What activation is handed in a Worker test, as ExecutionWorkspaces.fromEnv
+ * hands it: the test Worker's bindings and source control built from them.
+ */
+export const activationDeployment = () => {
+  let built: SourceControlShape | undefined;
+  return {
+    bindings: env as unknown as Bindings,
+    sourceControl: () => {
+      built ??= sourceControlOf(
+        SourceControl.fromEnv(env as unknown as Bindings),
+      );
+      return built;
+    },
+  };
 };

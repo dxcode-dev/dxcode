@@ -479,6 +479,12 @@ export const finishBundle = Effect.fn("finishBundle")(function* (
           ...(input.code.exports === undefined
             ? {}
             : { exports: input.code.exports }),
+          ...(input.code.events === undefined
+            ? {}
+            : { events: input.code.events }),
+          ...(input.code.subscribes === undefined
+            ? {}
+            : { subscribes: input.code.subscribes }),
           ...(input.code.triggers === undefined
             ? {}
             : { triggers: input.code.triggers }),

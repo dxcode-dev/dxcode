@@ -1,3 +1,5 @@
+import { stripTags } from "../threads/message-author.js";
+
 /**
  * The files a user message references. dx appends a `<dx_attachments>` block
  * to the message the agent receives, one `<dx_attachment …/>` per file with
@@ -23,7 +25,7 @@ const trailingBlock = new RegExp(
 );
 /** How a tag starts; any of them, then a non-word character, opens a tag. */
 const TAG_OPENINGS = [`<${ITEM}`, `<${BLOCK}`, `</${BLOCK}`];
-const wordCharacter = /\w/;
+
 const itemTag = new RegExp(`<${ITEM}\\b([^>]*)/>`, "g");
 const attribute = /([a-z_]+)="([^"]*)"/g;
 
@@ -53,43 +55,12 @@ export const formatMessageAttachments = (
         )
         .join("\n")}\n</${BLOCK}>`;
 
-/** Where `kept` ends with a tag opening, ignoring case, or -1. */
-const openingAtEnd = (kept: ReadonlyArray<string>) => {
-  for (const opening of TAG_OPENINGS) {
-    const start = kept.length - opening.length;
-    let matched = start >= 0;
-    for (let i = 0; matched && i < opening.length; i++)
-      matched = kept[start + i]?.toLowerCase() === opening[i];
-    if (matched) return start;
-  }
-  return -1;
-};
-
 /**
- * Removes every attachment tag from text a person wrote, in one pass. A tag
- * ends at the first `>` after its opening, so when one closes, the text kept
- * so far is cut back to where it opened: the text around a removed tag joins
- * in `kept`, and a tag it forms is found at its own `>`.
+ * Removes every attachment tag from text a person wrote, in one pass, so a
+ * tag split around another tag cannot reassemble.
  */
-export const stripMessageAttachmentTags = (text: string) => {
-  if (!/dx_attachment/i.test(text)) return text;
-  const kept: string[] = [];
-  // The first tag opening in `kept` after its last `>`, or -1.
-  let tagStart = -1;
-  for (let i = 0; i < text.length; i++) {
-    const character = text[i] ?? "";
-    if (tagStart === -1 && !wordCharacter.test(character))
-      tagStart = openingAtEnd(kept);
-    if (character !== ">" || tagStart === -1) {
-      kept.push(character);
-      continue;
-    }
-    kept.length = tagStart;
-    tagStart = -1;
-    if (text[i + 1] === "\n") i++;
-  }
-  return kept.join("");
-};
+export const stripMessageAttachmentTags = (text: string) =>
+  /dx_attachment/i.test(text) ? stripTags(text, TAG_OPENINGS) : text;
 
 /** The message text followed by its attachment block, when it has files. */
 export const withMessageAttachments = (
