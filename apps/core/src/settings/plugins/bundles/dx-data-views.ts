@@ -1,6 +1,7 @@
 import {
   DATA_VIEW_PLACES,
   type DataViewPlace,
+  dxDrawnPartsRefusal,
   MAX_DATA_VIEW_BYTES,
   MAX_DATA_VIEWS,
   type PluginDataViewEntry,
@@ -47,6 +48,8 @@ export const readDxDataViews = Effect.fn("readDxDataViews")(function* (
   label: string,
   /** Resolves an entry's icon as other item icons resolve. */
   resolveIcon: (raw: unknown, path: string) => string | undefined,
+  /** The channel kinds the manifest declares, which an address part names. */
+  declaredKinds: ReadonlyArray<string>,
 ) {
   const skip = (index: number, reason: string) =>
     folder.skip(`${label}.views[${index}]`, `This view is left out. ${reason}`);
@@ -107,6 +110,17 @@ export const readDxDataViews = Effect.fn("readDxDataViews")(function* (
       );
       continue;
     }
+    // One setup per install: Integrations and the app draw one view there.
+    if (
+      show.includes("settings") &&
+      entries.some((entry) => entry.show.includes("settings"))
+    ) {
+      skip(
+        index,
+        `Another view already shows in settings (${entries.find((entry) => entry.show.includes("settings"))?.id}); a plugin has one.`,
+      );
+      continue;
+    }
     const path =
       typeof item.file === "string" ? manifestPath(item.file) : "outside";
     if (path === "outside" || path === "" || !path.endsWith(".json")) {
@@ -138,6 +152,15 @@ export const readDxDataViews = Effect.fn("readDxDataViews")(function* (
       // file's path: the reasons are short, so none is cut.
       skip(index, `${path} does not describe a view; its problems follow.`);
       for (const error of checked.errors) folder.skip(path, error);
+      continue;
+    }
+    const drawn = dxDrawnPartsRefusal(
+      checked.view,
+      show as ReadonlyArray<string>,
+      declaredKinds,
+    );
+    if (drawn !== undefined) {
+      skip(index, `${path}: ${drawn}`);
       continue;
     }
     const icon =

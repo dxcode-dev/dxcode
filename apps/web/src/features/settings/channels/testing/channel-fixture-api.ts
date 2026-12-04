@@ -7,7 +7,8 @@ import {
 } from "@dx/api";
 
 /**
- * Settings → Notifications' routes from memory, for its Storybook stories:
+ * Settings → Notifications' routes from memory, for its and the channel
+ * address cards' Storybook stories:
  * the preference rows, push with no devices, and a phone number in one of
  * its states, and a Slack kind on people's accounts that the workspace's
  * install declares, and in one stage the person's own install too. The

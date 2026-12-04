@@ -411,7 +411,7 @@ describe("views described as data", () => {
     expect(skipped.map(({ reason }) => reason)).toEqual([
       "This view is left out. views/broken.json does not describe a view; its problems follow.",
       'parts[0] (table "recent"): columns[0].key is missing.',
-      'parts[1] (sparkle): type is "sparkle"; it must be one of heading, text, stat, table, list, chart, log, form, button, tabs, code, badge, empty.',
+      'parts[1] (sparkle): type is "sparkle"; it must be one of heading, text, stat, table, list, chart, log, form, button, tabs, code, badge, empty, address, settings.',
       'parts[2] (table "long"): columns[0].hint is 201 characters; at most 200.',
       'parts[2] (table "long"): rowAction.label is 41 characters; at most 40.',
       'parts[3] (stat "Lines"): hint is ""; it must be text.',

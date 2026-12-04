@@ -114,6 +114,7 @@ export {
 export * from "./plugins/data-view.js";
 export * from "./plugins/data-view-state.js";
 export * from "./plugins/data-view-validate.js";
+export * from "./plugins/settings-view.js";
 export {
   EXECUTION_CAPABILITY_IDS,
   ExecutionCapabilityId,

@@ -11,6 +11,7 @@ import {
 } from "@dx/domain";
 import { Effect, Layer, Schema } from "effect";
 import { deleteConversationsOfRemovedInstalls } from "../../../conversations/receive.js";
+import { deleteEventsOfRemovedInstalls } from "../../../plugins/events/deletion.js";
 import { pluginIconStatements } from "../../../plugins/icons/icons.js";
 import {
   directTriggerStatements,
@@ -346,6 +347,8 @@ export const PluginBundleRepositoryD1 = (
                   { pluginId: id },
                   at,
                 ),
+                // So do the event deliveries waiting for it.
+                ...deleteEventsOfRemovedInstalls(db, { pluginId: id }, at),
               ]),
             catch: unavailable("settings.pluginBundles.remove"),
           });

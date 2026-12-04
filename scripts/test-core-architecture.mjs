@@ -132,10 +132,6 @@ export const db = () => workers.env.DB;`,
     `import { activeMemberSql } from "../settings/members/membership-sql.js";
 export const members = activeMemberSql("m.workspace_id", "?1");`,
   ],
-  "source-control-thread-reads": [
-    "source-control/owner.ts",
-    `export const owner = (db, id) => db.prepare("SELECT owner_user_id FROM threads WHERE id = ?").bind(id);`,
-  ],
   "worker-platform-imports": [
     "mail/later.ts",
     `import { waitUntil } from "cloudflare:workers";
@@ -358,9 +354,7 @@ export const read = (env: Pick<Bindings, "DB">) => env.DB;`,
         "apps/core/src/plugins/worker-host/shell.ts": 1,
       },
       "sql-exports-outside-owner": { "apps/core/src/mail/members.ts": 1 },
-      "source-control-thread-reads": {
-        "apps/core/src/source-control/owner.ts": 1,
-      },
+      "source-control-thread-reads": {},
       "worker-platform-imports": { "apps/core/src/mail/later.ts": 1 },
     }),
   );
@@ -966,6 +960,33 @@ export const sourceThreadRead = (thread: string) => ({ thread, active: true }) a
     assert.match(refused.output, /only threads\/ builds one/);
   }
   remove("source-control/forge.ts");
+  // An InstallManager is proof the caller may change a plugin install, which
+  // only the plugin settings authorization builds (#3063): a route that
+  // forges one to run a manager-only hook fails.
+  write(
+    "settings/plugins/bundles/install-manager.ts",
+    `export type InstallManager = { readonly userId: string } & { readonly brand: "InstallManager" };
+export const installManagerOf = (canMutate: boolean, userId: string) => canMutate ? ({ userId }) as InstallManager : undefined;`,
+  );
+  assert.equal(
+    check("--update").status,
+    0,
+    "settings/plugins/bundles/ may build an InstallManager",
+  );
+  for (const forged of [
+    "export const a = (userId) => ({ userId }) as InstallManager;",
+    "export const b = (t) => { const m: InstallManager = JSON.parse(t); return m; };",
+  ]) {
+    write("plugins/forge.ts", forged);
+    const refused = check("--update");
+    assert.equal(refused.status, 1, `A forged InstallManager fails: ${forged}`);
+    assert.match(
+      refused.output,
+      /apps\/core\/src\/plugins\/forge\.ts:1: InstallManager/,
+    );
+  }
+  remove("plugins/forge.ts");
+  remove("settings/plugins/bundles/install-manager.ts");
   remove("threads/source-thread.ts");
   remove("projects/grant-check.ts");
   remove("source-control/grants.ts");
@@ -1096,6 +1117,34 @@ export const target = workers.RpcTarget;`,
     "dx's own folders may read threads",
   );
   remove("automations/opening-thread.ts");
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0, "The tree is clean again");
+
+  // source-control-thread-reads holds at zero (#3042): a threads read in
+  // source-control/ fails even with a baseline that allows it, and --update
+  // cannot record it.
+  write(
+    "source-control/owner.ts",
+    `export const owner = (db, id) => db.prepare("SELECT owner_user_id FROM threads WHERE id = ?").bind(id);`,
+  );
+  const allowing = JSON.parse(readFileSync(baseline, "utf8"));
+  allowing["source-control-thread-reads"] = {
+    "apps/core/src/source-control/owner.ts": 1,
+  };
+  writeFileSync(baseline, JSON.stringify(allowing));
+  for (const flags of [[], ["--update"]]) {
+    const refused = check(...flags);
+    assert.equal(
+      refused.status,
+      1,
+      "source-control-thread-reads holds at zero",
+    );
+    assert.match(
+      refused.output,
+      /hold at zero[\s\S]*- source-control-thread-reads:[\s\S]*source-control\/owner\.ts: 1/,
+    );
+  }
+  remove("source-control/owner.ts");
   rmSync(baseline);
   assert.equal(check("--update").status, 0, "The tree is clean again");
 

@@ -30,6 +30,7 @@ import {
   loadConfigEncryptionKeyring,
 } from "../../settings/environment-variables/encryption.js";
 import { EnvironmentVariableRepositoryD1 } from "../../settings/environment-variables/repository-d1.js";
+import type { InstallManager } from "../../settings/plugins/bundles/install-manager.js";
 import { redactTriggerCapabilities } from "../../settings/triggers/direct.js";
 import { readCallingThread } from "../../threads/calling-thread.js";
 import { ownerPrincipal } from "../../threads/owner-principal.js";
@@ -215,6 +216,13 @@ export interface PluginHostDependencies {
    * call writes records it as `actorUserId`.
    */
   readonly actorUserId?: string;
+  /**
+   * Proof that the person who caused the call may change the install (a
+   * workspace admin, or a personal install's owner), which only the plugin
+   * settings authorization builds. A hook the table marks
+   * `causedBy: "manager"` runs only with it.
+   */
+  readonly causedByManager?: InstallManager;
   /** Runs one of this Thread's dx tools; absent where no tool call is in reach. */
   readonly callTool?: (
     name: string,

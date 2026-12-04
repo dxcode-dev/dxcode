@@ -11,6 +11,7 @@ import { insertPluginAudit } from "../audit/audit.js";
 import { pluginCallLimitMs } from "../limits.js";
 import {
   actingUserOf,
+  loadPrincipalInstall,
   loadRunningInstall,
   type ServiceInstall,
 } from "../services/installs.js";
@@ -41,6 +42,17 @@ const DAY_MS = 86_400_000;
 const HTTP_FAILURE = 400;
 /** What a handler call has beyond its handlers' own limit, to answer. */
 const HANDLER_MARGIN_MS = 5_000;
+/**
+ * How long after a program answered an event's POST its emits still join
+ * that event's chain: a program may emit after it answers.
+ */
+const AFTER_ANSWER_MS = 5 * MINUTE_MS;
+/** What a handler's call refuses that no later try can change. */
+const LASTING_REFUSALS: ReadonlyArray<string> = [
+  "not_granted",
+  "wrong_context",
+  "bad_input",
+];
 const logger = getLogger(["dx", "plugins", "events"]);
 
 /** What a subscriber's handler receives. */
@@ -268,8 +280,10 @@ export const emitThreadEvent = async (
 /**
  * The chain a program's emit joins: a program on a plugin Orb has no host
  * that carries one, so an emit while one of its deliveries runs takes the
- * longest chain among them (wiki/plugin-events-design.md, "Loops"). It may
- * count an unrelated emit as part of the chain; it never shortens one.
+ * longest chain among them, and among those it answered in the last
+ * minutes, since a program may emit after it answers (wiki/plugin-events-
+ * design.md, "Loops"). It may count an unrelated emit as part of the chain;
+ * it never shortens one.
  */
 export const runningChainOf = async (
   db: D1Database,
@@ -282,9 +296,14 @@ export const runningChainOf = async (
          JOIN plugin_event event ON event.id = delivery.event_id
         WHERE delivery.plugin_id = ?1
           AND delivery.state IN ('pending', 'running')
-          AND delivery.state = 'running' AND delivery.next_attempt_at > ?2`,
+          AND delivery.state = 'running' AND delivery.next_attempt_at > ?2
+       UNION ALL
+       SELECT event.chain_json FROM plugin_event_delivery delivery
+         JOIN plugin_event event ON event.id = delivery.event_id
+        WHERE delivery.plugin_id = ?1 AND delivery.state = 'delivered'
+          AND delivery.finished_at > ?3`,
     )
-    .bind(pluginId, now)
+    .bind(pluginId, now, now - AFTER_ANSWER_MS)
     .all<{ chain_json: string }>();
   // The longest first.
   return (
@@ -329,6 +348,8 @@ export interface PluginEventSweep {
   readonly retried: number;
   readonly failed: number;
   readonly dropped: number;
+  /** Claimed, but another sweep claimed it again before its try started. */
+  readonly skipped: number;
   /** For each delivery's first try: ms from its emit to the try. */
   readonly firstTryWaitsMs: ReadonlyArray<number>;
 }
@@ -383,7 +404,13 @@ export const runPluginEvent =
   (db: D1Database, calls: PluginEventCalls): RunPluginEvent =>
   async (install, envelope, chain, thread) => {
     const name = `${envelope.emitter}:${envelope.name}` as const;
-    if (install.code.service !== undefined) {
+    // dx's own events reach function code when the plugin has some: a
+    // plugin installed with them as hooks registered its handler there
+    // (wiki/plugin-events-design.md, "dx's own events").
+    const toProgram =
+      install.code.service !== undefined &&
+      (thread === undefined || install.code.entry === undefined);
+    if (toProgram) {
       const answered = await calls.callProgram(install, {
         path: `/events/${encodeURIComponent(name)}`,
         body: envelope,
@@ -457,6 +484,8 @@ export const sweepPluginEvents = async (
   db: D1Database,
   run: RunPluginEvent,
   now = Date.now(),
+  /** The time a try starts and settles; a test moves it. */
+  clock: () => number = Date.now,
 ): Promise<PluginEventSweep> => {
   let rowsRead = 0;
   // One index probe first: with nothing due, the sweep stops here.
@@ -493,6 +522,7 @@ export const sweepPluginEvents = async (
     retried: 0,
     failed: 0,
     dropped: 0,
+    skipped: 0,
     firstTryWaitsMs: [] as Array<number>,
   };
   const lease = now + pluginCallLimitMs("workspace") + MINUTE_MS;
@@ -526,7 +556,7 @@ export const sweepPluginEvents = async (
   stats.claimed = claimed.length;
   // Under the per-request Dynamic Worker limit the cron's call shares.
   await mapPluginsLimited(claimed, async (delivery) => {
-    const outcome = await deliverOne(db, run, delivery, now);
+    const outcome = await deliverOne(db, run, delivery, now, clock);
     stats[outcome.kind] += 1;
     if (outcome.firstTryWaitMs !== undefined)
       stats.firstTryWaitsMs.push(outcome.firstTryWaitMs);
@@ -582,7 +612,7 @@ export const prunePluginEvents = async (db: D1Database, now = Date.now()) => {
 };
 
 type Outcome = {
-  readonly kind: "delivered" | "retried" | "failed" | "dropped";
+  readonly kind: "delivered" | "retried" | "failed" | "dropped" | "skipped";
   readonly firstTryWaitMs?: number;
 };
 
@@ -591,6 +621,7 @@ const deliverOne = async (
   run: RunPluginEvent,
   delivery: DueRow & { readonly attempts: number },
   now: number,
+  clock: () => number,
 ): Promise<Outcome> => {
   const event = await db
     .prepare(
@@ -628,9 +659,10 @@ const deliverOne = async (
   const subscription = `${event.emitter}:${event.name}`;
   // Off, removed, or no longer subscribed: its deliveries go, as a
   // schedule's do.
-  const install = await loadRunningInstall(db, delivery.plugin_id);
-  if (install === undefined)
-    return drop("the subscriber is off, removed, or its installer left");
+  // By its principal: a workspace's install acts as itself, so it hears
+  // events though the member who installed it left.
+  const install = await loadPrincipalInstall(db, delivery.plugin_id);
+  if (install === undefined) return drop("the subscriber is off or removed");
   if (!(install.code.subscribes ?? []).includes(subscription))
     return drop(`the subscriber no longer subscribes to ${subscription}`);
   // dx's Thread events go to the installs that run in the Thread; every
@@ -661,7 +693,86 @@ const deliverOne = async (
     data,
   };
   const chain = JSON.parse(event.chain_json) as ReadonlyArray<string>;
-  const started = Date.now();
+  const fail = async (reason: string, settled: number) => {
+    await db
+      .prepare(
+        `UPDATE plugin_event_delivery
+            SET state = 'failed', last_error = ?3, finished_at = ?4,
+                next_attempt_at = ?4
+          WHERE event_id = ?1 AND plugin_id = ?2 AND attempts = ?5`,
+      )
+      .bind(
+        delivery.event_id,
+        delivery.plugin_id,
+        reason.slice(0, 500),
+        settled,
+        delivery.attempts,
+      )
+      .run();
+    await clearFinished(db, delivery.event_id);
+    // Always audited: as the person the handler ran as (the Thread's owner
+    // for dx's Thread events, else the install's person, or its installer
+    // while they still run it), or, when no person stands behind it, as the
+    // install itself.
+    const person =
+      thread?.ownerUserId ??
+      (install.scope === "personal" ||
+      (await loadRunningInstall(db, install.pluginId)) !== undefined
+        ? actingUserOf(install)
+        : undefined);
+    await insertPluginAudit(db, {
+      pluginId: install.pluginId,
+      pluginName: install.name,
+      pluginVersion: install.version,
+      scope: install.scope,
+      ownerUserId: person ?? install.pluginId,
+      action: "event.deliver",
+      target: subscription.slice(0, 256),
+      outcome: "failed",
+      detail: {
+        eventId: event.id,
+        attempts: delivery.attempts,
+        reason: reason.slice(0, 300),
+        ...(person === undefined ? { actor: "install" } : {}),
+      },
+    });
+    logger.warn(
+      `Plugin ${install.name} did not take ${subscription}; dx gave up.`,
+      {
+        event: "plugin_event_failed",
+        installId: install.pluginId,
+        plugin: install.name,
+        eventId: event.id,
+        attempts: delivery.attempts,
+        reason: reason.slice(0, 300),
+      },
+    );
+    return {
+      kind: "failed",
+      ...(firstTryWaitMs === undefined ? {} : { firstTryWaitMs }),
+    } as const;
+  };
+  // No try starts after `giveUpMinutes`, though a sweep claimed it late.
+  if (clock() - event.emitted_at >= LIMITS.giveUpMinutes * MINUTE_MS)
+    return fail("dx could not deliver it in time", clock());
+  // The lease, renewed as the try starts: a row that waited in the sweep's
+  // queue past its first lease was claimed again by a later sweep, and then
+  // this one changes nothing and does not run it.
+  const renewed = await db
+    .prepare(
+      `UPDATE plugin_event_delivery SET next_attempt_at = ?4
+        WHERE event_id = ?1 AND plugin_id = ?2 AND attempts = ?3
+          AND state = 'running'`,
+    )
+    .bind(
+      delivery.event_id,
+      delivery.plugin_id,
+      delivery.attempts,
+      clock() + pluginCallLimitMs(install.scope) + MINUTE_MS,
+    )
+    .run();
+  if (renewed.meta.changes === 0) return { kind: "skipped" };
+  const started = clock();
   // Each settle names the attempt it claimed, so a run that outlived its
   // lease cannot overwrite the state of the run that claimed it again.
   try {
@@ -672,12 +783,7 @@ const deliverOne = async (
             SET state = 'delivered', finished_at = ?3, last_error = NULL
           WHERE event_id = ?1 AND plugin_id = ?2 AND attempts = ?4`,
       )
-      .bind(
-        delivery.event_id,
-        delivery.plugin_id,
-        Date.now(),
-        delivery.attempts,
-      )
+      .bind(delivery.event_id, delivery.plugin_id, clock(), delivery.attempts)
       .run();
     await clearFinished(db, delivery.event_id);
     logger.info(`Plugin ${install.name} heard ${subscription}.`, {
@@ -686,7 +792,7 @@ const deliverOne = async (
       plugin: install.name,
       eventId: event.id,
       attempts: delivery.attempts,
-      ms: Date.now() - started,
+      ms: clock() - started,
     });
     return {
       kind: "delivered",
@@ -697,59 +803,37 @@ const deliverOne = async (
       cause instanceof Error ? cause.message : String(cause)
     ).slice(0, 500);
     // From when the try ended, so a slow handler does not stretch it.
-    const settled = Date.now();
-    const givenUp =
-      settled - event.emitted_at >= LIMITS.giveUpMinutes * MINUTE_MS;
+    const settled = clock();
+    // A refusal no later try can change fails at once.
+    const code = (cause as { readonly code?: unknown } | undefined)?.code;
+    if (typeof code === "string" && LASTING_REFUSALS.includes(code))
+      return fail(reason, settled);
+    if (settled - event.emitted_at >= LIMITS.giveUpMinutes * MINUTE_MS)
+      return fail(reason, settled);
     await db
       .prepare(
         `UPDATE plugin_event_delivery
-            SET state = ?3, next_attempt_at = ?4, last_error = ?5,
-                finished_at = ?6
-          WHERE event_id = ?1 AND plugin_id = ?2 AND attempts = ?7`,
+            SET state = 'pending', next_attempt_at = ?3, last_error = ?4
+          WHERE event_id = ?1 AND plugin_id = ?2 AND attempts = ?5`,
       )
       .bind(
         delivery.event_id,
         delivery.plugin_id,
-        givenUp ? "failed" : "pending",
-        givenUp ? settled : nextAttemptAt(settled, delivery.attempts),
+        nextAttemptAt(settled, delivery.attempts),
         reason,
-        givenUp ? settled : null,
         delivery.attempts,
       )
       .run();
-    if (givenUp) {
-      await clearFinished(db, delivery.event_id);
-      const owner = actingUserOf(install);
-      if (owner !== undefined)
-        await insertPluginAudit(db, {
-          pluginId: install.pluginId,
-          pluginName: install.name,
-          pluginVersion: install.version,
-          scope: install.scope,
-          ownerUserId: owner,
-          action: "event.deliver",
-          target: subscription.slice(0, 256),
-          outcome: "failed",
-          detail: {
-            eventId: event.id,
-            attempts: delivery.attempts,
-            reason: reason.slice(0, 300),
-          },
-        });
-    }
-    logger.warn(
-      `Plugin ${install.name} did not take ${subscription}${givenUp ? "; dx gave up" : ""}.`,
-      {
-        event: givenUp ? "plugin_event_failed" : "plugin_event_retry",
-        installId: install.pluginId,
-        plugin: install.name,
-        eventId: event.id,
-        attempts: delivery.attempts,
-        reason: reason.slice(0, 300),
-      },
-    );
+    logger.warn(`Plugin ${install.name} did not take ${subscription}.`, {
+      event: "plugin_event_retry",
+      installId: install.pluginId,
+      plugin: install.name,
+      eventId: event.id,
+      attempts: delivery.attempts,
+      reason: reason.slice(0, 300),
+    });
     return {
-      kind: givenUp ? "failed" : "retried",
+      kind: "retried",
       ...(firstTryWaitMs === undefined ? {} : { firstTryWaitMs }),
     };
   }

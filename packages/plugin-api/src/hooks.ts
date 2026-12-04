@@ -50,6 +50,13 @@ export interface PluginHookSpec<
    * Otherwise every handler runs, in order.
    */
   readonly firstAnswers?: true;
+  /**
+   * Who may cause the hook. `manager`: only a person who may change the
+   * install (a workspace admin, or a personal install's owner), because the
+   * answer names what only they may see, such as private channels. dx's
+   * dispatcher refuses a call that does not carry such a person.
+   */
+  readonly causedBy?: "manager";
   /** The install review's sentence for a manifest that handles it. */
   readonly review: string;
   /**
@@ -648,6 +655,9 @@ export const PLUGIN_HOOKS = {
     context: "trigger",
     timeout: "trigger",
     firstAnswers: true,
+    // Its answer names private channels, which only admins see (owner,
+    // 12-04).
+    causedBy: "manager",
     ...PLUGIN_HOOK_REVIEWS["conversation.places"],
   }),
   "ask.answered": defineHook({

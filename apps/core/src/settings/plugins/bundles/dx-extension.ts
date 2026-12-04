@@ -826,8 +826,20 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
   const iconAssets = yield* readItemIconAssets(folder);
   // Views described as data: the list form of `views` (dx-data-views.ts).
   const dataViewsRead = Array.isArray(block.views)
-    ? yield* readDxDataViews(folder, block.views, label, (raw, path) =>
-        readItemIcon(folder, raw, `${label}.${path}`, iconAssets.byPath),
+    ? yield* readDxDataViews(
+        folder,
+        block.views,
+        label,
+        (raw, path) =>
+          readItemIcon(folder, raw, `${label}.${path}`, iconAssets.byPath),
+        // Read in full below; a manifest whose channels fail is refused.
+        Array.isArray(block.channels)
+          ? block.channels.flatMap((channel) =>
+              isRecord(channel) && typeof channel.kind === "string"
+                ? [channel.kind]
+                : [],
+            )
+          : [],
       )
     : undefined;
   const dataViews =

@@ -1,3 +1,5 @@
+import { Schema } from "effect";
+import { PluginChannelKind } from "../settings/plugin-channel.js";
 import {
   DATA_VIEW_ACTION_TYPES,
   DATA_VIEW_FORMATS,
@@ -483,6 +485,23 @@ const partRules = (depth: number): Record<DataViewPartType, Rule> => ({
       description: opt(string()),
     },
     "empty",
+  ),
+  address: object(
+    {
+      type: req(oneOf(["address"])),
+      ...base,
+      kind: req((kind, kindAt, kindErrors) => {
+        if (!Schema.is(PluginChannelKind)(kind))
+          kindErrors.push(
+            `${kindAt} is ${quote(kind)}; it must be a channel kind the plugin declares in channels, such as slack or phone.`,
+          );
+      }),
+    },
+    "address: the kind of a channel the plugin declares",
+  ),
+  settings: object(
+    { type: req(oneOf(["settings"])), ...base },
+    "settings: the install's settings form",
   ),
 });
 

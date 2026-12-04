@@ -360,6 +360,23 @@ export const decodePluginDescription = (
     ...install.code.permissions.hooks,
     ...(install.code.subscribes ?? []),
   ]);
+  // A plugin with a program hears other plugins' events there, so a
+  // handler its function code registers for one never runs.
+  if (install.code.service !== undefined) {
+    const unheard = decoded.events.filter(
+      (event) => event.includes(":") && !event.startsWith("dx:"),
+    );
+    if (unheard.length > 0)
+      logger.warn(
+        `Plugin ${install.name}'s function code handles ${unheard.join(", ")}, which its program hears instead.`,
+        {
+          event: "plugin_event_handler_unheard",
+          installId: install.pluginId,
+          plugin: install.name,
+          events: unheard,
+        },
+      );
+  }
   return {
     events: decoded.events.filter((event) =>
       granted.has(event),

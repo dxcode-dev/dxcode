@@ -22,7 +22,7 @@ import {
   toneOf,
 } from "./data-view-values.js";
 
-export type { PartContext };
+export type { DxDrawnParts, PartContext } from "./data-view-values.js";
 
 /**
  * Draws a view's parts with dx's shared parts. Every value from state is
@@ -320,6 +320,10 @@ function OnePart({
           ))}
         </Tabs>
       );
+    case "address":
+      return context.drawn?.address(part.kind) ?? null;
+    case "settings":
+      return context.drawn?.settings() ?? null;
     case "stat":
     case "button":
       return null;

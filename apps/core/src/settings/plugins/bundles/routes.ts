@@ -96,6 +96,7 @@ import {
   withSkillFiles,
 } from "./export.js";
 import { gitHubFolderChanged } from "./github.js";
+import { type InstallManager, installManagerOf } from "./install-manager.js";
 import { pluginBundleLayers as layers } from "./layers.js";
 import { personalOverlapState } from "./overlap.js";
 import { conversationPlaces, PLACES_TIMEOUT_MS } from "./places.js";
@@ -126,7 +127,12 @@ import { writeZip, type ZipFile } from "./zip-writer.js";
  * `conversation.places` handler, run with the request's bindings.
  */
 const placesFor =
-  (context: Context<AppEnv>, db: D1Database, pluginId: string) =>
+  (
+    context: Context<AppEnv>,
+    db: D1Database,
+    pluginId: string,
+    causedByManager: InstallManager | undefined,
+  ) =>
   (kind: string) =>
     conversationPlaces(db, pluginId, kind, async (install, ownerUserId) =>
       (
@@ -138,6 +144,7 @@ const placesFor =
           install,
           ownerUserId,
           requestId: `plc_${crypto.randomUUID()}`,
+          ...(causedByManager === undefined ? {} : { causedByManager }),
           ...(install.scope === "workspace"
             ? { workspaceId: install.targetId }
             : {}),
@@ -1590,7 +1597,13 @@ const registerRoutes = (
                 readPluginSettings(
                   db,
                   bundle,
-                  placesFor(context, db, bundle.id),
+                  { manages: access.canMutate },
+                  placesFor(
+                    context,
+                    db,
+                    bundle.id,
+                    installManagerOf(access, context.get("principal").userId),
+                  ),
                 ),
               catch: (cause) =>
                 PersistenceUnavailable.new(
@@ -1687,7 +1700,13 @@ const registerRoutes = (
                 readPluginSettings(
                   db,
                   bundle,
-                  placesFor(context, db, bundle.id),
+                  { manages: access.canMutate },
+                  placesFor(
+                    context,
+                    db,
+                    bundle.id,
+                    installManagerOf(access, context.get("principal").userId),
+                  ),
                 ),
               catch: (cause) =>
                 PersistenceUnavailable.new(

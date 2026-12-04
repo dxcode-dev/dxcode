@@ -382,6 +382,13 @@ export const PluginBundleSettingDataSchema = Schema.Struct({
   ),
   /** For a `list`: the plugin did not list its places just now. */
   placesUnavailable: Schema.optional(Schema.Boolean),
+  /**
+   * The viewer may not change the plugin, so a Project's or a list's value,
+   * its choices, and its places are left out.
+   */
+  restricted: Schema.optional(Schema.Boolean),
+  /** For a restricted `list`: how many rows it holds. */
+  count: Schema.optional(Schema.Number),
 });
 
 export type PluginBundleSettingData = typeof PluginBundleSettingDataSchema.Type;

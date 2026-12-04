@@ -134,6 +134,38 @@ export const loadRunningInstall = async (
   return row === null ? undefined : installFromRow(row, false);
 };
 
+/**
+ * An install that runs for its own principal (wiki/plugin-events-design.md,
+ * "Who receives an event"): a workspace's while it is on, whoever
+ * installed it and whether they still belong; a person's own copy as the
+ * overlap rule says. What events are delivered to.
+ */
+const principalRunsSql = `(CASE WHEN plugin.scope = 'workspace'
+    THEN plugin.enabled = 1 AND plugin.removed_at IS NULL
+    ELSE ${pluginRunsForOwnerSql("plugin", "plugin.target_id")} END)`;
+
+/** One install with code that runs for its own principal, or undefined. */
+export const loadPrincipalInstall = async (
+  db: D1Database,
+  pluginId: string,
+): Promise<ServiceInstall | undefined> => {
+  const row = await db
+    .prepare(
+      `SELECT ${installColumns}
+         FROM trusted_plugin AS plugin
+         JOIN trusted_plugin_version AS version
+           ON version.plugin_id = plugin.id
+          AND version.version = plugin.active_version
+        WHERE plugin.id = ? AND plugin.kind = 'bundle'
+          AND plugin.scope IN ('workspace', 'personal')
+          AND json_type(version.manifest_json, '$.code') = 'object'
+          AND ${principalRunsSql}`,
+    )
+    .bind(pluginId)
+    .first<InstallRow>();
+  return row === null ? undefined : installFromRow(row, false);
+};
+
 /** The person an install acts as: its owner, or a workspace's installer. */
 export const actingUserOf = (install: ServiceInstall) =>
   install.scope === "personal" ? install.targetId : install.installedByUserId;

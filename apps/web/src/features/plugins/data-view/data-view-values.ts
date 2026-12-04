@@ -6,6 +6,7 @@ import {
   isEmptyViewValue,
   readStatePath,
 } from "@dx/domain";
+import type * as React from "react";
 import { formatViewValue } from "./data-view-format.js";
 
 /** What every part is drawn with, and how it reads state as text. */
@@ -21,6 +22,18 @@ export interface PartContext {
   readonly busy: string | undefined;
   /** Why actions are off here; controls show disabled with it as the reason. */
   readonly disabledReason: string | undefined;
+  /**
+   * The parts dx fills from its own data. Only the place that shows a
+   * `settings` view knows the install and the viewer, so it passes them;
+   * elsewhere `address` and `settings` draw nothing.
+   */
+  readonly drawn?: DxDrawnParts;
+}
+
+/** Draws `address` (the viewer's address for a kind) and `settings`. */
+export interface DxDrawnParts {
+  readonly address: (kind: string) => React.ReactNode;
+  readonly settings: () => React.ReactNode;
 }
 
 export const text = (value: unknown) => formatViewValue(value);

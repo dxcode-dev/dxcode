@@ -36,9 +36,19 @@ const namesProjects = (setting: PluginCodeSetting) =>
     ({ type }) => PLUGIN_SETTING_TYPES[type].reference === "project",
   );
 
+/**
+ * The install's settings as `viewer` may see them. Whoever may list the
+ * plugin reads its text, number, and switch values; only a person who may
+ * change it (`manages`) gets a Project's or a list's value, the Projects
+ * to pick from, and a list's places, which the plugin is asked for here.
+ * Others get such a setting's name and, for a list, how many rows it holds.
+ * Example: a workspace member sees "Channels · 4 rows"; an admin sees
+ * `#oncall (private) · Project: api-server`.
+ */
 export const readPluginSettings = async (
   db: D1Database,
   bundle: StoredPluginBundle,
+  viewer: { readonly manages: boolean },
   placesOf: PlacesOf = async () => undefined,
 ): Promise<ReadonlyArray<PluginBundleSettingData>> => {
   const declared = bundle.manifest.code?.settings ?? [];
@@ -57,17 +67,20 @@ export const readPluginSettings = async (
   );
   // A Project setting or column offers the Projects the install reaches; a
   // saved one it no longer reaches (deleted, or moved out) reads as unset.
-  const projects = declared.some(namesProjects)
-    ? await installProjects(db, bundle.target)
-    : [];
+  const projects =
+    viewer.manages && declared.some(namesProjects)
+      ? await installProjects(db, bundle.target)
+      : [];
   const options = projects.map(({ id, name }) => ({ value: id, label: name }));
   const reached = new Set(projects.map(({ id }) => id));
   const places = new Map(
-    await Promise.all(
-      [...new Set(declared.flatMap(({ places }) => places ?? []))].map(
-        async (kind) => [kind, await placesOf(kind)] as const,
-      ),
-    ),
+    viewer.manages
+      ? await Promise.all(
+          [...new Set(declared.flatMap(({ places }) => places ?? []))].map(
+            async (kind) => [kind, await placesOf(kind)] as const,
+          ),
+        )
+      : [],
   );
   return declared.map((setting) => {
     const saved = stored.get(setting.key);
@@ -83,6 +96,25 @@ export const readPluginSettings = async (
       ...(setting.default === undefined ? {} : { default: setting.default }),
       ...(value === undefined ? {} : { value: value as SettingValue }),
     };
+    // A list's rows are places (private channel ids among them), whatever
+    // its columns hold.
+    if (
+      !viewer.manages &&
+      (setting.type === "list" || namesProjects(setting))
+    ) {
+      const { value: _hidden, ...named } = base;
+      return {
+        ...named,
+        restricted: true,
+        ...(setting.type === "list"
+          ? {
+              count: Object.keys(
+                (value ?? {}) as Readonly<Record<string, unknown>>,
+              ).length,
+            }
+          : {}),
+      };
+    }
     if (setting.type === "project") return { ...base, options };
     if (setting.type !== "list") return base;
     const listed = places.get(setting.places ?? "");

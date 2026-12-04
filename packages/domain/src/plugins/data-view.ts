@@ -25,7 +25,18 @@ export const MAX_DATA_VIEW_PARTS = 200;
 
 // ─── Types ───────────────────────────────────────────────────────────────
 
-export const DATA_VIEW_PLACES = ["page", "panel", "card", "app"] as const;
+/**
+ * Where a view shows. `settings` is the install's setup: today a card on
+ * Settings → Integrations & MCP, later the Settings tab of the plugin's app,
+ * drawn by the same renderer from the same file.
+ */
+export const DATA_VIEW_PLACES = [
+  "page",
+  "panel",
+  "card",
+  "app",
+  "settings",
+] as const;
 export type DataViewPlace = (typeof DATA_VIEW_PLACES)[number];
 
 export const DATA_VIEW_PART_TYPES = [
@@ -42,8 +53,19 @@ export const DATA_VIEW_PART_TYPES = [
   "code",
   "badge",
   "empty",
+  "address",
+  "settings",
 ] as const;
 export type DataViewPartType = (typeof DATA_VIEW_PART_TYPES)[number];
+
+/**
+ * Parts dx draws from its own data rather than the view's state: the
+ * viewer's address for a channel kind (`address`) and the install's
+ * settings form (`settings`). They need the install and the viewer, so a
+ * view holding one shows only in `settings`.
+ */
+export const DX_DRAWN_PART_TYPES = ["address", "settings"] as const;
+export type DxDrawnPartType = (typeof DX_DRAWN_PART_TYPES)[number];
 
 export const DATA_VIEW_FORMATS = [
   "text",
@@ -271,6 +293,23 @@ export type DataViewPart =
       readonly type: "empty";
       readonly title: string;
       readonly description?: string;
+    })
+  | (PartBase & {
+      /**
+       * The viewer's own address for a channel kind the plugin declares,
+       * drawn by dx: Connect and Remove per install for a kind on
+       * `account`; the number, test call, and confirm for `phone`.
+       */
+      readonly type: "address";
+      readonly kind: string;
+    })
+  | (PartBase & {
+      /**
+       * The install's settings form, drawn by dx only for those who may
+       * change the plugin: a workspace admin, or a personal install's
+       * owner. Others see nothing here.
+       */
+      readonly type: "settings";
     });
 
 export interface DataViewDefinition {

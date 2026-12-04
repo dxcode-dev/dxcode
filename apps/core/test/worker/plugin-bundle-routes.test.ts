@@ -1333,6 +1333,197 @@ describe("plugin bundle routes with D1", () => {
         .first<{ n: number }>(),
     ).toEqual({ n: 0 });
   });
+
+  it("keeps a workspace plugin's Projects, list rows, and places to its admins; a member sees each such setting's name and a count", async () => {
+    const admin = await signup("bundle-places-admin@example.com");
+    const member = await signup("bundle-places-member@example.com");
+    const at = "2026-12-04T00:00:00.000Z";
+    const project = "prj_7a3c1e2b-4d5f-4a6b-8c9d-000000000021";
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO organization (id, name, slug, createdAt) VALUES ('ws_places', 'Places Team', 'places-team', 1)",
+      ),
+      env.DB.prepare(
+        "INSERT INTO member (id, organizationId, userId, role, createdAt) VALUES ('places-admin', 'ws_places', ?, 'admin', 1)",
+      ).bind(admin.userId),
+      env.DB.prepare(
+        "INSERT INTO member (id, organizationId, userId, role, createdAt) VALUES ('places-member', 'ws_places', ?, 'member', 1)",
+      ).bind(member.userId),
+      env.DB.prepare(
+        "INSERT INTO projects (id, owner_user_id, workspace_id, name, created_at, updated_at) VALUES (?, ?, 'ws_places', 'secret-incident', ?, ?)",
+      ).bind(project, admin.userId, at, at),
+    ]);
+    const workspaceBundles =
+      "/v1/settings/workspaces/places-team/plugin-bundles";
+    const archive = await buildZip([
+      {
+        name: "plugin.json",
+        content: JSON.stringify({
+          $schema: "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+          name: "com.acme.places",
+          version: "1.0.0",
+          extensions: {
+            "dev.dxcode": {
+              apiVersion: 1,
+              entry: "dev.dxcode/index.js",
+              channels: [
+                {
+                  kind: "chat",
+                  title: "Chat",
+                  address: "account",
+                  receive: true,
+                  updates: ["reply"],
+                },
+              ],
+              settings: [
+                {
+                  key: "updates",
+                  label: "Replies",
+                  type: "string",
+                  default: "summary",
+                },
+                { key: "home", label: "Home", type: "project" },
+                {
+                  key: "channels",
+                  label: "Channels",
+                  type: "list",
+                  places: "chat",
+                  columns: [
+                    { key: "project", label: "Project", type: "project" },
+                  ],
+                },
+                // A list with no Project column: its rows are places too.
+                {
+                  key: "watched",
+                  label: "Watched",
+                  type: "list",
+                  places: "chat",
+                  columns: [{ key: "on", label: "On", type: "boolean" }],
+                },
+              ],
+            },
+          },
+        }),
+      },
+      { name: "dev.dxcode/index.js", content: "export default () => {};" },
+    ]);
+    const reviewed = await (
+      await call(`${workspaceBundles}/preview?name=w.zip`, admin.cookie, {
+        zip: archive,
+      })
+    ).json<PreviewBody>();
+    const installed = await call(
+      `${workspaceBundles}?name=w.zip&integrity=${reviewed.data.integrity}`,
+      admin.cookie,
+      { zip: archive },
+    );
+    expect(installed.status).toBe(201);
+    const { data } = await installed.json<{ data: { id: string } }>();
+    const settings = `${workspaceBundles}/${data.id}/settings`;
+    const saved = await call(settings, admin.cookie, {
+      method: "PUT",
+      json: {
+        values: {
+          home: project,
+          channels: { C_ONCALL: { project }, C_INFRA: { project } },
+          watched: { C_PRIVATE_WATCH: { on: true } },
+        },
+      },
+    });
+    expect(saved.status).toBe(200);
+
+    type Setting = {
+      key: string;
+      value?: unknown;
+      options?: unknown;
+      columns?: Array<{ options?: unknown }>;
+      rows?: unknown;
+      restricted?: boolean;
+      count?: number;
+    };
+    const read = async (cookie: string) =>
+      (
+        await (
+          await call(settings, cookie)
+        ).json<{
+          data: { settings: Array<Setting> };
+        }>()
+      ).data.settings;
+
+    // The admin sees values and the Projects to pick from.
+    const byAdmin = await read(admin.cookie);
+    expect(byAdmin.find(({ key }) => key === "home")?.value).toBe(project);
+    expect(
+      JSON.stringify(byAdmin.find(({ key }) => key === "channels")?.columns),
+    ).toContain("secret-incident");
+
+    // A member sees text settings, and for the others only their names and
+    // how many rows a list holds: no Project names, no ids, no places.
+    const byMember = await read(member.cookie);
+    expect(JSON.stringify(byMember)).not.toContain("secret-incident");
+    expect(JSON.stringify(byMember)).not.toContain(project);
+    expect(JSON.stringify(byMember)).not.toContain("C_ONCALL");
+    expect(JSON.stringify(byMember)).not.toContain("C_PRIVATE_WATCH");
+    expect(byMember).toEqual([
+      {
+        key: "updates",
+        label: "Replies",
+        type: "string",
+        required: false,
+        default: "summary",
+      },
+      {
+        key: "home",
+        label: "Home",
+        type: "project",
+        required: false,
+        restricted: true,
+      },
+      {
+        key: "channels",
+        label: "Channels",
+        type: "list",
+        required: false,
+        restricted: true,
+        count: 2,
+      },
+      {
+        key: "watched",
+        label: "Watched",
+        type: "list",
+        required: false,
+        restricted: true,
+        count: 1,
+      },
+    ]);
+    // And may not change them.
+    const refused = await call(settings, member.cookie, {
+      method: "PUT",
+      json: { values: { channels: {} } },
+    });
+    expect(refused.status).toBe(403);
+  });
+
+  it("refuses conversation.places for a call no install manager caused, before the plugin's code runs", async () => {
+    const { dispatchPluginEvent, PluginHookCauseRefused } = await import(
+      "../../src/plugins/worker-host/worker.js"
+    );
+    const install = { draft: undefined } as never;
+    await expect(
+      dispatchPluginEvent(
+        { install, ownerUserId: "usr_x" } as never,
+        "conversation.places",
+        { kind: "chat" },
+      ),
+    ).rejects.toBeInstanceOf(PluginHookCauseRefused);
+    await expect(
+      dispatchPluginEvent(
+        { install, ownerUserId: "usr_x", causedByManager: undefined } as never,
+        "conversation.places",
+        { kind: "chat" },
+      ),
+    ).rejects.toBeInstanceOf(PluginHookCauseRefused);
+  });
 });
 
 afterEach(() => {

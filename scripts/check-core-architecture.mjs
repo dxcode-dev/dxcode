@@ -37,7 +37,8 @@
 // table above its own baseline entry, even when the total holds. A count
 // below its baseline, or the same total spread over other entries, fails
 // until the baseline is rewritten with --update, so the baseline only goes
-// down. contract-handles fails above zero whatever the baseline, as do
+// down. contract-handles, inner-app-services, owned-table-writes, and
+// source-control-thread-reads fail above zero whatever the baseline, as do
 // three rules: a route call from a plugin binding or a Threads function, a
 // Flue client (its type or constructor) outside threads/, and a plugin rate
 // counted outside plugins/rates/.
@@ -174,6 +175,8 @@ const ZERO_COUNTS = [
   "contract-handles",
   "inner-app-services",
   "owned-table-writes",
+  // 0 since #3042: source control is handed a branded SourceThreadRead.
+  "source-control-thread-reads",
 ];
 /** Tables one folder below the top level writes, and the folder. */
 const TABLE_OWNERS = {
@@ -911,6 +914,11 @@ const BRAND_OWNERS = [
     type: "SourceThreadRead",
     owner: "threads/",
     why: "a Thread read only threads/source-thread.ts builds, so a source-control provider cannot write { thread, active: true } itself (#3042)",
+  },
+  {
+    type: "InstallManager",
+    owner: "settings/plugins/bundles/",
+    why: "proof the caller may change a plugin install, which only the plugin settings authorization builds, so a route cannot pass true to run a manager-only hook such as conversation.places (#3063)",
   },
 ];
 

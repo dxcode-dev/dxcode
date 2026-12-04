@@ -1,0 +1,50 @@
+/* An install's settings form, wherever it is drawn: the Plugins page's
+   dialog or a channel plugin's setup on Integrations & MCP. Its base rules
+   are in styles.css (.plugin-bundle-settings). */
+
+.plugin-bundle-setting-list {
+  display: grid;
+  gap: var(--space-1);
+  width: 100%;
+  margin-top: var(--space-2);
+}
+
+/* A place's row inside a list: the list's own row already pads it. The
+   place's name keeps its width, and the columns wrap under it when the row
+   is narrow (a dialog, a phone). */
+.plugin-bundle-settings .plugin-bundle-setting-list .settings-row {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline: 0;
+}
+.plugin-bundle-setting-list .settings-row-copy {
+  flex: 1 1 8rem;
+}
+.plugin-bundle-setting-list .settings-row-control {
+  flex: 0 1 auto;
+}
+.plugin-bundle-setting-columns .plugin-bundle-setting-column .dx-select {
+  width: 11rem;
+}
+
+.plugin-bundle-setting-columns {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.plugin-bundle-setting-column {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.plugin-bundle-setting-column-label {
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}

@@ -6,6 +6,7 @@ import {
   pluginRebuildMessage,
   removedPluginFeatures,
 } from "@dx/domain";
+import { pluginHook } from "@dxcode/plugin-api";
 import { getLogger } from "@logtape/logtape";
 import { Option, Schema } from "effect";
 import type { Bindings } from "../../http/types.js";
@@ -117,7 +118,23 @@ export const describePlugin = async (
 ): Promise<PluginCodeDescription> =>
   (await calls()).describePlugin(bindings, db, install);
 
-/** Sends one event to the install's worker and returns its combined result. */
+/**
+ * A hook only a person who may change the install causes (`causedBy:
+ * "manager"` in the hook table), asked for by someone else.
+ */
+export class PluginHookCauseRefused extends Error {
+  constructor(readonly event: string) {
+    super(
+      `Only a person who may change this plugin can cause ${event}; dx did not run it.`,
+    );
+  }
+}
+
+/**
+ * Sends one event to the install's worker and returns its combined result.
+ * A hook the table keeps to the install's managers is refused, before any
+ * code runs, for a call that does not carry one.
+ */
 export const dispatchPluginEvent = async (
   dependencies: PluginHostDependencies,
   event: PluginHandlerName,
@@ -125,22 +142,25 @@ export const dispatchPluginEvent = async (
   /** The worker times each handler; this bounds a worker that never answers. */
   timeoutMs?: number,
 ): Promise<unknown> =>
-  dependencies.install.draft !== undefined
-    ? event.includes(":")
-      ? // A draft is installed for no principal, so it hears no event
-        // between plugins (wiki/plugin-events-design.md).
-        Promise.reject(new Error("A draft plugin does not hear events."))
-      : (await drafts()).invokeDraft(dependencies, {
-          kind: "event",
-          event: event as PluginCodeEvent,
+  pluginHook(event)?.causedBy === "manager" &&
+  dependencies.causedByManager === undefined
+    ? Promise.reject(new PluginHookCauseRefused(event))
+    : dependencies.install.draft !== undefined
+      ? event.includes(":")
+        ? // A draft is installed for no principal, so it hears no event
+          // between plugins (wiki/plugin-events-design.md).
+          Promise.reject(new Error("A draft plugin does not hear events."))
+        : (await drafts()).invokeDraft(dependencies, {
+            kind: "event",
+            event: event as PluginCodeEvent,
+            payload,
+          })
+      : (await calls()).dispatchPluginEvent(
+          dependencies,
+          event,
           payload,
-        })
-    : (await calls()).dispatchPluginEvent(
-        dependencies,
-        event,
-        payload,
-        timeoutMs,
-      );
+          timeoutMs,
+        );
 
 /** Runs one of the install's registered tools. */
 export const callPluginTool = async (

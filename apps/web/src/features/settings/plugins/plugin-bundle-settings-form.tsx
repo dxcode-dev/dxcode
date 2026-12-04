@@ -14,6 +14,7 @@ import { pluginBundleSettingsMutationOptions } from "./plugin-bundle-mutations.j
 import { errorMessage } from "./plugin-bundle-presentation.js";
 import { pluginBundleSettingsQueryOptions } from "./plugin-bundle-queries.js";
 import type { PluginsTarget } from "./plugins-queries.js";
+import "./plugin-bundle-settings-form.css";
 
 type Value = NonNullable<PluginBundleSettingData["value"]>;
 
@@ -148,7 +149,8 @@ function TextField({ setting, value, disabled, set, setInvalid }: FieldProps) {
 /**
  * A list: one row per place the plugin listed, then any it no longer lists
  * that still hold values; each row draws its columns with the column type's
- * own control. Example: `#infra (private) · Project ▾ · Slack Connect ○`.
+ * own control, named beside it. Example: `#infra (private) · Project ▾ ·
+ * Slack Connect ○`.
  */
 function ListField({ setting, value, disabled, set }: FieldProps) {
   const rows = JSON.parse(String(value || "{}")) as Rows;
@@ -183,37 +185,49 @@ function ListField({ setting, value, disabled, set }: FieldProps) {
               {(setting.columns ?? []).map((column) => {
                 const Field = FIELDS[column.type];
                 const cell = rows[row.id]?.[column.key];
+                // The column's name beside its control: a switch alone does
+                // not say what it turns on. The control names the row too.
                 return (
-                  <Field
+                  <div
                     key={column.key}
-                    setting={{
-                      key: `${row.id}.${column.key}`,
-                      label: `${column.label}, ${row.name}`,
-                      type: column.type,
-                      required: false,
-                      ...(column.options === undefined
-                        ? {}
-                        : { options: column.options }),
-                    }}
-                    value={
-                      column.type === "boolean"
-                        ? cell === true
-                        : cell === undefined
-                          ? ""
-                          : String(cell)
-                    }
-                    disabled={disabled}
-                    set={(next) =>
-                      put(
-                        row.id,
-                        column.key,
-                        column.type === "number" && next !== ""
-                          ? Number(next)
-                          : next,
-                      )
-                    }
-                    setInvalid={() => undefined}
-                  />
+                    className="plugin-bundle-setting-column"
+                  >
+                    <span
+                      className="plugin-bundle-setting-column-label"
+                      aria-hidden="true"
+                    >
+                      {column.label}
+                    </span>
+                    <Field
+                      setting={{
+                        key: `${row.id}.${column.key}`,
+                        label: `${column.label}, ${row.name}`,
+                        type: column.type,
+                        required: false,
+                        ...(column.options === undefined
+                          ? {}
+                          : { options: column.options }),
+                      }}
+                      value={
+                        column.type === "boolean"
+                          ? cell === true
+                          : cell === undefined
+                            ? ""
+                            : String(cell)
+                      }
+                      disabled={disabled}
+                      set={(next) =>
+                        put(
+                          row.id,
+                          column.key,
+                          column.type === "number" && next !== ""
+                            ? Number(next)
+                            : next,
+                        )
+                      }
+                      setInvalid={() => undefined}
+                    />
+                  </div>
                 );
               })}
             </div>
@@ -337,7 +351,46 @@ function SettingsFields({
             setSaved(false);
             setDraft((current) => ({ ...current, [setting.key]: next }));
           };
-          return (
+          // Only those who may change the plugin see a Project's or a
+          // list's value and choices; others see the setting and a count.
+          if (setting.restricted === true)
+            return (
+              <SettingsRow
+                key={setting.key}
+                title={setting.label}
+                description={
+                  setting.count === undefined
+                    ? "Set by the plugin's admins."
+                    : `${setting.count} ${setting.count === 1 ? "row" : "rows"}, set by the plugin's admins.`
+                }
+              />
+            );
+          const field = (
+            <Field
+              key={setting.key}
+              setting={setting}
+              value={value}
+              disabled={!canMutate}
+              set={set}
+              setInvalid={(bad) =>
+                setInvalid((current) => {
+                  const next = new Set(current);
+                  if (bad) next.add(setting.key);
+                  else next.delete(setting.key);
+                  return next;
+                })
+              }
+            />
+          );
+          // A list's rows take the row's whole width, under its title.
+          return setting.type === "list" ? (
+            <SettingsRow
+              key={setting.key}
+              title={setting.label}
+              {...(setting.required ? { badge: "Required" } : {})}
+              description={field}
+            />
+          ) : (
             <SettingsRow
               key={setting.key}
               title={setting.label}
@@ -345,22 +398,7 @@ function SettingsFields({
               {...(setting.default === undefined || setting.type === "boolean"
                 ? {}
                 : { description: `Default: ${String(setting.default)}` })}
-              control={
-                <Field
-                  setting={setting}
-                  value={value}
-                  disabled={!canMutate}
-                  set={set}
-                  setInvalid={(bad) =>
-                    setInvalid((current) => {
-                      const next = new Set(current);
-                      if (bad) next.add(setting.key);
-                      else next.delete(setting.key);
-                      return next;
-                    })
-                  }
-                />
-              }
+              control={field}
             />
           );
         })}
