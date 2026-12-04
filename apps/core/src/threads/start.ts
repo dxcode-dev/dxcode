@@ -12,6 +12,7 @@ import {
   type MessageAutomation,
   type ThreadDetailData,
   withMessageAuthor,
+  withRelay,
 } from "@dx/api";
 import {
   type ClaudePlanRefused,
@@ -271,6 +272,11 @@ export interface ThreadOpenInput {
     readonly automation?: MessageAutomation;
     /** Who set up that schedule or subscription (`created_by`). */
     readonly createdBy?: string;
+    /** Whom the starting Thread's response acted for (`on_behalf_of`). */
+    readonly onBehalfOf?: {
+      readonly userId: string;
+      readonly automation: boolean;
+    };
     /** The outside conversation it came from (`conversations.receive`). */
     readonly channel?: { readonly kind: string };
   };
@@ -1196,41 +1202,47 @@ const startThread = async (
                   },
             message: {
               kind: "user",
-              body: withMessageAuthor(
-                {
-                  author: {
-                    role:
-                      requesterUserId === undefined ||
-                      requesterUserId === forThread.ownerUserId
-                        ? "owner"
-                        : "contributor",
-                    userId: requesterUserId ?? forThread.ownerUserId,
-                    ...author,
+              body: withRelay(
+                withMessageAuthor(
+                  {
+                    author: {
+                      role:
+                        requesterUserId === undefined ||
+                        requesterUserId === forThread.ownerUserId
+                          ? "owner"
+                          : "contributor",
+                      userId: requesterUserId ?? forThread.ownerUserId,
+                      ...author,
+                    },
+                    // Set only by the in-process Thread tools.
+                    ...(messageSourceThreadId === undefined
+                      ? {}
+                      : { sourceThreadId: messageSourceThreadId }),
+                    // Set only by the automation sweep.
+                    ...(start.attribution?.automation === undefined
+                      ? {}
+                      : { automation: start.attribution?.automation }),
+                    ...(start.attribution?.automation === undefined ||
+                    start.attribution.createdBy === undefined
+                      ? {}
+                      : { createdBy: start.attribution.createdBy }),
+                    // Set only by conversations/: the reply goes back there.
+                    ...(start.attribution?.channel === undefined
+                      ? {}
+                      : { channel: start.attribution.channel.kind }),
+                    ...(initialMentions === undefined
+                      ? {}
+                      : {
+                          mentions: initialMentions.mentions,
+                          messageId: initialMentions.messageId,
+                        }),
                   },
-                  // Set only by the in-process Thread tools.
-                  ...(messageSourceThreadId === undefined
-                    ? {}
-                    : { sourceThreadId: messageSourceThreadId }),
-                  // Set only by the automation sweep.
-                  ...(start.attribution?.automation === undefined
-                    ? {}
-                    : { automation: start.attribution?.automation }),
-                  ...(start.attribution?.automation === undefined ||
-                  start.attribution.createdBy === undefined
-                    ? {}
-                    : { createdBy: start.attribution.createdBy }),
-                  // Set only by conversations/: the reply goes back there.
-                  ...(start.attribution?.channel === undefined
-                    ? {}
-                    : { channel: start.attribution.channel.kind }),
-                  ...(initialMentions === undefined
-                    ? {}
-                    : {
-                        mentions: initialMentions.mentions,
-                        messageId: initialMentions.messageId,
-                      }),
-                },
-                admitted.body,
+                  admitted.body,
+                ),
+                // Set only by the in-process Thread tools.
+                messageSourceThreadId === undefined
+                  ? undefined
+                  : start.attribution?.onBehalfOf,
               ),
               attachments: [...initialMessage.attachments],
             },

@@ -1,3 +1,4 @@
+import { MAX_DATA_VIEW_TITLE, MAX_PLUGIN_DISPLAY_NAME } from "@dx/domain";
 import { Schema } from "effect";
 import { successResponse } from "../http/response.js";
 import { PluginDataViewOption } from "./plugin-data-views.js";
@@ -29,8 +30,8 @@ export const PluginThreadTypeEntry = Schema.Struct({
   plugin: Text(96),
   type: ViewId,
   /** The type's title, or its id when the plugin is gone. */
-  title: Text(40),
-  pluginTitle: Schema.optional(Text(96)),
+  title: Text(MAX_DATA_VIEW_TITLE),
+  pluginTitle: Schema.optional(Text(MAX_PLUGIN_DISPLAY_NAME)),
   icon: Schema.optional(PluginViewIconSchema),
   /** The tab id that draws the main area. */
   view: Schema.optional(ViewId),
@@ -46,8 +47,8 @@ export const PluginThreadTypeOption = Schema.Struct({
   ref: Text(130),
   plugin: Text(96),
   type: ViewId,
-  title: Text(40),
-  pluginTitle: Text(96),
+  title: Text(MAX_DATA_VIEW_TITLE),
+  pluginTitle: Text(MAX_PLUGIN_DISPLAY_NAME),
   icon: Schema.optional(PluginViewIconSchema),
   chat: Schema.Literals(["side", "hidden"]),
 });

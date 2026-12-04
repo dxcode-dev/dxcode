@@ -27,6 +27,7 @@ import { purgeDeletedThread } from "../../thread-deletion/cleanup.js";
 import { deployedThreadCleanup } from "../../thread-deletion/routes.js";
 import { workspaceCredentialRevoker } from "../workspace/credential-revocation.js";
 import { deleteWorkspace } from "../workspace/deletion.js";
+import { purgeRemovedInstallWebFiles } from "../plugins/bundles/web-files.js";
 import {
   acceptInvite,
   createInviteLink,
@@ -271,6 +272,12 @@ workspaceMemberRoutes.post("/delete", (c) =>
         ),
       );
     }
+    // Its installs' web/ files go too; the minute sweep retries a failure.
+    c.executionCtx.waitUntil(
+      purgeRemovedInstallWebFiles(database(c), c.env.DX_STORAGE, {
+        workspaceId: viewer.workspaceId,
+      }),
+    );
     const avatarKey = deletion.avatarKey;
     if (avatarKey !== undefined && c.env.DX_STORAGE !== undefined)
       c.executionCtx.waitUntil(

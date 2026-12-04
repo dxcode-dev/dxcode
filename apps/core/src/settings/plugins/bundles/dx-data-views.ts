@@ -3,9 +3,10 @@ import {
   type DataViewPlace,
   dxDrawnPartsRefusal,
   MAX_DATA_VIEW_BYTES,
-  MAX_DATA_VIEWS,
+  MAX_DATA_VIEW_TITLE,
   type PluginDataViewEntry,
   PluginViewId,
+  RESERVED_DATA_VIEW_IDS,
   validateDataView,
 } from "@dx/domain";
 import { Effect, Schema } from "effect";
@@ -16,6 +17,12 @@ import {
   skipUnknownFields,
 } from "./bundle-reader.js";
 import type { PluginCodeModule } from "./dx-extension.js";
+import { isScreenEntry } from "./dx-screens.js";
+import {
+  guard,
+  guardHint,
+  PluginGuardBindings,
+} from "../../../plugins/guards.js";
 
 /**
  * Reads the array form of `extensions["dev.dxcode"].views`: views
@@ -55,12 +62,18 @@ export const readDxDataViews = Effect.fn("readDxDataViews")(function* (
     folder.skip(`${label}.views[${index}]`, `This view is left out. ${reason}`);
   const entries: Array<PluginDataViewEntry> = [];
   const files: Array<PluginCodeModule> = [];
-  if (raw.length > MAX_DATA_VIEWS)
+  // How many views a plugin declares is the views.perPlugin guard. With a
+  // screen, dx-extension.ts refuses more; without one, the ones past it
+  // are left out, as before screens.
+  const most = guard(yield* PluginGuardBindings, "views.perPlugin");
+  if (raw.length > most)
     folder.skip(
       `${label}.views`,
-      `A plugin declares at most ${MAX_DATA_VIEWS} views; the ones after the ${MAX_DATA_VIEWS}th are left out.`,
+      `A plugin declares at most ${most.toLocaleString("en-US")} views ${guardHint("views.perPlugin")} The ones after it are left out.`,
     );
-  for (const [index, item] of raw.slice(0, MAX_DATA_VIEWS).entries()) {
+  for (const [index, item] of raw.slice(0, most).entries()) {
+    // A screen (dx-screens.ts) names a module instead of a file.
+    if (isScreenEntry(item)) continue;
     if (!isRecord(item)) {
       skip(index, "Each view is an object with id, title, file, and show.");
       continue;
@@ -79,10 +92,10 @@ export const readDxDataViews = Effect.fn("readDxDataViews")(function* (
       );
       continue;
     }
-    if (id === "app") {
+    if (Object.hasOwn(RESERVED_DATA_VIEW_IDS, id)) {
       skip(
         index,
-        "The id app is taken by a plugin's own web app; give the view another id.",
+        `The id ${id} is taken by ${RESERVED_DATA_VIEW_IDS[id as keyof typeof RESERVED_DATA_VIEW_IDS]}; give the view another id.`,
       );
       continue;
     }
@@ -91,8 +104,8 @@ export const readDxDataViews = Effect.fn("readDxDataViews")(function* (
       continue;
     }
     const title = typeof item.title === "string" ? item.title.trim() : "";
-    if (title.length < 1 || title.length > 40) {
-      skip(index, "title must be 1 to 40 characters.");
+    if (title.length < 1 || title.length > MAX_DATA_VIEW_TITLE) {
+      skip(index, `title must be 1 to ${MAX_DATA_VIEW_TITLE} characters.`);
       continue;
     }
     const show = item.show ?? ["page"];

@@ -24,7 +24,11 @@ import {
   readCallingThread,
 } from "../threads/calling-thread.js";
 import { sourceThreadOf, type ThreadsLayer } from "../threads/threads.js";
-import { confirmByOwner } from "./owner-confirm.js";
+import {
+  type AutomationChange,
+  confirmByOwner,
+  noInstructionsOfItsOwn,
+} from "./owner-confirm.js";
 import {
   createProviderTools,
   description,
@@ -64,16 +68,20 @@ export interface AutomationToolScope {
     threadId: string | undefined,
   ) => Promise<string>;
   /**
-   * Who a create or change records as having set it up (`responseActor`):
-   * the member, or null for the owner. A response that acts for nobody
-   * first waits on the owner's card (`confirmByOwner`), and the change is
-   * the owner's only once they allow it; a declined or unanswered card
-   * throws, and nothing changes. `change` says what the card asks.
+   * Who a create, change, or delete records as having set it up: the
+   * member the response acts for, or null for the owner. Where others can
+   * write in the Thread (`othersCanWrite`) and no person asked (an
+   * automation's wake, the owner's own included, or a response that acts
+   * for nobody), a change that makes something with instructions of its own
+   * first waits on the owner's card (`confirmByOwner`); a declined or
+   * unanswered card throws, and nothing changes. Stopping never waits, nor
+   * does a change with no instructions of its own (`noInstructionsOfItsOwn`).
+   * The card shows `change.fields`, each value in full (#3144).
    */
   readonly creator: (
     context: ThreadToolsContext,
     owner: CallingThread,
-    change: string,
+    change: AutomationChange,
   ) => Promise<string | null>;
   /** Throws with the accepted modes when the mode is unknown. */
   readonly checkAgentMode: (
@@ -130,23 +138,35 @@ export const createAutomationTools = (
   const creator = async (
     context: ThreadToolsContext,
     owner: CallingThread,
-    change: string,
+    change: AutomationChange,
   ): Promise<string | null> => {
     const actor = responseActor(owner.ownerUserId, responseRequesters);
-    // A member's: theirs, so it pauses once their access ends.
-    if (actor !== undefined && actor !== owner.ownerUserId) return actor;
-    // The owner's: their own message, or their own schedule or
-    // subscription firing, which keeps running its loop (clear a schedule,
-    // subscribe to the next commit's CI) with no card, as on main. A
-    // response nobody wrote (another Thread, a plugin's post) is the
-    // owner's too where only the owner can write (`othersCanWrite`).
-    if (actor === owner.ownerUserId || !othersCanWrite(owner)) return null;
-    // Nobody wrote it and others can write here: the owner's card first.
+    // A member's is theirs, so it pauses once their access ends.
+    const recorded =
+      actor !== undefined && actor !== owner.ownerUserId ? actor : null;
+    // Stopping can run nothing: it never waits on the owner.
+    if (change.stops === true) return recorded;
+    // A person asked: their own message, or another Thread relaying one.
+    if (actor !== undefined && !responseRequesters.byAutomation)
+      return recorded;
+    // No person asked: an automation's wake (the owner's own included),
+    // a plugin's post, or another Thread that acted for nobody. Only the
+    // owner writes here, or it has no instructions of its own: as asked.
+    if (
+      !othersCanWrite(owner) ||
+      noInstructionsOfItsOwn(change.makes, callingThreadId)
+    )
+      return recorded;
+    // Otherwise the owner's card first.
     const answer = await confirmByOwner(
       { db: context.db, bindings: context.bindings, threadId: callingThreadId },
-      { title: "Allow this automation change?", message: change },
+      {
+        title: "Allow this automation change?",
+        message: change.describe,
+        ...(change.fields === undefined ? {} : { fields: change.fields }),
+      },
     );
-    if (answer === "approved") return null;
+    if (answer === "approved") return recorded;
     throw new Error(
       answer === "declined"
         ? "The owner declined this automation change on their card. Nothing changed."
@@ -271,11 +291,11 @@ export const createAutomationTools = (
             throw new Error('agent_mode is only for run_mode "fresh".');
           checkAgentMode(owner, data.agent_mode);
           const threadId = await targetThread(context, owner, data.thread);
-          const by = await creator(
-            context,
-            owner,
-            `Set a schedule "${data.title}" (${data.schedule_label}) on Thread ${threadId}: ${data.prompt.slice(0, 400)}`,
-          );
+          const by = await creator(context, owner, {
+            describe: `Set a schedule on Thread ${threadId}, with the values below.`,
+            fields: data,
+            makes: { kind: "schedule" },
+          });
           const row = await recurrence(() =>
             writeSchedule(
               context.db,
@@ -345,10 +365,20 @@ export const createAutomationTools = (
             (data.run_mode ?? current.run_mode) !== "fresh"
           )
             throw new Error('agent_mode is only for run_mode "fresh".');
+          // Pausing (enabled false and nothing else) is stopping.
+          const pauses =
+            data.enabled === false &&
+            Object.entries(data).every(
+              ([key, value]) =>
+                key === "enabled" || key === "thread" || value === undefined,
+            );
+          const describe = `Change the schedule "${current.title}" on Thread ${threadId}: each value below replaces the current one.`;
           const by = await creator(
             context,
             owner,
-            `Change the schedule "${current.title}" on Thread ${threadId}: ${JSON.stringify(data).slice(0, 400)}`,
+            pauses
+              ? { stops: true, describe }
+              : { describe, fields: data, makes: { kind: "schedule" } },
           );
           const row = await recurrence(() =>
             patchSchedule(
@@ -388,11 +418,10 @@ export const createAutomationTools = (
       run: async ({ data }) =>
         withOwner(async (context, owner) => {
           const threadId = await targetThread(context, owner, data.thread);
-          await creator(
-            context,
-            owner,
-            `Remove the schedule of Thread ${threadId}.`,
-          );
+          await creator(context, owner, {
+            stops: true,
+            describe: `Remove the schedule of Thread ${threadId}.`,
+          });
           return {
             output: { cleared: await deleteSchedule(context.db, threadId) },
           };

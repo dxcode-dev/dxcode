@@ -38,6 +38,10 @@ const pageParams = (address: DataViewAddress) => ({
   view: address.view,
 });
 
+/** The install a page's view names, when it names one. */
+const pageQuery = (address: DataViewAddress) =>
+  address.installId === "" ? {} : { installId: address.installId };
+
 const threadParams = (address: DataViewAddress, threadId: string) => ({
   ...pageParams(address),
   threadId: threadId as ThreadId,
@@ -62,6 +66,9 @@ export const dataViewKeys = {
       address.source.kind === "page" ? "page" : address.source.threadId,
       address.plugin,
       address.view,
+      // On a page, the install it names: two installs of one plugin keep
+      // their own state.
+      address.source.kind === "page" ? address.installId : "",
     ] as const,
 };
 
@@ -114,7 +121,7 @@ export const dataViewStateQueryOptions = (address: DataViewAddress) =>
         source.kind === "page"
           ? await dxClient.call(
               GetPluginDataViewStateEndpoint,
-              { params: pageParams(address) },
+              { params: pageParams(address), query: pageQuery(address) },
               { signal },
             )
           : await dxClient.call(
@@ -223,6 +230,7 @@ export const dataViewCallMutationOptions = (address: DataViewAddress) =>
           source.kind === "page"
             ? await dxClient.call(CallPluginDataViewEndpoint, {
                 params: pageParams(address),
+                query: pageQuery(address),
                 body: input,
               })
             : await dxClient.call(CallThreadPluginDataViewEndpoint, {

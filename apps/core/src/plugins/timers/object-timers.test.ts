@@ -59,6 +59,10 @@ const objectState = () => {
         values.set(key, value);
       },
       get: async (key: string) => values.get(key),
+      deleteAll: async () => {
+        values.clear();
+        db.exec("DROP TABLE IF EXISTS install_timer");
+      },
       setAlarm: async (at: number) => {
         state.alarm = at;
       },
@@ -70,7 +74,11 @@ const objectState = () => {
   return state;
 };
 
-const install = { pluginId: "plg_oncall", name: "on-call" } as ServiceInstall;
+const install = {
+  pluginId: "plg_oncall",
+  name: "on-call",
+  code: { permissions: { hooks: ["timer.fired"] } },
+} as unknown as ServiceInstall;
 
 describe("an install's timers", () => {
   beforeEach(() => {
@@ -150,6 +158,50 @@ describe("an install's timers", () => {
     ]);
     expect((await timers.list(undefined)).timers).toEqual([]);
     expect(state.alarm).toBeUndefined();
+  });
+
+  it("holds a timer, as for an install that does not run, after an update drops timer.fired", async () => {
+    const fired: Array<unknown> = [];
+    const { timers } = timersWith(async (timer) => {
+      fired.push(timer);
+      return undefined;
+    });
+    await timers.set(
+      install.pluginId,
+      { timer: "handoff", at: start, dataJson: "null" },
+      { perInstall: 256, failedKept: 64 },
+    );
+    running.install = {
+      ...install,
+      code: { permissions: { hooks: [] } },
+    } as unknown as ServiceInstall;
+    await timers.alarm();
+    expect(fired).toEqual([]);
+    expect((await timers.list("pending")).timers).toMatchObject([
+      { timer: "handoff", attempts: 0 },
+    ]);
+    expect(parked).toEqual([[new Date(start).toISOString(), install.pluginId]]);
+  });
+
+  it("empties on close only an object holding no timer and no objects' usage", async () => {
+    const { state, timers } = timersWith(async () => undefined);
+    await timers.set(
+      install.pluginId,
+      { timer: "a", at: start + MINUTE, dataJson: "1" },
+      { perInstall: 256, failedKept: 64 },
+    );
+    expect(await timers.emptyIfNoTimers()).toBe(false);
+    await timers.cancel("a");
+    await state.storage.put("objects:usage", { bytes: { Room: 4096 } });
+    expect(await timers.emptyIfNoTimers()).toBe(false);
+    expect(await state.storage.get("objects:usage")).toEqual({
+      bytes: { Room: 4096 },
+    });
+    // A key left from before listeners, with no timer and no usage, goes.
+    const old = timersWith(async () => undefined);
+    await old.state.storage.put("jobs:next", 1);
+    expect(await old.timers.emptyIfNoTimers()).toBe(true);
+    expect(await old.state.storage.get("jobs:next")).toBeUndefined();
   });
 
   it("tries a failing timer again, then keeps it as failed with its error and an audit row", async () => {

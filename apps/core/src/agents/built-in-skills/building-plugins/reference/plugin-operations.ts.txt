@@ -1048,6 +1048,59 @@ export type TimersListOutput = {
   readonly total: number;
 };
 
+/** What `objects.call` takes. */
+export interface ObjectsCallInput {
+  /**
+   * The object class, as the manifest names it, such as `Room`. At most 64
+   * characters.
+   */
+  readonly object: string;
+  /**
+   * The instance, such as a Thread id; its first call creates it. At most 128
+   * characters.
+   */
+  readonly name: string;
+  /** A method the object lists in the manifest. At most 64 characters. */
+  readonly method: string;
+  /** The method's arguments, as JSON; at most 65,536 bytes. */
+  readonly args: unknown;
+}
+/** What `objects.call` returns. */
+export type ObjectsCallOutput = unknown;
+
+/** What `objects.list` takes. */
+export interface ObjectsListInput {
+  /** The object class. At most 64 characters. */
+  readonly object: string;
+  /** Only instances whose name starts with this. */
+  readonly prefix?: string;
+  /** From the previous page's `cursor`. */
+  readonly cursor?: string;
+}
+/** What `objects.list` returns. */
+export type ObjectsListOutput = {
+  /** By name; at most 100 a page. */
+  readonly instances: ReadonlyArray<{
+    readonly name: string;
+    readonly createdAt: string;
+  }>;
+  /** Present when there are more. */
+  readonly cursor?: string;
+};
+
+/** What `objects.delete` takes. */
+export interface ObjectsDeleteInput {
+  /** The object class. At most 64 characters. */
+  readonly object: string;
+  /** The instance. At most 128 characters. */
+  readonly name: string;
+}
+/** What `objects.delete` returns. */
+export type ObjectsDeleteOutput = {
+  /** The instance existed and is gone. */
+  readonly deleted: boolean;
+};
+
 /** What `settings.get` takes. */
 export type SettingsGetInput = Record<string, never>;
 /** What `settings.get` returns. */
@@ -1126,6 +1179,15 @@ export interface ViewsGetInput {
 }
 /** What `views.get` returns. */
 export type ViewsGetOutput = unknown;
+
+/** What `exports.call` takes. */
+export interface ExportsCallInput {
+  /** The export's name, as the manifest's `exports` lists it. */
+  readonly fn: string;
+  readonly args?: unknown;
+}
+/** What `exports.call` returns. */
+export type ExportsCallOutput = unknown;
 
 /** What `threads.create` takes. */
 export interface ThreadsCreateInput {
@@ -1744,6 +1806,45 @@ export interface PluginOperationTypes {
       | "call_ended"
       | "not_found";
   };
+  readonly "objects.call": {
+    readonly input: ObjectsCallInput;
+    readonly output: ObjectsCallOutput;
+    readonly refusals:
+      | "not_granted"
+      | "wrong_context"
+      | "bad_input"
+      | "too_large"
+      | "limit_reached"
+      | "not_found"
+      | "thread_not_found"
+      | "busy"
+      | "call_failed"
+      | "timed_out"
+      | "unavailable"
+      | "call_ended";
+  };
+  readonly "objects.list": {
+    readonly input: ObjectsListInput;
+    readonly output: ObjectsListOutput;
+    readonly refusals:
+      | "not_granted"
+      | "wrong_context"
+      | "bad_input"
+      | "not_found"
+      | "unavailable"
+      | "call_ended";
+  };
+  readonly "objects.delete": {
+    readonly input: ObjectsDeleteInput;
+    readonly output: ObjectsDeleteOutput;
+    readonly refusals:
+      | "not_granted"
+      | "wrong_context"
+      | "bad_input"
+      | "not_found"
+      | "unavailable"
+      | "call_ended";
+  };
   readonly "settings.get": {
     readonly input: SettingsGetInput;
     readonly output: SettingsGetOutput;
@@ -1843,6 +1944,20 @@ export interface PluginOperationTypes {
       | "wrong_context"
       | "not_granted"
       | "not_found"
+      | "call_ended"
+      | "bad_input"
+      | "too_large";
+  };
+  readonly "exports.call": {
+    readonly input: ExportsCallInput;
+    readonly output: ExportsCallOutput;
+    readonly refusals:
+      | "not_granted"
+      | "wrong_context"
+      | "bad_input"
+      | "too_large"
+      | "not_found"
+      | "call_failed"
       | "call_ended";
   };
   readonly "threads.create": {
@@ -2207,6 +2322,9 @@ export type PluginProgramOperation =
   | "timers.set"
   | "timers.cancel"
   | "timers.list"
+  | "objects.call"
+  | "objects.list"
+  | "objects.delete"
   | "settings.get"
   | "views.set"
   | "threads.open"
@@ -2407,6 +2525,16 @@ export const PLUGIN_OPERATION_LIMITS = {
     lateSeconds: 60,
   },
   "timers.list": { timers: 512 },
+  "objects.call": {
+    nameChars: 64,
+    instanceChars: 128,
+    methodChars: 64,
+    argsBytes: 65536,
+    answerBytes: 65536,
+    declared: 8,
+    methodsPerObject: 32,
+  },
+  "objects.list": { instances: 100 },
   "settings.get": {
     textChars: 1024,
     valueJsonBytes: 2048,
@@ -2419,6 +2547,8 @@ export const PLUGIN_OPERATION_LIMITS = {
   "tools.call": { perCall: 32 },
   "ai.generate": { maxTokens: 4096, defaultMaxTokens: 1024, timeoutMs: 60000 },
   "views.set": { stateBytes: 524288 },
+  "views.get": { webInputBytes: 65536 },
+  "exports.call": { webInputBytes: 65536 },
   "threads.create": { perDelivery: 5, promptChars: 32000, titleChars: 200 },
   "threads.open": {
     perHour: 20,
@@ -2618,6 +2748,85 @@ export interface PluginTimers {
   }>;
 }
 
+/** `ctx.objects`. */
+export interface PluginObjects {
+  /**
+   * `objects.call`: Calls a method of one of the install's own objects (the
+   * manifest's `objects`): a class of the plugin's code that dx runs as a
+   * Durable Object with its own SQLite, one instance per `name`, created by
+   * its first call. Only methods the object lists, with input that fits their
+   * schemas. Reaches only this install's objects.
+   *
+   * Limits: nameChars 64, instanceChars 128, methodChars 64, argsBytes 65,536,
+   * answerBytes 65,536, declared 8, methodsPerObject 32.
+   * Every install may do this, so the install review does not list it: "Keeps
+   * its own data in objects dx runs for it".
+   * Refusals: `not_granted`, `wrong_context`, `bad_input`, `too_large`,
+   * `limit_reached`, `not_found`, `thread_not_found`, `busy`, `call_failed`,
+   * `timed_out`, `unavailable`, `call_ended`.
+   */
+  call<T = unknown>(options: {
+    /**
+     * The object class, as the manifest names it, such as `Room`. At most 64
+     * characters.
+     */
+    readonly object: string;
+    /**
+     * The instance, such as a Thread id; its first call creates it. At most
+     * 128 characters.
+     */
+    readonly name: string;
+    /** A method the object lists in the manifest. At most 64 characters. */
+    readonly method: string;
+    /** The method's arguments, as JSON; at most 65,536 bytes. */
+    readonly args: unknown;
+  }): Promise<T>;
+  /**
+   * `objects.list`: Lists the instances of one of the install's objects: names
+   * and when each was created, a page at a time.
+   *
+   * Limits: instances 100.
+   * Every install may do this, so the install review does not list it: "Keeps
+   * its own data in objects dx runs for it".
+   * Refusals: `not_granted`, `wrong_context`, `bad_input`, `not_found`,
+   * `unavailable`, `call_ended`.
+   */
+  list(options: {
+    /** The object class. At most 64 characters. */
+    readonly object: string;
+    /** Only instances whose name starts with this. */
+    readonly prefix?: string;
+    /** From the previous page's `cursor`. */
+    readonly cursor?: string;
+  }): Promise<{
+    /** By name; at most 100 a page. */
+    readonly instances: ReadonlyArray<{
+      readonly name: string;
+      readonly createdAt: string;
+    }>;
+    /** Present when there are more. */
+    readonly cursor?: string;
+  }>;
+  /**
+   * `objects.delete`: Deletes one instance of one of the install's objects:
+   * its SQLite database, its timers, and its record. Deleting one that does
+   * not exist does nothing.
+   * Every install may do this, so the install review does not list it: "Keeps
+   * its own data in objects dx runs for it".
+   * Refusals: `not_granted`, `wrong_context`, `bad_input`, `not_found`,
+   * `unavailable`, `call_ended`.
+   */
+  delete(options: {
+    /** The object class. At most 64 characters. */
+    readonly object: string;
+    /** The instance. At most 128 characters. */
+    readonly name: string;
+  }): Promise<{
+    /** The instance existed and is gone. */
+    readonly deleted: boolean;
+  }>;
+}
+
 /** `ctx.settings`. */
 export interface PluginSettings {
   /**
@@ -2726,9 +2935,12 @@ export interface PluginViewOperations {
   set(viewId: string, path: string, value: unknown): Promise<number>;
   /**
    * `views.get`: A declared view's state, or the value at a path in it.
+   *
+   * Limits: webInputBytes 65,536.
    * Every install may do this, so the install review does not list it:
    * "Updates the views it declares".
-   * Refusals: `wrong_context`, `not_granted`, `not_found`, `call_ended`.
+   * Refusals: `wrong_context`, `not_granted`, `not_found`, `call_ended`,
+   * `bad_input`, `too_large`.
    */
   get<T = unknown>(viewId: string, path?: string): Promise<T>;
 }

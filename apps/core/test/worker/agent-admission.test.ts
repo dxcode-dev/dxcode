@@ -20,6 +20,7 @@ import {
 } from "../../src/execution/activation.js";
 import { authorizeActiveThread } from "../../src/execution/command-preflight.js";
 import { executeTrustedSourceCommand } from "../../src/execution/guest/source-command-admission.js";
+import { noOrbBilling } from "../../src/execution/orb-billing.js";
 import { withSourceRuntimeAdmission } from "../../src/execution/source-preparation.js";
 import { errorHandler } from "../../src/http/http-errors.js";
 import { requestId } from "../../src/http/request-id.js";
@@ -178,6 +179,7 @@ const orbActivation = () => {
       recordResidentTerminalInput: vi.fn(),
       recordResidentTerminalHeartbeat: vi.fn(),
     }),
+    noOrbBilling,
     [{ providerId: "e2b", capabilities: ["execution.workspace"] }],
   );
   return {
@@ -210,7 +212,11 @@ const orbStart = (runBindings: Bindings = bindings) => {
         workspace: { create: provider, connect: vi.fn(), release: vi.fn() },
       },
     },
-    makeExecutionActivation({}, activationDeployment()),
+    makeExecutionActivation(
+      { orbBilling: noOrbBilling },
+      activationDeployment(),
+    ),
+    noOrbBilling,
     [{ providerId: "e2b", capabilities: ["execution.workspace"] }],
   );
   return {

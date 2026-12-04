@@ -11,6 +11,8 @@ interface Item {
   readonly status?: string;
   /** Colors the status: an update's added, changed, or removed item. */
   readonly tone?: "added" | "changed" | "removed" | "unchanged";
+  /** Shows the detail in full on its own line, such as a value kept. */
+  readonly wrap?: boolean;
 }
 
 /** One kind of item in a bundle, as a titled list. */
@@ -35,14 +37,19 @@ export function PluginBundleGroup({
       </h3>
       <ul>
         {items.map((item) => (
-          <li key={item.key}>
+          <li
+            key={item.key}
+            className={item.wrap === true ? "plugin-bundle-wrap" : undefined}
+          >
             {item.sentence === true ? (
               <span className="plugin-bundle-sentence">{item.name}</span>
             ) : (
               <code>{item.name}</code>
             )}
             {item.detail === undefined || item.detail === "" ? null : (
-              <span title={item.detail}>{item.detail}</span>
+              <span className="plugin-bundle-detail" title={item.detail}>
+                {item.detail}
+              </span>
             )}
             {item.status === undefined ? null : (
               <PluginStatusBadge tone={item.tone} label={item.status} />

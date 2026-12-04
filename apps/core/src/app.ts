@@ -64,6 +64,7 @@ import { pluginIconRoutes } from "./plugins/icons/routes.js";
 import { pluginServiceHttpRoutes } from "./plugins/services/http.js";
 import { pluginThreadUiRoutes } from "./plugins/thread-ui/routes.js";
 import { pluginAppRoutes } from "./plugins/views/app-routes.js";
+import { appsRoutes } from "./plugins/views/apps-routes.js";
 import {
   pluginDataViewRoutes,
   pluginThreadDataViewRoutes,
@@ -124,16 +125,15 @@ import { threadStorageRoutes } from "./thread-storage/routes.js";
 import { threadUsageRoutes } from "./thread-usage/routes.js";
 import {
   dxAgentRoutes,
-  listQueuedThreadMessages,
   replaceQueuedThreadMessage,
   rewindThreadAgent,
-  stopThreadAgent,
-  withdrawThreadMessage,
 } from "./threads/agent-routes.js";
 import { threadDaemonRoutes } from "./threads/daemon-route.js";
 import { createThreadMessageEditRoutes } from "./threads/message-edit-route.js";
 import { createThreadMessageQueueRoutes } from "./threads/message-queue-routes.js";
 import { threadPaneLayoutRoutes } from "./threads/pane-layout-route.js";
+import { dropQueuedOnStop, STOP_ROUTE } from "./threads/queue-drop.js";
+import { threadQueueDropAgent } from "./threads/queue-drop-agent.js";
 import { threadRoutes } from "./threads/routes.js";
 import { threadSendRoutes } from "./threads/send-route.js";
 import { threadTerminalRoutes } from "./threads/terminal-route.js";
@@ -283,6 +283,7 @@ for (const group of sourceControlRoutes("signed-in"))
   app.route(group.path, group.routes);
 app.route("/v1/plugin-agents", pluginAgentRoutes);
 // Plugin pages and the caller's views catalog.
+app.route("/v1/apps", appsRoutes);
 app.route("/v1/plugins/views", pluginAppRoutes);
 app.route("/v1/plugins/views", pluginDataViewRoutes);
 app.route("/v1/plugins/views", pluginViewRoutes);
@@ -366,20 +367,14 @@ app.route("/v1/threads", threadAutomationRoutes);
 // the queue; for one the agent read, the agent goes back to it.
 app.use("/v1/threads/:threadId/messages/*", authorizeThread);
 const threadMessageAgent = {
-  // Read at call time: worker tests replace the agent routes module.
-  stop: (threadId: string, env: Bindings) => stopThreadAgent(threadId, env),
+  // Stop, withdraw, and the queue, as dropQueued drives them.
+  ...threadQueueDropAgent,
   rewind: (
     threadId: string,
     input: Parameters<typeof rewindThreadAgent>[1],
     env: Bindings,
   ) => rewindThreadAgent(threadId, input, env),
   routes: async () => dxAgentRoutes,
-  withdraw: (
-    threadId: string,
-    submissionId: string,
-    expectBody: string,
-    env: Bindings,
-  ) => withdrawThreadMessage(threadId, submissionId, expectBody, env),
   replace: (
     threadId: string,
     submissionId: string,
@@ -388,8 +383,6 @@ const threadMessageAgent = {
     env: Bindings,
   ) =>
     replaceQueuedThreadMessage(threadId, submissionId, expectBody, body, env),
-  queued: (threadId: string, env: Bindings) =>
-    listQueuedThreadMessages(threadId, env),
 };
 app.route("/v1/threads", createThreadMessageEditRoutes(threadMessageAgent));
 app.route("/v1/threads", createThreadMessageQueueRoutes(threadMessageAgent));
@@ -435,6 +428,9 @@ app.route("/v1/drafts", workspaceDraftRoutes);
 // A send is `Threads.post` (threads/send-route.ts), never the agent route's
 // middleware; reads and the rest stay on DxAgent's routes behind admission.
 app.route("/v1/agents/dx", threadSendRoutes);
+// A person's Stop drops what is queued: through dropQueued (queue-drop.ts),
+// which gives the chat authors back once the agent's routes accept it.
+app.use(STOP_ROUTE, dropQueuedOnStop(threadQueueDropAgent.queued));
 app.route("/v1/agents/dx", dxAgentRoutes);
 
 app.notFound(pageNotFound(notFoundHandler));

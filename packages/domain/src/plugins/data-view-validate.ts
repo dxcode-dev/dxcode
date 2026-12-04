@@ -1,3 +1,4 @@
+import { PLUGIN_EXPORT_NAME } from "@dxcode/plugin-api/operation";
 import { Schema } from "effect";
 import { PluginChannelKind } from "../settings/plugin-channel.js";
 import {
@@ -192,7 +193,7 @@ const action: Rule = (value, at, errors, context) => {
         type: req(oneOf(["call"])),
         label: opt(string(MAX_DATA_VIEW_ACTION_LABEL)),
         fn: req((fn, fnAt, fnErrors) => {
-          if (typeof fn !== "string" || !/^[a-z][A-Za-z0-9_]{0,47}$/.test(fn))
+          if (typeof fn !== "string" || !PLUGIN_EXPORT_NAME.test(fn))
             fnErrors.push(
               `${fnAt} is ${quote(fn)}; it must name a function the plugin exposes: a lowercase letter, then letters, digits, and _.`,
             );

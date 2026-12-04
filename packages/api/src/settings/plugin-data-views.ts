@@ -1,4 +1,9 @@
-import { DATA_VIEW_PLACES } from "@dx/domain";
+import {
+  DATA_VIEW_PLACES,
+  MAX_DATA_VIEW_TITLE,
+  MAX_PLUGIN_DISPLAY_NAME,
+  PLUGIN_EXPORT_NAME,
+} from "@dx/domain";
 import { Schema } from "effect";
 import { successResponse } from "../http/response.js";
 
@@ -17,8 +22,8 @@ const ViewId = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,47}$/));
 export const PluginDataViewOption = Schema.Struct({
   plugin: Text(96),
   view: ViewId,
-  title: Text(40),
-  pluginTitle: Text(96),
+  title: Text(MAX_DATA_VIEW_TITLE),
+  pluginTitle: Text(MAX_PLUGIN_DISPLAY_NAME),
   /** `lucide:<name>` or an icon asset's sha256. */
   icon: Schema.optional(
     Schema.String.check(
@@ -50,7 +55,7 @@ export type PluginDataViewStateData =
 
 /** A view's `call` action: run a function the plugin exposes. */
 export const PluginDataViewCallRequestSchema = Schema.Struct({
-  fn: Schema.String.check(Schema.isPattern(/^[a-z][A-Za-z0-9_]{0,47}$/)),
+  fn: Schema.String.check(Schema.isPattern(PLUGIN_EXPORT_NAME)),
   args: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   /** Where the reply goes in the view's state. */
   result: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
@@ -71,6 +76,8 @@ export const PluginDataViewErrorCodes = [
   "INVALID_REQUEST",
   "PLUGIN_VIEW_NOT_FOUND",
   "PLUGIN_VIEW_READ_ONLY",
+  /** A settings-only view's action, from someone who can't change the settings. */
+  "PLUGIN_VIEW_SETTINGS_FORBIDDEN",
   "PLUGIN_VIEW_CALL_REFUSED",
   "PLUGIN_VIEW_CALL_FAILED",
 ] as const;

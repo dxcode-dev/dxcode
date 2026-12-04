@@ -129,11 +129,12 @@ const page = {
     () => import("./features/threads/bug-reports/all-bug-reports-page.js"),
     "AllBugReportRoute",
   ),
-  // A plugin's full page, outside any Thread.
-  pluginPage: lazyRouteComponent(
-    () => import("./features/plugins/plugin-page.js"),
-    "PluginPageFromUrl",
+  // Apps: the launcher, and each app's page.
+  launcher: lazyRouteComponent(
+    () => import("./features/plugins/launcher/launcher-page.js"),
+    "LauncherPage",
   ),
+  app: lazyRouteComponent(() => import("./app-route.js"), "AppRoute"),
   joinWorkspace: lazyRouteComponent(
     () => import("./features/settings/members/join-workspace-page.js"),
     "JoinWorkspacePage",
@@ -343,11 +344,47 @@ const projectRoute = createRoute({
   ...projectRouteStates,
 });
 
-// `/plugins/<name>/<id>` and any sub-path under it.
+/** Where Apps' addresses land; its chunk loads the first time one opens. */
+const launcherAddresses = () =>
+  import("./features/plugins/launcher/launcher-addresses.js");
+
+// Apps (wiki/plugin-screens-design.md, "Apps"): a tile per install.
+const launcherRoute = createRoute({
+  getParentRoute: () => productRoute,
+  path: "/launcher",
+  component: page.launcher,
+});
+
+// An app's tab. A tab the app does not have opens its first.
+const launcherAppTabRoute = createRoute({
+  getParentRoute: () => productRoute,
+  path: "/launcher/$installId/$tab",
+  beforeLoad: async ({ context, params }) => {
+    const to = await (await launcherAddresses()).appTabRedirect(
+      context.queryClient,
+      params.installId,
+      params.tab,
+    );
+    if (to !== undefined) throw redirect(to);
+  },
+  component: page.app,
+});
+
+// The old plugin addresses, `/plugins/<name>/<view>` and
+// `/plugins/<name>/app`, open the app's tab when one install matches, else
+// the launcher.
 const pluginPageRoute = createRoute({
   getParentRoute: () => productRoute,
   path: "/plugins/$name/$id/$",
-  component: page.pluginPage,
+  beforeLoad: async ({ context, params }) => {
+    throw redirect(
+      await (await launcherAddresses()).pluginAddressRedirect(
+        context.queryClient,
+        params.name,
+        params.id,
+      ),
+    );
+  },
 });
 
 // Artifacts' pages, from the bundled Artifacts plugin. The settings context
@@ -999,6 +1036,8 @@ const routeTree = rootRoute.addChildren([
     bugReportRoute,
     allBugReportsRoute,
     allBugReportRoute,
+    launcherRoute,
+    launcherAppTabRoute,
     pluginPageRoute,
   ]),
   personalSettingsRoute,

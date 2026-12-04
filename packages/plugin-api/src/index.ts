@@ -48,6 +48,9 @@ export {
 export {
   DISPATCHER_REFUSALS,
   defineOperation,
+  PLUGIN_EXPORT_NAME,
+  PLUGIN_REFUSAL_CODES,
+  PLUGIN_REFUSAL_STATUS,
   PLUGIN_REFUSALS,
   type PlainRefusal,
   type PluginCallGrant,
@@ -71,6 +74,7 @@ export {
   type PluginOperations,
   pluginOperation,
   pluginOperationsIn,
+  type WebOperationName,
 } from "./operations.js";
 export {
   listInWords,

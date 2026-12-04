@@ -13,6 +13,7 @@ import {
   makeE2BExecutionProvider,
 } from "../../src/execution/e2b/provider.js";
 import type { E2BResolverApi } from "../../src/execution/e2b/resolver.js";
+import { noOrbBilling } from "../../src/execution/orb-billing.js";
 import type { Bindings } from "../../src/http/types.js";
 import {
   takeWorkspaceDisk,
@@ -232,7 +233,11 @@ const startTurn = async (threadId: string, disk: DiskModel) => {
         fakeE2B(disk),
       ),
     },
-    makeExecutionActivation({}, activationDeployment()),
+    makeExecutionActivation(
+      { orbBilling: noOrbBilling },
+      activationDeployment(),
+    ),
+    noOrbBilling,
   );
   const outcome = await workspaces.sandboxFactory
     .createSandbox({ id: threadId })

@@ -27,7 +27,7 @@ const runsSql = pluginRunsForOwnerSql(
   "CASE WHEN plugin.scope = 'personal' THEN plugin.target_id ELSE version.trusted_by_user_id END",
 );
 
-/** Installs that run now. */
+/** Installs that run now and hear their timers. */
 const runningSql = `
   SELECT plugin.id FROM trusted_plugin AS plugin
     JOIN trusted_plugin_version AS version
@@ -35,6 +35,11 @@ const runningSql = `
      AND version.version = plugin.active_version
    WHERE plugin.kind = 'bundle'
      AND json_type(version.manifest_json, '$.code') = 'object'
+     -- Its timers are heard only through timer.fired: a version that
+     -- dropped the hook stays parked rather than woken every minute.
+     AND EXISTS (
+       SELECT 1 FROM json_each(version.manifest_json, '$.code.permissions.hooks')
+        WHERE json_each.value = 'timer.fired')
      AND ${runsSql}`;
 
 /** Installs that run now and declare a listener with a URL. */

@@ -146,6 +146,41 @@ export type PluginPermissionChange = typeof PluginPermissionChangeSchema.Type;
  * A plugin install or update dx proposed from a Thread, waiting for a person
  * who could install it themselves. Approving installs the pinned commit.
  */
+/**
+ * Settings running on the installed version's default that the new
+ * version leaves with no value: the update saves that default as the
+ * install's own value, so the code keeps reading it. Each with the value
+ * kept, in full. Example: `{ key: "awsRoleArn", label: "AWS role",
+ * value: "arn:aws:iam::…" }` when 1.6.0 empties a default 1.4.0 ran on.
+ * Only someone who may change the plugin sees an update's review.
+ */
+const PluginSettingsKeptSchema = Schema.optional(
+  Schema.Array(
+    Schema.Struct({
+      key: Schema.String,
+      label: Schema.String,
+      value: Schema.String,
+    }),
+  ),
+);
+
+/**
+ * Settings with a value today that the update leaves empty and cannot
+ * keep, because the new type refuses the value: each needs a value after
+ * updating. Each with what it reads today, when that is text, a number, or
+ * a switch. Example: `{ key: "limit", label: "Limit", previous: "3" }` when
+ * a number setting becomes text with no default.
+ */
+const PluginSettingsLosingValuesSchema = Schema.optional(
+  Schema.Array(
+    Schema.Struct({
+      key: Schema.String,
+      label: Schema.String,
+      previous: Schema.optional(Schema.String),
+    }),
+  ),
+);
+
 export const PluginProposalDataSchema = Schema.Struct({
   id: Schema.String,
   change: Schema.Literals(["new", "update"]),
@@ -174,6 +209,12 @@ export const PluginProposalDataSchema = Schema.Struct({
       }),
     ),
   ),
+  /**
+   * An update only: what it does to the install's settings, as the update
+   * review lists them, read when the proposal is listed.
+   */
+  settingsKept: PluginSettingsKeptSchema,
+  settingsLosingValues: PluginSettingsLosingValuesSchema,
   /** An update only: what it changes, as the update review shows it. */
   permissions: Schema.optional(
     Schema.Struct({
@@ -301,6 +342,8 @@ export const PluginBundleUpdatePreviewDataSchema = Schema.Struct({
     widens: Schema.Boolean,
     changes: Schema.Array(PluginPermissionChangeSchema),
   }),
+  settingsKept: PluginSettingsKeptSchema,
+  settingsLosingValues: PluginSettingsLosingValuesSchema,
   skills: Schema.Array(
     Schema.Struct({ name: Schema.String, change: PluginBundleChangeSchema }),
   ),

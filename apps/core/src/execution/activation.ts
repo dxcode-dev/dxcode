@@ -99,11 +99,7 @@ import {
   ownerActivationSettings,
   readOwnerActivationSettings,
 } from "./guest/workspace-route.js";
-import {
-  noOrbBilling,
-  type OrbBillingPolicy,
-  withOrbBilling,
-} from "./orb-billing.js";
+import { type OrbBillingPolicy, withOrbBilling } from "./orb-billing.js";
 import {
   rescueUnsavedWork,
   restoreUnsavedWork,
@@ -920,8 +916,12 @@ export interface ExecutionActivationHooks {
     readonly handle: ExecutionWorkspaceHandle;
     readonly firstPreparation: boolean;
   }) => Promise<void>;
-  /** Admits and meters every Orb start; `noOrbBilling` by default. */
-  readonly orbBilling?: OrbBillingPolicy;
+  /**
+   * Admits and meters every Orb start, and ends a released Orb's time.
+   * Required, so a caller that forgets it fails to compile instead of
+   * billing nothing; public dx passes `noOrbBilling`.
+   */
+  readonly orbBilling: OrbBillingPolicy;
 }
 
 type DaemonInstallationStage = "release" | "workspace" | "source" | "guest";
@@ -961,7 +961,7 @@ export const makeExecutionActivation = (
     admitDaemon: (threadId: string) =>
       admitDaemonActivation(deployment, threadId),
     released: async (threadId: ThreadId) => {
-      await hooks.orbBilling?.orbStopped?.(threadId).catch((error: unknown) => {
+      await hooks.orbBilling.orbStopped?.(threadId).catch((error: unknown) => {
         executionWorkspaceLogger.warn(
           "A released Orb's time could not be ended.",
           {
@@ -980,10 +980,7 @@ const activationFor =
     deployment: ExecutionActivationDeployment,
   ) =>
   (unbilledProvider: ExecutionProvider): ExecutionActivation => {
-    const provider = withOrbBilling(
-      unbilledProvider,
-      hooks.orbBilling ?? noOrbBilling,
-    );
+    const provider = withOrbBilling(unbilledProvider, hooks.orbBilling);
     const open = async (
       context: ExecutionContext,
       { id }: SandboxRequest,
@@ -1456,7 +1453,7 @@ const activationFor =
         // it. Their own setup failing (a pre-clone script, a full disk, a
         // revoked source) or a billing refusal is theirs.
         if (!personCaused(cause))
-          await (hooks.orbBilling ?? noOrbBilling)
+          await hooks.orbBilling
             .startFailed?.(
               {
                 threadId,

@@ -26,18 +26,30 @@ export const appSettingsTab = (app: Pick<AppEntry, "settings">): AppPageTab =>
     ? { id: "about", title: "About", kind: "about" }
     : { id: "settings", title: "Settings", kind: "settings" };
 
-/** Every tab, in order. A view named like dx's tab comes first and wins. */
+/** The ids of dx's own tabs, which no plugin view takes. */
+const dxTabIds: ReadonlySet<string> = new Set(["settings", "about"]);
+
+/**
+ * The plugin's own tabs: each one but a view whose id is dx's tab's, which
+ * dx's tab replaces, so `/launcher/<install>/settings` is always dx's.
+ *
+ * Example: views `dashboard` and `settings` → only `dashboard`.
+ */
+const pluginTabs = (app: Pick<AppEntry, "tabs">): ReadonlyArray<AppTab> =>
+  app.tabs.filter((tab) => !dxTabIds.has(tab.id));
+
+/** Every tab, in order; dx's Settings or About last, and it wins its id. */
 export const appPageTabs = (
   app: Pick<AppEntry, "tabs" | "settings">,
-): ReadonlyArray<AppPageTab> => [...app.tabs, appSettingsTab(app)];
+): ReadonlyArray<AppPageTab> => [...pluginTabs(app), appSettingsTab(app)];
 
 /** Whether the page shows a tab bar: only when it has a tab besides dx's. */
 export const appShowsTabBar = (app: Pick<AppEntry, "tabs">) =>
-  app.tabs.length > 0;
+  pluginTabs(app).length > 0;
 
 /** The tab an app opens on: its first view, else Settings or About. */
 export const appLandingTab = (app: Pick<AppEntry, "tabs" | "settings">) =>
-  app.tabs[0]?.id ?? appSettingsTab(app).id;
+  pluginTabs(app)[0]?.id ?? appSettingsTab(app).id;
 
 /** The tab at `id`, or undefined when the app has none by that id. */
 export const appPageTab = (
@@ -66,6 +78,8 @@ export const appForPluginAddress = (
   if (app === undefined) return undefined;
   return {
     installId: app.installId,
-    tab: app.tabs.some((tab) => tab.id === view) ? view : appLandingTab(app),
+    tab: pluginTabs(app).some((tab) => tab.id === view)
+      ? view
+      : appLandingTab(app),
   };
 };

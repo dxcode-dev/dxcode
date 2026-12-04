@@ -1,0 +1,71 @@
+@layer theme, base, components, utilities;
+@import "./tokens.css";
+
+/* dx's app tile: see app-tile.tsx. */
+@layer components {
+  .dx-app-tile-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
+    gap: var(--space-3);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .dx-app-tile {
+    display: grid;
+    justify-items: center;
+    align-content: start;
+    gap: var(--space-1-5);
+    min-width: 0;
+    padding: var(--space-4) var(--space-3);
+    color: var(--foreground);
+    text-align: center;
+    text-decoration: none;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--background);
+  }
+  a.dx-app-tile,
+  button.dx-app-tile {
+    cursor: pointer;
+    transition: background-color var(--duration-fast);
+  }
+  a.dx-app-tile:hover,
+  button.dx-app-tile:hover {
+    background: var(--accent);
+  }
+  .dx-app-tile:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+  .dx-app-tile-icon {
+    display: grid;
+    place-items: center;
+    margin-bottom: var(--space-1);
+  }
+  .dx-app-tile-title {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: center;
+    gap: var(--space-1);
+    min-width: 0;
+    max-width: 100%;
+    font-size: var(--text-md);
+    line-height: var(--leading-snug);
+  }
+  .dx-app-tile-title > strong {
+    overflow: hidden;
+    font-weight: var(--weight-semibold);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .dx-app-tile-subtitle {
+    overflow: hidden;
+    max-width: 100%;
+    color: var(--muted-foreground);
+    font-size: var(--text-sm);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}

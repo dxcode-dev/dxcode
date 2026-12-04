@@ -24,10 +24,12 @@ export const responseActor = (
 };
 
 /**
- * Whether a response may use the owner's own authority: it acts for the
- * owner (`responseActor`) and no schedule or subscription firing delivered
- * any of its messages (`byAutomation`). An owner's automation acts for the
- * owner, so what it sets up is theirs, but its words may come from outside
+ * Whether a response may use the owner's own authority: the owner asked
+ * for it themselves (`soleAuthor` is the owner), so no schedule or
+ * subscription firing delivered any of its messages (`byAutomation`) and no
+ * other Thread relayed one (`relayed`: a hop never carries the owner's own
+ * authority). An owner's automation acts for the owner, so what it sets up
+ * is theirs, but its words may come from outside
  * (an outsider's issue an `issue-opened` subscription delivers), so it
  * never gets what only the owner's own message gets: manage_dx applying at
  * once, adding a Thread to a Space, or searching beyond a shared family.
@@ -35,5 +37,28 @@ export const responseActor = (
 export const actsAsOwner = (
   ownerUserId: string,
   authors: ResponseAuthors,
-): boolean =>
-  responseActor(ownerUserId, authors) === ownerUserId && !authors.byAutomation;
+): boolean => soleAuthor(authors) === ownerUserId;
+
+/**
+ * The one person who asked for this themselves: who wrote every word a
+ * response read, with no schedule or subscription firing delivering any of
+ * them (`byAutomation`) and no other Thread relaying one (`relayed`);
+ * undefined otherwise. Only that person may lend the response their own
+ * standing: their role over a plugin's install (`ctx.caller.role`), and for
+ * the owner, the owner's own authority (`actsAsOwner` is this predicate
+ * compared with the owner). `responseActor` names who the response acts for
+ * even when others' words joined; this asks the stricter question. Example:
+ * Cara (workspace admin) writes in Ben's shared Thread, and Ben's message or
+ * a plugin's post joins the same response: `[cara, ben]` and
+ * `[cara, undefined]` give undefined, so the plugin reads `member`; `[cara]`
+ * alone gives Cara. A coordinator relaying Cara's request to a child gives
+ * undefined there too: the child acts for Cara, but she did not write its
+ * words.
+ */
+export const soleAuthor = (authors: ResponseAuthors): UserId | undefined => {
+  if (authors.byAutomation || authors.relayed) return undefined;
+  const [first] = authors;
+  return first !== undefined && authors.every((id) => id === first)
+    ? first
+    : undefined;
+};

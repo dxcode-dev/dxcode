@@ -401,6 +401,10 @@ describe("views described as data", () => {
             show: ["page", "panel"],
           },
           { id: "broken", title: "Broken", file: "views/broken.json" },
+          // dx's own ids: its Settings and About tabs, and the web app.
+          { id: "settings", title: "Setup", file: "views/dashboard.json" },
+          { id: "about", title: "About", file: "views/dashboard.json" },
+          { id: "app", title: "App", file: "views/dashboard.json" },
         ],
         [{ name: "views/broken.json", content: JSON.stringify(broken) }],
       ),
@@ -408,6 +412,15 @@ describe("views described as data", () => {
     const views = bundle.manifest.code?.dataViews ?? [];
     expect(views.map(({ id, show }) => ({ id, show }))).toEqual([
       { id: "dashboard", show: ["page", "panel"] },
+    ]);
+    expect(
+      bundle.manifest.skipped
+        .filter(({ path }) => /views\[[234]\]$/.test(path))
+        .map(({ reason }) => reason),
+    ).toEqual([
+      "This view is left out. The id settings is taken by dx's Settings tab on the plugin's app; give the view another id.",
+      "This view is left out. The id about is taken by dx's About tab on the plugin's app; give the view another id.",
+      "This view is left out. The id app is taken by a plugin's own web app; give the view another id.",
     ]);
     const skipped = bundle.manifest.skipped.filter(
       ({ path }) => path.endsWith("views[1]") || path === "views/broken.json",
@@ -635,6 +648,106 @@ describe("views described as data", () => {
     const rows = (await audit("teamwatch")).results;
     expect(JSON.parse(rows[0]?.detail_json ?? "{}")).toMatchObject({
       actorUserId: shared.member.userId,
+    });
+  });
+
+  it("runs a settings-only view's action only for someone who may change the install's settings", async () => {
+    const shared = await sharedThread();
+    const settingsOnly = (name: string) =>
+      files(name, [
+        {
+          id: "dashboard",
+          title: "Setup",
+          file: "views/dashboard.json",
+          show: ["settings"],
+        },
+      ]);
+    const click = (
+      who: { readonly call: typeof shared.owner.call },
+      path: string,
+    ) =>
+      who.call(path, {
+        method: "POST",
+        body: JSON.stringify({ fn: "search", args: { query: "db" } }),
+      });
+    const refused = async (response: Response) => {
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({
+        data: { code: "PLUGIN_VIEW_SETTINGS_FORBIDDEN" },
+      });
+    };
+
+    // A workspace install: the workspace's owner and an `admin` run it; a
+    // member is refused, from the app page and from the Thread alike.
+    await install(
+      { scope: "workspace", id: shared.workspaceId },
+      shared.owner.userId,
+      settingsOnly("teamsetup"),
+    );
+    const page = "/v1/plugins/views/teamsetup/data/dashboard/call";
+    const admin = await data<{ value: { caller: string } }>(
+      await click(shared.owner, page),
+    );
+    expect(admin.value.caller).toBe(shared.owner.userId);
+    const workspaceAdmin = await signUp();
+    await env.DB.prepare(
+      "INSERT INTO member (id, organizationId, userId, role, createdAt) VALUES (?, ?, ?, 'admin', 1)",
+    )
+      .bind(
+        `${shared.workspaceId}-3`,
+        shared.workspaceId,
+        workspaceAdmin.userId,
+      )
+      .run();
+    const byAdmin = await data<{ value: { caller: string } }>(
+      await click(workspaceAdmin, page),
+    );
+    expect(byAdmin.value.caller).toBe(workspaceAdmin.userId);
+    await refused(await click(shared.member, page));
+    await refused(
+      await click(
+        shared.member,
+        `/v1/threads/${shared.threadId}/plugin-ui/views/teamsetup/dashboard/call`,
+      ),
+    );
+    // The same member may still read the settings-only view's state; only
+    // its actions are refused.
+    const panel = await shared.member.call(
+      `/v1/threads/${shared.threadId}/plugin-ui/views/teamsetup/dashboard/state`,
+    );
+    expect(panel.status).toBe(200);
+
+    // A personal install: its owner runs it; a member of the owner's shared
+    // Thread is refused.
+    await install(
+      { scope: "personal", id: shared.owner.userId },
+      shared.owner.userId,
+      settingsOnly("ownsetup"),
+    );
+    const own = await data<{ value: { caller: string } }>(
+      await click(
+        shared.owner,
+        "/v1/plugins/views/ownsetup/data/dashboard/call",
+      ),
+    );
+    expect(own.value.caller).toBe(shared.owner.userId);
+    await refused(
+      await click(
+        shared.member,
+        `/v1/threads/${shared.threadId}/plugin-ui/views/ownsetup/dashboard/call`,
+      ),
+    );
+
+    // Each refusal is audited.
+    const rows = (await audit("teamsetup")).results;
+    expect(rows.map(({ outcome }) => outcome)).toEqual([
+      "success",
+      "success",
+      "rejected",
+      "rejected",
+    ]);
+    expect(JSON.parse(rows[2]?.detail_json ?? "{}")).toMatchObject({
+      code: "settings-forbidden",
     });
   });
 

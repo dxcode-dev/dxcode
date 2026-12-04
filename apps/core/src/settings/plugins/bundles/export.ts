@@ -71,6 +71,8 @@ export const pluginExportFiles = (input: {
   readonly packageFiles?: ReadonlyArray<ZipFile>;
   /** The icon files the manifest names, by hash, from `plugin_icon`. */
   readonly iconFiles?: ReadonlyMap<string, ExportIconFile>;
+  /** The version's `web/` files, from R2, when it declares a screen. */
+  readonly webFiles?: ReadonlyArray<ZipFile>;
 }): ReadonlyArray<ZipFile> => {
   const { bundle } = input;
   const { manifest } = bundle;
@@ -131,17 +133,30 @@ export const pluginExportFiles = (input: {
                     : { binaries: manifest.code.binaries }),
                   // A view as the manifest writes it; its file is among
                   // the code modules, where the reader stored it.
-                  ...(manifest.code.dataViews === undefined
+                  // A screen as the manifest writes it, after the data
+                  // views; its files are the web files below.
+                  ...(manifest.code.dataViews === undefined &&
+                  manifest.code.screens === undefined
                     ? {}
                     : {
-                        views: manifest.code.dataViews.map(
-                          ({ integrity: _i, bytes: _b, icon, ...view }) => ({
-                            ...view,
-                            ...(icon === undefined
-                              ? {}
-                              : { icon: icons.itemPath(icon) }),
-                          }),
-                        ),
+                        views: [
+                          ...(manifest.code.dataViews ?? []).map(
+                            ({ integrity: _i, bytes: _b, icon, ...view }) => ({
+                              ...view,
+                              ...(icon === undefined
+                                ? {}
+                                : { icon: icons.itemPath(icon) }),
+                            }),
+                          ),
+                          ...(manifest.code.screens ?? []).map(
+                            ({ icon, ...screen }) => ({
+                              ...screen,
+                              ...(icon === undefined
+                                ? {}
+                                : { icon: icons.itemPath(icon) }),
+                            }),
+                          ),
+                        ],
                       }),
                   ...(manifest.code.exports === undefined
                     ? {}
@@ -166,6 +181,9 @@ export const pluginExportFiles = (input: {
                   ...(manifest.code.subscribes === undefined
                     ? {}
                     : { subscribes: manifest.code.subscribes }),
+                  ...(manifest.code.objects === undefined
+                    ? {}
+                    : { objects: manifest.code.objects }),
                   ...(manifest.code.triggers === undefined
                     ? {}
                     : { triggers: manifest.code.triggers }),
@@ -185,6 +203,8 @@ export const pluginExportFiles = (input: {
   // dx's code layer, as it was reviewed and stored.
   for (const module of input.codeModules ?? [])
     files.push({ path: module.path, content: module.content });
+  // The screens' files, as R2 holds them under the install.
+  for (const file of input.webFiles ?? []) files.push(file);
   const skills = [...input.skills].sort((left, right) =>
     left.skill.name.localeCompare(right.skill.name),
   );

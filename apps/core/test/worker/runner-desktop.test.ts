@@ -1,4 +1,9 @@
-import { env } from "cloudflare:test";
+import {
+  env,
+  runDurableObjectAlarm,
+  runInDurableObject,
+} from "cloudflare:test";
+import { SESSION_ENDED_CLOSE_CODE } from "@dx/api";
 import {
   type ProjectId,
   ProjectRepository,
@@ -8,6 +13,7 @@ import {
 import { Effect, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import app from "../../src/app.js";
+import { sessionSocketCheckMs } from "../../src/auth/session-sockets.js";
 import type { Bindings } from "../../src/http/types.js";
 import { sha256Hex } from "../../src/runners/repository.js";
 import { project, thread } from "./fixtures.js";
@@ -29,6 +35,9 @@ import { runRepositories } from "./runtime.js";
 // - frames are not relayed both ways, text and binary are confused, or a
 //   message over one Workers message (a keyframe) is not split and joined;
 // - a close on one side does not reach the other;
+// - a viewer outlives the browser session that opened it (sign-out, or the
+//   session ended from another device), or a session's end closes another
+//   session's viewer;
 // - a Thread on an Orb changes: it still goes through THREAD_EXECUTION;
 // - the macOS permissions the runner reports are lost or malformed ones
 //   pass on;
@@ -76,7 +85,31 @@ const signUp = async (label: string) => {
     .bind(email)
     .first<string>("id");
   if (userId === null) throw new Error("Expected a user.");
-  return { cookie, userId: Schema.decodeSync(UserId)(userId) };
+  return { cookie, email, userId: Schema.decodeSync(UserId)(userId) };
+};
+
+/** Another browser session of the same person. */
+const signIn = async (email: string) => {
+  sequence += 1;
+  const response = await app.request(
+    `${appOrigin}/api/auth/sign-in/email`,
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: appOrigin,
+        "cf-connecting-ip": `198.51.100.${(sequence % 200) + 20}`,
+      },
+      body: JSON.stringify({ email, password: "runner-desktop-password-123" }),
+    },
+    bindings,
+  );
+  expect(response.status).toBe(200);
+  const cookie = response.headers
+    .get("set-cookie")
+    ?.match(/better-auth\.session_token=[^;,]+/)?.[0];
+  if (cookie === undefined) throw new Error("Expected a session cookie.");
+  return cookie;
 };
 
 const createThread = async (ownerUserId: UserId) => {
@@ -579,6 +612,114 @@ describe("A runner Thread's Desktop", () => {
     runner.socket.close(1000, "lid closed");
     await waitFor(() => lastClosed);
     expect(lastClosed).toBe(1012);
+  });
+
+  it("closes a viewer at the first session check after the browser session that opened it ends, and only that session's", async () => {
+    const owner = await signUp("session-laptop");
+    const phoneCookie = await signIn(owner.email);
+    const threadId = await createThread(owner.userId);
+    const { machineId, token } = await pinToMachine(owner.userId, threadId);
+    const runner = await connectRunner(token, () => ({ status: "running" }));
+    const holder = env.RUNNER_SESSION.get(
+      env.RUNNER_SESSION.idFromName(machineId),
+    );
+    const view = async (cookie: string) => {
+      const response = await openSocket(threadId, cookie);
+      expect(response.status).toBe(101);
+      const socket = response.webSocket as WebSocket;
+      socket.accept();
+      let closed: { code: number; reason: string } | undefined;
+      socket.addEventListener("close", (event) => {
+        closed = { code: event.code, reason: event.reason };
+      });
+      return { socket, closed: () => closed };
+    };
+    /** The close frames the runner got for a stream, decoded, in order. */
+    const closesTo = (stream: unknown) =>
+      runner.frames
+        .filter((frame) => frame.stream === stream && frame.kind === 2)
+        .map(({ payload }) => ({
+          code: new DataView(payload.buffer, payload.byteOffset).getUint16(0),
+          reason: new TextDecoder().decode(payload.subarray(2)),
+        }));
+    // The holder's next check is due within one interval of now.
+    const expectCheckDue = async () => {
+      const dueAt = await runInDurableObject(holder, (_, state) =>
+        state.storage.getAlarm(),
+      );
+      if (dueAt !== null)
+        expect(dueAt).toBeLessThanOrEqual(
+          Date.now() + sessionSocketCheckMs(env),
+        );
+    };
+    // Runs the holder's session check now instead of waiting for its alarm
+    // (session-sockets.test.ts runs other holders the same way). If the real
+    // alarm already closed the viewer, there is nothing left to run.
+    const runCheck = async (until: () => unknown) => {
+      while (until() === undefined && !(await runDurableObjectAlarm(holder)))
+        await new Promise((resolve) => setTimeout(resolve, 20));
+    };
+
+    const laptop = await view(owner.cookie);
+    const laptopStream = (await waitFor(() => runner.opens[0])).stream;
+    const phone = await view(phoneCookie);
+    const phoneStream = (await waitFor(() => runner.opens[1])).stream;
+    // Both viewers hold a session, so the holder watches them.
+    await expectCheckDue();
+
+    // The phone ends the laptop's session (a lost laptop).
+    const session = await app.request(
+      `${appOrigin}/api/auth/get-session`,
+      { headers: { cookie: owner.cookie, origin: appOrigin } },
+      bindings,
+    );
+    const laptopSession = (
+      (await session.json()) as { session: { id: string } }
+    ).session.id;
+    const ended = await app.request(
+      `${appOrigin}/v1/settings/personal/security/sessions/${laptopSession}`,
+      { method: "DELETE", headers: { cookie: phoneCookie, origin: appOrigin } },
+      bindings,
+    );
+    expect(ended.status).toBe(200);
+    await runCheck(laptop.closed);
+    expect((await waitFor(laptop.closed))?.code).toBe(SESSION_ENDED_CLOSE_CODE);
+    // The runner is told to end the laptop's stream to voxl, first of all
+    // closes on it, and the phone's stream stays open.
+    await waitFor(() => closesTo(laptopStream)[0]);
+    expect(closesTo(laptopStream)[0]).toEqual({
+      code: 1000,
+      reason: "The session ended.",
+    });
+    expect(closesTo(phoneStream)).toEqual([]);
+    expect(phone.closed()).toBeUndefined();
+    expect(phone.socket.readyState).toBe(WebSocket.OPEN);
+    // The phone's viewer still holds a session: the next check is due.
+    await expectCheckDue();
+
+    // The phone signs out: its viewer closes at the next check too.
+    const signedOut = await app.request(
+      `${appOrigin}/api/auth/sign-out`,
+      {
+        method: "POST",
+        headers: {
+          cookie: phoneCookie,
+          origin: appOrigin,
+          "content-type": "application/json",
+        },
+        body: "{}",
+      },
+      bindings,
+    );
+    expect(signedOut.status).toBe(200);
+    await runCheck(phone.closed);
+    expect((await waitFor(phone.closed))?.code).toBe(SESSION_ENDED_CLOSE_CODE);
+    await waitFor(() => closesTo(phoneStream)[0]);
+    expect(closesTo(phoneStream)[0]).toEqual({
+      code: 1000,
+      reason: "The session ended.",
+    });
+    runner.socket.close(1000, "done");
   });
 
   it("is the owner's only: a contributor of the shared Thread gets 403", async () => {

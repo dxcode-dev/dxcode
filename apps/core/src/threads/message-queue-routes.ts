@@ -18,12 +18,7 @@ import { type Context, Hono } from "hono";
 import { readBoundedJson } from "../http/bounded-body.js";
 import type { AppEnv, Bindings } from "../http/types.js";
 import { threadPersistenceLogger } from "../logging.js";
-import { restoreChatAuthors } from "../thread-sharing/pending-chat-authors.js";
-import type {
-  QueuedThreadMessage,
-  ReplaceThreadMessageResult,
-  WithdrawThreadMessageResult,
-} from "./agent-routes.js";
+import type { ReplaceThreadMessageResult } from "./agent-routes.js";
 import { sha256Hex } from "./agent-tools.js";
 import {
   type MessageEditAgent,
@@ -36,6 +31,7 @@ import {
   markThreadRewound,
   unmarkThreadRewound,
 } from "./message-rewind-flag.js";
+import { dropQueued } from "./queue-drop.js";
 
 const decodeThreadId = Schema.decodeUnknownOption(ThreadId);
 const decodeEdit = Schema.decodeUnknownOption(
@@ -107,16 +103,6 @@ const refuseRead = (context: Context<AppEnv>, entryId: string) =>
 /** The Thread's agent, as the queue routes drive it. */
 export interface MessageQueueAgent extends MessageEditAgent {
   /**
-   * Flue's withdraw: settles a submission only while it is still queued
-   * with `expectBody`.
-   */
-  readonly withdraw: (
-    threadId: string,
-    submissionId: string,
-    expectBody: string,
-    env: Bindings,
-  ) => Promise<WithdrawThreadMessageResult>;
-  /**
    * Flue's replace: rewrites a queued submission's text in place, only
    * while it is still queued with `expectBody`.
    */
@@ -127,11 +113,6 @@ export interface MessageQueueAgent extends MessageEditAgent {
     body: string,
     env: Bindings,
   ) => Promise<ReplaceThreadMessageResult>;
-  /** The Thread's queued messages, author tags included. */
-  readonly queued: (
-    threadId: string,
-    env: Bindings,
-  ) => Promise<ReadonlyArray<QueuedThreadMessage>>;
 }
 
 /** The Thread and the route's common refusals; a Response when refused. */
@@ -325,20 +306,12 @@ export const createThreadMessageQueueRoutes = (agent: MessageQueueAgent) =>
         if (own instanceof Response) return own;
         // Withdrawing changes only the queued message `own` checked the
         // sender of; otherwise it reports where the message went.
-        const withdrawn = await agent.withdraw(
-          threadId,
+        // The chat it carried was never copied: dropQueued gives it back.
+        const withdrawn = await dropQueued(agent, context.env, threadId, {
           submissionId,
-          own?.body ?? NEVER_THE_TEXT,
-          context.env,
-        );
+          expectBody: own?.body ?? NEVER_THE_TEXT,
+        });
         if (withdrawn.withdrawn) {
-          // The chat it carried was never copied: it waits again.
-          if (own !== undefined && context.env.DB !== undefined)
-            await restoreChatAuthors(
-              context.env.DB,
-              threadId,
-              parseMessageAuthor(own.body).chatAuthors ?? [],
-            );
           return context.json(
             Schema.encodeUnknownSync(DeleteThreadMessageResponseSchema)({
               status: "success",

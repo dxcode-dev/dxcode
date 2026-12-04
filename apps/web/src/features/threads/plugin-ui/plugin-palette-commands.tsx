@@ -1,11 +1,10 @@
+import { appLandingTab } from "@dx/client";
 import type { ThreadId } from "@dx/domain";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { PluginIcon } from "../../../shared/ui/plugin-icon.js";
-import {
-  pluginAppsQueryOptions,
-  pluginViewsCatalogQueryOptions,
-} from "../../plugins/plugin-views-queries.js";
+import { appsQueryOptions } from "../../plugins/launcher/apps-queries.js";
+import { pluginViewsCatalogQueryOptions } from "../../plugins/plugin-views-queries.js";
 import { pluginUiQueryOptions } from "../thread-queries.js";
 import { iconForItem } from "./plugin-ui-icon-lookup.js";
 import { runPluginCommand } from "./plugin-ui-mutations.js";
@@ -35,60 +34,36 @@ export function PluginPaletteCommands(props: PaletteProps) {
 }
 
 /**
- * The person's plugin views shown as pages ("Open …") and Thread types
- * ("New …"), in
- * every palette, from the views catalog.
+ * The person's apps ("Open …", to the same pages as Apps) and plugin Thread
+ * types ("New …"), in every palette.
  */
 function PluginViewCommands({ query, onRun }: PaletteProps) {
   const { data } = useQuery(pluginViewsCatalogQueryOptions());
-  const apps = useQuery(pluginAppsQueryOptions()).data;
+  const apps = useQuery(appsQueryOptions()).data;
   const navigate = useNavigate();
   const matches = (text: string) =>
     query === "" || text.toLocaleLowerCase().includes(query);
   return (
     <>
-      {(data?.dataViews ?? []).flatMap((view) =>
-        !view.show.includes("page") ||
-        !matches(`open ${view.title} ${view.pluginTitle}`) ? (
-          []
-        ) : (
-          <button
-            key={`view:${view.plugin}/${view.view}`}
-            type="button"
-            className="command-palette-item"
-            onClick={() => {
-              void navigate({
-                to: "/plugins/$name/$id/$",
-                params: { name: view.plugin, id: view.view, _splat: "" },
-              });
-              onRun();
-            }}
-          >
-            <span>
-              <strong>Open {view.title}</strong>{" "}
-              <small>{view.pluginTitle}</small>
-            </span>
-          </button>
-        ),
-      )}
       {(apps ?? []).flatMap((app) =>
-        !matches(`open ${app.title} app`) ? (
+        !matches(`open ${app.title} app ${app.workspace?.name ?? ""}`) ? (
           []
         ) : (
           <button
-            key={`app:${app.plugin}`}
+            key={`app:${app.installId}`}
             type="button"
             className="command-palette-item"
             onClick={() => {
               void navigate({
-                to: "/plugins/$name/$id/$",
-                params: { name: app.plugin, id: "app", _splat: "" },
+                to: "/launcher/$installId/$tab",
+                params: { installId: app.installId, tab: appLandingTab(app) },
               });
               onRun();
             }}
           >
             <span>
-              <strong>Open {app.title} App</strong>
+              <strong>Open {app.title}</strong>{" "}
+              <small>{app.workspace?.name ?? "Personal"}</small>
             </span>
           </button>
         ),

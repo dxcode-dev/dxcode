@@ -176,12 +176,17 @@ const toolsFor = (
   responseRequesters?: ReadonlyArray<UserId | undefined>,
   /** A schedule or subscription firing delivered one of the messages. */
   byAutomation = false,
+  /** Another Thread relayed one of the messages for a person. */
+  relayed = false,
 ) => {
   const tools = createSpaceTools(
     spaceId,
     () => ({ db: env.DB, bindings, threads: toolThreadsService }),
     submissionId,
-    responseAuthorsOf(responseRequesters ?? [requester], { byAutomation }),
+    responseAuthorsOf(responseRequesters ?? [requester], {
+      byAutomation,
+      relayed,
+    }),
   );
   return Object.fromEntries(tools.map((tool) => [tool.name, tool])) as Record<
     string,
@@ -1005,6 +1010,32 @@ describe("The Space agent's management tools", () => {
     expect(await threadRow(secret)).toMatchObject({
       parent_thread_id: spaceId,
     });
+  });
+
+  it("never gives a relayed message the owner's authority, however many hops: refused the add, and searches only the Space's family (#3094 follow-up)", async () => {
+    const spaceId = await createSpace();
+    const secret = await ordinaryThread("Roadmap private");
+    const inSpace = await ordinaryThread("Roadmap in space");
+    await call(toolsFor(spaceId, owner), "add_thread_to_space", {
+      thread: inSpace,
+    });
+    await env.DB.prepare(
+      "UPDATE threads SET last_activity_at = '2026-01-01T00:00:00.000Z', updated_at = '2026-01-01T00:00:00.000Z' WHERE id IN (?, ?)",
+    )
+      .bind(secret, inSpace)
+      .run();
+    // Another Thread relayed the owner's request (on_behalf_of the owner).
+    const relayed = toolsFor(spaceId, owner, "sub_turn", [owner], false, true);
+    await expect(
+      call(relayed, "add_thread_to_space", { thread: secret }),
+    ).rejects.toThrow(/only the space's owner can add a thread to it/i);
+    expect(await threadRow(secret)).toMatchObject({ parent_thread_id: null });
+    expect(
+      await call(relayed, "archive_threads", {
+        query: "updated_before:30d archived:false",
+        dryRun: true,
+      }),
+    ).toEqual({ dryRun: true, count: 1, sample: ["Roadmap in space"] });
   });
 
   it("archives the owner's matching threads only after a dry run", async () => {

@@ -109,6 +109,16 @@ const writeProof = (name: string, proof: unknown) => {
 
 describe("generated Flue Worker lifecycle", () => {
   it("proves the native lifecycle, authorization boundary, and product-state separation", async () => {
+    // The fixture's one owner is every lifecycle file's: another file's
+    // agent may have set these instructions already (response-actor's
+    // manage_dx), so the update names the revision it read.
+    const current = await fixtureRequest(
+      "/v1/settings/personal/agent-instructions",
+      { headers: authorization },
+    );
+    expect(current.status).toBe(200);
+    const { revision } = (await current.json<{ data: { revision: number } }>())
+      .data;
     const settingsResponse = await fixtureRequest(
       "/v1/settings/personal/agent-instructions",
       {
@@ -119,7 +129,7 @@ describe("generated Flue Worker lifecycle", () => {
         },
         body: JSON.stringify({
           instructions: PERSONAL_INSTRUCTION,
-          expectedRevision: 0,
+          expectedRevision: revision,
         }),
       },
     );

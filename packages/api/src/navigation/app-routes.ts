@@ -38,6 +38,8 @@ export const APP_ROUTE_PATHS = [
   "/workspaces",
   "/workspaces/$workspaceSlug",
   "/workspaces/$workspaceSlug/$section",
+  "/launcher",
+  "/launcher/$installId/$tab",
   "/plugins/$name/$id/$",
 ] as const;
 

@@ -693,16 +693,135 @@ const text = (label: string, content: string): DxChangeItem => ({
   format: "text",
   content,
 });
+/** An update card's item for what its new version may do. */
+const permissionChangeItem = (permissions: UpdatePermissions) =>
+  permissions.changes.length === 0
+    ? text("What changes", "It does nothing new.")
+    : text(
+        permissions.widens ? "What it newly does" : "What changes",
+        [
+          ...permissions.changes.flatMap(({ permission, added }) =>
+            added.map(
+              (value) =>
+                `New: ${pluginPermissionChangeText(permission as PluginPermission, value)}`,
+            ),
+          ),
+          ...permissions.changes.flatMap(({ permission, removed }) =>
+            removed.map(
+              (value) =>
+                `No longer: ${pluginPermissionChangeText(permission as PluginPermission, value)}`,
+            ),
+          ),
+        ].join("\n"),
+      );
+
+/** An update preview's permission diff, as the settings route returns it. */
+interface UpdatePermissions {
+  readonly widens: boolean;
+  readonly changes: ReadonlyArray<{
+    readonly permission: string;
+    readonly added: ReadonlyArray<string>;
+    readonly removed: ReadonlyArray<string>;
+  }>;
+}
+
+/**
+ * The update request's `reviewedLosingSettings`: the settings the review
+ * listed as needing a value, so the update applies only what it showed.
+ */
+const reviewedLosing = (preview: SettingsOnUpdate) => ({
+  reviewedLosingSettings: (preview.settingsLosingValues ?? [])
+    .map(({ key }) => key)
+    .join(","),
+});
+
+/** What an update's review says about the install's settings (#3121). */
+interface SettingsOnUpdate {
+  readonly settingsKept?: ReadonlyArray<{
+    readonly key: string;
+    readonly label: string;
+    readonly value: string;
+  }>;
+  readonly settingsLosingValues?: ReadonlyArray<{
+    readonly key: string;
+    readonly label: string;
+    readonly previous?: string;
+  }>;
+}
+
+/**
+ * An update card's items for the install's settings, as the update review
+ * lists them: each value kept from the previous version, in full, and each
+ * setting left needing a value. Only the Thread's owner sees a card's items.
+ * Example: "Kept from the previous version" → "AWS role: arn:aws:iam::…".
+ */
+const settingsOnUpdateItems = (preview: SettingsOnUpdate): DxChangeItem[] => [
+  ...((preview.settingsKept ?? []).length === 0
+    ? []
+    : [
+        text(
+          "Kept from the previous version",
+          [
+            "This version gives these settings no default, so updating saves the values they run with today as the install's own.",
+            ...(preview.settingsKept ?? []).map(
+              ({ label, value }) => `${label}: ${value}`,
+            ),
+          ].join("\n"),
+        ),
+      ]),
+  ...((preview.settingsLosingValues ?? []).length === 0
+    ? []
+    : [
+        text(
+          "Settings to fill in",
+          [
+            "This version can't take the values these have today, so they have none after updating. Enter each in the plugin's settings once it's updated.",
+            ...(preview.settingsLosingValues ?? []).map(
+              ({ label, previous }) =>
+                previous === undefined
+                  ? label
+                  : `${label} (today: ${previous})`,
+            ),
+          ].join("\n"),
+        ),
+      ]),
+];
+
+/**
+ * The same, for a result the agent reads, which may sit in a Thread others
+ * read: the settings by name. An update applied at once also records its
+ * card's items, kept values included; a kept value is the previous
+ * version's manifest default, which its plugin.json already shows.
+ */
+const settingsOnUpdateNote = (preview: SettingsOnUpdate) =>
+  [
+    (preview.settingsKept ?? []).length === 0
+      ? ""
+      : ` It kept ${(preview.settingsKept ?? []).map(({ key }) => key).join(", ")} from the previous version as the install's own values.`,
+    (preview.settingsLosingValues ?? []).length === 0
+      ? ""
+      : ` ${(preview.settingsLosingValues ?? []).map(({ key }) => key).join(", ")} now ${(preview.settingsLosingValues ?? []).length === 1 ? "has" : "have"} no value: the owner enters ${(preview.settingsLosingValues ?? []).length === 1 ? "it" : "them"} in the plugin's settings.`,
+  ].join("");
+
 const code = (label: string, content: string): DxChangeItem => ({
   label,
   format: "code",
   content,
 });
-const diff = (label: string, before: string, after: string) => {
+/**
+ * What a change replaces, as a diff; text too long to diff in full shows as
+ * the whole new text, so the card never covers only part of what Apply
+ * writes (`assertCardShowsAll` refuses what is still too large).
+ */
+const diff = (label: string, before: string, after: string): DxChangeItem[] => {
   const hunks = unifiedDiff(before, after);
-  return hunks === undefined
-    ? []
-    : [{ label, format: "diff" as const, content: hunks }];
+  if (hunks === undefined) return [];
+  if (hunks !== null) return [{ label, format: "diff", content: hunks }];
+  return [
+    after === ""
+      ? text(`${label} (emptied)`, "The whole text is removed.")
+      : code(`${label} (the whole new text: too long to diff)`, after),
+  ];
 };
 
 /**
@@ -1491,7 +1610,7 @@ const plugins = async (run: RunContext, input: InputData) => {
   if (op === "read" && input.zip !== undefined)
     return exportZip(run, where.base, plugin, input.zip);
   if (op === "update" && input.zip !== undefined)
-    return updateZip(run, path, plugin, input.zip);
+    return updateZip(run, input, where.label, path, plugin, input.zip);
   if (op === "read") {
     const { files, binary } = await pluginFiles(run, where.base, plugin.id);
     let budget = MAX_READ_BYTES;
@@ -1534,14 +1653,7 @@ const plugins = async (run: RunContext, input: InputData) => {
       fail(
         `plugin.json names ${String(manifest.name)}, not ${plugin.name}. Keep the name to update it.`,
       );
-    const permissions = preview.data.permissions as {
-      widens: boolean;
-      changes: ReadonlyArray<{
-        permission: string;
-        added: ReadonlyArray<string>;
-        removed: ReadonlyArray<string>;
-      }>;
-    };
+    const permissions = preview.data.permissions as UpdatePermissions;
     const fileItems: DxChangeItem[] = [];
     const old = new Map(before.files.map((file) => [file.path, file.content]));
     for (const file of files) {
@@ -1556,26 +1668,7 @@ const plugins = async (run: RunContext, input: InputData) => {
     if (fileItems.length === 0)
       return `The plugin ${name} already has exactly these files; nothing to change.`;
     const integrity = String(preview.data.integrity);
-    const permissionItem =
-      permissions.changes.length === 0
-        ? text("What changes", "It does nothing new.")
-        : text(
-            permissions.widens ? "What it newly does" : "What changes",
-            [
-              ...permissions.changes.flatMap(({ permission, added }) =>
-                added.map(
-                  (value) =>
-                    `New: ${pluginPermissionChangeText(permission as PluginPermission, value)}`,
-                ),
-              ),
-              ...permissions.changes.flatMap(({ permission, removed }) =>
-                removed.map(
-                  (value) =>
-                    `No longer: ${pluginPermissionChangeText(permission as PluginPermission, value)}`,
-                ),
-              ),
-            ].join("\n"),
-          );
+    const permissionItem = permissionChangeItem(permissions);
     return confirm(
       run,
       changePrompt(run, input, {
@@ -1584,13 +1677,14 @@ const plugins = async (run: RunContext, input: InputData) => {
         confirmLabel: "Update plugin",
         items: [
           permissionItem,
+          ...settingsOnUpdateItems(preview.data as SettingsOnUpdate),
           ...(await payerItems(run, where.base, manifest)),
           ...fileItems,
         ],
         requests: [
           {
             method: "POST",
-            path: `${path}/update${zipQuery(name, { integrity, acceptPermissions: "1" })}`,
+            path: `${path}/update${zipQuery(name, { integrity, acceptPermissions: "1", ...reviewedLosing(preview.data as SettingsOnUpdate) })}`,
             zip: toBase64(zip),
           },
         ],
@@ -1599,15 +1693,19 @@ const plugins = async (run: RunContext, input: InputData) => {
         pluginChanged(
           run,
           name,
-          `Updated the plugin ${name}. This Thread uses the new version from your next tool call, and other Threads from their next message.`,
+          `Updated the plugin ${name}.${settingsOnUpdateNote(preview.data as SettingsOnUpdate)} This Thread uses the new version from your next tool call, and other Threads from their next message.`,
         ),
       // The same code trust the owner gave at install: no new permission,
-      // and no code that reads a trigger's URL.
+      // and no code that reads a trigger's URL. A setting the update would
+      // leave with no value goes on the card, as one-click Update opens the
+      // review for it.
       appliesAtOnce(
         where.scope,
         !permissions.widens &&
           !declaresTriggers(plugin.code) &&
-          !declaresTriggers(manifest.code),
+          !declaresTriggers(manifest.code) &&
+          ((preview.data as SettingsOnUpdate).settingsLosingValues ?? [])
+            .length === 0,
       ),
     );
   }
@@ -1760,6 +1858,8 @@ const installZip = async (
 /** Updates an installed plugin from a workspace ZIP at once. */
 const updateZip = async (
   run: RunContext,
+  input: InputData,
+  scope: string,
   path: string,
   plugin: PluginItem,
   zipPath: string,
@@ -1786,12 +1886,41 @@ const updateZip = async (
   if (declaresTriggers(plugin.code) || declaresTriggers(manifest.code))
     fail(`${plugin.name} ${TRIGGERS_NEED_CARD}`);
   const integrity = String(preview.data.integrity);
-  await settings(
-    run,
-    "POST",
-    `${path}/update${zipQuery(plugin.name, { integrity, acceptPermissions: "1" })}`,
-    { zip },
-  );
+  const settingsLists = preview.data as SettingsOnUpdate;
+  const request = `${path}/update${zipQuery(plugin.name, { integrity, acceptPermissions: "1", ...reviewedLosing(settingsLists) })}`;
+  const version =
+    manifest.version === undefined ? "" : ` to ${String(manifest.version)}`;
+  const done = async () =>
+    pluginChanged(
+      run,
+      plugin.name,
+      `Updated the plugin ${plugin.name}${version} from ${zipPath} (sha256 ${await sha256(zip)}).${settingsOnUpdateNote(settingsLists)} This Thread uses the new version from your next tool call, and other Threads from their next message. Tell the owner in one line.`,
+    );
+  // A setting it would leave with no value waits on the owner's card, as
+  // the edited-files path and one-click Update do: a ZIP never empties a
+  // setting unseen.
+  if ((settingsLists.settingsLosingValues ?? []).length > 0) {
+    const hash = await sha256(zip);
+    return confirm(
+      run,
+      changePrompt(run, input, {
+        title: `Update the plugin ${plugin.displayName}${version}`,
+        scope,
+        confirmLabel: "Update plugin",
+        items: [
+          text("From", `${zipPath} (sha256 ${hash})`),
+          permissionChangeItem(preview.data.permissions as UpdatePermissions),
+          ...settingsOnUpdateItems(settingsLists),
+        ],
+        requests: [{ method: "POST", path: request, zip: toBase64(zip) }],
+      }),
+      () => {
+        noteInstalledPluginChange(run.threadId, plugin.name);
+        return `Updated the plugin ${plugin.name}${version} from ${zipPath} (sha256 ${hash}).${settingsOnUpdateNote(settingsLists)} This Thread uses the new version from your next tool call, and other Threads from their next message.`;
+      },
+    );
+  }
+  await settings(run, "POST", request, { zip });
   logger.info("manage_dx updated a plugin from a ZIP.", {
     event: "manage_dx_applied",
     mode: "zip",
@@ -1799,11 +1928,7 @@ const updateZip = async (
     topic: "plugins",
     operation: "update",
   });
-  return pluginChanged(
-    run,
-    plugin.name,
-    `Updated the plugin ${plugin.name}${manifest.version === undefined ? "" : ` to ${String(manifest.version)}`} from ${zipPath} (sha256 ${await sha256(zip)}). This Thread uses the new version from your next tool call, and other Threads from their next message. Tell the owner in one line.`,
-  );
+  return done();
 };
 
 /**

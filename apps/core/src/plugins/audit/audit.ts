@@ -133,3 +133,18 @@ export const insertPluginAudit = async (
   }
   return id;
 };
+
+/**
+ * Records one plugin action and throws when the row is not written: for an
+ * action that must not run unaudited, written before it runs (a screen's
+ * `exports.call`).
+ */
+export const insertPluginAuditOrThrow = async (
+  db: D1Database,
+  row: PluginAuditRow,
+): Promise<string> => {
+  const id = `pla_${crypto.randomUUID()}`;
+  logAudit(id, row);
+  await pluginAuditStatement(db, row, id).run();
+  return id;
+};

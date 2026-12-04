@@ -5,6 +5,7 @@ import { Schema } from "effect";
 import { Hono } from "hono";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { makeExecutionActivation } from "../../src/execution/activation.js";
+import { noOrbBilling } from "../../src/execution/orb-billing.js";
 import { errorHandler } from "../../src/http/http-errors.js";
 import { requestId } from "../../src/http/request-id.js";
 import type { AppEnv, Bindings } from "../../src/http/types.js";
@@ -297,6 +298,7 @@ describe("workspace policy routes in workerd with real D1", () => {
           recordResidentTerminalInput: vi.fn(),
           recordResidentTerminalHeartbeat: vi.fn(),
         }),
+        noOrbBilling,
         [{ providerId: "e2b", capabilities: ["execution.workspace"] }],
       ).sandboxFactory.createSandbox({ id: threadId });
 
@@ -353,7 +355,11 @@ describe("workspace policy routes in workerd with real D1", () => {
             residentDaemon: { install: vi.fn() },
           },
         },
-        makeExecutionActivation({}, activationDeployment()),
+        makeExecutionActivation(
+          { orbBilling: noOrbBilling },
+          activationDeployment(),
+        ),
+        noOrbBilling,
         [
           {
             providerId: "e2b",
@@ -427,6 +433,7 @@ describe("workspace policy routes in workerd with real D1", () => {
           recordResidentTerminalInput: vi.fn(),
           recordResidentTerminalHeartbeat: vi.fn(),
         }),
+        noOrbBilling,
         [{ providerId: "e2b", capabilities: ["execution.workspace"] }],
       );
     const recover = vi.fn(async () => ({ files: "kept" as const }));
@@ -519,6 +526,7 @@ describe("workspace policy routes in workerd with real D1", () => {
         recordResidentTerminalInput: vi.fn(),
         recordResidentTerminalHeartbeat: vi.fn(),
       }),
+      noOrbBilling,
       [{ providerId: "e2b", capabilities: ["execution.workspace"] }],
     );
 

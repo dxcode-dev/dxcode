@@ -9,6 +9,7 @@ import {
   makeBoatExecutionProvider,
 } from "../../src/execution/boat/provider.js";
 import type { DeploymentOrbs } from "../../src/execution/deployment-orbs.js";
+import { noOrbBilling } from "../../src/execution/orb-billing.js";
 import { loadRunnerProfileCatalog } from "../../src/execution/runner-profiles/catalog.js";
 import { resolveExecutionTarget } from "../../src/execution/runner-profiles/execution.js";
 import { errorHandler } from "../../src/http/http-errors.js";
@@ -343,6 +344,7 @@ describe("Boat on the deployment's own account", () => {
           recordResidentTerminalInput: async () => undefined,
           recordResidentTerminalHeartbeat: () => undefined,
         }) as unknown as ExecutionActivation,
+      noOrbBilling,
       undefined,
       undefined,
       undefined,

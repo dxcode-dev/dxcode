@@ -35,18 +35,15 @@ export const bindings = {
 } as unknown as Bindings;
 
 let installs = 0;
-export const install = async (
-  plugin: {
-    readonly name: string;
-    readonly block: Readonly<Record<string, unknown>>;
-    readonly code: string;
-    /** What people read as the plugin's name; its name when absent. */
-    readonly displayName?: string;
-  },
-  target: PluginTarget,
-  installedBy: string,
-) => {
-  installs += 1;
+type FixturePlugin = {
+  readonly name: string;
+  readonly block: Readonly<Record<string, unknown>>;
+  readonly code: string;
+  /** What people read as the plugin's name; its name when absent. */
+  readonly displayName?: string;
+};
+
+const bundleOf = async (plugin: FixturePlugin, version: string) => {
   const { permissions, ...block } = plugin.block as {
     readonly permissions?: Readonly<Record<string, unknown>>;
   };
@@ -60,7 +57,7 @@ export const install = async (
               "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
             name: plugin.name,
             displayName: plugin.displayName ?? plugin.name,
-            version: "1.0.0",
+            version,
             description: "Events test plugin.",
             extensions: {
               "dev.dxcode": {
@@ -85,6 +82,58 @@ export const install = async (
     bundle.manifest.code,
     `${plugin.name}'s code layer is on: ${JSON.stringify(bundle.manifest.skipped)}`,
   ).toBeDefined();
+  return bundle;
+};
+
+const fixtureRepository = PluginBundleRepositoryD1(env.DB, {
+  triggerSecret: undefined,
+  configKeys: undefined,
+  browserSession: true,
+});
+
+/**
+ * Moves an install to a new version of the plugin, as an update does
+ * (`insertVersion`, which raises its activation).
+ */
+export const updateTo = async (
+  pluginId: string,
+  plugin: FixturePlugin,
+  target: PluginTarget,
+  installedBy: string,
+  version: string,
+) => {
+  const bundle = await bundleOf(plugin, version);
+  const now = new Date().toISOString();
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const repository = yield* PluginBundleRepository;
+      yield* repository.insertVersion(
+        Schema.decodeUnknownSync(StoredPluginBundle)({
+          id: pluginId,
+          target,
+          name: bundle.manifest.name,
+          enabled: true,
+          version: bundle.version,
+          manifest: bundle.manifest,
+          source: { type: "zip", label: "fixture.zip" },
+          integrity: bundle.integrity,
+          installedAt: now,
+          installedByUserId: installedBy,
+          updatedAt: now,
+        }),
+        bundle.codeModules,
+      );
+    }).pipe(Effect.provide(fixtureRepository)),
+  );
+};
+
+export const install = async (
+  plugin: FixturePlugin,
+  target: PluginTarget,
+  installedBy: string,
+) => {
+  installs += 1;
+  const bundle = await bundleOf(plugin, "1.0.0");
   const id =
     `plg_00000000-0000-4000-8000-${String(700 + installs).padStart(12, "0")}` as PluginId;
   const now = "2026-12-03T12:00:00.000Z";

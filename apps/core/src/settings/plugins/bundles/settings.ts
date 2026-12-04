@@ -235,3 +235,157 @@ export const writePluginSettings = async (
   }
   if (statements.length > 0) await db.batch(statements);
 };
+
+/** A setting as the update review names it, with a value to show. */
+export interface PluginSettingOnUpdate {
+  readonly key: string;
+  readonly label: string;
+  /**
+   * Kept: the value the install keeps as its own. Needing a value: what it
+   * reads today, when that is text, a number, or a switch.
+   */
+  readonly value?: string;
+}
+
+/** What an update does to the install's settings, as its review lists it. */
+export interface PluginSettingsOnUpdate {
+  /**
+   * Settings running on the old version's default that the new version
+   * leaves with no value: the update saves that default as the install's own
+   * value, so nothing the code reads goes empty. Example: Log Watch 1.4.0 →
+   * 1.6.0 with nothing saved keeps its AWS role.
+   */
+  readonly kept: ReadonlyArray<PluginSettingOnUpdate>;
+  /**
+   * Settings with a value today that the new version leaves empty and that
+   * cannot be kept, because the new type refuses the value. Example: a
+   * number setting that becomes text with no default.
+   */
+  readonly needingValues: ReadonlyArray<PluginSettingOnUpdate>;
+}
+
+/** A row the update writes to keep a value: its key, JSON, and the row it replaces. */
+export interface PluginSettingKept {
+  readonly key: string;
+  readonly valueJson: string;
+  /** The stored JSON this replaces (one the old type refused), or none. */
+  readonly replaces: string | null;
+}
+
+/** Whether a setting's value gives the code anything: not "", {}, or none. */
+const holdsValue = (value: unknown) =>
+  value !== undefined &&
+  value !== null &&
+  (typeof value !== "string" || value.trim() !== "") &&
+  (typeof value !== "object" || Object.keys(value).length > 0);
+
+/** What `ctx.settings.get()` reads for a setting: its saved value, else its default. */
+const effectiveValue = (setting: PluginCodeSetting, saved: unknown) =>
+  saved !== undefined && pluginSettingAccepts(setting, saved)
+    ? saved
+    : pluginSettingAccepts(setting, setting.default)
+      ? setting.default
+      : undefined;
+
+const shown = (value: unknown) =>
+  typeof value === "string" ? value : JSON.stringify(value);
+
+/**
+ * What updating from `before` to `after` does to each setting, given the
+ * install's saved values: an update never empties a setting the install
+ * runs with. Per setting the new version still declares:
+ * - it reads a value today and after the update (a saved value the new type
+ *   accepts, or a default, including one changed A→B): followed as is;
+ * - its value today is the old default, nothing usable is saved, the new
+ *   version leaves it empty, and the new type accepts the old default: kept,
+ *   saved as the install's own value;
+ * - it reads a value today that the update would empty and that cannot be
+ *   kept (the new type refuses it): needing a value.
+ * A setting the new version no longer declares, or that never had a value,
+ * is neither: its code does not read it, or reads nothing today either.
+ */
+export const pluginSettingsOnUpdate = (
+  before: ReadonlyArray<PluginCodeSetting>,
+  after: ReadonlyArray<PluginCodeSetting>,
+  stored: ReadonlyMap<string, string>,
+): PluginSettingsOnUpdate & {
+  readonly rows: ReadonlyArray<PluginSettingKept>;
+} => {
+  const previous = new Map(before.map((setting) => [setting.key, setting]));
+  const kept: Array<PluginSettingOnUpdate> = [];
+  const needingValues: Array<PluginSettingOnUpdate> = [];
+  const rows: Array<PluginSettingKept> = [];
+  for (const setting of after) {
+    const old = previous.get(setting.key);
+    if (old === undefined) continue;
+    const json = stored.get(setting.key);
+    const saved =
+      json === undefined ? undefined : (JSON.parse(json) as unknown);
+    const today = effectiveValue(old, saved);
+    if (!holdsValue(today) || holdsValue(effectiveValue(setting, saved)))
+      continue;
+    const fromDefault =
+      saved === undefined || !pluginSettingAccepts(old, saved);
+    const valueJson = JSON.stringify(today);
+    // The new type's own check covers the value's size too.
+    if (fromDefault && pluginSettingAccepts(setting, today)) {
+      kept.push({
+        key: setting.key,
+        label: setting.label,
+        value: shown(today),
+      });
+      rows.push({ key: setting.key, valueJson, replaces: json ?? null });
+      continue;
+    }
+    needingValues.push({
+      key: setting.key,
+      label: setting.label,
+      ...(typeof today === "string" ||
+      typeof today === "number" ||
+      typeof today === "boolean"
+        ? { value: String(today) }
+        : {}),
+    });
+  }
+  return { kept, needingValues, rows };
+};
+
+/** The install's saved settings, as stored JSON by key. */
+export const storedPluginSettings = async (db: D1Database, pluginId: string) =>
+  new Map(
+    (
+      await db
+        .prepare(
+          "SELECT key, value_json FROM plugin_install_setting WHERE plugin_id = ?",
+        )
+        .bind(pluginId)
+        .all<{ key: string; value_json: string }>()
+    ).results.map(({ key, value_json }) => [key, value_json]),
+  );
+
+/**
+ * The statements that save each kept value as the install's own, by the
+ * person updating. A row someone saved meanwhile stays: an existing row is
+ * replaced only while it still holds what was read (`replaces`).
+ */
+export const keptSettingStatements = (
+  db: D1Database,
+  pluginId: string,
+  rows: ReadonlyArray<PluginSettingKept>,
+  at: string,
+  userId: string,
+) =>
+  rows.map(({ key, valueJson, replaces }) =>
+    db
+      .prepare(
+        `INSERT INTO plugin_install_setting
+           (plugin_id, key, value_json, updated_at, updated_by_user_id)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (plugin_id, key) DO UPDATE
+           SET value_json = excluded.value_json,
+               updated_at = excluded.updated_at,
+               updated_by_user_id = excluded.updated_by_user_id
+         WHERE plugin_install_setting.value_json = ?`,
+      )
+      .bind(pluginId, key, valueJson, at, userId, replaces),
+  );

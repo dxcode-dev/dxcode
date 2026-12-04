@@ -138,6 +138,8 @@ const run = <A>(
           configKeys,
           browserSession: true,
           installsChanged: async () => {},
+          objects: false,
+          guards: env,
         }),
       ),
     ),

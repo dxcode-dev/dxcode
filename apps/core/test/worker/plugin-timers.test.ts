@@ -541,4 +541,103 @@ describe("an install's timers", () => {
     ).toBe(true);
     expect(results[most]).toEqual({ refused: "rate_limited" });
   });
+
+  /** Sets one timer due in 2 s on a new workspace install; answers its id. */
+  const parkedSetup = async (name: string) => {
+    await seedWorkspace();
+    const plugin = { ...oncall, name };
+    const pluginId = await install(
+      plugin,
+      { scope: "workspace", id: workspace as never },
+      owner,
+    );
+    const record = await recordOf(
+      { scope: "workspace", targetId: workspace },
+      name,
+    );
+    await runPlan(record, [{ timer: "rota", at: Date.now() + 2_000 }]);
+    return pluginId;
+  };
+  /** A new active version with its manifest changed, as an update makes. */
+  const update = async (pluginId: string, path: string, value: string) => {
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO trusted_plugin_version (
+           plugin_id, version, manifest_json, grants_json, source_json,
+           integrity, trusted, trusted_at, trusted_by_user_id)
+         SELECT plugin_id, version || '-next', json_set(manifest_json, ?2, json(?3)),
+                grants_json, source_json, substr(integrity, 2) || 'f', trusted, trusted_at,
+                trusted_by_user_id
+           FROM trusted_plugin_version
+          WHERE plugin_id = ?1
+            AND version = (SELECT active_version FROM trusted_plugin WHERE id = ?1)`,
+      ).bind(pluginId, path, value),
+      env.DB.prepare(
+        "UPDATE trusted_plugin SET active_version = active_version || '-next', activation = activation + 1 WHERE id = ?1",
+      ).bind(pluginId),
+    ]);
+  };
+  const parkedReason = async (pluginId: string) => {
+    await new Promise((resolve) => setTimeout(resolve, 2_100));
+    await alarmUntil(
+      pluginId,
+      async () => (await timerAudits(pluginId)).length > 0,
+    );
+    // Two more looks add nothing.
+    await runDurableObjectAlarm(objectOf(pluginId));
+    await sweep();
+    await sweep();
+    const rows = await timerAudits(pluginId);
+    expect(rows).toHaveLength(1);
+    // The timer is still held, waiting.
+    expect(
+      (await objectOf(pluginId).listTimers(undefined)).timers.map(
+        ({ timer }) => timer,
+      ),
+    ).toEqual(["rota"]);
+    return JSON.parse(rows[0]?.detail_json ?? "{}").reason as string;
+  };
+
+  it("parks with no-timer-hook when an update drops timer.fired", async () => {
+    const pluginId = await parkedSetup("oncall-drop");
+    // The active version no longer lists the hook, as after an update.
+    await update(pluginId, "$.code.permissions.hooks", "[]");
+    expect(await parkedReason(pluginId)).toBe("no-timer-hook");
+  });
+
+  it("parks with needs-rebuild when the active version's code no longer loads", async () => {
+    const pluginId = await parkedSetup("oncall-rebuild");
+    await update(pluginId, "$.code.modules", '"not modules"');
+    expect(await parkedReason(pluginId)).toBe("needs-rebuild");
+  });
+
+  it("parks with installer-runs-own-copy when the installer runs a copy of their own", async () => {
+    const pluginId = await parkedSetup("oncall-own");
+    await env.DB.prepare(
+      "INSERT INTO workspace_policy (workspace_id, allow_personal_plugin_install_overrides, updated_at) VALUES (?1, 1, '2026-12-04T00:00:00.000Z') ON CONFLICT (workspace_id) DO UPDATE SET allow_personal_plugin_install_overrides = 1",
+    )
+      .bind(workspace)
+      .run();
+    await install(
+      { ...oncall, name: "oncall-own" },
+      { scope: "personal", id: owner as never },
+      owner,
+    );
+    expect(await parkedReason(pluginId)).toBe("installer-runs-own-copy");
+  });
+
+  it("parks with installer-left when the installer left, though they keep a copy of their own", async () => {
+    const pluginId = await parkedSetup("oncall-gone");
+    await install(
+      { ...oncall, name: "oncall-gone" },
+      { scope: "personal", id: owner as never },
+      owner,
+    );
+    await env.DB.prepare(
+      "DELETE FROM member WHERE organizationId = ?1 AND userId = ?2",
+    )
+      .bind(workspace, owner)
+      .run();
+    expect(await parkedReason(pluginId)).toBe("installer-left");
+  });
 });

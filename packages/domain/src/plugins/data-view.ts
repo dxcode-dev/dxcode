@@ -1,4 +1,4 @@
-import { PLUGIN_LIMITS } from "@dxcode/plugin-api/limits";
+import { PLUGIN_GUARDS, PLUGIN_LIMITS } from "@dxcode/plugin-api/limits";
 /**
  * A plugin view described as data: a JSON file in the plugin's package that
  * dx draws with its own UI parts. Parts read their data from paths in the
@@ -18,10 +18,30 @@ export const MAX_DATA_VIEW_BYTES = 64 * 1_024;
 /** A view's state is at most this many bytes of JSON. */
 export const MAX_DATA_VIEW_STATE_BYTES: number =
   PLUGIN_LIMITS["views.set"].stateBytes;
-/** A plugin declares at most this many views described as data. */
-export const MAX_DATA_VIEWS = 8;
+/**
+ * The most views (data views and screens together) a stored version holds:
+ * the `views.perPlugin` guard's ceiling. The real limit is the guard
+ * (default 8), which the bundle reader applies; this only bounds what a
+ * stored row decodes.
+ */
+export const PLUGIN_VIEWS_CEILING: number =
+  PLUGIN_GUARDS["views.perPlugin"].ceiling;
 /** Parts in one view, counting those inside tabs. */
 export const MAX_DATA_VIEW_PARTS = 200;
+
+/**
+ * View ids dx keeps for itself, each with what holds it: an app's own tabs
+ * in Apps (Settings, About) and a plugin's web app (`app`). Install leaves
+ * out a view that takes one, so `/launcher/<install>/settings` is always
+ * dx's.
+ *
+ * Example: a view with id `settings` is left out; one with `setup` installs.
+ */
+export const RESERVED_DATA_VIEW_IDS = {
+  settings: "dx's Settings tab on the plugin's app",
+  about: "dx's About tab on the plugin's app",
+  app: "a plugin's own web app",
+} as const satisfies Record<string, string>;
 
 // ─── Types ───────────────────────────────────────────────────────────────
 

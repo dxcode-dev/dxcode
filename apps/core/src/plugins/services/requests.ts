@@ -6,10 +6,11 @@ import {
 } from "@dx/domain";
 import {
   PLUGIN_OPERATIONS,
+  PLUGIN_REFUSAL_STATUS,
   type PluginRefusal,
   pluginOperation,
 } from "@dxcode/plugin-api";
-import { Effect, Option, Result, Schema } from "effect";
+import { Effect, type Layer, Option, Result, Schema } from "effect";
 import { loadAuthenticationRequirements } from "../../auth/requirements.js";
 import type { Bindings } from "../../http/types.js";
 import { ownerPrincipal } from "../../threads/owner-principal.js";
@@ -30,6 +31,7 @@ import { PluginRefused } from "../worker-host/refusal.js";
 import { postPluginThreadMessage } from "../worker-host/thread-access.js";
 import {
   actingUserOf,
+  loadRunningInstall,
   loadServiceInstall,
   type ServiceInstall,
 } from "./installs.js";
@@ -98,6 +100,59 @@ export const installRecord = (
 
 /** The person a service acts as: the installer of a workspace install. */
 const actingUser = actingUserOf;
+
+/**
+ * One operation a plugin's own object calls through its `DX` binding
+ * (plugins/objects/calls.ts): the install is loaded on every call, so an
+ * object of an install that is off, removed, or waiting can change only its
+ * own storage, and the call runs through Core's one dispatcher with the
+ * runtime `object` and a program's grants, as the install.
+ */
+export const handleObjectOperation = async (
+  context: {
+    readonly bindings: Bindings;
+    /** Built once where the call enters (objects/calls.ts). */
+    readonly threads: ThreadsLayer;
+    /** The install store over `bindings.DB`, built where the call enters. */
+    readonly store: Layer.Layer<PluginStore> | undefined;
+  },
+  request: {
+    readonly installId: string;
+    readonly name: unknown;
+    readonly input: unknown;
+  },
+) => {
+  const { bindings, threads, store } = context;
+  const db = bindings.DB;
+  if (db === undefined || store === undefined)
+    return {
+      refused: "unavailable",
+      message: "dx's database is unavailable.",
+    } as const;
+  const install = await loadRunningInstall(db, request.installId);
+  if (install === undefined)
+    return {
+      refused: "unavailable",
+      message:
+        "This plugin no longer runs: it was turned off, removed, or waits for something it needs.",
+    } as const;
+  const record = installRecord(install);
+  return dispatchPluginOperation(
+    {
+      runtime: "object",
+      install: record,
+      grants: programGrants(record),
+      db,
+      bindings,
+      store,
+      threads,
+      actor: { ownerUserId: actingUser(install) ?? install.targetId },
+      input: "strict",
+    },
+    request.name,
+    request.input,
+  );
+};
 
 export const handleServiceRequest = async (
   bindings: Bindings,
@@ -170,28 +225,7 @@ export const handleServiceRequest = async (
 };
 
 /** A refusal's HTTP status in the operation form. */
-const REFUSAL_STATUS: Readonly<Record<PluginRefusal, number>> = {
-  not_granted: 403,
-  wrong_context: 403,
-  no_thread: 400,
-  bad_input: 400,
-  too_large: 413,
-  limit_reached: 413,
-  rate_limited: 429,
-  busy: 429,
-  not_found: 404,
-  thread_not_found: 404,
-  read_only: 403,
-  thread_archived: 409,
-  conflict: 409,
-  denied: 403,
-  too_deep: 400,
-  timed_out: 504,
-  unavailable: 503,
-  failed: 502,
-  call_failed: 502,
-  call_ended: 410,
-};
+const REFUSAL_STATUS = PLUGIN_REFUSAL_STATUS;
 
 /**
  * How the paths answered a storage refusal before operations had refusals

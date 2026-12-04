@@ -1030,6 +1030,11 @@ export default Alchemy.Stack(
         previewPublicOrbImage(import.meta.dirname) !== undefined
           ? { DX_PREVIEW_ORB_IMAGE: previewPublicOrbImage(import.meta.dirname) }
           : {}),
+        // A plugin's own objects run only on branch previews until the PR
+        // that completes them (wiki/plugin-objects-design.md, "Build order").
+        ...(configuration.deploymentTarget === "branch"
+          ? { DX_PLUGIN_OBJECTS: "preview" }
+          : {}),
         DX_ATTACHMENT_R2_ENDPOINT: attachmentSigning.endpoint,
         ...(e2bProfiles !== undefined
           ? {

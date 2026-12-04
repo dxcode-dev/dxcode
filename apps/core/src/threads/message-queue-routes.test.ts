@@ -294,6 +294,8 @@ describe("editing a message the agent picked up meanwhile", () => {
       "queued",
       "replace",
       "rewind",
+      // Stop reads the queue first, to give its chat authors back.
+      "queued",
       "stop",
       "rewind",
       "send",
@@ -405,7 +407,14 @@ describe("deleting a message", () => {
     expect(response.status).toBe(200);
     expect((await json(response)).data).toEqual({ outcome: "rewound" });
     // Marked before the rewind, so no message slips past it unmarked.
-    expect(fixture.calls).toEqual(["mark", "rewind", "stop", "rewind"]);
+    // Stop reads the queue first, to give its chat authors back.
+    expect(fixture.calls).toEqual([
+      "mark",
+      "rewind",
+      "queued",
+      "stop",
+      "rewind",
+    ]);
     expect(fixture.rewound[0]).toMatchObject({
       entryId: "entry_direct_sub_a",
       expectText: original,

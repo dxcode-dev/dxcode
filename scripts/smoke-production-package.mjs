@@ -301,6 +301,7 @@ export const smokeProductionPackage = async (
     DX_PORTAL_DOMAIN: "",
     DX_MAIL_DOMAIN: "",
     DX_PREVIEW_ORB_IMAGE: "",
+    DX_PLUGIN_OBJECTS: "",
     DX_PUSH_VAPID_PUBLIC_KEY: "",
     DX_PUSH_VAPID_PRIVATE_KEY: "",
     DX_SOURCE_CONTROL_SCHEMA_VERSION: sourceControlSchemaVersion(migrations),

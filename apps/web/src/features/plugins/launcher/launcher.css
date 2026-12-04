@@ -1,0 +1,103 @@
+/* Apps: the launcher and an app's page (launcher-page.tsx, app-page.tsx). */
+.standard-page-content.launcher-content {
+  padding: var(--space-6);
+  overflow: auto;
+}
+.launcher-grid {
+  max-width: 1120px;
+  margin: 0 auto;
+}
+.launcher-empty {
+  margin: auto;
+}
+
+.app-page-title {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-2);
+}
+.app-page-title > strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.app-page-title > small {
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
+.standard-page-content.app-page-content {
+  display: flex;
+  padding: 0;
+  overflow: hidden;
+}
+.app-page-tabs {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.app-page-tabs > .dx-tabs-list {
+  flex: none;
+  padding: 0 var(--space-6);
+}
+.app-page-panel {
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-6);
+  overflow: auto;
+}
+.app-page-panel > * {
+  max-width: 1120px;
+  margin-right: auto;
+  margin-left: auto;
+}
+/* A plugin's own web app fills the tab. */
+.app-page-panel[data-kind="framed"] {
+  display: flex;
+  padding: 0;
+  overflow: hidden;
+}
+.app-page-panel[data-kind="framed"] > * {
+  max-width: none;
+}
+.plugin-app-frame {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+  background: var(--background);
+}
+.plugin-app-empty {
+  margin: auto;
+}
+
+.app-settings,
+.app-about {
+  display: grid;
+  gap: var(--space-4);
+  max-width: 760px;
+}
+.app-settings-note,
+.app-about-description {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--text-md);
+}
+
+@media (width < 640px) {
+  .standard-page-content.launcher-content,
+  .app-page-panel {
+    padding: var(--space-4);
+  }
+  .app-page-tabs > .dx-tabs-list {
+    padding: 0 var(--space-4);
+    overflow-x: auto;
+  }
+  .app-page-title > small {
+    display: none;
+  }
+}

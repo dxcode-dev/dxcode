@@ -37,7 +37,7 @@ import { publishRealtimeInvalidation } from "../realtime/publication.js";
 import { listenForThreadHints } from "../realtime/thread-hints.js";
 import { threadProjectReachableSql } from "../settings/members/membership-sql.js";
 import type { SourceControlShape } from "../source-control/source-control.js";
-import { responseActor } from "../spaces/agent/response-actor.js";
+import { actsAsOwner, responseActor } from "../spaces/agent/response-actor.js";
 import {
   NO_RESPONSE_AUTHORS,
   type ResponseAuthors,
@@ -466,6 +466,30 @@ export const createThreadTools = (
     return row;
   };
 
+  /**
+   * What a message this Thread sends to another carries: that it came from
+   * here, and whom this response acts for (`on_behalf_of`), so the other
+   * Thread acts for them too, hop after hop. A response that acts for
+   * nobody sends nobody. Core writes it from this response's authors; the
+   * agent cannot. Example: a member asks a shared Space's coordinator, which
+   * starts a child; the child's schedule is the member's and pauses when
+   * their access ends.
+   */
+  const relayFrom = (owner: CallingThread) => {
+    const actor = responseActor(owner.ownerUserId, responseRequesters);
+    return {
+      sourceThreadId: callingThreadId,
+      ...(actor === undefined
+        ? {}
+        : {
+            onBehalfOf: {
+              userId: actor,
+              automation: responseRequesters.byAutomation,
+            },
+          }),
+    };
+  };
+
   /** Calls the web client's routes as the Thread owner; see `ownerRequest`. */
   const ownerRequest = (
     context: ThreadToolsContext,
@@ -736,6 +760,47 @@ export const createThreadTools = (
       );
     return found;
   };
+  /**
+   * The Project a call names in `project_id` (in a Space, by ID or name),
+   * or this Thread's when it names none. In a Thread shared with the
+   * workspace, a response that does not act for the owner alone
+   * (`actsAsOwner`) reaches only this Thread's Project, whose Orb its
+   * members already reach; a child there would share the owner's other
+   * Project, with its repository, variables, and Orb, with them. Example:
+   * Bob asks in Alice's shared Thread for a child in her private Project
+   * Q; it is refused, as manage_dx refuses Q's variables (`projectFor`).
+   */
+  const namedProjectId = async (
+    context: ThreadToolsContext,
+    owner: CallingThread,
+    value: string | undefined,
+  ) => {
+    if (value === undefined) return defaultProjectId(owner);
+    if (
+      owner.sharedFamilyRoot === undefined ||
+      actsAsOwner(owner.ownerUserId, responseRequesters)
+    )
+      return space ? await projectIdOrName(context, owner, value) : value;
+    // Only this Thread's own Project, compared without looking up the
+    // owner's others, so a refusal never tells whether one exists.
+    const named = value.trim();
+    const ownName = space
+      ? await context.db
+          .prepare(
+            "SELECT name FROM projects WHERE id = ?1 AND deleted_at IS NULL",
+          )
+          .bind(owner.projectId)
+          .first<string>("name")
+      : null;
+    if (
+      named === owner.projectId ||
+      (ownName !== null && ownName.toLowerCase() === named.toLowerCase())
+    )
+      return defaultProjectId(owner);
+    throw new Error(
+      "In a Thread shared with the workspace, only the owner's own message can name another Project. Leave out project_id to use this Thread's Project, or ask the owner to send the request.",
+    );
+  };
   const shipInput = v.optional(
     v.pipe(
       v.boolean(),
@@ -846,7 +911,7 @@ export const createThreadTools = (
             v.description(
               spaceParameter(
                 "project_id",
-                "Project ID for the child Thread. Defaults to this Thread's project.",
+                "Project ID for the child Thread. Defaults to this Thread's project. In a Thread shared with the workspace, only the owner's own message can name another Project.",
               ),
             ),
           ),
@@ -907,10 +972,11 @@ export const createThreadTools = (
                 agentMode: data.agent_mode,
                 prompt: data.prompt,
                 title: data.title,
-                projectId:
-                  data.project_id === undefined
-                    ? defaultProjectId(owner)
-                    : data.project_id,
+                projectId: await namedProjectId(
+                  context,
+                  owner,
+                  data.project_id,
+                ),
                 bugReport: data.bug_report !== undefined,
                 orbChoice:
                   data.orb_provider !== undefined ||
@@ -937,12 +1003,11 @@ export const createThreadTools = (
                   data.orb_provider,
                   data.orb_size,
                 );
-          const projectId =
-            data.project_id === undefined
-              ? defaultProjectId(owner)
-              : space
-                ? await projectIdOrName(context, owner, data.project_id)
-                : data.project_id;
+          const projectId = await namedProjectId(
+            context,
+            owner,
+            data.project_id,
+          );
           // A Space's child is requested by the author of the post that
           // asked for it.
           const requestPost =
@@ -1033,7 +1098,7 @@ export const createThreadTools = (
             threads
               .open({
                 actor: ownerPrincipal(owner.ownerUserId),
-                attribution: { sourceThreadId: callingThreadId },
+                attribution: relayFrom(owner),
                 threadId,
                 parentThreadId: callingThreadId,
                 ...(projectId === undefined ? {} : { projectId }),
@@ -1138,7 +1203,7 @@ export const createThreadTools = (
                 text,
                 key,
                 // Messages this tool sends come from the calling Thread.
-                attribution: { sourceThreadId: callingThreadId },
+                attribution: relayFrom(owner),
               })
               .pipe(Effect.result),
           );
@@ -1323,12 +1388,11 @@ export const createThreadTools = (
       }),
       run: async ({ data }) =>
         withContext(async (context, owner) => {
-          const projectId =
-            data.project_id === undefined
-              ? defaultProjectId(owner)
-              : space
-                ? await projectIdOrName(context, owner, data.project_id)
-                : data.project_id;
+          const projectId = await namedProjectId(
+            context,
+            owner,
+            data.project_id,
+          );
           const query =
             projectId === undefined
               ? ""

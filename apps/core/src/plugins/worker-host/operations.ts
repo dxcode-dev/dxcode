@@ -1,5 +1,6 @@
 import {
   channelReceives,
+  declaresScreen,
   PluginOperationRefusal,
   pluginThreadGrants,
   readStatePath,
@@ -13,6 +14,7 @@ import {
   limitRefusal,
   PLUGIN_REFUSALS,
   type PluginCallGrants,
+  PLUGIN_OPERATIONS,
   type PluginOperationAudit,
   type PluginOperationInput,
   type PluginOperationName,
@@ -27,7 +29,11 @@ import type { Bindings } from "../../http/types.js";
 import type { LinkedAccounts } from "../../notifications/notifications.js";
 import { redactTriggerCapabilities } from "../../settings/triggers/direct.js";
 import type { ThreadsLayer } from "../../threads/threads.js";
-import { insertPluginAudit, type PluginAuditOutcome } from "../audit/audit.js";
+import {
+  insertPluginAudit,
+  insertPluginAuditOrThrow,
+  type PluginAuditOutcome,
+} from "../audit/audit.js";
 import {
   type AdmittedRate,
   admitInCall,
@@ -98,8 +104,11 @@ export interface OperationCall {
    * Thread's first-message delivery.
    */
   readonly waitUntil?: (promise: Promise<unknown>) => void;
-  /** The install's storage and settings, built once from the environment. */
-  readonly store: Layer.Layer<PluginStore>;
+  /**
+   * The install's storage and settings, built once from the environment;
+   * absent for a screen's call, which reaches neither (`screenGrants`).
+   */
+  readonly store?: Layer.Layer<PluginStore>;
   /** The Threads service, built once where the call entered Core. */
   readonly threads: ThreadsLayer;
   /**
@@ -187,8 +196,14 @@ const store = <A>(
     store: PluginStoreShape,
     owner: { readonly pluginId: string; readonly repository: boolean },
   ) => Effect.Effect<A, PluginStoreRefused>,
-): Promise<A> =>
-  Effect.runPromise(
+): Promise<A> => {
+  const layer = call.store;
+  if (layer === undefined)
+    throw refused(
+      "wrong_context",
+      "This call has no storage or settings: a screen reaches only its plugin's exports and views.",
+    );
+  return Effect.runPromise(
     Effect.gen(function* () {
       const plugins = yield* PluginStore;
       return yield* question(plugins, {
@@ -198,7 +213,7 @@ const store = <A>(
         Effect.map((value) => ({ value })),
         Effect.catch((error) => Effect.succeed({ refusal: error })),
       );
-    }).pipe(Effect.provide(call.store)),
+    }).pipe(Effect.provide(layer)),
   ).then((answer) => {
     if ("refusal" in answer) {
       const { refused: built } = answer.refusal;
@@ -208,6 +223,7 @@ const store = <A>(
     }
     return answer.value;
   });
+};
 
 /** The install's key-value storage, which a draft does not have. */
 const storage = <A>(
@@ -320,6 +336,36 @@ const BINDINGS: { readonly [Name in PluginOperationName]: Binding<Name> } = {
       call.install,
       state === "pending" || state === "failed" ? state : undefined,
     ),
+  "objects.call": async (call, { object, name, method, args }) =>
+    (await import("../objects/client.js")).callObject(
+      call.bindings,
+      call.db,
+      call.install,
+      {
+        object: text(object),
+        name: text(name),
+        method: text(method),
+        args,
+      },
+    ),
+  "objects.list": async (call, { object, prefix, cursor }) =>
+    (await import("../objects/client.js")).listObjects(
+      call.bindings,
+      call.db,
+      call.install,
+      {
+        object: text(object),
+        prefix: prefix === undefined ? undefined : text(prefix),
+        cursor: cursor === undefined ? undefined : text(cursor),
+      },
+    ),
+  "objects.delete": async (call, { object, name }) =>
+    (await import("../objects/client.js")).deleteObject(
+      call.bindings,
+      call.db,
+      call.install,
+      { object: text(object), name: text(name) },
+    ),
   "settings.get": (call) =>
     store(call, (plugins) =>
       plugins.settings({
@@ -399,6 +445,62 @@ const BINDINGS: { readonly [Name in PluginOperationName]: Binding<Name> } = {
     const state = stored?.state ?? null;
     const at = text(path, "");
     return at === "" ? state : (readStatePath(state, at) ?? null);
+  },
+  "exports.call": async (call, { fn, args }) => {
+    const { runViewFunction, viewFunctionOf, notExportedMessage } =
+      await import("../views/view-call.js");
+    const { install, actor } = call;
+    const name = text(fn);
+    const rowOf = (
+      outcome: PluginAuditOutcome,
+      detail: Readonly<Record<string, unknown>>,
+    ) => ({
+      pluginId: install.pluginId,
+      pluginName: install.name,
+      pluginVersion: install.version,
+      scope: install.scope,
+      ownerUserId: actor.ownerUserId,
+      ...(actor.requestId === undefined ? {} : { requestId: actor.requestId }),
+      action: PLUGIN_OPERATIONS["exports.call"].audit.action,
+      target: name.slice(0, 256),
+      outcome,
+      detail,
+    });
+    const row = (
+      outcome: PluginAuditOutcome,
+      detail: Readonly<Record<string, unknown>>,
+    ) => insertPluginAudit(call.db, rowOf(outcome, detail));
+    if (viewFunctionOf(install, name) === undefined) {
+      await row("rejected", { refusal: "not_found" });
+      throw refused("not_found", notExportedMessage(install, name));
+    }
+    // Written before the plugin runs, and the call stops when it cannot be
+    // written, so no screen's call goes unaudited.
+    await insertPluginAuditOrThrow(call.db, rowOf("success", {}));
+    const ran = await runViewFunction({
+      db: call.db,
+      bindings: call.bindings,
+      install,
+      fn: name,
+      args: args ?? {},
+      // On a page the viewer is the call's owner (data-routes.ts).
+      ownerUserId: actor.ownerUserId,
+      ...(actor.requestId === undefined ? {} : { requestId: actor.requestId }),
+      ...(call.waitUntil === undefined ? {} : { waitUntil: call.waitUntil }),
+    }).catch(async (error: unknown) => {
+      // A program's call that threw rather than answered still ends its row.
+      await row("failed", {
+        reason:
+          error instanceof Error ? error.message.slice(0, 300) : "unknown",
+      });
+      throw error;
+    });
+    if (ran.ok) return ran.value ?? null;
+    await row("failed", {
+      reason: ran.reason,
+      ...(ran.runtime === undefined ? {} : { runtime: ran.runtime }),
+    });
+    throw refused("call_failed", ran.message);
   },
   "threads.create": (call, input) => hostOf(call).createThread(input),
   "threads.open": async (call, input) => {
@@ -635,8 +737,37 @@ export const programGrants = (
     // `POST /timers/<timer>` reaches it only when its manifest lists
     // `timer.fired`, as for function code.
     timers: installed && install.code.permissions.hooks.includes("timer.fired"),
+    // Its own objects: an install that declares any. Whether the deployment
+    // runs them is the binding's to say (plugins/objects/capability.ts).
+    objects: installed && (install.code.objects ?? []).length > 0,
   };
 };
+
+/**
+ * The grants of a plugin's screen calling through
+ * `POST /v1/plugins/:installId/calls/:operation`: its own view state, and
+ * its own functions only when the active version declares a screen
+ * (wiki/plugin-screens-design.md, "How a screen calls dx"). Nothing that
+ * acts with the install's grants: whoever opens a screen can call these.
+ */
+export const screenGrants = (
+  install: PluginInstallRecord,
+): PluginCallGrants => ({
+  network: false,
+  secrets: false,
+  tools: false,
+  ai: false,
+  prompt: false,
+  notify: false,
+  quickActions: false,
+  threads: false,
+  shell: false,
+  threadRead: false,
+  threadPost: false,
+  agents: false,
+  viewState: install.scope !== "repository",
+  screens: install.scope !== "repository" && declaresScreen(install.code),
+});
 
 const isRefusal = (code: unknown): code is PluginRefusal =>
   typeof code === "string" && Object.hasOwn(PLUGIN_REFUSALS, code);

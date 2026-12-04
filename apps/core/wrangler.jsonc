@@ -87,6 +87,10 @@
         "class_name": "PluginDurableHostObject"
       },
       {
+        "name": "PLUGIN_OBJECT_HOST",
+        "class_name": "PluginObjectHost"
+      },
+      {
         "name": "RUNNER_SESSION",
         "class_name": "RunnerSessionObject"
       }
@@ -152,6 +156,10 @@
     {
       "tag": "v14-source-control-token-coordinator",
       "new_sqlite_classes": ["SourceControlTokenCoordinatorObject"]
+    },
+    {
+      "tag": "v15-plugin-object-host",
+      "new_sqlite_classes": ["PluginObjectHost"]
     }
   ]
 }

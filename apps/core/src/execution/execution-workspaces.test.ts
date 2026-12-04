@@ -14,6 +14,7 @@ import {
   githubCliWrapper,
 } from "../source-control/github/cli-wrapper.js";
 import type { WorkspaceActivity } from "./activity.js";
+import { noOrbBilling } from "./orb-billing.js";
 
 class TestWorkspaceError extends Schema.TaggedError<TestWorkspaceError>()(
   "TestWorkspaceError",
@@ -626,7 +627,7 @@ describe("read-only Orb recovery", () => {
 
     await expect(
       makeExecutionActivation(
-        {},
+        { orbBilling: noOrbBilling },
         testDeployment,
       )({ workspace: fake.workspace }).activate(context, { id: threadId }),
     ).resolves.toBeDefined();
@@ -680,7 +681,7 @@ describe("read-only Orb recovery", () => {
 
       await expect(
         makeExecutionActivation(
-          {},
+          { orbBilling: noOrbBilling },
           testDeployment,
         )({ workspace: fake.workspace }).activate(context, { id: threadId }),
       ).resolves.toBeDefined();
@@ -699,7 +700,7 @@ describe("read-only Orb recovery", () => {
 
     await expect(
       makeExecutionActivation(
-        {},
+        { orbBilling: noOrbBilling },
         testDeployment,
       )({ workspace: fake.workspace }).activate(context, { id: threadId }),
     ).resolves.toBeDefined();
@@ -727,7 +728,7 @@ describe("read-only Orb recovery", () => {
     const fake = provider([handle(true)], recover);
 
     const cause = await makeExecutionActivation(
-      {},
+      { orbBilling: noOrbBilling },
       testDeployment,
     )({ workspace: fake.workspace })
       .activate(context, { id: threadId })
@@ -756,7 +757,7 @@ describe("read-only Orb recovery", () => {
     const fake = provider([handle(true), handle(true)], recover);
 
     const cause = await makeExecutionActivation(
-      {},
+      { orbBilling: noOrbBilling },
       testDeployment,
     )({ workspace: fake.workspace })
       .activate(context, { id: threadId })
@@ -777,7 +778,7 @@ describe("read-only Orb recovery", () => {
   it("says why, without a restart, when the Orb's provider cannot restart it or the restart fails", async () => {
     const unsupported = provider([handle(true)]);
     const first = await makeExecutionActivation(
-      {},
+      { orbBilling: noOrbBilling },
       testDeployment,
     )({
       workspace: unsupported.workspace,
@@ -795,7 +796,7 @@ describe("read-only Orb recovery", () => {
       throw new Error("container object reset");
     });
     const second = await makeExecutionActivation(
-      {},
+      { orbBilling: noOrbBilling },
       testDeployment,
     )({
       workspace: failing.workspace,
@@ -896,7 +897,7 @@ describe("unresponsive Orb recovery (#1584)", () => {
       settled: false,
     };
     void makeExecutionActivation(
-      {},
+      { orbBilling: noOrbBilling },
       testDeployment,
     )({ workspace: fake.workspace })
       .activate(context, { id: threadId })
@@ -1562,7 +1563,11 @@ describe("execution workspace admission", () => {
     const workspaces = composeExecutionWorkspaces(
       mocks.workerEnv,
       executionProvidersFor(mocks.workerEnv, { waitUntil }),
-      makeExecutionActivation({ prepared }, testDeployment),
+      makeExecutionActivation(
+        { orbBilling: noOrbBilling, prepared },
+        testDeployment,
+      ),
+      noOrbBilling,
     );
 
     await expect(

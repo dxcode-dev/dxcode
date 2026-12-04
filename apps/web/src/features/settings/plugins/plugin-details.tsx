@@ -1,8 +1,10 @@
 import type { PluginBundleData, PluginBundleUpdatePreviewData } from "@dx/api";
 import { pluginRebuildReason } from "@dx/domain";
+import { Link } from "@tanstack/react-router";
 import type * as React from "react";
 import { Badge } from "../../../shared/ui/badge.js";
 import { Button } from "../../../shared/ui/button.js";
+import { buttonVariants } from "../../../shared/ui/button-variants.js";
 import {
   DialogContent,
   DialogRoot,
@@ -135,6 +137,7 @@ export function PluginDetails({
   canMutate,
   reviewTools,
   onOpen,
+  inApps,
 }: {
   readonly bundle: PluginBundleData;
   readonly target: PluginsTarget;
@@ -142,6 +145,12 @@ export function PluginDetails({
   /** The link to approve its MCP servers' tools, where that is done. */
   readonly reviewTools: React.ReactNode;
   readonly onOpen: (kind: "settings") => void;
+  /**
+   * Whether the install is in the viewer's apps (`apps.list`), so its page
+   * opens. An install that is on can still be missing: a personal copy the
+   * workspace's copy pauses does not run for them.
+   */
+  readonly inApps: boolean;
 }) {
   const rebuild = pluginRebuildReason(bundle);
   const settings = bundle.code?.settings.length ?? 0;
@@ -194,6 +203,18 @@ export function PluginDetails({
           </Button>
         </PackageBrowserSection>
       )}
+      {inApps ? (
+        <PackageBrowserSection title="App">
+          <p>Its page in Apps, opened on Settings.</p>
+          <Link
+            className={buttonVariants({ size: "xs", variant: "outline" })}
+            to="/launcher/$installId/$tab"
+            params={{ installId: bundle.id, tab: "settings" }}
+          >
+            Open in Apps
+          </Link>
+        </PackageBrowserSection>
+      ) : null}
     </>
   );
 }

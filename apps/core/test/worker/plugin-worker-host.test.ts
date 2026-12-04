@@ -1205,6 +1205,109 @@ describe("a contributor's turn", () => {
   });
 });
 
+describe("ctx.caller.role in a response (#3094's rule for who a response acts for)", () => {
+  // Ways it could fail: a response that read a second person's words, or
+  // words nobody wrote, carries the first person's role; a response nobody wrote (a schedule, an event, or a
+  // trigger with no person) calls with the owner's role; the owner's own
+  // schedule calls as the owner, though its words may come from outside;
+  // the owner's own message calls as member, so a plugin cannot keep a save
+  // to admins; a contributor in a shared Thread reads as the owner of the
+  // owner's personal install; a workspace member reads as admin.
+  const whoFiles = (name: string) => [
+    {
+      name: "plugin.json",
+      content: manifest(name, { apiVersion: 1, entry: "dev.dxcode/index.js" }),
+    },
+    {
+      name: "dev.dxcode/index.js",
+      content:
+        "export default (dx) => dx.registerTool({ name: 'who_asks', description: 'Who asks, and their role.', execute: (_input, ctx) => ctx.caller.userId + ':' + ctx.caller.role });",
+    },
+  ];
+  const asks = async (
+    thread: { readonly threadId: string; readonly userId: string },
+    authors: ReadonlyArray<UserId | undefined>,
+    byAutomation = false,
+  ) => {
+    const tool = createPluginTools(
+      pluginRuntimeForTurn(
+        await runtimeFor(thread.threadId, thread.userId),
+        responseAuthorsOf(authors, { byAutomation }),
+      ),
+      new Set(),
+      () => [],
+    ).find(({ name }) => name === "who_asks");
+    if (tool === undefined) throw new Error("Expected who_asks.");
+    return String(await call(tool, {}));
+  };
+
+  it("a workspace install: the person who asked gets their role; a response nobody wrote or a schedule delivered gets member", async () => {
+    const admin = await person();
+    const member = await person();
+    const workspaceId = `org_caller_role_${people}`;
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO organization (id, name, slug, createdAt) VALUES (?, 'Acme', ?, 1)",
+      ).bind(workspaceId, `acme-role-${people}`),
+      env.DB.prepare(
+        "INSERT INTO member (id, organizationId, userId, role, createdAt) VALUES (?, ?, ?, 'admin', 1)",
+      ).bind(`${workspaceId}-1`, workspaceId, admin.userId),
+      env.DB.prepare(
+        "INSERT INTO member (id, organizationId, userId, role, createdAt) VALUES (?, ?, ?, 'member', 1)",
+      ).bind(`${workspaceId}-2`, workspaceId, member.userId),
+    ]);
+    await install(
+      { scope: "workspace", id: workspaceId } as PluginTarget,
+      admin.userId,
+      whoFiles("com.acme.role-workspace"),
+    );
+    // The admin's own message, in the admin's Thread.
+    expect(await asks(admin, [admin.userId])).toBe(`${admin.userId}:admin`);
+    // A member's own message, in the member's Thread.
+    expect(await asks(member, [member.userId])).toBe(`${member.userId}:member`);
+    // A response nobody wrote, in the admin's Thread: an event or a trigger.
+    expect(await asks(admin, [undefined])).toBe(`${admin.userId}:member`);
+    // The admin writes alone in the member's shared Thread: the admin's role.
+    expect(await asks(member, [admin.userId])).toBe(`${admin.userId}:admin`);
+    // The member's words, or a plugin's post, join the admin's in the same
+    // response: words other than the admin's steer it, so member.
+    expect(await asks(member, [admin.userId, member.userId])).toBe(
+      `${admin.userId}:member`,
+    );
+    expect(await asks(member, [admin.userId, undefined])).toBe(
+      `${admin.userId}:member`,
+    );
+    // The admin's own schedule: it acts for the admin, never as the admin.
+    expect(await asks(admin, [admin.userId], true)).toBe(
+      `${admin.userId}:member`,
+    );
+  });
+
+  it("a personal install: its person is owner for their own message; a contributor, a response nobody wrote, and the owner's schedule get member", async () => {
+    const owner = await person();
+    const contributor = await person();
+    await install(
+      { scope: "personal", id: owner.userId } as PluginTarget,
+      owner.userId,
+      whoFiles("com.acme.role-personal"),
+    );
+    expect(await asks(owner, [owner.userId])).toBe(`${owner.userId}:owner`);
+    // A contributor's message in the owner's shared Thread, the owner's
+    // "thanks" joining it: the response acts for the contributor.
+    expect(await asks(owner, [contributor.userId, owner.userId])).toBe(
+      `${contributor.userId}:member`,
+    );
+    expect(await asks(owner, [undefined])).toBe(`${owner.userId}:member`);
+    // The owner's words beside a plugin's or another Thread's: nobody.
+    expect(await asks(owner, [owner.userId, undefined])).toBe(
+      `${owner.userId}:member`,
+    );
+    expect(await asks(owner, [owner.userId], true)).toBe(
+      `${owner.userId}:member`,
+    );
+  });
+});
+
 describe("webhook triggers on the worker host", () => {
   it("offers a trigger for code that handles trigger.received and delivers to it with no Thread", async () => {
     const { userId } = await person();

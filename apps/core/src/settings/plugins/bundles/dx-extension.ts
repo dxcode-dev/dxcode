@@ -43,9 +43,11 @@ import {
   type PluginDataViewEntry,
   PluginDirectTrigger,
   type PluginEventDeclaration,
+  type PluginObjectDeclaration,
   type PluginExport,
   type PluginHostKind,
   PluginMcpPreset,
+  type PluginScreenEntry,
   type PluginSecretSource,
   PluginService,
   PluginServiceListener,
@@ -59,16 +61,28 @@ import {
 } from "@dx/domain";
 import { DX_EVENT_EMITTER, PLUGIN_EVENT_NAMES } from "@dxcode/plugin-api";
 import { Effect, Option, Schema } from "effect";
+import {
+  guard,
+  guardHint,
+  PluginGuardBindings,
+} from "../../../plugins/guards.js";
 import { lucideIconExists } from "../../../plugins/icons/icons.js";
 import { everyMs, parseCron } from "../../../plugins/services/schedule-spec.js";
 import {
   type BundleFolder,
   isRecord,
   manifestPath,
+  reject,
   skipUnknownFields,
 } from "./bundle-reader.js";
 import { readDxDataViews } from "./dx-data-views.js";
 import { readDxEvents, readDxSubscriptions } from "./dx-events.js";
+import { readDxObjects } from "./dx-objects.js";
+import {
+  isScreenEntry,
+  type PluginWebFile,
+  readDxScreens,
+} from "./dx-screens.js";
 import { readDxCallTargets, readDxExports } from "./dx-views.js";
 import {
   type PluginIconFile,
@@ -105,6 +119,7 @@ const blockFields = new Set([
   "exports",
   "events",
   "subscribes",
+  "objects",
   "service",
   "schedules",
   "listeners",
@@ -208,11 +223,19 @@ export interface ReadPluginCode {
   readonly dataViews?: ReadonlyArray<PluginDataViewEntry>;
   /** Their files, stored with the version's files (not loaded as code). */
   readonly viewFiles?: ReadonlyArray<PluginCodeModule>;
+  /** Screens: views whose module under `web/` the plugin's code draws. */
+  readonly screens?: ReadonlyArray<PluginScreenEntry>;
+  /** The sha256 of the sorted `web/` file list, for an install. */
+  readonly webTree?: string;
+  /** Every `web/` file with its bytes, which an install puts in R2. */
+  readonly webFiles?: ReadonlyArray<PluginWebFile>;
   /** Functions other plugins may call. */
   readonly exports?: ReadonlyArray<PluginExport>;
   /** Events its code emits, and events of other plugins it hears. */
   readonly events?: ReadonlyArray<PluginEventDeclaration>;
   readonly subscribes?: ReadonlyArray<string>;
+  /** Its own objects (wiki/plugin-objects-design.md). */
+  readonly objects?: ReadonlyArray<PluginObjectDeclaration>;
   /** Direct triggers dx makes with the install. */
   readonly triggers?: ReadonlyArray<PluginDirectTrigger>;
   /** Channels it delivers dx's notifications on. */
@@ -898,6 +921,19 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
     | PluginArchivedMode
     | undefined;
   const iconAssets = yield* readItemIconAssets(folder);
+  // Data views and screens together count toward views.perPlugin. With a
+  // screen, more refuses the install; a manifest of data views only keeps
+  // today's rule, the ones past the limit left out (dx-data-views.ts), so
+  // an installed plugin's next update is not refused.
+  const mostViews = guard(yield* PluginGuardBindings, "views.perPlugin");
+  if (
+    Array.isArray(block.views) &&
+    block.views.length > mostViews &&
+    block.views.some(isScreenEntry)
+  )
+    return yield* reject(
+      `${label}.views lists ${block.views.length} views; a plugin declares at most ${mostViews.toLocaleString("en-US")} views and screens together ${guardHint("views.perPlugin")}`,
+    );
   // Views described as data: the list form of `views` (dx-data-views.ts).
   const dataViewsRead = Array.isArray(block.views)
     ? yield* readDxDataViews(
@@ -922,6 +958,37 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
       : yield* Effect.forEach(dataViewsRead.entries, (entry, index) =>
           withKnownIcon(entry, `views[${index}].icon`),
         );
+  // Screens: entries of `views` with a module under web/ (dx-screens.ts).
+  // A malformed one refuses the install, since its hosts and permissions
+  // are what the review shows.
+  const screensRead = Array.isArray(block.views)
+    ? yield* readDxScreens(
+        folder,
+        block.views,
+        label,
+        (raw, path) =>
+          readItemIcon(folder, raw, `${label}.${path}`, iconAssets.byPath),
+        dataViews.map(({ id }) => id),
+      )
+    : undefined;
+  const screens =
+    screensRead === undefined
+      ? []
+      : yield* Effect.forEach(screensRead.screens, (entry, index) =>
+          withKnownIcon(entry, `views[${index}].icon`),
+        );
+  // Each entry stored when the reader is done: a draft keeps none of its
+  // files, an install keeps them all in R2 under the install.
+  const screenFields =
+    screens.length === 0 || screensRead === undefined
+      ? {}
+      : draft || screensRead.tree === undefined
+        ? { screens }
+        : {
+            screens,
+            webTree: screensRead.tree,
+            webFiles: screensRead.files,
+          };
   const exported = readDxExports(block.exports, (path, reason) =>
     folder.skip(`${label}.${path}`, reason),
   );
@@ -946,6 +1013,17 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
   )
     return off(
       "subscribes needs code that hears the events: an entry module, or a program.",
+    );
+  // ─── Its own objects ───
+  const objects = readDxObjects(block.objects);
+  if (!objects.ok) return off(objects.reason);
+  if (objects.value.length > 0 && entry === undefined)
+    return off(
+      "objects are classes the code's entry module exports; name one.",
+    );
+  if (draft && objects.value.length > 0)
+    return off(
+      "A draft does not run objects: a draft is installed for no workspace or person. Keep the plugin to run them.",
     );
   // ─── Direct triggers ───
   const triggers = readDirectTriggers(
@@ -1011,6 +1089,7 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
       ...(dataViews.length === 0
         ? {}
         : { dataViews, viewFiles: dataViewsRead?.files ?? [] }),
+      ...screenFields,
       modules: [{ path: draftEntry, content: "" }],
       ...(archivedThreads === undefined ? {} : { archivedThreads }),
       ...(iconAssets.files.length === 0
@@ -1062,9 +1141,11 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
     ...(dataViews.length === 0
       ? {}
       : { dataViews, viewFiles: dataViewsRead?.files ?? [] }),
+    ...screenFields,
     ...(exported.value === undefined ? {} : { exports: exported.value }),
     ...(events.value.length === 0 ? {} : { events: events.value }),
     ...(subscribes.value.length === 0 ? {} : { subscribes: subscribes.value }),
+    ...(objects.value.length === 0 ? {} : { objects: objects.value }),
     ...(triggers.value.length === 0 ? {} : { triggers: triggers.value }),
     ...(channels.value.length === 0 ? {} : { channels: channels.value }),
     modules,

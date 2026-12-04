@@ -10,7 +10,8 @@ import type { PluginsTarget } from "./plugins-queries.js";
 /**
  * The row's "Update" for a plugin whose source has a newer version (plan
  * §7): a version asking for the same or fewer grants updates in one click;
- * one asking for more, or one that can't install, opens its review.
+ * one asking for more, one that can't install, or one that leaves a setting
+ * with no value, opens its review.
  */
 export function usePluginBundleQuickUpdate({
   userId,
@@ -61,7 +62,13 @@ export function usePluginBundleQuickUpdate({
       report(`${bundle.displayName} already matches its source.`);
       return;
     }
-    if (!preview.permissions.widens && preview.conflicts.length === 0) {
+    // A setting the update would leave with no value opens the review, so
+    // the person sees it; values the update only keeps don't.
+    if (
+      !preview.permissions.widens &&
+      preview.conflicts.length === 0 &&
+      (preview.settingsLosingValues ?? []).length === 0
+    ) {
       await run(
         { type: "update", pluginId: bundle.id, preview },
         `${bundle.displayName} updated.`,

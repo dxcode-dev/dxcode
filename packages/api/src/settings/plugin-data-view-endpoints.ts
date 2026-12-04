@@ -38,6 +38,14 @@ const PageViewParamsSchema = Schema.Struct({
   view: Schema.String,
 });
 
+/**
+ * Which install, when the page names one (Apps: `/launcher/<installId>`);
+ * without it the person's install of that plugin by name.
+ */
+const InstallQuerySchema = Schema.Struct({
+  installId: Schema.optional(Schema.String),
+});
+
 const ThreadViewParamsSchema = Schema.Struct({
   threadId: ThreadId,
   plugin: Schema.String,
@@ -66,6 +74,7 @@ export const GetPluginDataViewStateEndpoint = defineEndpoint({
   method: "GET",
   path: "/v1/plugins/views/:plugin/data/:view/state",
   params: PageViewParamsSchema,
+  query: InstallQuerySchema,
   success: PluginDataViewStateResponseSchema,
   refusals: viewRefusals,
 });
@@ -75,6 +84,7 @@ export const CallPluginDataViewEndpoint = defineEndpoint({
   method: "POST",
   path: "/v1/plugins/views/:plugin/data/:view/call",
   params: PageViewParamsSchema,
+  query: InstallQuerySchema,
   body: PluginDataViewCallRequestSchema,
   success: PluginDataViewCallResponseSchema,
   refusals: viewRefusals,
@@ -130,6 +140,7 @@ export const GetPluginAppUrlEndpoint = defineEndpoint({
   method: "GET",
   path: "/v1/plugins/views/:plugin/app",
   params: Schema.Struct({ plugin: Schema.String }),
+  query: InstallQuerySchema,
   success: PluginAppUrlResponseSchema,
   refusals: appRefusals,
 });

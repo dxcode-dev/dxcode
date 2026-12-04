@@ -96,6 +96,8 @@ const preSourceControlTokenCoordinatorBindingOmission =
   "SOURCE_CONTROL_TOKEN_COORDINATOR";
 // Plugins' Durable Object host.
 const prePluginDurableHostBindingOmission = "PLUGIN_DURABLE_HOST";
+// A plugin's own objects' host (#3133): stages deployed before it lack it.
+const prePluginObjectHostBindingOmission = "PLUGIN_OBJECT_HOST";
 // Stages deployed before runners lack their session object.
 const preRunnerSessionBindingOmission = "RUNNER_SESSION";
 // Plugin code's Dynamic Worker loader. Stages deployed before it, and the
@@ -171,6 +173,7 @@ const workerDurableObjectBindings = [
   ["GITHUB_TOKEN_COORDINATOR", "GitHubTokenCoordinatorObject"],
   ["ORB_PROVIDER_PREPARATION", "OrbProviderPreparationObject"],
   ["PLUGIN_DURABLE_HOST", "PluginDurableHostObject"],
+  ["PLUGIN_OBJECT_HOST", "PluginObjectHost"],
   ["PLUGIN_TRIGGER_DELIVERY", "PluginTriggerDeliveryObject"],
   ["REALTIME_HUB", "RealtimeHub"],
   ["RUNNER_SESSION", "RunnerSessionObject"],
@@ -1557,6 +1560,13 @@ const validateWorkerProps = (
           representation === "prior" ||
           allowDestroyWorkerBindingOmissions) &&
         name === prePluginDurableHostBindingOmission
+      ) &&
+      !(
+        !current &&
+        (representation === "persisted" ||
+          representation === "prior" ||
+          allowDestroyWorkerBindingOmissions) &&
+        name === prePluginObjectHostBindingOmission
       ) &&
       !(
         !current &&

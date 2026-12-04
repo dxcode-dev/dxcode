@@ -22,3 +22,16 @@ export const threadProjectReachableSql = (
   (${project}.workspace_id IS NULL AND ${project}.owner_user_id = ${threadOwnerId})
   OR (${project}.workspace_id IS NOT NULL
     AND ${activeMemberSql(`${project}.workspace_id`, threadOwnerId)}))`;
+
+/** Whether the user actively belongs to the workspace, by the rule above. */
+export const isActiveMember = async (
+  db: D1Database,
+  workspaceId: string,
+  userId: string,
+): Promise<boolean> =>
+  (
+    await db
+      .prepare(`SELECT ${activeMemberSql("?1", "?2")} AS member`)
+      .bind(workspaceId, userId)
+      .first<{ member: number }>()
+  )?.member === 1;

@@ -40,6 +40,8 @@ const logger = getLogger(["dx", "plugins", "hosts", "durable", "timers"]);
 const RETRY_ALARM_MS = 60_000;
 const ERROR_CHARS = 500;
 const INSTALL_KEY = "timers:install";
+/** What plugins/objects/usage.ts keeps here: the install's objects' usage. */
+const OBJECT_USAGE_KEY = "objects:usage";
 
 /** What `timers.set` answers, or which guard refused it. */
 export type TimerSetResult =
@@ -181,7 +183,7 @@ export class InstallTimers {
   }
 
   /**
-   * Empties the whole object when it holds no timer, as an object with no
+   * Empties the whole object when it holds no timer and nothing else, as an object with no
    * listener and no timer was emptied before timers (which also clears what
    * objects from before listeners kept); answers whether it did. With a
    * timer, nothing is deleted: only a removed install's `destroy` empties
@@ -190,6 +192,10 @@ export class InstallTimers {
    */
   async emptyIfNoTimers(): Promise<boolean> {
     if (this.hasTimers()) return false;
+    // An object holding the install's objects' usage (plugins/objects/usage.ts)
+    // keeps it; anything else, such as keys left from before listeners, goes.
+    if ((await this.#state.storage.get(OBJECT_USAGE_KEY)) !== undefined)
+      return false;
     await this.#state.storage.deleteAll();
     this.#ready = false;
     return true;
@@ -357,7 +363,12 @@ export class InstallTimers {
         await this.#arm(now, false);
         return;
       }
-      const install = await loadRunningInstall(db, installId);
+      const running = await loadRunningInstall(db, installId);
+      // An update that dropped `timer.fired` leaves nothing to hear a timer:
+      // its timers wait, as an install that does not run, with that reason.
+      const install = running?.code.permissions.hooks.includes("timer.fired")
+        ? running
+        : undefined;
       if (install === undefined) {
         // Off, waiting, or removed: overdue timers wait, the alarm looks
         // again later, and the object is marked parked so the minute sweep

@@ -1,7 +1,8 @@
 /**
  * A unified line diff for the owner's confirm card: what a change replaces,
- * with three lines of context. Text past the size the card can show is
- * diffed by its first lines only, and says so.
+ * with three lines of context. Text too long to diff in full gets no diff
+ * (null), so a card never shows only part of a change: the caller shows the
+ * whole new text instead.
  */
 
 const CONTEXT = 3;
@@ -75,23 +76,21 @@ const script = (
 };
 
 /**
- * `before` to `after` as unified diff hunks, or undefined when they are the
- * same text.
+ * `before` to `after` as unified diff hunks, undefined when they are the
+ * same text, or null when either side is over `MAX_LINES` lines and the
+ * diff would cover only part of it.
  */
-export const unifiedDiff = (before: string, after: string) => {
+export const unifiedDiff = (
+  before: string,
+  after: string,
+): string | null | undefined => {
   if (before === after) return undefined;
   const allBefore = split(before);
   const allAfter = split(after);
-  const cut =
-    allBefore.length > MAX_LINES || allAfter.length > MAX_LINES
-      ? `\n… diff of the first ${MAX_LINES} lines only`
-      : "";
-  const ops = script(
-    allBefore.slice(0, MAX_LINES),
-    allAfter.slice(0, MAX_LINES),
-  );
+  if (allBefore.length > MAX_LINES || allAfter.length > MAX_LINES) return null;
+  const ops = script(allBefore, allAfter);
   const changed = ops.flatMap((op, index) => (op.kind === " " ? [] : [index]));
-  if (changed.length === 0) return cut === "" ? undefined : cut.trim();
+  if (changed.length === 0) return undefined;
   const hunks: string[] = [];
   let start = 0;
   while (start < changed.length) {
@@ -119,5 +118,5 @@ export const unifiedDiff = (before: string, after: string) => {
     );
     start = end + 1;
   }
-  return `${hunks.join("\n")}${cut}`;
+  return hunks.join("\n");
 };

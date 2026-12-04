@@ -10,6 +10,8 @@ interface ResponseRequesters {
   readonly people: ReadonlyArray<string | null>;
   /** A schedule or subscription firing delivered one of the messages. */
   readonly byAutomation?: true;
+  /** Another Thread relayed one of the messages for a person. */
+  readonly relayed?: true;
 }
 
 /** Whose words the delivered message brings; none outside a delivery. */
@@ -17,7 +19,7 @@ const delivered = (): DeliveredAuthors => {
   try {
     return deliveryAuthors(useDelivery());
   } catch {
-    return { people: [undefined], byAutomation: false };
+    return { people: [undefined], byAutomation: false, relayed: false };
   }
 };
 
@@ -49,14 +51,17 @@ export const useResponseRequesters = (
         previous?.submissionId === submissionId ? previous : undefined;
       const next = [...new Set([...(earlier?.people ?? []), ...people])];
       const byAutomation = earlier?.byAutomation === true || now.byAutomation;
+      const relayed = earlier?.relayed === true || now.relayed;
       return earlier !== undefined &&
         next.length === earlier.people.length &&
-        (earlier.byAutomation === true) === byAutomation
+        (earlier.byAutomation === true) === byAutomation &&
+        (earlier.relayed === true) === relayed
         ? earlier
         : {
             submissionId,
             people: next,
             ...(byAutomation ? { byAutomation: true as const } : {}),
+            ...(relayed ? { relayed: true as const } : {}),
           };
     });
   });
@@ -68,6 +73,9 @@ export const useResponseRequesters = (
     [...new Set([...(earlier?.people ?? []), ...people])].map(
       (id) => (id ?? undefined) as UserId | undefined,
     ),
-    { byAutomation: earlier?.byAutomation === true || now.byAutomation },
+    {
+      byAutomation: earlier?.byAutomation === true || now.byAutomation,
+      relayed: earlier?.relayed === true || now.relayed,
+    },
   );
 };

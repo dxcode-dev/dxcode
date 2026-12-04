@@ -181,6 +181,8 @@ const commits = {
   third: "9999999999999999999999999999999999999999",
 };
 
+const ROLE = "arn:aws:iam::000000000000:role/notes";
+
 const archive = (sha: string, network: ReadonlyArray<string>) =>
   buildZip(
     [
@@ -202,6 +204,15 @@ const archive = (sha: string, network: ReadonlyArray<string>) =>
               apiVersion: 1,
               entry: "dev.dxcode/index.js",
               permissions: { events: ["agent.end"], network },
+              // 1.0.0 runs on its AWS role's default; later versions empty it.
+              settings: [
+                {
+                  key: "role",
+                  label: "AWS role",
+                  type: "string",
+                  default: sha === commits.first ? ROLE : "",
+                },
+              ],
             },
           },
         }),
@@ -487,7 +498,11 @@ describe("manage_skills plugin proposals", () => {
           { permission: "network", added: ["api.other.com"], removed: [] },
         ],
       },
+      // What approving does to the install's settings, as the update review
+      // lists it: 1.1.0 empties the role 1.0.0 runs on, so it's kept.
+      settingsKept: [{ key: "role", label: "AWS role", value: ROLE }],
     });
+    expect(proposal).not.toHaveProperty("settingsLosingValues");
 
     const rejected = await app(owner)(
       `${personal}/proposals/${update.proposal_id}/reject`,
@@ -528,6 +543,15 @@ describe("manage_skills plugin proposals", () => {
         version: "1.1.0",
       },
     ]);
+    // Approving kept the role as the install's own value.
+    expect(
+      await env.DB.prepare(
+        `SELECT setting.value_json FROM plugin_install_setting setting
+           JOIN trusted_plugin plugin ON plugin.id = setting.plugin_id
+          WHERE plugin.name = 'com.acme.notes' AND plugin.removed_at IS NULL
+            AND setting.key = 'role'`,
+      ).first<{ value_json: string }>(),
+    ).toEqual({ value_json: JSON.stringify(ROLE) });
   });
 
   it("refuses an update proposal once the installed plugin changed since the review", async () => {

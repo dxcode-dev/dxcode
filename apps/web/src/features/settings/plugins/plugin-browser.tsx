@@ -17,6 +17,7 @@ import {
 } from "../../../shared/ui/menu.js";
 import { PackageBrowser } from "../../../shared/ui/package-browser.js";
 import { PluginIcon } from "../../../shared/ui/plugin-icon.js";
+import { appsQueryOptions } from "../../plugins/launcher/apps-queries.js";
 import {
   pluginBundleExportHref,
   pluginBundleSignedExportMutationOptions,
@@ -270,6 +271,8 @@ export function PluginBrowser({
   const [removing, setRemoving] = React.useState<PluginBundleData>();
   const zipInput = React.useRef<HTMLInputElement>(null);
   const bundle = bundles.find(({ id }) => id === selectedId) ?? bundles[0];
+  // Which installs run for the viewer, so "Open in Apps" shows only for one.
+  const apps = useQuery(appsQueryOptions());
   const files = useQuery({
     ...pluginFilesQueryOptions(
       target,
@@ -380,6 +383,9 @@ export function PluginBrowser({
               canMutate={canMutate}
               reviewTools={reviewTools}
               onOpen={(kind) => setPanel({ kind, bundle })}
+              inApps={
+                apps.data?.some((app) => app.installId === bundle.id) === true
+              }
             />
           )
         }

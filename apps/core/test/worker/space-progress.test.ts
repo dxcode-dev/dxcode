@@ -8,6 +8,7 @@ import {
   ThreadRepository,
   type UserId,
 } from "@dx/domain";
+import type { FlueObservation } from "@flue/runtime";
 import { Effect, Schema } from "effect";
 import { Hono } from "hono";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -21,6 +22,7 @@ import { TEST_RUNNER_PROFILE_CATALOG } from "../../src/testing/bindings.js";
 import { makeThreadChangesRepository } from "../../src/thread-changes/repository-d1.js";
 import { publishThreadChangesResidentCandidate } from "../../src/thread-changes/resident-publisher.js";
 import { shareThreadReads } from "../../src/thread-sharing/middleware.js";
+import { recordFlueThreadActivity } from "../../src/threads/activity.js";
 import { createThreadTools } from "../../src/threads/agent-tools.js";
 import { threadRoutes } from "../../src/threads/routes.js";
 import { Threads } from "../../src/threads/threads.js";
@@ -162,6 +164,34 @@ const createSpace = async (sharing: "workspace" | "private" = "workspace") =>
       sharing,
     })
   ).body.data.space.threadId as ThreadId;
+
+/**
+ * Settles every turn the Space's threads have running, as Flue reports a
+ * turn's end. Writing the threads' status alone left their submissions
+ * working, and the next activity any of them recorded put it back.
+ */
+const finishTurns = async (spaceId: ThreadId) => {
+  const { results } = await env.DB.prepare(
+    `SELECT submission.thread_id, submission.submission_id
+       FROM thread_activity_submission AS submission
+       JOIN threads ON threads.id = submission.thread_id
+      WHERE threads.parent_thread_id = ? AND submission.state = 'working'`,
+  )
+    .bind(spaceId)
+    .all<{ thread_id: string; submission_id: string }>();
+  expect(results.length).toBeGreaterThan(0);
+  for (const { thread_id, submission_id } of results)
+    await recordFlueThreadActivity(
+      {
+        type: "submission_settled",
+        instanceId: thread_id,
+        submissionId: submission_id,
+        outcome: "completed",
+        timestamp: new Date().toISOString(),
+      } as unknown as FlueObservation,
+      { id: "fixture", agentName: "dx", env: { DB: env.DB } } as never,
+    );
+};
 
 let children = 0;
 /** A thread the Space's agent starts, through its create_thread tool. */
@@ -372,11 +402,7 @@ describe("how a Space's thread ships", () => {
     const fixer = await startChild(spaceId, "Fix coupon rounding");
     const bystander = await startChild(spaceId, "Write checkout tests");
     // Both finished their turns; a thread that runs again is open, not shipped.
-    await env.DB.prepare(
-      "UPDATE threads SET activity_status = 'idle' WHERE parent_thread_id = ?",
-    )
-      .bind(spaceId)
-      .run();
+    await finishTurns(spaceId);
     // The agent subscribes to the PR it opened, which links the thread.
     for (const [threadId, number] of [
       [fixer, 12],

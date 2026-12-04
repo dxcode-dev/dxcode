@@ -19,10 +19,7 @@ import {
   registeredDeploymentAccountInactivityMs,
   registeredDeploymentOrbs,
 } from "../../execution/deployment-orbs-registration.js";
-import {
-  noOrbBilling,
-  type OrbBillingPolicy,
-} from "../../execution/orb-billing.js";
+import type { OrbBillingPolicy } from "../../execution/orb-billing.js";
 import {
   rescueUnsavedWork,
   restoreUnsavedWork,
@@ -835,6 +832,12 @@ export const composeExecutionWorkspaces = (
   bindings: Bindings,
   providers: Readonly<Partial<Record<ExecutionProviderId, ExecutionProvider>>>,
   activation: ExecutionActivationFactory,
+  /**
+   * The deployment's Orb billing policy: the one `activation` was built with,
+   * exposed as the service's `orbBilling`. Required, so a caller that
+   * forgets it fails to compile instead of billing nothing.
+   */
+  orbBilling: OrbBillingPolicy,
   resolved: ReadonlyArray<ResolvedExecutionProvider> = resolveExecutionProviders(
     bindings,
   ),
@@ -843,7 +846,6 @@ export const composeExecutionWorkspaces = (
     providerId: ExecutionProviderId,
   ) => boolean = connectableUnlessDevelopment,
   deploymentOrbs: DeploymentOrbs = registeredDeploymentOrbs,
-  orbBilling: OrbBillingPolicy = noOrbBilling,
 ): ExecutionWorkspaces => {
   const plugin = findPlugin("execution");
   const deploymentIds = new Set(resolved.map(({ providerId }) => providerId));

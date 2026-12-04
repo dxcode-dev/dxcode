@@ -1,3 +1,4 @@
+import { Context } from "effect";
 import {
   brandGuardOverride,
   PLUGIN_GUARD_NAMES,
@@ -63,6 +64,12 @@ export const readGuardSettings = (raw: string | undefined): GuardSettings => {
         valid: false,
         problem: `DX_PLUGIN_GUARDS sets ${name} to ${JSON.stringify(value)?.slice(0, 32)}; a guard is a positive whole number.`,
       };
+    const ceiling = PLUGIN_GUARDS[name].ceiling;
+    if (ceiling !== undefined && value > ceiling)
+      return {
+        valid: false,
+        problem: `DX_PLUGIN_GUARDS sets ${name} to ${value}; it is at most ${ceiling}, the most a stored plugin version holds.`,
+      };
     overrides[name] = value;
   }
   return { valid: true, overrides };
@@ -107,3 +114,14 @@ export const guardProtects = (name: PluginGuardName) =>
  */
 export const guardHint = (name: PluginGuardName) =>
   `(the deployment's ${name}). Your operator can raise it in DX_PLUGIN_GUARDS.`;
+
+/**
+ * The deployment's guard setting, for code deep in an Effect that cannot be
+ * handed it as a parameter, such as the plugin bundle reader. The routes
+ * that install a plugin provide the Worker's bindings; anywhere else it
+ * answers every guard's default.
+ */
+export const PluginGuardBindings = Context.Reference<GuardBindings>(
+  "@dx/core/plugins/PluginGuardBindings",
+  { defaultValue: () => ({}) },
+);

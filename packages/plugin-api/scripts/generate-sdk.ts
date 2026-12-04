@@ -121,8 +121,13 @@ for (const [name, operation] of Object.entries(PLUGIN_OPERATIONS)) {
       `${name}'s limits are not PLUGIN_LIMITS["${name}"] in limits.ts.`,
     );
 }
+// `manifest` is read at install, not by a call (limits.ts).
 for (const name of Object.keys(PLUGIN_LIMITS))
-  if (!(name in PLUGIN_OPERATIONS) && !(name in PLUGIN_HOOKS))
+  if (
+    name !== "manifest" &&
+    !(name in PLUGIN_OPERATIONS) &&
+    !(name in PLUGIN_HOOKS)
+  )
     throw new Error(`limits.ts names ${name}, which is no operation or hook.`);
 
 // Every count over time is counted by Core's dispatcher: each `perMinute`

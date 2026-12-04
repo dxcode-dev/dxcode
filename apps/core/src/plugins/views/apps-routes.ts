@@ -5,11 +5,11 @@ import {
   type AppTab,
   type AppViewerRole,
 } from "@dx/api";
-import { WorkspaceRole, workspaceRoleHasPermission } from "@dx/domain";
 import { getLogger } from "@logtape/logtape";
 import { Option, Schema } from "effect";
 import { Hono } from "hono";
 import type { AppEnv } from "../../http/types.js";
+import { mayChangeInstall } from "../../settings/plugins/bundles/access.js";
 import { manifestIconSet } from "../icons/icons.js";
 import {
   type AppInstallRow,
@@ -30,24 +30,17 @@ import { decodePluginCode } from "../worker-host/worker.js";
  * - Drafts are not listed yet (build order, item 5): `draft` is false.
  *
  * Each request logs one `apps` line with its requestId.
- *
- * Not mounted yet: Apps reaches people from the pull request that completes
- * it (build order item 1's web part), which mounts this at `/v1/apps` and
- * registers `ListAppsEndpoint` in `@dx/api`'s `dxEndpoints`.
  */
 
 const logger = getLogger(["dx", "plugins", "views"]);
 
-const roleOf = (install: AppInstallRow): AppViewerRole => {
-  if (install.workspace === undefined) return "owner";
-  const role = Schema.decodeUnknownOption(WorkspaceRole)(
-    install.workspace.role,
-  );
-  return Option.isSome(role) &&
-    workspaceRoleHasPermission(role.value, "integrations:manage")
-    ? "admin"
-    : "member";
-};
+/** A personal install listed for the caller is theirs. */
+const roleOf = (install: AppInstallRow): AppViewerRole =>
+  install.workspace === undefined
+    ? "owner"
+    : mayChangeInstall({ scope: "workspace", role: install.workspace.role })
+      ? "admin"
+      : "member";
 
 const appEntry = async (
   db: D1Database,

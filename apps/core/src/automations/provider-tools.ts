@@ -495,11 +495,18 @@ export const createProviderTools = (
             data,
             readerFor,
           );
-          const by = await creator(
-            context,
-            owner,
-            `Create a ${displayName} subscription "${input.title}" (${input.kind}) on ${input.repository}.`,
-          );
+          const by = await creator(context, owner, {
+            describe: `Create a ${displayName} subscription "${input.title}" (${input.kind}) on ${input.repository}, with the values below.`,
+            fields: data,
+            makes: {
+              kind: "subscription",
+              filterKind: input.kind,
+              automatic: input.automatic,
+              instructions: input.instructions,
+              destination: input.destination,
+              threadId: input.threadId,
+            },
+          });
           const { row, existed } = await createSubscription(
             context.db,
             owner.ownerUserId,
@@ -599,11 +606,7 @@ export const createProviderTools = (
             owner,
             data.subscription_id,
           );
-          const by = await creator(
-            context,
-            owner,
-            `Change the ${displayName} subscription "${current.title}": ${JSON.stringify(data).slice(0, 400)}`,
-          );
+          const describe = `Change the ${displayName} subscription "${current.title}": each value below replaces the current one.`;
           if (data.filter_kind === undefined) {
             const configured = Object.keys(subscriptionFields).filter(
               (key) =>
@@ -614,6 +617,26 @@ export const createProviderTools = (
               throw new Error(
                 "Replacing the configuration needs filter_kind and every field it requires.",
               );
+            // Pausing (enabled false and nothing else) is stopping; a title
+            // or a resume keeps what it makes.
+            const by = await creator(
+              context,
+              owner,
+              data.enabled === false && data.title === undefined
+                ? { stops: true, describe }
+                : {
+                    describe,
+                    fields: data,
+                    makes: {
+                      kind: "subscription",
+                      filterKind: current.filter_kind,
+                      automatic: current.automatic === 1,
+                      instructions: current.instructions,
+                      destination: current.destination,
+                      threadId: current.thread_id,
+                    },
+                  },
+            );
             if (data.title !== undefined)
               await setSubscriptionTitle(context.db, current.id, data.title);
             const row =
@@ -648,6 +671,18 @@ export const createProviderTools = (
             // Threads under), not the calling Thread.
             current.thread_id,
           );
+          const by = await creator(context, owner, {
+            describe,
+            fields: data,
+            makes: {
+              kind: "subscription",
+              filterKind: input.kind,
+              automatic: input.automatic,
+              instructions: input.instructions,
+              destination: input.destination,
+              threadId: input.threadId,
+            },
+          });
           const row = await replaceSubscription(
             context.db,
             current,
@@ -671,11 +706,10 @@ export const createProviderTools = (
             owner,
             data.subscription_id,
           );
-          await creator(
-            context,
-            owner,
-            `Delete the ${displayName} subscription "${row.title}".`,
-          );
+          await creator(context, owner, {
+            stops: true,
+            describe: `Delete the ${displayName} subscription "${row.title}".`,
+          });
           return {
             output: { deleted: await deleteSubscription(context.db, row.id) },
           };

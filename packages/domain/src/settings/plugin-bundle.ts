@@ -6,14 +6,19 @@ import {
   PLUGIN_EVENT_NAMES,
 } from "@dxcode/plugin-api/events";
 import { PLUGIN_HOOK_NAMES } from "@dxcode/plugin-api/hook-names";
-import { PLUGIN_LIMITS } from "@dxcode/plugin-api/limits";
+import {
+  MAX_WEB_PATH_CHARS,
+  PLUGIN_GUARDS,
+  PLUGIN_LIMITS,
+} from "@dxcode/plugin-api/limits";
+import { PLUGIN_EXPORT_NAME } from "@dxcode/plugin-api/operation";
 import { Context, type Effect, Schema, SchemaTransformation } from "effect";
 import type { PersistenceUnavailable } from "../persistence/errors.js";
 import { Timestamp } from "../persistence/timestamp.js";
 import {
   DATA_VIEW_PLACES,
   MAX_DATA_VIEW_BYTES,
-  MAX_DATA_VIEWS,
+  PLUGIN_VIEWS_CEILING,
 } from "../plugins/data-view.js";
 import { UserId } from "../users/user-id.js";
 import { McpServerEndpoint, McpServerName } from "./mcp-server.js";
@@ -394,9 +399,102 @@ export const PluginDataViewEntry = Schema.Struct({
 
 export type PluginDataViewEntry = typeof PluginDataViewEntry.Type;
 
+/**
+ * What a screen may use in the person's browser: the closed list its frame's
+ * `allow` attribute names, `'self'` for each the screen declares and
+ * `'none'` for the rest (wiki/plugin-screens-design.md).
+ */
+export const SCREEN_PERMISSIONS = [
+  "camera",
+  "microphone",
+  "display-capture",
+  "clipboard-read",
+  "clipboard-write",
+  "fullscreen",
+] as const;
+export type ScreenPermission = (typeof SCREEN_PERMISSIONS)[number];
+
+/** Where a screen is shown: a tab always, a dock and the pop-out if declared. */
+export const SCREEN_PLACES = ["tab", "dock", "popout"] as const;
+export type ScreenPlace = (typeof SCREEN_PLACES)[number];
+
+/** How a screen's code runs; step 8 accepts only `frame`. */
+export const SCREEN_MODES = ["frame"] as const;
+
+/**
+ * A host a screen connects to from the browser, as its document's
+ * `connect-src` names it: `https://` or `wss://`, a DNS name with at least
+ * one dot (optionally `*.` before it), and an optional port. Nothing a CSP
+ * source list would read as another directive or source.
+ */
+export const ScreenConnectHost = Schema.String.check(
+  Schema.isMaxLength(256),
+  Schema.isPattern(
+    /^(?:https|wss):\/\/(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?::[0-9]{1,5})?$/,
+  ),
+);
+
+/** A path in the plugin under `web/`, such as `web/oncall.js`. */
+export const PluginWebPath = Schema.String.check(
+  Schema.isMinLength("web/".length + 1),
+  Schema.isMaxLength(MAX_WEB_PATH_CHARS),
+  Schema.isPattern(/^web\/[^/].*$/),
+);
+
+/** The sha256 of a version's sorted `web/` file list. */
+export const PluginWebTree = Schema.String.check(
+  Schema.isPattern(/^[0-9a-f]{64}$/),
+);
+
+/**
+ * A width or height in CSS pixels a screen asks for, up to the
+ * `web.minWidthMax` guard's ceiling (the guard itself is the reader's).
+ */
+const ScreenPixels = Schema.Int.check(
+  Schema.isBetween({
+    minimum: 1,
+    maximum: PLUGIN_GUARDS["web.minWidthMax"].ceiling,
+  }),
+);
+
+/**
+ * A screen: a view entry with `module` (an ES module under `web/`) instead
+ * of `file`. The plugin's own code draws it in a frame. The bundle reader
+ * fills every default, so a reader never defaults: `places` always holds
+ * `tab`, `dock` is present exactly when `places` holds `dock`, and
+ * `connect` and `allow` are lists, empty when nothing is declared.
+ */
+export const PluginScreenEntry = Schema.Struct({
+  id: PluginViewId,
+  title: PluginViewTitle,
+  icon: Schema.optional(PluginIconRef),
+  show: Schema.Array(Schema.Literal("page")).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(1),
+  ),
+  module: PluginWebPath,
+  mode: Schema.Literals(SCREEN_MODES),
+  minWidth: Schema.optional(ScreenPixels),
+  places: Schema.Array(Schema.Literals(SCREEN_PLACES)).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(SCREEN_PLACES.length),
+  ),
+  dock: Schema.optional(
+    Schema.Struct({ width: ScreenPixels, height: ScreenPixels }),
+  ),
+  connect: Schema.Array(ScreenConnectHost).check(
+    Schema.isMaxLength(PLUGIN_GUARDS["web.connectHosts"].ceiling),
+  ),
+  allow: Schema.Array(Schema.Literals(SCREEN_PERMISSIONS)).check(
+    Schema.isMaxLength(SCREEN_PERMISSIONS.length),
+  ),
+});
+
+export type PluginScreenEntry = typeof PluginScreenEntry.Type;
+
 /** A function other plugins may call with `ctx.plugins.call`. */
 export const PluginExportName = Schema.String.check(
-  Schema.isPattern(/^[a-z][A-Za-z0-9_]{0,47}$/),
+  Schema.isPattern(PLUGIN_EXPORT_NAME),
 );
 
 export const MAX_PLUGIN_EXPORTS = 16;
@@ -448,6 +546,83 @@ export const PluginExport = Schema.Record(Schema.String, Schema.Unknown).pipe(
 );
 
 export type PluginExport = typeof PluginExport.Type;
+
+/**
+ * One of a plugin's own objects (wiki/plugin-objects-design.md): a class its
+ * code exports, which dx runs as a Durable Object, one instance per name.
+ * Its name is an identifier, so an object's host name
+ * `<install>:<object>:<instance>` can never read as another's.
+ */
+export const PluginObjectName = Schema.String.check(
+  Schema.isPattern(/^[A-Za-z][A-Za-z0-9_]{0,63}$/),
+);
+
+const PluginObjectMethodName = Schema.String.check(
+  Schema.isPattern(/^[a-z][A-Za-z0-9_]{0,63}$/),
+);
+
+const methodSchemas = {
+  /** The JSON Schema its arguments fit, checked before the method runs. */
+  input: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+  /** The JSON Schema its answer fits; an answer outside it is audited. */
+  output: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+};
+
+/**
+ * A method a screen may call (`web: true`) must say whether it writes, so a
+ * method the plugin forgets to mark cannot be open to a View member: Core
+ * refuses a writing method to a read-only viewer before the class runs.
+ */
+const PluginObjectWebMethod = Schema.Struct({
+  name: PluginObjectMethodName,
+  web: Schema.Literal(true),
+  writes: Schema.Boolean,
+  ...methodSchemas,
+});
+
+/** A method only the plugin's own server code calls. */
+const PluginObjectServerMethod = Schema.Struct({
+  name: PluginObjectMethodName,
+  web: Schema.optional(Schema.Literal(false)),
+  writes: Schema.optional(Schema.Boolean),
+  ...methodSchemas,
+});
+
+export const PluginObjectMethod = Schema.Union([
+  PluginObjectWebMethod,
+  PluginObjectServerMethod,
+]);
+export type PluginObjectMethod = typeof PluginObjectMethod.Type;
+
+/**
+ * Who a person's entry reaches (wiki/plugin-objects-design.md, "Who may
+ * enter an instance"): `thread`, an instance named for a Thread the person
+ * may open and the install runs in; `install`, anyone the install runs for,
+ * into an instance server code created; `server`, no person, only the
+ * plugin's server code.
+ */
+export const PluginObjectAccess = Schema.Literals([
+  "thread",
+  "install",
+  "server",
+]);
+
+export const PluginObjectDeclaration = Schema.Struct({
+  name: PluginObjectName,
+  /** The class the code's entry module exports under this name. */
+  export: PluginObjectName,
+  access: PluginObjectAccess,
+  methods: Schema.Array(PluginObjectMethod).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(PLUGIN_LIMITS["objects.call"].methodsPerObject),
+  ),
+});
+export type PluginObjectDeclaration = typeof PluginObjectDeclaration.Type;
+
+/** A manifest's objects: at most `objects.call`'s `declared` of them. */
+export const PluginObjectDeclarations = Schema.Array(
+  PluginObjectDeclaration,
+).check(Schema.isMaxLength(PLUGIN_LIMITS["objects.call"].declared));
 
 /** An event's name, such as `alert.raised`. */
 export const PluginEventName = Schema.String.check(
@@ -803,12 +978,32 @@ const PluginBundleCodeFields = Schema.Struct({
   ),
   /** Views described as data, from the array form of `views`. */
   dataViews: Schema.optional(
-    Schema.Array(PluginDataViewEntry).check(Schema.isMaxLength(MAX_DATA_VIEWS)),
+    Schema.Array(PluginDataViewEntry).check(
+      Schema.isMaxLength(PLUGIN_VIEWS_CEILING),
+    ),
   ),
+  /**
+   * Screens: views whose `module` is an ES module under `web/`, drawn by the
+   * plugin's own code in a frame (wiki/plugin-screens-design.md). Absent
+   * for a version without one.
+   */
+  screens: Schema.optional(
+    Schema.Array(PluginScreenEntry).check(
+      Schema.isMaxLength(PLUGIN_VIEWS_CEILING),
+    ),
+  ),
+  /**
+   * The sha256 of the version's sorted `web/` file list
+   * (`trusted_plugin_web_file`); present when it has `web/` files. The two
+   * web routes serve only the active version's tree.
+   */
+  webTree: Schema.optional(PluginWebTree),
   /** Functions other plugins may call; its code `expose`s each. */
   exports: Schema.optional(
     Schema.Array(PluginExport).check(Schema.isMaxLength(MAX_PLUGIN_EXPORTS)),
   ),
+  /** Its own objects, each a class its code exports. */
+  objects: Schema.optional(PluginObjectDeclarations),
   /** Events its code emits with `ctx.events.emit`. */
   events: Schema.optional(
     Schema.Array(PluginEventDeclaration).check(
@@ -923,6 +1118,10 @@ export const PluginBundleCode = Schema.Record(
 );
 
 export type PluginBundleCode = typeof PluginBundleCode.Type;
+
+/** Whether a version's code layer declares a screen. */
+export const declaresScreen = (code: PluginBundleCode | undefined) =>
+  (code?.screens?.length ?? 0) > 0;
 
 /**
  * Features a stored plugin's code asks for that dx no longer has: its own
@@ -1065,6 +1264,19 @@ export interface PluginIconFileContent {
   readonly bytes: Uint8Array;
 }
 
+/**
+ * One file under a version's `web/` folder, as `trusted_plugin_web_file`
+ * lists it. Its bytes are in R2 at `plugin-web/<installId>/<integrity>`.
+ */
+export interface PluginWebFileEntry {
+  /** The path in the plugin, such as `web/oncall.js`. */
+  readonly path: string;
+  /** The sha256 of its bytes, as lowercase hex. */
+  readonly integrity: string;
+  readonly bytes: number;
+  readonly mediaType: string;
+}
+
 /** A code module's text, stored immutably with its plugin version. */
 export interface PluginCodeModuleContent {
   readonly path: string;
@@ -1118,6 +1330,8 @@ export interface PluginBundleRepositoryShape {
     codeModules?: ReadonlyArray<PluginCodeModuleContent>,
     /** Icon files, stored by hash with the version. */
     iconFiles?: ReadonlyArray<PluginIconFileContent>,
+    /** Its `web/` files, listed with the version; already in R2. */
+    webFiles?: ReadonlyArray<PluginWebFileEntry>,
   ) => Effect.Effect<
     void,
     | BundleRepositoryFailure
@@ -1125,27 +1339,39 @@ export interface PluginBundleRepositoryShape {
     | PluginSecretMoveNeedsBrowserSession
   >;
   /**
-   * Reads what moving the version's marked secrets out of Secrets & Env
-   * Vars needs, before the update's first held-back write, so the read
-   * cannot follow a write it would have to see (an MCP server the update
-   * changes). `insertVersion` then writes those moves in its batch; without
-   * this call it reads them itself.
+   * Reads what an update writes beside its version, before the update's
+   * first held-back write, so no read follows a write it would have to see
+   * (an MCP server the update changes): moving the version's marked secrets
+   * out of Secrets & Env Vars, and the settings it keeps (each default the
+   * install runs on that the new version leaves empty, saved as the
+   * install's own value). `insertVersion` then writes both in its batch;
+   * without this call it reads them itself.
    */
-  readonly prepareSecretMoves: (
-    bundle: StoredPluginBundle,
-  ) => Effect.Effect<
-    void,
+  readonly prepareUpdateWrites: (bundle: StoredPluginBundle) => Effect.Effect<
+    {
+      /** The settings the update keeps as the install's own, for its audit. */
+      readonly keptSettingKeys: ReadonlyArray<string>;
+      /**
+       * The settings it leaves with no value, as read now: a value the new
+       * type refuses. The update compares them with what its review listed.
+       */
+      readonly losingSettingKeys: ReadonlyArray<string>;
+    },
     BundleRepositoryFailure | PluginSecretMoveNeedsBrowserSession
   >;
   /**
-   * Records a new version of an installed bundle and makes it active. A
-   * version with the active one's integrity is an integrity conflict.
+   * Records a new version of an installed bundle and makes it active, in one
+   * batch with its secret moves and kept settings (`prepareUpdateWrites`):
+   * an update never empties a setting the install runs with. A version with
+   * the active one's integrity is an integrity conflict.
    */
   readonly insertVersion: (
     bundle: StoredPluginBundle,
     codeModules?: ReadonlyArray<PluginCodeModuleContent>,
     /** Icon files, stored by hash with the version. */
     iconFiles?: ReadonlyArray<PluginIconFileContent>,
+    /** Its `web/` files, listed with the version; already in R2. */
+    webFiles?: ReadonlyArray<PluginWebFileEntry>,
   ) => Effect.Effect<
     void,
     | BundleRepositoryFailure

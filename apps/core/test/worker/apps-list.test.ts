@@ -8,12 +8,13 @@ import {
   type UserId,
 } from "@dx/domain";
 import { Effect, Schema } from "effect";
-import { Hono } from "hono";
 import { describe, expect, it } from "vitest";
 import app from "../../src/app.js";
-import type { AppEnv, Bindings } from "../../src/http/types.js";
-import { appsRoutes } from "../../src/plugins/views/apps-routes.js";
-import { listOwnerAppInstalls } from "../../src/plugins/worker-host/resolve.js";
+import type { Bindings } from "../../src/http/types.js";
+import {
+  listOwnerAppInstalls,
+  MAX_CODE_PLUGINS_PER_THREAD,
+} from "../../src/plugins/worker-host/resolve.js";
 import { publishPluginsInvalidation } from "../../src/realtime/publication.js";
 import { readPluginBundle } from "../../src/settings/plugins/bundles/read-bundle.js";
 import { PluginBundleRepositoryD1 } from "../../src/settings/plugins/bundles/repository-d1.js";
@@ -174,21 +175,6 @@ const install = async (
   return id;
 };
 
-/**
- * `GET /v1/apps` as Core will serve it, for the person a request names:
- * the route is not mounted on Core's app until the launcher ships, so the
- * test mounts it behind the principal the sign-in middleware would set.
- */
-const appsApp = new Hono<AppEnv>()
-  .use("*", async (context, next) => {
-    context.set("principal", {
-      userId: context.req.header("x-test-user") as UserId,
-    });
-    context.set("requestId", crypto.randomUUID());
-    await next();
-  })
-  .route("/v1/apps", appsRoutes);
-
 let signups = 0;
 const signUp = async () => {
   signups += 1;
@@ -231,11 +217,7 @@ const signUp = async () => {
       bindings,
     );
   const apps = async () => {
-    const answer = await appsApp.request(
-      "/v1/apps",
-      { headers: { "x-test-user": userId } },
-      bindings,
-    );
+    const answer = await call("/v1/apps");
     expect(answer.status).toBe(200);
     expect(answer.headers.get("cache-control")).toBe("no-store");
     return Schema.decodeUnknownSync(AppsResponseSchema)(await answer.json())
@@ -415,10 +397,11 @@ describe("Apps", () => {
     expect(adas.map(({ installId }) => installId)).toEqual([board]);
     expect(adas[0]?.role).toBe("admin");
 
-    // Oscar is in Globex, not Acme, and never sees Priya's own installs.
-    expect((await oscar.apps()).map(({ installId }) => installId)).toEqual([
-      globexTool,
-    ]);
+    // Oscar is in Globex, not Acme, and never sees Priya's own installs;
+    // as Globex's `admin`, not its owner, he may change its tool.
+    const oscars = await oscar.apps();
+    expect(oscars.map(({ installId }) => installId)).toEqual([globexTool]);
+    expect(oscars[0]?.role).toBe("admin");
 
     // One read of the installs, whatever their number.
     const counter = countD1Calls(env.DB);
@@ -580,5 +563,90 @@ describe("Apps", () => {
     priyaHears.close();
     oscarHears.close();
     umaHears.close();
+  });
+
+  it("draws and acts on the install an app's page names, past a Thread's cap, and on no one else's", async () => {
+    const { ada, oscar } = await world();
+    // One more plugin with code than a Thread runs: the last by name is past
+    // the cap, yet its app opens.
+    const ids: Array<string> = [];
+    for (let i = 0; i <= MAX_CODE_PLUGINS_PER_THREAD; i += 1)
+      ids.push(
+        await install(
+          { scope: "personal", id: ada.userId },
+          ada.userId,
+          plugin(`capped-${String(i).padStart(2, "0")}`, {
+            views: [{ id: "board", show: ["page"] }],
+          }),
+        ),
+      );
+    const last = ids.at(-1) ?? "";
+    const lastName = `capped-${String(MAX_CODE_PLUGINS_PER_THREAD).padStart(2, "0")}`;
+    const state = (who: typeof ada, name: string, installId?: string) =>
+      who.call(
+        `/v1/plugins/views/${name}/data/board/state${installId === undefined ? "" : `?installId=${installId}`}`,
+      );
+    // By name, as a Thread's page would: the cap leaves it out.
+    expect((await state(ada, lastName)).status).toBe(404);
+    // By the install Apps names: it opens.
+    expect((await state(ada, lastName, last)).status).toBe(200);
+    expect((await ada.apps()).some(({ installId }) => installId === last)).toBe(
+      true,
+    );
+    // Another person naming Ada's install, or a name that is not the
+    // install's, gets nothing.
+    expect((await state(oscar, lastName, last)).status).toBe(404);
+    expect((await state(ada, "capped-00", last)).status).toBe(404);
+  });
+
+  it("refuses an app's page by installId once the person no longer runs the install", async () => {
+    const { ada, priya, oscar, acme } = await world();
+    const page = (name: string) =>
+      plugin(name, { views: [{ id: "board", show: ["page"] }] });
+    const acmeTarget = { scope: "workspace", id: acme.id } as const;
+    const board = await install(acmeTarget, ada.userId, page("board"));
+    const off = await install(acmeTarget, ada.userId, page("off"), {
+      enabled: false,
+    });
+    const gone = await install(acmeTarget, ada.userId, page("gone"), {
+      removed: true,
+    });
+    const state = (who: typeof ada, name: string, installId: string) =>
+      who
+        .call(
+          `/v1/plugins/views/${name}/data/board/state?installId=${installId}`,
+        )
+        .then(({ status }) => status);
+    const lists = async (who: typeof ada, installId: string) =>
+      (await who.apps()).some((app) => app.installId === installId);
+
+    // Both members open Acme's install; another workspace's admin does not.
+    expect(await state(ada, "board", board)).toBe(200);
+    expect(await state(priya, "board", board)).toBe(200);
+    expect(await state(oscar, "board", board)).toBe(404);
+    // Off or removed: no one opens it, and it is not listed.
+    expect(await state(ada, "off", off)).toBe(404);
+    expect(await state(ada, "gone", gone)).toBe(404);
+    expect(await lists(ada, off)).toBe(false);
+    expect(await lists(ada, gone)).toBe(false);
+
+    // Priya leaves Acme: she no longer opens or lists its install.
+    await env.DB.prepare(
+      "DELETE FROM member WHERE organizationId = ? AND userId = ?",
+    )
+      .bind(acme.id, priya.userId)
+      .run();
+    expect(await state(priya, "board", board)).toBe(404);
+    expect(await lists(priya, board)).toBe(false);
+    expect(await state(ada, "board", board)).toBe(200);
+
+    // Acme is being deleted: its owner no longer opens or lists it either.
+    await env.DB.prepare(
+      "UPDATE organization SET lifecycleState = 'deletion-pending' WHERE id = ?",
+    )
+      .bind(acme.id)
+      .run();
+    expect(await state(ada, "board", board)).toBe(404);
+    expect(await lists(ada, board)).toBe(false);
   });
 });

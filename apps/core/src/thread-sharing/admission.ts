@@ -7,6 +7,7 @@ import {
   stripMessageAuthorTags,
   type ThreadConversationMode,
   withMessageAuthor,
+  withRelay,
 } from "@dx/api";
 import {
   type Principal,
@@ -79,6 +80,14 @@ export interface MessageAttribution {
    * the owner's own included, so the response acts for them.
    */
   readonly createdBy?: string;
+  /**
+   * With `sourceThreadId`: the person the sending Thread's response acted
+   * for (`on_behalf_of`), and whether an automation woke that response.
+   */
+  readonly onBehalfOf?: {
+    readonly userId: string;
+    readonly automation: boolean;
+  };
   /** The plugin posting it; `note` records it without a model call. */
   readonly plugin?: { readonly plugin: MessagePlugin; readonly note: boolean };
   /** The Flue message a Space comment that mentions dx is about. */
@@ -429,35 +438,39 @@ export const admitThreadMessage = async (
           stripMessageAuthorTags(userMessage.body),
         ).text,
       };
-    const body = withMessageAuthor(
-      {
-        author: {
-          role: access === "owner" ? "owner" : "contributor",
-          userId: actor.userId,
-          ...identity,
+    const body = withRelay(
+      withMessageAuthor(
+        {
+          author: {
+            role: access === "owner" ? "owner" : "contributor",
+            userId: actor.userId,
+            ...identity,
+          },
+          ...(chat ? { chat } : {}),
+          mentions,
+          // Set only by the in-process Thread tools, never from a request.
+          ...(sourceThreadId === undefined ? {} : { sourceThreadId }),
+          ...(automation === undefined ? {} : { automation }),
+          ...(automation === undefined ||
+          input.attribution.createdBy === undefined
+            ? {}
+            : { createdBy: input.attribution.createdBy }),
+          ...(chatAuthors !== undefined && "carried" in chatAuthors
+            ? { chatAuthors: parsePendingChatAuthors(chatAuthors.carried) }
+            : {}),
+          // Set only by conversations/: the reply goes back to that channel.
+          ...(channel === undefined ? {} : { channel: channel.kind }),
+          ...(messageId === undefined ? {} : { messageId }),
+          ...(commentOn === undefined ? {} : { commentOn }),
+          ...(edit ? { edited: true } : {}),
+          ...(!edit && rewoundAt !== undefined ? { rewound: true } : {}),
+          // Set only by a plugin's in-process thread access.
+          ...(posted === undefined ? {} : { plugin: posted.plugin }),
         },
-        ...(chat ? { chat } : {}),
-        mentions,
-        // Set only by the in-process Thread tools, never from a request.
-        ...(sourceThreadId === undefined ? {} : { sourceThreadId }),
-        ...(automation === undefined ? {} : { automation }),
-        ...(automation === undefined ||
-        input.attribution.createdBy === undefined
-          ? {}
-          : { createdBy: input.attribution.createdBy }),
-        ...(chatAuthors !== undefined && "carried" in chatAuthors
-          ? { chatAuthors: parsePendingChatAuthors(chatAuthors.carried) }
-          : {}),
-        // Set only by conversations/: the reply goes back to that channel.
-        ...(channel === undefined ? {} : { channel: channel.kind }),
-        ...(messageId === undefined ? {} : { messageId }),
-        ...(commentOn === undefined ? {} : { commentOn }),
-        ...(edit ? { edited: true } : {}),
-        ...(!edit && rewoundAt !== undefined ? { rewound: true } : {}),
-        // Set only by a plugin's in-process thread access.
-        ...(posted === undefined ? {} : { plugin: posted.plugin }),
-      },
-      admittedBody,
+        admittedBody,
+      ),
+      // Set only by the in-process Thread tools, beside sourceThreadId.
+      sourceThreadId === undefined ? undefined : input.attribution.onBehalfOf,
     );
     if (chat && body.length > MAX_CHAT_BODY_LENGTH)
       return refused(

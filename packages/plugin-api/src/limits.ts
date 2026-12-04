@@ -22,6 +22,17 @@
  * to either brand outside this file.
  */
 const LIMITS = {
+  /**
+   * The plugin's manifest, read at install (`plugin.json`): dx cuts a longer
+   * display name or description, and leaves out a view whose title is
+   * longer. The one entry that names no operation or hook: no call states
+   * these, so the SDK lists none of them.
+   */
+  manifest: {
+    displayNameChars: 96,
+    descriptionChars: 1_024,
+    viewTitleChars: 40,
+  },
   "storage.set": { keys: 1_000, keyChars: 256, valueBytes: 65_536 },
   "storage.list": { keys: 1_000 },
   "secrets.set": { valueChars: 8_192 },
@@ -33,6 +44,9 @@ const LIMITS = {
     timeoutMs: 60_000,
   },
   "views.set": { stateBytes: 524_288 },
+  // A screen's call body (`POST /v1/plugins/:installId/calls/:operation`).
+  "views.get": { webInputBytes: 65_536 },
+  "exports.call": { webInputBytes: 65_536 },
   "threads.create": { perDelivery: 5, promptChars: 32_000, titleChars: 200 },
   "threads.open": {
     perHour: 20,
@@ -198,6 +212,26 @@ const LIMITS = {
     lateSeconds: 60,
   },
   "timers.list": { timers: 512 },
+  /**
+   * A plugin's own objects (wiki/plugin-objects-design.md): ceilings a
+   * schema or the manifest reader reads. How many instances an install may
+   * hold is a guard, in `PLUGIN_GUARDS`.
+   */
+  "objects.call": {
+    /** An object class's name in the manifest, such as `Room`. */
+    nameChars: 64,
+    /** An instance's name, such as a Thread id. */
+    instanceChars: 128,
+    /** A method's name. */
+    methodChars: 64,
+    /** The arguments and the answer of one call, as JSON. */
+    argsBytes: 65_536,
+    answerBytes: 65_536,
+    /** Object classes one manifest declares, and methods one class lists. */
+    declared: 8,
+    methodsPerObject: 32,
+  },
+  "objects.list": { instances: 100 },
 } as const;
 
 /**
@@ -224,6 +258,15 @@ export const PLUGIN_LIMITS = LIMITS as Branded<typeof LIMITS>;
 export type PluginLimits = typeof PLUGIN_LIMITS;
 
 /**
+ * The longest path under a plugin's `web/` folder dx keeps, `web/`
+ * included: the bundle reader refuses a longer one, a stored version's
+ * `PluginWebPath` decodes no longer one, the file route's path is this
+ * less `web/`, and `trusted_plugin_web_file`'s CHECK holds the same number
+ * (a test reads the migration).
+ */
+export const MAX_WEB_PATH_CHARS = 512;
+
+/**
  * Guards: dx's own numbers against a mistake, each a deployment setting the
  * operator can raise in `DX_PLUGIN_GUARDS`, each saying what it protects
  * (wiki/plugin-objects-design.md, "Limits: ceilings and guards"). A limit a
@@ -247,14 +290,70 @@ const GUARDS = {
     protects:
       "A timestamp in seconds read as milliseconds, which would set a timer decades out that no one sees fire.",
   },
+  "objects.instancesPerInstall": {
+    default: 10_000,
+    protects:
+      "A loop that creates an instance per call, and the time of the update, off, and removal walks, which visit every instance.",
+  },
   "timers.giveUpMinutes": {
     default: 60,
     protects: "A timer that fails forever, waking its host again and again.",
+  },
+  /**
+   * A package's `web/` files (wiki/plugin-screens-design.md, "Limits and
+   * their ceilings"): each default is at most half of what broke when
+   * measured on a branch preview, where Core reads the whole package in
+   * memory at install.
+   */
+  "web.totalBytes": {
+    default: 12_582_912,
+    protects:
+      "Core's memory while it reads a package's web/ files at install, also when several people install at once.",
+  },
+  "web.fileBytes": {
+    default: 12_582_912,
+    protects:
+      "Core's memory while it reads one web/ file of a package at install.",
+  },
+  "web.files": {
+    default: 5_000,
+    protects:
+      "Core's subrequests in one install request: one file-storage write for each web/ file.",
+  },
+  "web.minWidthMax": {
+    default: 1_600,
+    ceiling: 100_000,
+    protects:
+      "A screen asking for a width, or a dock size, no window can give it.",
+  },
+  "web.connectHosts": {
+    default: 16,
+    ceiling: 64,
+    protects:
+      "A screen's connect list, which the install review shows and its document's policy names.",
+  },
+  "views.perPlugin": {
+    default: 8,
+    ceiling: 64,
+    protects:
+      "A manifest listing far more views and screens than a person can open.",
   },
 } as const;
 
 /** A guard's name, as an operator writes it in `DX_PLUGIN_GUARDS`. */
 export type PluginGuardName = keyof typeof GUARDS;
+
+/**
+ * The most an operator may set a guard to, where a stored row's schema
+ * bounds what the guard lets in: `@dx/domain` reads it as
+ * `PLUGIN_GUARDS[name].ceiling` (the views a version holds, a screen's
+ * sizes and hosts). A guard with one types it as a number, so a schema
+ * reads it without a check; the rest have none.
+ */
+type GuardCeiling<Name extends PluginGuardName> =
+  (typeof GUARDS)[Name] extends { readonly ceiling: number }
+    ? { readonly ceiling: number }
+    : { readonly ceiling?: undefined };
 
 /**
  * Every guard: its default and what it protects. A default is a plain
@@ -266,7 +365,7 @@ export const PLUGIN_GUARDS: {
   readonly [Name in PluginGuardName]: {
     readonly default: number;
     readonly protects: string;
-  };
+  } & GuardCeiling<Name>;
 } = GUARDS;
 
 export const PLUGIN_GUARD_NAMES = Object.keys(

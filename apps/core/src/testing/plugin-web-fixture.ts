@@ -1,0 +1,327 @@
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import type { PluginTarget, StoredPluginBundle } from "@dx/domain";
+import { Effect, Layer } from "effect";
+import manifest from "../../migration-manifest.json" with { type: "json" };
+import { SettingsAudit } from "../settings/audit.js";
+import { pluginBundleLayers } from "../settings/plugins/bundles/layers.js";
+import { PluginBundleService } from "../settings/plugins/bundles/service.js";
+import {
+  buildZip,
+  type FixtureEntry,
+} from "../settings/plugins/bundles/zip-fixture.js";
+
+/**
+ * Plugin web files on the real migrations in SQLite, with an R2 bucket in
+ * memory, for the unit tests the Release gates run: installs go through
+ * `PluginBundleService`, as the install routes call it.
+ */
+
+export const AT = "2026-12-04T10:00:00.000Z";
+
+/** Every migration applied once into a file; each test opens a copy. */
+export const migratedTemplate = (upTo?: string) => {
+  // Only a private test names a migration (`*-migration.test.ts`): the
+  // public export squashes them, so a name it lacks is a mistake, not "all".
+  if (
+    upTo !== undefined &&
+    !manifest.d1.some(({ filename }) => filename === upTo)
+  )
+    throw new Error(
+      `No migration ${upTo}: name one only in a *-migration.test.ts, which the public export leaves out.`,
+    );
+  const folder = mkdtempSync(join(tmpdir(), "dx-plugin-web-"));
+  const template = join(folder, "template.db");
+  const sqlite = new DatabaseSync(template);
+  for (const migration of manifest.d1) {
+    if (upTo !== undefined && migration.filename > upTo) break;
+    sqlite.exec(
+      readFileSync(
+        new URL(`../../migrations/${migration.filename}`, import.meta.url),
+        "utf8",
+      ),
+    );
+  }
+  sqlite.close();
+  const open: Array<DatabaseSync> = [];
+  return {
+    copy: () => {
+      const path = join(folder, `${crypto.randomUUID()}.db`);
+      copyFileSync(template, path);
+      const database = new DatabaseSync(path);
+      database.exec("PRAGMA foreign_keys = ON");
+      open.push(database);
+      return database;
+    },
+    close: () => {
+      for (const database of open.splice(0)) database.close();
+    },
+    remove: () => rmSync(folder, { recursive: true, force: true }),
+  };
+};
+
+/** The parts of D1 Core uses, over SQLite. */
+export const sqliteD1 = (sqlite: DatabaseSync) => {
+  const statement = (sql: string, values: SQLInputValue[] = []) => ({
+    sql,
+    reads: /^\s*(SELECT|WITH)\b/i.test(sql) || /\bRETURNING\b/i.test(sql),
+    bind: (...parameters: SQLInputValue[]) => statement(sql, parameters),
+    run: async () => {
+      const result = sqlite.prepare(sql).run(...values);
+      return {
+        success: true,
+        results: [],
+        meta: { changes: Number(result.changes) },
+      };
+    },
+    all: async () => ({
+      success: true,
+      results: sqlite.prepare(sql).all(...values),
+      meta: {},
+    }),
+    raw: async () =>
+      sqlite
+        .prepare(sql)
+        .all(...values)
+        .map((row) => Object.values(row as object)),
+    first: async (column?: string) => {
+      const row = (sqlite.prepare(sql).get(...values) ?? null) as Record<
+        string,
+        unknown
+      > | null;
+      return column === undefined || row === null ? row : row[column];
+    },
+  });
+  return {
+    prepare: statement,
+    batch: async (statements: Array<ReturnType<typeof statement>>) => {
+      sqlite.exec("BEGIN");
+      try {
+        const results = [];
+        for (const item of statements) {
+          results.push(item.reads ? await item.all() : await item.run());
+        }
+        sqlite.exec("COMMIT");
+        return results;
+      } catch (cause) {
+        sqlite.exec("ROLLBACK");
+        throw cause;
+      }
+    },
+    exec: async (sql: string) => {
+      sqlite.exec(sql);
+      return { count: 1, duration: 0 };
+    },
+  } as unknown as D1Database;
+};
+
+/** An R2 bucket in memory: what it holds, and the calls it took. */
+export const memoryBucket = () => {
+  const objects = new Map<
+    string,
+    { bytes: Uint8Array; contentType: string | undefined }
+  >();
+  const calls = { put: 0, delete: 0 };
+  let failDeletes = 0;
+  let failPutsAfter: number | undefined;
+  const bucket = {
+    head: async (key: string) => (objects.has(key) ? { key } : null),
+    put: async (
+      key: string,
+      value: Uint8Array,
+      options?: { httpMetadata?: { contentType?: string } },
+    ) => {
+      calls.put += 1;
+      if (failPutsAfter !== undefined && calls.put > failPutsAfter)
+        throw new Error("R2 is unavailable.");
+      objects.set(key, {
+        bytes: new Uint8Array(value),
+        contentType: options?.httpMetadata?.contentType,
+      });
+      return { key };
+    },
+    get: async (key: string) => {
+      const object = objects.get(key);
+      return object === undefined
+        ? null
+        : {
+            key,
+            body: new Blob([object.bytes.slice()]).stream(),
+            arrayBuffer: async () => object.bytes.slice().buffer,
+          };
+    },
+    list: async (options: { prefix?: string; limit?: number }) => {
+      const keys = [...objects.keys()]
+        .filter((key) => key.startsWith(options.prefix ?? ""))
+        .sort();
+      const limit = options.limit ?? 1_000;
+      return {
+        objects: keys.slice(0, limit).map((key) => ({ key })),
+        truncated: keys.length > limit,
+      };
+    },
+    delete: async (keys: string | ReadonlyArray<string>) => {
+      calls.delete += 1;
+      if (failDeletes > 0) {
+        failDeletes -= 1;
+        throw new Error("R2 is unavailable.");
+      }
+      for (const key of typeof keys === "string" ? [keys] : keys)
+        objects.delete(key);
+    },
+  };
+  return {
+    bucket: bucket as unknown as R2Bucket,
+    objects,
+    calls,
+    /** Keys under a prefix, sorted. */
+    keys: (prefix: string) =>
+      [...objects.keys()].filter((key) => key.startsWith(prefix)).sort(),
+    /** Every put after the next `count` fails, until reset with undefined. */
+    failPutsAfter: (count: number | undefined) => {
+      failPutsAfter = count === undefined ? undefined : calls.put + count;
+    },
+    /** The next `count` deletes fail. */
+    failNextDeletes: (count: number) => {
+      failDeletes = count;
+    },
+  };
+};
+
+/** People and workspaces: Ada owns Acme, Ben is a member, Cy is neither. */
+export const seedPeople = (sqlite: DatabaseSync) => {
+  const user = sqlite.prepare(
+    `INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt)
+     VALUES (?, ?, ?, 1, 1, 1)`,
+  );
+  user.run("usr_ada", "Ada", "ada@example.test");
+  user.run("usr_ben", "Ben", "ben@example.test");
+  user.run("usr_cy", "Cy", "cy@example.test");
+  const org = sqlite.prepare(
+    "INSERT INTO organization (id, name, slug, createdAt) VALUES (?, ?, ?, 1)",
+  );
+  org.run("org_acme", "Acme", "acme");
+  org.run("org_globex", "Globex", "globex");
+  const member = sqlite.prepare(
+    "INSERT INTO member (id, organizationId, userId, role, createdAt) VALUES (?, ?, ?, ?, 1)",
+  );
+  member.run("mem_ada", "org_acme", "usr_ada", "owner");
+  member.run("mem_ben", "org_acme", "usr_ben", "member");
+  member.run("mem_cy", "org_globex", "usr_cy", "owner");
+};
+
+const PLUGIN_SCHEMA =
+  "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json";
+
+/** A plugin package with one screen and the given `web/` files. */
+export const screenPackage = (
+  web: ReadonlyArray<FixtureEntry>,
+  options: { readonly name?: string; readonly version?: string } = {},
+) =>
+  buildZip([
+    {
+      name: "plugin.json",
+      content: JSON.stringify({
+        $schema: PLUGIN_SCHEMA,
+        name: options.name ?? "acme.oncall",
+        version: options.version ?? "1.5.0",
+        extensions: {
+          "dev.dxcode": {
+            apiVersion: 1,
+            entry: "dev.dxcode/index.js",
+            views: [
+              {
+                id: "oncall",
+                title: "On-call schedule",
+                module: "web/oncall.js",
+              },
+            ],
+          },
+        },
+      }),
+    },
+    { name: "dev.dxcode/index.js", content: "export default () => {};\n" },
+    ...web,
+  ]);
+
+/** The plugin service as the install routes build it. */
+export const pluginService = (
+  db: D1Database,
+  bucket: R2Bucket,
+  guards: { readonly DX_PLUGIN_GUARDS?: string } = {},
+  /** Held-back writes, as the install, update, and files routes run. */
+  deferWrites = true,
+) => {
+  const layerFor = (held: boolean) =>
+    pluginBundleLayers(db, bucket, {
+      deferWrites: held,
+      triggerSecret: undefined,
+      configKeys: undefined,
+      browserSession: true,
+      installsChanged: async () => undefined,
+      objects: false,
+      guards,
+    }).pipe(Layer.provide(SettingsAudit.layer));
+  // Install and update hold their writes back; removal does not.
+  const run = <A, E>(
+    effect: Effect.Effect<A, E, PluginBundleService>,
+    held = deferWrites,
+  ): Promise<A> =>
+    Effect.runPromise(
+      effect.pipe(Effect.provide(layerFor(held))) as Effect.Effect<A, E>,
+    );
+  const audit = (userId: string) => ({ userId, requestId: "req_test" });
+  return {
+    /** Previews and installs a ZIP into the target, as the person. */
+    install: (target: PluginTarget, bytes: Uint8Array, userId: string) =>
+      run(
+        Effect.gen(function* () {
+          const service = yield* PluginBundleService;
+          const input = { type: "zip", bytes, label: "plugin.zip" } as const;
+          const preview = yield* service.preview(target, input);
+          return yield* service.install(
+            target,
+            input,
+            preview.bundle.integrity,
+            audit(userId) as never,
+          );
+        }),
+      ),
+    /** Previews and applies an update from a ZIP. */
+    update: (
+      target: PluginTarget,
+      id: StoredPluginBundle["id"],
+      bytes: Uint8Array,
+      userId: string,
+    ) =>
+      run(
+        Effect.gen(function* () {
+          const service = yield* PluginBundleService;
+          const input = { type: "zip", bytes, label: "plugin.zip" } as const;
+          const preview = yield* service.previewUpdate(target, id, input);
+          return yield* service.update(
+            target,
+            id,
+            input,
+            preview.bundle.integrity,
+            audit(userId) as never,
+            true,
+          );
+        }),
+      ),
+    remove: (
+      target: PluginTarget,
+      id: StoredPluginBundle["id"],
+      userId: string,
+    ) =>
+      run(
+        Effect.gen(function* () {
+          const service = yield* PluginBundleService;
+          yield* service.remove(target, id, audit(userId) as never);
+        }),
+        false,
+      ),
+  };
+};

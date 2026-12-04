@@ -1,4 +1,8 @@
-import { env } from "cloudflare:test";
+import {
+  env,
+  runDurableObjectAlarm,
+  runInDurableObject,
+} from "cloudflare:test";
 import { SESSION_ENDED_CLOSE_CODE } from "@dx/api";
 import { ProjectRepository, ThreadRepository, UserId } from "@dx/domain";
 import { Effect, Schema } from "effect";
@@ -6,14 +10,21 @@ import { describe, expect, it } from "vitest";
 import app from "../../src/app.js";
 import { sessionSocketCheckMs as checkInterval } from "../../src/auth/session-sockets.js";
 import type { Bindings } from "../../src/http/types.js";
+import { homeAudienceForUser } from "../../src/realtime/publication.js";
 import { project, thread } from "./fixtures.js";
 import { runRepositories } from "./runtime.js";
 
 /**
  * A WebSocket opened with a browser session closes with
- * `SESSION_ENDED_CLOSE_CODE` once that session ends, within one check
- * (`sessionSocketCheckMs`) of the session row going away, while sockets of
- * the same user's other sessions stay open.
+ * `SESSION_ENDED_CLOSE_CODE` at the first check (`sessionSocketCheckMs`)
+ * after that session ends, while sockets of the same user's other sessions
+ * stay open.
+ *
+ * A check is the holder's alarm. The tests read when it is due and then run
+ * it with `runDurableObjectAlarm` instead of waiting for it. workerd runs an
+ * alarm at or after its time, not by a deadline: on Release runners the
+ * realtime hub's alarm ran about 2 s late, past a 1.5 s allowance on the
+ * close (runs 47391260050 and 47404860931).
  */
 
 const origin = "http://dx.test";
@@ -30,15 +41,12 @@ const bindings: Bindings = {
 };
 /** The interval the socket holders run with (test/wrangler.test.jsonc). */
 const sessionSocketCheckMs = checkInterval(env);
-/** Alarm delivery and the D1 read on top of the check interval. */
-const slackMs = 1_500;
 
 let browsers = 0;
 
 interface Closed {
   readonly code: number;
   readonly reason: string;
-  readonly at: number;
 }
 
 /** A server socket as the browser sees it. */
@@ -50,11 +58,7 @@ class Watched {
   constructor(readonly socket: WebSocket) {
     this.closing = new Promise((resolve) => {
       socket.addEventListener("close", (event) => {
-        this.closed = {
-          code: event.code,
-          reason: event.reason,
-          at: Date.now(),
-        };
+        this.closed = { code: event.code, reason: event.reason };
         resolve(this.closed);
       });
     });
@@ -62,22 +66,6 @@ class Watched {
       if (typeof event.data === "string") this.messages.push(event.data);
     });
     socket.accept();
-  }
-
-  /** Resolves with the close, or rejects after `withinMs`. */
-  async closesWithin(withinMs: number) {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(
-        () => reject(new Error(`Socket still open after ${withinMs} ms.`)),
-        withinMs,
-      );
-    });
-    try {
-      return await Promise.race([this.closing, timeout]);
-    } finally {
-      clearTimeout(timer);
-    }
   }
 }
 
@@ -198,6 +186,45 @@ const ownedThread = async (userId: UserId, sequence: number) => {
   return threadEntity.id;
 };
 
+const terminalHolder = (threadId: string) =>
+  env.THREAD_EXECUTION.get(env.THREAD_EXECUTION.idFromName(threadId));
+
+const realtimeHub = async (email: string) =>
+  env.REALTIME_HUB.getByName(
+    await homeAudienceForUser(env.DB, await userIdFor(email)),
+  );
+
+/**
+ * The holder's next check is due at most one interval from now. Its alarm
+ * reads null only while that check runs.
+ */
+const expectCheckDue = async (holder: DurableObjectStub) => {
+  const dueAt = await runInDurableObject(holder, (_, state) =>
+    state.storage.getAlarm(),
+  );
+  if (dueAt !== null)
+    expect(dueAt).toBeLessThanOrEqual(Date.now() + sessionSocketCheckMs);
+};
+
+/**
+ * Runs the holder's next check now. While its own alarm is running, there is
+ * none to run, so this runs the one that alarm sets next.
+ */
+const runCheck = async (holder: DurableObjectStub) => {
+  while (!(await runDurableObjectAlarm(holder)))
+    await new Promise((resolve) => setTimeout(resolve, 20));
+};
+
+/** The holder's sockets still open on its side, which a check would close. */
+const openOn = (holder: DurableObjectStub) =>
+  runInDurableObject(
+    holder,
+    (_, state) =>
+      state
+        .getWebSockets()
+        .filter((socket) => socket.readyState === WebSocket.OPEN).length,
+  );
+
 const expectOpen = (...sockets: Watched[]) => {
   for (const watched of sockets) {
     expect(watched.closed).toBeUndefined();
@@ -206,89 +233,77 @@ const expectOpen = (...sockets: Watched[]) => {
 };
 
 describe("WebSockets of an ended browser session", () => {
-  it(
-    "closes session A's terminal and realtime sockets when session B ends A, and keeps B's open",
-    async () => {
-      const email = `sockets-${crypto.randomUUID()}@example.com`;
-      const a = new Browser("Chrome on laptop");
-      const b = new Browser("Safari on phone");
-      await a.signUp(email);
-      await b.signIn(email);
-      const threadId = await ownedThread(await userIdFor(email), 9601);
-      const sessionA = await a.sessionId();
+  it("closes session A's terminal and realtime sockets when session B ends A, and keeps B's open", async () => {
+    const email = `sockets-${crypto.randomUUID()}@example.com`;
+    const a = new Browser("Chrome on laptop");
+    const b = new Browser("Safari on phone");
+    await a.signUp(email);
+    await b.signIn(email);
+    const threadId = await ownedThread(await userIdFor(email), 9601);
+    const sessionA = await a.sessionId();
 
-      const aTerminal = await a.terminal(threadId);
-      const aRealtime = await a.realtime();
-      const bTerminal = await b.terminal(threadId);
-      const bRealtime = await b.realtime();
+    const aTerminal = await a.terminal(threadId);
+    const aRealtime = await a.realtime();
+    const bTerminal = await b.terminal(threadId);
+    const bRealtime = await b.realtime();
 
-      const ended = await b.request(
-        `/v1/settings/personal/security/sessions/${sessionA}`,
-        { method: "DELETE" },
-      );
-      expect(ended.status).toBe(200);
-      const endedAt = Date.now();
+    const ended = await b.request(
+      `/v1/settings/personal/security/sessions/${sessionA}`,
+      { method: "DELETE" },
+    );
+    expect(ended.status).toBe(200);
 
-      const [terminalClose, realtimeClose] = await Promise.all([
-        aTerminal.closesWithin(sessionSocketCheckMs + slackMs),
-        aRealtime.closesWithin(sessionSocketCheckMs + slackMs),
-      ]);
-      expect(terminalClose.code).toBe(SESSION_ENDED_CLOSE_CODE);
-      expect(realtimeClose.code).toBe(SESSION_ENDED_CLOSE_CODE);
-      expect(realtimeClose.reason).toBe("session-ended");
-      expect(terminalClose.at - endedAt).toBeLessThanOrEqual(
-        sessionSocketCheckMs + slackMs,
-      );
-      expect(realtimeClose.at - endedAt).toBeLessThanOrEqual(
-        sessionSocketCheckMs + slackMs,
-      );
-      // The terminal says why, so the client neither retries nor reconnects.
-      expect(aTerminal.messages.map((raw) => JSON.parse(raw))).toContainEqual({
-        v: 1,
-        type: "error",
-        code: "session-ended",
-        retry: "never",
-      });
+    const holders = [terminalHolder(threadId), await realtimeHub(email)];
+    for (const holder of holders) await expectCheckDue(holder);
+    await Promise.all(holders.map(runCheck));
+    const [terminalClose, realtimeClose] = await Promise.all([
+      aTerminal.closing,
+      aRealtime.closing,
+    ]);
+    expect(terminalClose.code).toBe(SESSION_ENDED_CLOSE_CODE);
+    expect(realtimeClose.code).toBe(SESSION_ENDED_CLOSE_CODE);
+    expect(realtimeClose.reason).toBe("session-ended");
+    // The terminal says why, so the client neither retries nor reconnects.
+    expect(aTerminal.messages.map((raw) => JSON.parse(raw))).toContainEqual({
+      v: 1,
+      type: "error",
+      code: "session-ended",
+      retry: "never",
+    });
 
-      // B's sockets outlive another full check.
-      await new Promise((resolve) =>
-        setTimeout(resolve, sessionSocketCheckMs + slackMs),
-      );
-      expectOpen(bTerminal, bRealtime);
-      bTerminal.socket.close(1000);
-      bRealtime.socket.close(1000);
-    },
-    4 * sessionSocketCheckMs,
-  );
+    // B's sockets outlive another check, and a further one stays due.
+    await Promise.all(holders.map(runCheck));
+    for (const holder of holders) {
+      expect(await openOn(holder)).toBe(1);
+      await expectCheckDue(holder);
+    }
+    expectOpen(bTerminal, bRealtime);
+    bTerminal.socket.close(1000);
+    bRealtime.socket.close(1000);
+  });
 
-  it(
-    "closes a session's sockets when only D1 records the deletion, as expiry cleanup and user deletion do",
-    async () => {
-      const email = `sockets-${crypto.randomUUID()}@example.com`;
-      const a = new Browser("Chrome on laptop");
-      const b = new Browser("Safari on phone");
-      await a.signUp(email);
-      await b.signIn(email);
-      const sessionA = await a.sessionId();
-      const aRealtime = await a.realtime();
-      const bRealtime = await b.realtime();
+  it("closes a session's sockets when only D1 records the deletion, as expiry cleanup and user deletion do", async () => {
+    const email = `sockets-${crypto.randomUUID()}@example.com`;
+    const a = new Browser("Chrome on laptop");
+    const b = new Browser("Safari on phone");
+    await a.signUp(email);
+    await b.signIn(email);
+    const sessionA = await a.sessionId();
+    const aRealtime = await a.realtime();
+    const bRealtime = await b.realtime();
 
-      // No Better Auth hook runs: only the trigger's record reaches the hub.
-      await env.DB.prepare('DELETE FROM "session" WHERE id = ?')
-        .bind(sessionA)
-        .run();
-      const endedAt = Date.now();
+    // No Better Auth hook runs: only the trigger's record reaches the hub.
+    await env.DB.prepare('DELETE FROM "session" WHERE id = ?')
+      .bind(sessionA)
+      .run();
 
-      const closed = await aRealtime.closesWithin(
-        sessionSocketCheckMs + slackMs,
-      );
-      expect(closed.code).toBe(SESSION_ENDED_CLOSE_CODE);
-      expect(closed.at - endedAt).toBeLessThanOrEqual(
-        sessionSocketCheckMs + slackMs,
-      );
-      expectOpen(bRealtime);
-      bRealtime.socket.close(1000);
-    },
-    4 * sessionSocketCheckMs,
-  );
+    const hub = await realtimeHub(email);
+    await expectCheckDue(hub);
+    await runCheck(hub);
+    const closed = await aRealtime.closing;
+    expect(closed.code).toBe(SESSION_ENDED_CLOSE_CODE);
+    expect(await openOn(hub)).toBe(1);
+    expectOpen(bRealtime);
+    bRealtime.socket.close(1000);
+  });
 });

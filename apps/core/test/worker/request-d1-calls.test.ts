@@ -18,6 +18,7 @@ import {
   authorizeActiveThread,
   commandEnvironmentRevision,
 } from "../../src/execution/command-preflight.js";
+import { noOrbBilling } from "../../src/execution/orb-billing.js";
 import { errorHandler } from "../../src/http/http-errors.js";
 import { requestId } from "../../src/http/request-id.js";
 import type { AppEnv, Bindings } from "../../src/http/types.js";
@@ -774,6 +775,7 @@ describe("D1 calls in one agent turn with a tool call", () => {
           recordResidentTerminalInput: vi.fn(),
           recordResidentTerminalHeartbeat: vi.fn(),
         }),
+        noOrbBilling,
         [{ providerId: "e2b", capabilities: ["execution.workspace"] }],
       ).sandboxFactory.createSandbox({ id: threadId }),
     );

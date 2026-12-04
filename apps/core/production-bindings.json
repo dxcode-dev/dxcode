@@ -225,6 +225,12 @@
       "optional": true
     },
     {
+      "name": "DX_PLUGIN_OBJECTS",
+      "type": "text",
+      "provenance": "alchemy",
+      "optional": true
+    },
+    {
       "name": "DX_PORTAL_DOMAIN",
       "type": "text",
       "provenance": "alchemy",
@@ -413,6 +419,11 @@
     },
     {
       "name": "PLUGIN_DURABLE_HOST",
+      "type": "durable-object",
+      "provenance": "authored-wrangler"
+    },
+    {
+      "name": "PLUGIN_OBJECT_HOST",
       "type": "durable-object",
       "provenance": "authored-wrangler"
     },

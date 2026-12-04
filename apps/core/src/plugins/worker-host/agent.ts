@@ -12,7 +12,10 @@ import {
 import * as v from "valibot";
 import type { Bindings } from "../../http/types.js";
 import { redactTriggerCapabilities } from "../../settings/triggers/direct.js";
-import { responseActor } from "../../spaces/agent/response-actor.js";
+import {
+  responseActor,
+  soleAuthor,
+} from "../../spaces/agent/response-actor.js";
 import type { ResponseAuthors } from "../../spaces/agent/response-authors.js";
 import type { PluginHostDependencies, PluginInstallRecord } from "./host.js";
 import { refused } from "./refusal.js";
@@ -69,6 +72,14 @@ export interface CodePluginRuntime {
    * records it as `actorUserId`.
    */
   readonly actorUserId?: string;
+  /**
+   * One person wrote every word the response read, and no schedule or
+   * subscription firing delivered any of them (`soleAuthor`). Only then
+   * does a plugin tool call's `ctx.caller.role` read what that person may
+   * do to the install; a response nobody wrote, one that read anyone
+   * else's words too, or one an automation delivered calls as `member`.
+   */
+  readonly personActed?: true;
 }
 
 /**
@@ -88,9 +99,15 @@ export const pluginRuntimeForTurn = (
   responseRequesters: ResponseAuthors,
 ): CodePluginRuntime => {
   const actorUserId = responseActor(runtime.ownerUserId, responseRequesters);
-  return actorUserId === undefined || actorUserId === runtime.ownerUserId
-    ? runtime
-    : { ...runtime, actorUserId };
+  // A person's role only when they alone wrote what the response read.
+  const personActed = soleAuthor(responseRequesters) !== undefined;
+  return {
+    ...runtime,
+    ...(actorUserId === undefined || actorUserId === runtime.ownerUserId
+      ? {}
+      : { actorUserId }),
+    ...(personActed ? { personActed: true } : {}),
+  };
 };
 
 const handles = (plugin: ResolvedCodePlugin, event: PluginCodeEvent) =>
@@ -727,7 +744,11 @@ export const createPluginTools = (
           // are credentials the agent never sees (#2422): masked here, in
           // the result and in a failure's message.
           const output = await callPluginTool(
-            dependencies(runtime, plugin, callTool),
+            {
+              ...dependencies(runtime, plugin, callTool),
+              // The response's own ask: its person's role (`personActed`).
+              ...(runtime.personActed === true ? { personActed: true } : {}),
+            },
             registered.name,
             isRecord(data) ? data : {},
           ).catch((error: unknown) => {

@@ -433,3 +433,39 @@ export const splitMentions = (
     parts.push({ start: index, text: text.slice(index) });
   return parts;
 };
+
+/**
+ * Whom another Thread's message acts for: the person the sending Thread's
+ * response acted for, and whether an automation woke that response. Core
+ * writes it into the author tag it just made (`withRelay`), beside
+ * `source_thread`; only Core reads it (`parseRelay`), so clients never load
+ * this. Example: a member asks a shared Space's coordinator, which starts a
+ * child; the child's first message reads
+ * `<dx_message_author … source_thread="thr_…" on_behalf_of="usr_member" />`.
+ */
+export interface MessageRelay {
+  readonly userId: string;
+  readonly automation: boolean;
+}
+
+/** Adds `on_behalf_of` to a tagged message `withMessageAuthor` made. */
+export const withRelay = (tagged: string, relay: MessageRelay | undefined) => {
+  if (relay === undefined) return tagged;
+  // Attribute values escape ">", so the first " />" ends the tag.
+  const end = tagged.indexOf(" />");
+  return end < 0
+    ? tagged
+    : `${tagged.slice(0, end)} on_behalf_of="${escapeAttribute(relay.userId)}${relay.automation ? ";automation" : ""}"${tagged.slice(end)}`;
+};
+
+/** The leading author tag's `on_behalf_of`, as `withRelay` wrote it. */
+export const parseRelay = (text: string): MessageRelay | undefined => {
+  const match = leadingTag.exec(text);
+  if (match === null) return undefined;
+  for (const [, key, value] of (match[1] ?? "").matchAll(attribute))
+    if (key === "on_behalf_of") {
+      const [userId, flag] = unescapeAttribute(value ?? "").split(";");
+      return userId ? { userId, automation: flag === "automation" } : undefined;
+    }
+  return undefined;
+};

@@ -59,3 +59,46 @@ export const permissionItems = (
     })),
   ),
 ];
+
+/**
+ * Settings the update keeps from the previous version, each with the value
+ * kept in full. Example: "AWS role" with "arn:aws:iam::…" and "Kept".
+ */
+export const keptSettingItems = (
+  settings: ReadonlyArray<{
+    readonly key: string;
+    readonly label: string;
+    readonly value: string;
+  }>,
+): ReadonlyArray<PluginBundleGroupItem> =>
+  settings.map(({ key, label, value }) => ({
+    key: `kept:${key}`,
+    name: label,
+    sentence: true,
+    detail: value,
+    wrap: true,
+    status: "Kept",
+    tone: "unchanged" as const,
+  }));
+
+/**
+ * Settings an update leaves with no value, because the new version can't
+ * take the value they have today. Example: "Limit · Today: 3", "Needs a
+ * value".
+ */
+export const losingSettingItems = (
+  settings: ReadonlyArray<{
+    readonly key: string;
+    readonly label: string;
+    readonly previous?: string;
+  }>,
+): ReadonlyArray<PluginBundleGroupItem> =>
+  settings.map(({ key, label, previous }) => ({
+    key: `setting:${key}`,
+    name: label,
+    sentence: true,
+    ...(previous === undefined ? {} : { detail: `Today: ${previous}` }),
+    wrap: true,
+    status: "Needs a value",
+    tone: "removed" as const,
+  }));

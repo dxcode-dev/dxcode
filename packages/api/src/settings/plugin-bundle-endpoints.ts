@@ -456,11 +456,17 @@ export const PluginBundleZipPreviewQuerySchema = Schema.Struct({
 /**
  * Installing a ZIP repeats the upload with the integrity the person
  * reviewed; `acceptPermissions=1` accepts an update's wider grants.
+ * `reviewedLosingSettings` (an update's only) names, comma-separated, the
+ * settings its review listed as needing a value; the update refuses one
+ * that would now leave another setting with no value, so what the person
+ * saw is what applies. Example: `reviewedLosingSettings=limit`; empty when
+ * the review listed none.
  */
 export const PluginBundleZipInstallQuerySchema = Schema.Struct({
   name: Schema.optional(Schema.String),
   integrity: PluginIntegrity,
   acceptPermissions: Schema.optional(Schema.Literal("1")),
+  reviewedLosingSettings: Schema.optional(Schema.String),
 });
 
 /*

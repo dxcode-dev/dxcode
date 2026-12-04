@@ -10,7 +10,8 @@
     "./events": "./src/event-names.ts",
     "./hook-names": "./src/hook-names.ts",
     "./hook-reviews": "./src/hook-reviews.ts",
-    "./limits": "./src/limits.ts"
+    "./limits": "./src/limits.ts",
+    "./operation": "./src/operation.ts"
   },
   "files": [
     "src",

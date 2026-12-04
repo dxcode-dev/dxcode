@@ -1,7 +1,7 @@
 import type { UserId } from "@dx/domain";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Files, Mail } from "lucide-react";
+import { Files, LayoutGrid, Mail } from "lucide-react";
 import { ProjectsIcon } from "../../shared/ui/projects-icon.js";
 import { mailboxQueryOptions } from "../mailbox/mailbox-summary-queries.js";
 import { pluginOn } from "../settings/settings-context-queries.js";
@@ -58,9 +58,28 @@ const mail: SidebarSectionRegistration = {
     ),
 };
 
+/**
+ * Apps (wiki/plugin-screens-design.md, "Apps"): every plugin installed for
+ * the person, at `/launcher`. `/apps` stays the public download page.
+ */
+const apps: SidebarSectionRegistration = {
+  id: "dx.apps",
+  slot: "dock",
+  render: ({ pathname, onNavigate }) => (
+    <Link
+      to="/launcher"
+      className={`dock-link ${pathname === "/launcher" || pathname.startsWith("/launcher/") ? "selected" : ""}`}
+      onClick={onNavigate}
+    >
+      <LayoutGrid aria-hidden="true" />
+      <span>Apps</span>
+    </Link>
+  ),
+};
+
 /** dx's own sidebar sections, in the order each slot shows them. */
 export const DX_SIDEBAR_SECTION_REGISTRATIONS: ReadonlyArray<SidebarSectionRegistration> =
-  [projects, artifacts, mail];
+  [projects, artifacts, mail, apps];
 
 export const DX_SIDEBAR_SECTIONS = createSidebarSections(
   DX_SIDEBAR_SECTION_REGISTRATIONS,

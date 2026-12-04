@@ -142,10 +142,33 @@ const listCodePluginInstalls = async (
     MAX_CODE_PLUGINS_PER_THREAD,
   ).placed;
 
+/**
+ * One of a person's installs with code, by its id, as Apps opens it: the
+ * same rules as their Threads' installs (it runs for them, and they belong
+ * to its workspace), but neither the Thread's cap nor the one-copy-per-name
+ * rule, since the person chose this install. Undefined when it does not
+ * run for them.
+ */
+export const findOwnerCodePluginInstall = async (
+  db: D1Database,
+  ownerUserId: string,
+  installId: string,
+): Promise<PluginInstallRecord | undefined> =>
+  (
+    await listCodePluginInstallsOwned(
+      db,
+      "SELECT ?1 AS id",
+      ownerUserId,
+      installId,
+    )
+  ).installs[0];
+
 const listCodePluginInstallsOwned = async (
   db: D1Database,
   ownerSql: string,
   key: string,
+  /** Only this install. */
+  installId?: string,
 ): Promise<{
   readonly installs: ReadonlyArray<PluginInstallRecord>;
   readonly ownerUserId: string | undefined;
@@ -166,10 +189,11 @@ const listCodePluginInstallsOwned = async (
           AND ${pluginRunsForOwnerSql("plugin", "(SELECT id FROM owner)")}
           AND (plugin.scope = 'personal'
             OR ${activeMemberSql("plugin.target_id", "(SELECT id FROM owner)")})
+          AND (?2 IS NULL OR plugin.id = ?2)
         ORDER BY CASE plugin.scope WHEN 'workspace' THEN 0 ELSE 1 END,
                  plugin.name, plugin.id`,
     )
-    .bind(key)
+    .bind(key, installId ?? null)
     .all<
       InstallRow & {
         readonly owner_id: string;

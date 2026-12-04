@@ -8,7 +8,7 @@ import {
 } from "@tanstack/react-router";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthContext } from "../../../shared/auth/auth-context.js";
 import {
   pluginBundlesQueryOptions,
@@ -167,6 +167,10 @@ const buttons = (root: ParentNode, name: string) =>
     (button) => button.textContent?.trim() === name,
   );
 
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 describe("Plugins settings", () => {
   it("opens a share link on the plugin's review, with its signer and what its code may reach", async () => {
     const queryClient = seeded({});
@@ -245,6 +249,61 @@ describe("Plugins settings", () => {
     }
   });
 
+  it("shows a proposed update's kept values and settings needing a value on its approval", async () => {
+    const proposal = {
+      id: "apr_00000000-0000-4000-8000-000000000002",
+      change: "update",
+      name: "com.acme.notes",
+      pluginId: installed.id,
+      source: { ...installed.source, commit: "8".repeat(40) },
+      integrity: "d".repeat(64),
+      manifest,
+      permissions: { widens: false, changes: [] },
+      skills: [],
+      mcpServers: [],
+      settingsKept: [
+        {
+          key: "awsRoleArn",
+          label: "AWS role",
+          value: "arn:aws:iam::000000000000:role/notes-readonly",
+        },
+      ],
+      settingsLosingValues: [{ key: "limit", label: "Limit", previous: "3" }],
+      note: "1.1.0 drops the AWS role default.",
+      threadId: "thr_00000000-0000-4000-8000-000000000001",
+      threadTitle: "Notes work",
+      createdAt: "2026-11-10T12:00:00.000Z",
+    };
+    const page = await render(
+      `/settings/plugins?proposal=${proposal.id}`,
+      seeded({ items: [installed], proposals: [proposal] }),
+    );
+    try {
+      const dialog = document.querySelector(".plugin-bundle-dialog");
+      expect(dialog?.textContent).toContain("Update Notes?");
+      const kept = dialog?.querySelector(
+        '[aria-label="Kept from the previous version"]',
+      );
+      expect(kept?.textContent).toContain("AWS role");
+      expect(kept?.textContent).toContain(
+        "arn:aws:iam::000000000000:role/notes-readonly",
+      );
+      const missing = dialog?.querySelector(
+        '[aria-label="Settings to fill in"]',
+      );
+      expect(missing?.textContent).toContain("Today: 3");
+      expect(dialog?.textContent).toContain(
+        "This version gives AWS role no default, so updating saves the value it runs with today as its own.",
+      );
+      expect(dialog?.textContent).toContain(
+        "After this update, Limit has no value",
+      );
+      expect(buttons(document, "Approve and update")).toHaveLength(1);
+    } finally {
+      await page.unmount();
+    }
+  });
+
   it("offers Update on a plugin whose source has a newer version", async () => {
     const queryClient = seeded({ items: [installed] });
     queryClient.setQueryData(pluginBundleUpdatesKey(userId, target), {
@@ -257,6 +316,93 @@ describe("Plugins settings", () => {
       expect(
         header?.querySelector('button[aria-label="Update Notes"]'),
       ).not.toBeNull();
+    } finally {
+      await page.unmount();
+    }
+  });
+
+  /**
+   * The row's Update with dx's preview and update routes faked: what the
+   * preview says about settings, and whether Update was sent.
+   */
+  const quickUpdate = async (settings: Record<string, unknown>) => {
+    const sent: string[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo, init?: RequestInit) => {
+      const path = new URL(String(input), "https://dx.test").pathname;
+      const base = `/v1/settings/personal/plugin-bundles/${installed.id}`;
+      if (init?.method === "POST" && path === `${base}/update/preview`)
+        return Response.json({
+          status: "success",
+          data: {
+            manifest,
+            source: { ...installed.source, commit: "8".repeat(40) },
+            integrity: "d".repeat(64),
+            conflicts: [],
+            upToDate: false,
+            permissions: { widens: false, changes: [] },
+            skills: [],
+            mcpServers: [],
+            ...settings,
+          },
+        });
+      if (init?.method === "POST" && path === `${base}/update`) {
+        sent.push(path);
+        return Response.json({
+          status: "success",
+          data: { ...installed, version: "1.1.0" },
+        });
+      }
+      return Response.json({ status: "success", data: { items: [] } });
+    });
+    const queryClient = seeded({ items: [installed] });
+    queryClient.setQueryData(pluginBundleUpdatesKey(userId, target), {
+      items: [{ pluginId: installed.id, available: true }],
+    });
+    const page = await render("/settings/plugins", queryClient);
+    const button = page.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Update Notes"]',
+    );
+    expect(button).not.toBeNull();
+    await act(async () => button?.click());
+    await vi.waitFor(() =>
+      expect(
+        sent.length > 0 ||
+          document.querySelector(".plugin-bundle-dialog") !== null,
+      ).toBe(true),
+    );
+    return { page, sent };
+  };
+
+  it("updates in one click when the update only keeps settings' values", async () => {
+    const { page, sent } = await quickUpdate({
+      settingsKept: [
+        {
+          key: "awsRoleArn",
+          label: "AWS role",
+          value: "arn:aws:iam::000000000000:role/logs",
+        },
+      ],
+    });
+    try {
+      expect(sent).toHaveLength(1);
+      expect(document.querySelector(".plugin-bundle-dialog")).toBeNull();
+    } finally {
+      await page.unmount();
+    }
+  });
+
+  it("opens the review instead of updating when a setting would be left with no value", async () => {
+    const { page, sent } = await quickUpdate({
+      settingsLosingValues: [{ key: "limit", label: "Limit", previous: "3" }],
+    });
+    try {
+      expect(sent).toHaveLength(0);
+      const dialog = document.querySelector(".plugin-bundle-dialog");
+      expect(dialog?.textContent).toContain("Settings to fill in");
+      expect(dialog?.textContent).toContain("Today: 3");
+      expect(dialog?.textContent).toContain(
+        "After this update, Limit has no value",
+      );
     } finally {
       await page.unmount();
     }

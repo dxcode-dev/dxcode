@@ -33,6 +33,7 @@ import {
 } from "../../settings/environment-variables/encryption.js";
 import { EnvironmentVariableRepositoryD1 } from "../../settings/environment-variables/repository-d1.js";
 import type { InstallManager } from "../../settings/plugins/bundles/access.js";
+import type { PluginCallerRole } from "./caller-role.js";
 import { redactTriggerCapabilities } from "../../settings/triggers/direct.js";
 import { readCallingThread } from "../../threads/calling-thread.js";
 import { ownerPrincipal } from "../../threads/owner-principal.js";
@@ -179,7 +180,16 @@ export interface PluginCallInfo {
     readonly pluginName: string;
     readonly version: string;
   };
-  readonly caller: { readonly userId: string };
+  /**
+   * `ctx.caller`: the person the call acts for and what they may do to the
+   * install. `role` is filled where the call enters (`withHost`), from the
+   * person only when they asked for the call (`personActed`), else
+   * `member`.
+   */
+  readonly caller: {
+    readonly userId: string;
+    readonly role?: PluginCallerRole;
+  };
   /**
    * Wall-clock time each tool call, command, or host call gets
    * (`pluginCallLimitMs`).
@@ -229,6 +239,17 @@ export interface PluginHostDependencies {
    * call writes records it as `actorUserId`.
    */
   readonly actorUserId?: string;
+  /**
+   * The person the call acts for asked for it alone: their click on a
+   * view's call button or a screen's `exports.call`, or a plugin tool call
+   * in a response whose every word they wrote, with no automation
+   * delivering any of it (`soleAuthor`). Only then does `ctx.caller.role`
+   * read what that person may do to the install; any other call (a
+   * response nobody wrote or that read anyone else's words, a hook, an
+   * event, a trigger, a schedule, a channel's message) has `member`, so a
+   * check for `admin` never passes for a call no admin asked for alone.
+   */
+  readonly personActed?: true;
   /**
    * Proof that the person who caused the call may change the install (a
    * workspace admin, or a personal install's owner), which only the plugin
@@ -429,6 +450,11 @@ const grantedCallInfo = (
         dependencies.install.scope !== "repository" &&
         dependencies.install.draft === undefined &&
         permissions.hooks.includes("timer.fired"),
+      // Its own objects: a personal or workspace install that declares any.
+      objects:
+        dependencies.install.scope !== "repository" &&
+        dependencies.install.draft === undefined &&
+        (dependencies.install.code.objects ?? []).length > 0,
       viewState:
         (dependencies.install.code.dataViews?.length ?? 0) > 0 &&
         dependencies.install.scope !== "repository",

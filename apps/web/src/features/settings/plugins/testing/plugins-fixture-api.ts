@@ -11,6 +11,8 @@ import { pluginRebuildMessage } from "@dx/domain";
 /** Which page the story shows, and as whom. */
 export type PluginsFixtureScene =
   | "personal"
+  /** Personal Plugins where Acme's copy of Log watch pauses Ada's. */
+  | "personal-paused"
   | "workspace-admin"
   | "workspace-member"
   | "empty";
@@ -31,6 +33,11 @@ interface FixtureData {
   readonly version?: string;
   readonly integrity: string;
   readonly source: unknown;
+  /** A personal copy a workspace's copy pauses, or that replaces it. */
+  readonly overlap?: {
+    readonly kind: "paused" | "replacing";
+    readonly workspaceName: string;
+  };
   readonly code?: {
     readonly [key: string]: unknown;
     readonly settings?: ReadonlyArray<unknown>;
@@ -283,6 +290,12 @@ export const installPluginsApi = (scene: PluginsFixtureScene) => {
               scope: workspace ? "workspace" : "personal",
               installedAt: "2026-11-10T12:00:00.000Z",
               updatedAt: "2026-11-20T12:00:00.000Z",
+              ...(scene === "personal-paused" &&
+              plugin.data.name === "log-watch"
+                ? {
+                    overlap: { kind: "paused" as const, workspaceName: "Acme" },
+                  }
+                : {}),
             },
           }),
         );
@@ -383,6 +396,31 @@ export const installPluginsApi = (scene: PluginsFixtureScene) => {
       return ok(firstPartyPlugins());
     }
     if (path === "/first-party-plugins") return ok(firstPartyPlugins());
+    // Apps: every install that runs for the viewer. One that is off, or a
+    // personal copy a workspace's copy pauses, does not.
+    if (path === "/v1/apps" && method === "GET")
+      return ok({
+        apps: plugins
+          .filter(({ data }) => data.enabled && data.overlap?.kind !== "paused")
+          .map(({ data }) => ({
+            installId: data.id,
+            plugin: data.name,
+            title: data.displayName,
+            scope: workspace ? "workspace" : "personal",
+            ...(workspace
+              ? { workspace: { id: "wsp_acme", slug: "acme", name: "Acme" } }
+              : {}),
+            version: data.version,
+            role: workspace ? (canMutate ? "admin" : "member") : "owner",
+            draft: false,
+            screensAccepted: false,
+            tabs: [],
+            settings: "about",
+            kinds: [],
+            hasSettings: false,
+            unmet: [],
+          })),
+      });
     if (path === "/plugin-bundles" && method === "GET")
       return ok({
         items: plugins.map(({ data }) => data),

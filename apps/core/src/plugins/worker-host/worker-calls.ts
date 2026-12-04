@@ -16,6 +16,7 @@ import type { Bindings } from "../../http/types.js";
 import { LinkedAccounts } from "../../notifications/notifications.js";
 import { resolveItemIcon } from "../../settings/plugins/bundles/plugin-icon.js";
 import { pluginAgentDefinitionOf } from "../agents/agents.js";
+import { pluginCallerRole } from "./caller-role.js";
 import { retryOnDynamicWorkerLimit } from "./concurrency.js";
 import {
   type PluginCallInfo,
@@ -129,7 +130,10 @@ const sha256Hex = async (text: string) =>
   ).join("");
 
 /** The version's stored modules, checked against the manifest's hashes. */
-const loadModules = async (db: D1Database, install: PluginInstallRecord) => {
+export const loadModules = async (
+  db: D1Database,
+  install: PluginInstallRecord,
+) => {
   const rows = await (install.scope === "repository"
     ? db
         .prepare(
@@ -640,13 +644,28 @@ export const withHost = async <A>(
       waiting > 0 ? remaining : remaining - (Date.now() - started),
   };
   const host = new PluginHost(hostDependencies);
+  const info = pluginCallInfo(dependencies);
   start();
   try {
+    // `ctx.caller.role`, read once for the call, and only for a person's
+    // own click: a webhook, a schedule, or a channel's message runs as the
+    // installer, who acted in none of them.
+    const caller = {
+      ...info.caller,
+      role: await Promise.race([
+        pluginCallerRole(dependencies.db, dependencies.install, {
+          userId: info.caller.userId,
+          ownerUserId: dependencies.ownerUserId,
+          personActed: dependencies.personActed === true,
+        }),
+        timedOut,
+      ]),
+    };
     return await Promise.race([
       // Refused at the door by the per-request Dynamic Worker limit, the
       // call never started: wait for a slot and try again.
       retryOnDynamicWorkerLimit(() =>
-        run(pluginCallInfo(dependencies), host, hostDependencies),
+        run({ ...info, caller }, host, hostDependencies),
       ),
       timedOut,
     ]);

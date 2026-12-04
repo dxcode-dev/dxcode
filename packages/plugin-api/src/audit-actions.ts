@@ -48,6 +48,26 @@ export const CORE_AUDIT_ACTIONS = {
     records:
       "dx delivered an event to a subscribing plugin's handler, as the person or install the handler ran as.",
   },
+  objectCreate: {
+    action: "object.create",
+    records:
+      "An instance of a plugin's own object was created by its first call.",
+  },
+  objectRefresh: {
+    action: "object.refresh",
+    records:
+      "An instance of a plugin's own object moved to the install's new version, keeping its data.",
+  },
+  objectDestroy: {
+    action: "object.destroy",
+    records:
+      "An instance of a plugin's own object and its data were destroyed: by objects.delete, or with its removed install or deleted Thread.",
+  },
+  objectCall: {
+    action: "object.call",
+    records:
+      "A call to a method of a plugin's own object was refused or failed; a call that works writes no row.",
+  },
 } as const satisfies Record<
   string,
   { readonly action: string; readonly records: string }

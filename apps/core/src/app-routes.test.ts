@@ -14,6 +14,18 @@ vi.mock("./auth/better-auth.js", async (importOriginal) => {
     ...original,
     createAuth: () => ({
       api: {
+        // A signed-in browser: any request with a cookie.
+        getSession: async ({ headers }: { headers: Headers }) =>
+          headers.get("cookie") === null
+            ? null
+            : {
+                session: {
+                  id: "session-1",
+                  userId: "test-user",
+                  expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+                },
+                user: { id: "test-user" },
+              },
         verifyApiKey: async () => ({
           valid: true,
           key: {
@@ -38,6 +50,8 @@ import {
 import { provideThreads } from "./threads/threads.js";
 
 const threadId = "thr_00000000-0000-4000-8000-000000000051";
+/** `DX_AUTH_TRUSTED_ORIGINS` in the test bindings. */
+const TRUSTED_ORIGIN = "https://dx.test";
 const timingSafeEqual = vi.fn(
   (left: ArrayBuffer | ArrayBufferView, right: ArrayBuffer | ArrayBufferView) =>
     new TextDecoder().decode(left) === new TextDecoder().decode(right),
@@ -191,6 +205,45 @@ describe("application route map", () => {
         submissionId: receipt.submissionId,
       })),
     );
+  });
+});
+
+describe("plugin screen routes before item 4", () => {
+  // The screen call route has no CSRF, origin, session-only, or rate check
+  // yet (wiki/plugin-screens-design.md, build order item 4), so the app
+  // must not reach it. Mounted, a body over the operation's webInputBytes
+  // would answer 413 and an operation outside "web" the route's own
+  // sentence; unmounted, every request is the app's plain 404.
+  it("answers 404 for POST /v1/plugins/:installId/calls/:operation, whatever the body", async () => {
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    for (const [operation, body] of [
+      ["exports.call", { fn: "incident_action" }],
+      ["exports.call", { fn: "incident_action", args: "x".repeat(70_000) }],
+      ["views.get", { viewId: "dashboard", path: "" }],
+      ["threads.post", { text: "hi" }],
+    ] as const) {
+      const response = await app.request(
+        `/v1/plugins/plg_7/calls/${operation}`,
+        {
+          method: "POST",
+          // The signed-in browser, from the app's own origin, as a screen
+          // in its frame would call.
+          headers: {
+            cookie: "dx.session_token=session-1",
+            origin: TRUSTED_ORIGIN,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify(body),
+        },
+        createTestBindings({ DB: ownedThreadBinding }),
+      );
+      const text = await response.text();
+      expect(response.status, operation).toBe(404);
+      expect(text, operation).not.toContain("A screen cannot call");
+      expect(text, operation).not.toContain("No plugin installed for you");
+      expect(text, operation).not.toContain("sends at most");
+    }
   });
 });
 

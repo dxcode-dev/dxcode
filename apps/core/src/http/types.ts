@@ -237,6 +237,18 @@ export interface Bindings extends SourceControlBindings {
    * read only by plugins/guards.ts (wiki/plugin-objects-design.md).
    */
   readonly DX_PLUGIN_GUARDS?: string;
+  /**
+   * The plugin object host (plugins/objects/host-object.ts): one per
+   * install, object, and instance.
+   */
+  readonly PLUGIN_OBJECT_HOST?: DurableObjectNamespace<
+    import("../plugins/objects/host-object.js").PluginObjectHost
+  >;
+  /**
+   * `preview` runs plugin objects on this deployment before they are turned
+   * on for everyone (plugins/objects/capability.ts).
+   */
+  readonly DX_PLUGIN_OBJECTS?: string;
   readonly DB?: D1Database;
   readonly EMAIL?: SendEmail;
   /**

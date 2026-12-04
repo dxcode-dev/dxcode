@@ -1016,6 +1016,247 @@ describe("plugin bundle routes with D1", () => {
     expect((await call(settings, other.cookie)).status).toBe(404);
   });
 
+  it("keeps each default an install runs on that an update empties, as the install's own value, on an update through the API; follows a changed default; lists a value the new type refuses; hides the review from members", async () => {
+    const admin = await signup("bundle-kept-admin@example.com");
+    const member = await signup("bundle-kept-member@example.com");
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO organization (id, name, slug, createdAt) VALUES ('ws_kept', 'Kept Team', 'kept-team', 1)",
+      ),
+      env.DB.prepare(
+        "INSERT INTO member (id, organizationId, userId, role, createdAt) VALUES ('kept-admin', 'ws_kept', ?, 'admin', 1)",
+      ).bind(admin.userId),
+      env.DB.prepare(
+        "INSERT INTO member (id, organizationId, userId, role, createdAt) VALUES ('kept-member', 'ws_kept', ?, 'member', 1)",
+      ).bind(member.userId),
+    ]);
+    const bundles = "/v1/settings/workspaces/kept-team/plugin-bundles";
+    const manifest = (
+      version: string,
+      settings: ReadonlyArray<Record<string, unknown>>,
+    ) =>
+      buildZip([
+        {
+          name: "plugin.json",
+          content: JSON.stringify({
+            $schema:
+              "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+            name: "com.acme.watch",
+            version,
+            extensions: {
+              "dev.dxcode": {
+                apiVersion: 1,
+                entry: "dev.dxcode/index.js",
+                settings,
+              },
+            },
+          }),
+        },
+        { name: "dev.dxcode/index.js", content: "export default () => {};" },
+      ]);
+    // 1.4.0 runs on its defaults; only Team is saved.
+    const first = await manifest("1.4.0", [
+      {
+        key: "provider",
+        label: "Provider",
+        type: "string",
+        default: "projects/1/providers/acme",
+      },
+      {
+        key: "role",
+        label: "AWS role",
+        type: "string",
+        default: "arn:aws:iam::000000000000:role/logs",
+      },
+      { key: "region", label: "Region", type: "string", default: "ap-south-1" },
+      { key: "team", label: "Team", type: "string", default: "ops" },
+      { key: "limit", label: "Limit", type: "number", default: 3 },
+      { key: "owner", label: "Owner", type: "string" },
+    ]);
+    const reviewed = await (
+      await call(`${bundles}/preview?name=w.zip`, admin.cookie, { zip: first })
+    ).json<PreviewBody>();
+    const installed = await call(
+      `${bundles}?name=w.zip&integrity=${reviewed.data.integrity}`,
+      admin.cookie,
+      { zip: first },
+    );
+    expect(installed.status).toBe(201);
+    const { data } = await installed.json<{ data: { id: string } }>();
+    const settings = `${bundles}/${data.id}/settings`;
+    expect(
+      (
+        await call(settings, admin.cookie, {
+          method: "PUT",
+          json: { values: { team: "core" } },
+        })
+      ).status,
+    ).toBe(200);
+    const rows = async () =>
+      Object.fromEntries(
+        (
+          await env.DB.prepare(
+            "SELECT key, value_json, updated_by_user_id FROM plugin_install_setting WHERE plugin_id = ? ORDER BY key",
+          )
+            .bind(data.id)
+            .all<{
+              key: string;
+              value_json: string;
+              updated_by_user_id: string;
+            }>()
+        ).results.map(({ key, value_json, updated_by_user_id }) => [
+          key,
+          { value: JSON.parse(value_json) as unknown, by: updated_by_user_id },
+        ]),
+      );
+    expect(Object.keys(await rows())).toEqual(["team"]);
+
+    // 1.6.0 empties Provider's default and drops Role's; Region's changes
+    // from A to B; Team drops its default but has a saved value; Limit turns
+    // from a number into text with no default; Owner never had a value.
+    const next = await manifest("1.6.0", [
+      { key: "provider", label: "Provider", type: "string", default: "" },
+      { key: "role", label: "AWS role", type: "string" },
+      { key: "region", label: "Region", type: "string", default: "eu-west-1" },
+      { key: "team", label: "Team", type: "string" },
+      { key: "limit", label: "Limit", type: "string" },
+      { key: "owner", label: "Owner", type: "string" },
+    ]);
+    const preview = `${bundles}/${data.id}/update/preview?name=w.zip`;
+    // Only someone who may change the plugin sees the review and its values.
+    expect((await call(preview, member.cookie, { zip: next })).status).toBe(
+      403,
+    );
+    const review = (
+      await (
+        await call(preview, admin.cookie, { zip: next })
+      ).json<{
+        data: {
+          integrity: string;
+          settingsKept?: ReadonlyArray<unknown>;
+          settingsLosingValues?: ReadonlyArray<unknown>;
+        };
+      }>()
+    ).data;
+    expect(review.settingsKept).toEqual([
+      {
+        key: "provider",
+        label: "Provider",
+        value: "projects/1/providers/acme",
+      },
+      {
+        key: "role",
+        label: "AWS role",
+        value: "arn:aws:iam::000000000000:role/logs",
+      },
+    ]);
+    expect(review.settingsLosingValues).toEqual([
+      { key: "limit", label: "Limit", previous: "3" },
+    ]);
+
+    // The update through the API, as an agent or a script sends it: it
+    // writes the kept values itself, whoever looked at the review.
+    const audited = (lines: ReadonlyArray<string>) =>
+      lines.filter(
+        (line) =>
+          line.includes("settings_mutation_audited") &&
+          line.includes("plugin_bundle.update"),
+      );
+    const captured = async (run: () => Promise<Response>) => {
+      const lines: Array<string> = [];
+      const spies = (["debug", "info", "warn", "error", "log"] as const).map(
+        (level) =>
+          vi
+            .spyOn(console, level)
+            .mockImplementation((...values: unknown[]) => {
+              lines.push(
+                values
+                  .map((value) => JSON.stringify(value) ?? String(value))
+                  .join(" "),
+              );
+            }),
+      );
+      try {
+        return { response: await run(), lines };
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
+    };
+    const { response: applied, lines } = await captured(() =>
+      call(
+        `${bundles}/${data.id}/update?name=w.zip&integrity=${review.integrity}`,
+        admin.cookie,
+        { zip: next },
+      ),
+    );
+    expect(applied.status).toBe(200);
+    // Its audit names the values it kept, so they read apart from Team,
+    // which a person saved.
+    const [updateAudit] = audited(lines);
+    expect(updateAudit).toContain('"keptSettingKeys":["provider","role"]');
+    expect(updateAudit).toContain(`"userId":"${admin.userId}"`);
+    expect(await rows()).toEqual({
+      provider: { value: "projects/1/providers/acme", by: admin.userId },
+      role: { value: "arn:aws:iam::000000000000:role/logs", by: admin.userId },
+      team: { value: "core", by: admin.userId },
+    });
+    // What the code reads now: kept values, the new Region default, and no
+    // Limit (the old 3 is not text).
+    const read = (
+      await (
+        await call(settings, admin.cookie)
+      ).json<{
+        data: {
+          settings: Array<{ key: string; value?: unknown; default?: unknown }>;
+        };
+      }>()
+    ).data.settings;
+    const value = (key: string) => {
+      const setting = read.find((entry) => entry.key === key);
+      return setting?.value ?? setting?.default;
+    };
+    expect(value("provider")).toBe("projects/1/providers/acme");
+    expect(value("role")).toBe("arn:aws:iam::000000000000:role/logs");
+    expect(value("region")).toBe("eu-west-1");
+    expect(value("team")).toBe("core");
+    expect(value("limit")).toBeUndefined();
+    expect(value("owner")).toBeUndefined();
+
+    // A later update with the same settings keeps nothing, and its audit
+    // says nothing of kept values.
+    const again = await manifest("1.6.1", [
+      { key: "provider", label: "Provider", type: "string", default: "" },
+      { key: "role", label: "AWS role", type: "string" },
+      { key: "region", label: "Region", type: "string", default: "eu-west-1" },
+      { key: "team", label: "Team", type: "string" },
+      { key: "limit", label: "Limit", type: "string" },
+      { key: "owner", label: "Owner", type: "string" },
+    ]);
+    const reviewAgain = (
+      await (
+        await call(
+          `${bundles}/${data.id}/update/preview?name=w.zip`,
+          admin.cookie,
+          {
+            zip: again,
+          },
+        )
+      ).json<{ data: { integrity: string; settingsKept?: unknown } }>()
+    ).data;
+    expect(reviewAgain.settingsKept).toBeUndefined();
+    const second = await captured(() =>
+      call(
+        `${bundles}/${data.id}/update?name=w.zip&integrity=${reviewAgain.integrity}`,
+        admin.cookie,
+        { zip: again },
+      ),
+    );
+    expect(second.response.status).toBe(200);
+    const [secondAudit] = audited(second.lines);
+    expect(secondAudit).toContain('"pluginVersion":"1.6.1+');
+    expect(secondAudit).not.toContain("keptSettingKeys");
+  });
+
   it("offers a Project setting the Projects the install reaches, saves only one of them, and reads it as unset once deleted", async () => {
     const { cookie, userId } = await signup(
       "bundle-project-setting@example.com",

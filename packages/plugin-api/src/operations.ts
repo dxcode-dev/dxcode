@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import { PLUGIN_LIMITS } from "./limits.js";
 import {
   defineOperation,
+  PLUGIN_EXPORT_NAME,
   type PluginOperationRate,
   type PluginOperationSpec,
   type PluginRuntime,
@@ -299,6 +300,120 @@ export const PLUGIN_OPERATIONS = {
     limits: PLUGIN_LIMITS["timers.list"],
   }),
 
+  // ─── Objects ───
+  "objects.call": defineOperation({
+    since: 2,
+    stability: "experimental",
+    summary:
+      "Calls a method of one of the install's own objects (the manifest's `objects`): a class of the plugin's code that dx runs as a Durable Object with its own SQLite, one instance per `name`, created by its first call. Only methods the object lists, with input that fits their schemas. Reaches only this install's objects.",
+    form: "derived",
+    input: Struct({
+      object: textOfAtMost(
+        PLUGIN_LIMITS["objects.call"].nameChars,
+        "The object class, as the manifest names it, such as `Room`.",
+      ),
+      name: textOfAtMost(
+        PLUGIN_LIMITS["objects.call"].instanceChars,
+        "The instance, such as a Thread id; its first call creates it.",
+      ).check(Schema.isMinLength(1)),
+      method: textOfAtMost(
+        PLUGIN_LIMITS["objects.call"].methodChars,
+        "A method the object lists in the manifest.",
+      ),
+      args: described(
+        Json,
+        `The method's arguments, as JSON; at most ${PLUGIN_LIMITS["objects.call"].argsBytes.toLocaleString("en-US")} bytes.`,
+      ),
+    }),
+    output: described(Json, "The method's answer."),
+    args: [{ name: "options", as: "fields" }],
+    grant: "objects",
+    review: REVIEW.objects,
+    runtimes: ["worker", "orb", "program"],
+    refusals: [
+      "not_granted",
+      "wrong_context",
+      "bad_input",
+      "too_large",
+      "limit_reached",
+      "not_found",
+      "thread_not_found",
+      "busy",
+      "call_failed",
+      "timed_out",
+      "unavailable",
+      "call_ended",
+    ],
+    limits: PLUGIN_LIMITS["objects.call"],
+  }),
+  "objects.list": defineOperation({
+    since: 2,
+    stability: "experimental",
+    summary:
+      "Lists the instances of one of the install's objects: names and when each was created, a page at a time.",
+    form: "derived",
+    input: Struct({
+      object: textOfAtMost(
+        PLUGIN_LIMITS["objects.call"].nameChars,
+        "The object class.",
+      ),
+      prefix: optional(Str, "Only instances whose name starts with this."),
+      cursor: optional(Str, "From the previous page's `cursor`."),
+    }),
+    output: Struct({
+      instances: described(
+        Schema.Array(Struct({ name: Str, createdAt: Str })),
+        `By name; at most ${PLUGIN_LIMITS["objects.list"].instances.toLocaleString("en-US")} a page.`,
+      ),
+      cursor: optional(Str, "Present when there are more."),
+    }),
+    args: [{ name: "options", as: "fields" }],
+    grant: "objects",
+    review: REVIEW.objects,
+    runtimes: ["worker", "orb", "program"],
+    refusals: [
+      "not_granted",
+      "wrong_context",
+      "bad_input",
+      "not_found",
+      "unavailable",
+      "call_ended",
+    ],
+    limits: PLUGIN_LIMITS["objects.list"],
+  }),
+  "objects.delete": defineOperation({
+    since: 2,
+    stability: "experimental",
+    summary:
+      "Deletes one instance of one of the install's objects: its SQLite database, its timers, and its record. Deleting one that does not exist does nothing.",
+    form: "derived",
+    input: Struct({
+      object: textOfAtMost(
+        PLUGIN_LIMITS["objects.call"].nameChars,
+        "The object class.",
+      ),
+      name: textOfAtMost(
+        PLUGIN_LIMITS["objects.call"].instanceChars,
+        "The instance.",
+      ),
+    }),
+    output: Struct({
+      deleted: described(Bool, "The instance existed and is gone."),
+    }),
+    args: [{ name: "options", as: "fields" }],
+    grant: "objects",
+    review: REVIEW.objects,
+    runtimes: ["worker", "orb", "program"],
+    refusals: [
+      "not_granted",
+      "wrong_context",
+      "bad_input",
+      "not_found",
+      "unavailable",
+      "call_ended",
+    ],
+  }),
+
   // ─── Settings ───
   "settings.get": defineOperation({
     ...experimental,
@@ -307,7 +422,7 @@ export const PLUGIN_OPERATIONS = {
     input: Struct({}),
     output: Schema.Record(Str, PluginSettingValue),
     args: [],
-    runtimes: [...IN_DX, "program"],
+    runtimes: [...IN_DX, "program", "object"],
     review: REVIEW.settings,
     refusals: ["bad_input", "call_ended"],
     storageOnly: true,
@@ -518,9 +633,55 @@ export const PLUGIN_OPERATIONS = {
       { name: "path", as: "string", default: "" },
     ],
     grant: "viewState",
-    runtimes: IN_DX,
+    runtimes: [...IN_DX, "web"],
     review: REVIEW.views,
-    refusals: ["wrong_context", "not_granted", "not_found", "call_ended"],
+    limits: PLUGIN_LIMITS["views.get"],
+    refusals: [
+      "wrong_context",
+      "not_granted",
+      "not_found",
+      "call_ended",
+      "bad_input",
+      "too_large",
+    ],
+  }),
+
+  // ─── A plugin's screens ───
+  "exports.call": defineOperation({
+    since: 2,
+    stability: "experimental",
+    summary:
+      "Runs one of the plugin's own exported functions, or its program's `/calls/<fn>`, for a screen in a person's browser, as a view's call button does: the person is the call's owner and `ctx.caller`. Served only for an install whose active version declares a screen.",
+    form: "none",
+    input: Struct({
+      fn: textMatching(
+        PLUGIN_EXPORT_NAME,
+        "The export's name, as the manifest's `exports` lists it.",
+      ),
+      args: optional(Json),
+    }),
+    output: Json,
+    args: [],
+    grant: "screens",
+    runtimes: ["web"],
+    review: REVIEW.screens,
+    audit: {
+      action: "screen.call",
+      target: "fn",
+      writtenByFunction: {
+        rows: "all",
+        why: "The row is written before the plugin's function runs, and a call whose row cannot be written does not run.",
+      },
+    },
+    limits: PLUGIN_LIMITS["exports.call"],
+    refusals: [
+      "not_granted",
+      "wrong_context",
+      "bad_input",
+      "too_large",
+      "not_found",
+      "call_failed",
+    ],
   }),
 
   // ─── Threads ───
@@ -581,7 +742,7 @@ export const PLUGIN_OPERATIONS = {
     args: [{ name: "options", as: "fields" }],
     grant: "threadOpen",
     permission: "threads:create",
-    runtimes: ["worker", "program"],
+    runtimes: ["worker", "program", "object"],
     review: REVIEW.threadsCreate,
     audit: { action: "thread.open", target: "key" },
     rates: [
@@ -631,7 +792,7 @@ export const PLUGIN_OPERATIONS = {
     ],
     grant: "threadPostOwn",
     permission: "threads:post",
-    runtimes: ["worker", "program"],
+    runtimes: ["worker", "program", "object"],
     review: REVIEW.threadsPost,
     audit: {
       action: (input) => (input.wake === true ? "thread.post" : "thread.note"),
@@ -1597,6 +1758,35 @@ export type PluginOperationInput<Name extends PluginOperationName> =
 /** What an operation returns. */
 export type PluginOperationOutput<Name extends PluginOperationName> =
   PluginOperations[Name]["output"]["Type"];
+
+/**
+ * The operations a plugin's screen may call (`runtimes` lists `"web"`):
+ * only its own plugin's server code and view state, never an operation
+ * that acts with the install's grants (wiki/plugin-screens-design.md, "How
+ * a screen calls dx"). Whoever can open a screen can call these by hand.
+ * Widening this union is a reviewed edit; `objects.call` joins with step 6.
+ */
+export type WebOperationName = "exports.call" | "views.get";
+
+/** Each operation whose `runtimes` list `"web"` but whose name is not in `WebOperationName`. */
+type WebServedOutsideItsList = {
+  readonly [Name in PluginOperationName]: Name extends WebOperationName
+    ? never
+    : "web" extends PluginOperations[Name]["runtimes"][number]
+      ? Name
+      : never;
+}[PluginOperationName];
+
+/** Compiles only for `never`, and names what it got otherwise. */
+type None<Names extends never> = Names;
+
+/**
+ * Fails Core's and `@dxcode/plugin-api check`'s type checks, naming the
+ * operation ("Type '"threads.post"' does not satisfy the constraint
+ * 'never'"), when `"web"` is added to one outside `WebOperationName`.
+ * `defineOperation` sees no name, so the check reads the whole table.
+ */
+export type WebOperationsOnly = None<WebServedOutsideItsList>;
 
 /** The operations one runtime serves. */
 export type PluginOperationIn<Runtime extends PluginRuntime> = {

@@ -17,6 +17,7 @@ import {
 import { invalidateMailbox } from "../../mailbox/mailbox-cache-queries.js";
 import { invalidateSidebarLayout } from "../../navigation/sidebar-layout-queries.js";
 import { invalidateNotifications } from "../../notifications/notifications-queries.js";
+import { invalidatePluginInstalls } from "../../plugins/launcher/apps-cache-queries.js";
 import {
   invalidateAllMessageComments,
   invalidateMessageComments,
@@ -70,6 +71,7 @@ const invalidateAllRealtimeState = (
   void invalidateSidebarLayout(queryClient, userId);
   void invalidateSpaceQueries(queryClient, userId);
   void invalidateAllMessageComments(queryClient, userId);
+  void invalidatePluginInstalls(queryClient, userId);
 };
 
 export type { ViewSocketMessage };
@@ -149,6 +151,9 @@ const queryHints = (
       case "sidebar.invalidated":
         void invalidateSidebarLayout(queryClient, userId);
         void invalidateSpaceQueries(queryClient, userId);
+        return;
+      case "plugins.invalidated":
+        void invalidatePluginInstalls(queryClient, userId);
         return;
     }
   },

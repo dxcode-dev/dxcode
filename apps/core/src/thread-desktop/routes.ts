@@ -453,10 +453,18 @@ export const threadDesktopRoutes = new Hono<AppEnv>()
     if (runner !== undefined) {
       const namespace = context.env.RUNNER_SESSION;
       if (namespace === undefined) return context.notFound();
-      // Only the handshake crosses: no cookies, origin, or other headers.
+      // Only the handshake and the session that opened it cross: no
+      // cookies, origin, or other headers. The session closes the viewer
+      // once it ends (session-sockets.ts).
       return namespace.get(namespace.idFromName(runner.machineId)).fetch(
         new Request("https://runner-session/desktop/ws", {
-          headers: { upgrade: "websocket", "x-dx-thread-id": threadId.value },
+          headers: setBrowserSessionHeaders(
+            new Headers({
+              upgrade: "websocket",
+              "x-dx-thread-id": threadId.value,
+            }),
+            context.get("browserSession"),
+          ),
         }),
       );
     }

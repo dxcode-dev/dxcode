@@ -33,6 +33,7 @@ import { pluginServiceLogger } from "./plugins/services/log.js";
 import { sweepServiceSchedules } from "./plugins/services/schedules.js";
 import { waitUntil } from "./runtime/wait-until.js";
 import { refreshModelsDev } from "./settings/model-routing/live-catalog.js";
+import { purgeRemovedInstallWebFiles } from "./settings/plugins/bundles/web-files.js";
 import {
   scheduleUsageRetention,
   scheduleWorkspaceUsageBackfill,
@@ -334,6 +335,24 @@ export const scheduled = (
         }),
       ),
   );
+  // Plugins' own objects: destroy the removed, close the off, move the
+  // updated to their new code (plugins/objects/sweep.ts).
+  context.waitUntil(
+    import("./plugins/objects/sweep.js")
+      .then(({ sweepPluginObjects }) =>
+        sweepPluginObjects(
+          bindings,
+          new Date(controller.scheduledTime),
+          (promise) => context.waitUntil(promise),
+        ),
+      )
+      .catch((cause) =>
+        pluginServiceLogger.error("Plugin object sweep failed.", {
+          event: "plugin_object_sweep_failed",
+          cause,
+        }),
+      ),
+  );
   // A new Thread whose request ended before its agent admitted the first
   // message must not sit silent, so its delivery retries on every tick.
   context.waitUntil(
@@ -420,6 +439,15 @@ export const scheduled = (
         }),
       ),
   );
+  // A removed install's web/ files, when its removal or its workspace's
+  // deletion could not delete them (settings/plugins/bundles/web-files.ts).
+  const webFilesDb = bindings.DB;
+  if (webFilesDb !== undefined)
+    context.waitUntil(
+      purgeRemovedInstallWebFiles(webFilesDb, bindings.DX_STORAGE, {
+        limit: 20,
+      }),
+    );
   // Schedules and GitHub events wake Threads; a dx run ends with its turn,
   // so nothing else would (automations/wake.ts).
   context.waitUntil(
@@ -518,11 +546,12 @@ export const scheduled = (
       ),
   );
   // Orb time a deployment meters is charged every 2 to 3 minutes while the
-  // Orb runs and once more when it stops (public dx meters nothing).
+  // Orb runs and once more when it stops (public dx meters nothing), by the
+  // policy this cron run's Thread workspaces service was built with.
   context.waitUntil(
-    import("./execution/orb-billing-registration.js")
-      .then(({ registeredOrbBilling }) =>
-        registeredOrbBilling(bindings).settle?.(controller.scheduledTime),
+    Promise.resolve()
+      .then(() =>
+        executionWorkspaces().orbBilling.settle?.(controller.scheduledTime),
       )
       .then((stopped) => {
         if (stopped !== undefined && stopped > 0)

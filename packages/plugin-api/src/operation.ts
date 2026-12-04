@@ -15,8 +15,19 @@ import type { PluginOperationReview } from "./sentences.js";
  * - `quickjs`: the fallback where a deployment has no Dynamic Worker loader.
  * - `orb`: a process in the Thread's Orb (the manifest's `host.orb` entry).
  * - `program`: a program on a plugin Orb, over HTTP to `DX_API`.
+ * - `web`: a plugin's screen in a person's browser, over
+ *   `POST /v1/plugins/:installId/calls/:operation` with the person's session
+ *   (wiki/plugin-screens-design.md, "How a screen calls dx"). Only the
+ *   operations in `WebOperationName` (`operations.ts`) serve it.
  */
-export type PluginRuntime = "worker" | "quickjs" | "orb" | "program";
+export type PluginRuntime =
+  | "worker"
+  | "quickjs"
+  | "orb"
+  | "program"
+  /** Code inside a plugin's own object, reached through its `DX` binding. */
+  | "object"
+  | "web";
 
 /**
  * What one call may reach, as dx tells the plugin runtime with the call
@@ -50,8 +61,18 @@ export interface PluginCallGrants {
    * an object").
    */
   readonly timers?: boolean;
+  /**
+   * `ctx.objects`: a personal or workspace install whose manifest declares
+   * `objects`, on a deployment that runs them (wiki/plugin-objects-design.md).
+   */
+  readonly objects?: boolean;
   /** `ctx.views.set`: the install declares views described as data. */
   readonly viewState?: boolean;
+  /**
+   * `exports.call` from a screen: the install's active version declares a
+   * screen (wiki/plugin-screens-design.md, "How a screen calls dx").
+   */
+  readonly screens?: boolean;
   // ─── Install actions (one contract with a program's DX_API) ───
   /** `ctx.threads.open`: a personal or workspace install granted `create`. */
   readonly threadOpen?: boolean;
@@ -119,6 +140,50 @@ export const PLUGIN_REFUSALS = {
 
 export type PluginRefusal = keyof typeof PLUGIN_REFUSALS;
 
+/** Every refusal code, for a schema that answers any of them. */
+export const PLUGIN_REFUSAL_CODES = Object.keys(
+  PLUGIN_REFUSALS,
+) as ReadonlyArray<PluginRefusal> as readonly [
+  PluginRefusal,
+  ...Array<PluginRefusal>,
+];
+
+/**
+ * A refusal's HTTP status, wherever an operation answers over HTTP: a
+ * program's `POST $DX_API/<operation>` and a screen's
+ * `POST /v1/plugins/:installId/calls/:operation`.
+ */
+export const PLUGIN_REFUSAL_STATUS: Readonly<Record<PluginRefusal, number>> = {
+  not_granted: 403,
+  wrong_context: 403,
+  no_thread: 400,
+  bad_input: 400,
+  too_large: 413,
+  limit_reached: 413,
+  rate_limited: 429,
+  busy: 429,
+  not_found: 404,
+  thread_not_found: 404,
+  read_only: 403,
+  thread_archived: 409,
+  conflict: 409,
+  denied: 403,
+  too_deep: 400,
+  timed_out: 504,
+  unavailable: 503,
+  failed: 502,
+  call_failed: 502,
+  call_ended: 410,
+};
+
+/**
+ * The name of a function a plugin exports (`exports` in the manifest), as
+ * `exports.call`'s `fn` takes it: a lowercase letter, then letters, digits,
+ * and `_`, at most 48 characters. The manifest, a view's `call` action, and
+ * the operation table read this one pattern.
+ */
+export const PLUGIN_EXPORT_NAME = /^[a-z][A-Za-z0-9_]{0,47}$/;
+
 /**
  * A refusal that is not for a limit. `limit_reached` and `too_large` are
  * built only by `limitRefusal` (`limits.ts`), which writes the limit's
@@ -182,7 +247,7 @@ export type PluginOperationArgument<Field extends string = string> =
  *   definition alone, present when `grant` is.
  * - `custom`: a `ctx` member with a shape of its own (a Thread handle,
  *   `fetch` returning a `Response`, `ctx.$`), written in the runtime.
- * - `none`: not on `ctx`; only a program reaches it, over HTTP.
+ * - `none`: not on `ctx`; only a program or a screen reaches it, over HTTP.
  */
 export type PluginOperationForm = "derived" | "custom" | "none";
 

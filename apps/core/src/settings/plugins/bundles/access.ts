@@ -2,6 +2,7 @@ import {
   type PluginTarget,
   type Principal,
   SettingsScopeForbidden,
+  WorkspaceRole,
   WorkspaceSlug,
   workspaceRoleHasPermission,
 } from "@dx/domain";
@@ -40,6 +41,30 @@ export interface BundleAccess {
   readonly manager: InstallManager | undefined;
 }
 
+/**
+ * A person's tie to an install's target: whether they own a personal
+ * install, or their role in the workspace of a workspace install (undefined
+ * when they are not an active member of it).
+ */
+export type InstallTie =
+  | { readonly scope: "personal"; readonly owns: boolean }
+  | { readonly scope: "workspace"; readonly role: string | undefined };
+
+/**
+ * Whether a person may change an install, its settings included: a personal
+ * install's owner; for a workspace install, a member whose role has
+ * `integrations:manage` (`owner` and `admin`). The one answer for Settings
+ * (`authorizePluginBundles`), Apps (an app's `role`), and a settings-only
+ * view's actions (`plugins/views/data-routes.ts`).
+ *
+ * Example: Acme's Slack is changed by Ada (`admin`), not by Ben (`member`).
+ */
+export const mayChangeInstall = (tie: InstallTie): boolean =>
+  tie.scope === "personal"
+    ? tie.owns
+    : Schema.is(WorkspaceRole)(tie.role) &&
+      workspaceRoleHasPermission(tie.role, "integrations:manage");
+
 const decided = (
   target: PluginTarget,
   userId: string,
@@ -58,7 +83,8 @@ export const authorizePluginBundles = Effect.fn("authorizePluginBundles")(
       return decided(
         { scope: "personal", id: principal.userId },
         principal.userId,
-        true,
+        // Personal Plugins are always the caller's own.
+        mayChangeInstall({ scope: "personal", owns: true }),
       );
     }
     const slug = Schema.decodeOption(WorkspaceSlug)(route.workspaceSlug);
@@ -69,7 +95,7 @@ export const authorizePluginBundles = Effect.fn("authorizePluginBundles")(
     return decided(
       { scope: "workspace", id: access.workspace.workspace.id },
       principal.userId,
-      workspaceRoleHasPermission(access.workspace.role, "integrations:manage"),
+      mayChangeInstall({ scope: "workspace", role: access.workspace.role }),
     );
   },
 );

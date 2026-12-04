@@ -1,11 +1,15 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse } from "@babel/parser";
 import traverse from "@babel/traverse";
+import { pluginNamePatterns, pluginNamesIn } from "./plugin-names.mjs";
 
 const repositoryRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const defaultSourceRoot = join(repositoryRoot, "apps/web/src");
+const PLUGIN_NAMES_BASELINE = "scripts/web-plugin-names-baseline.json";
+const PLUGIN_NAMES_MESSAGE =
+  "The web app names no plugin (scripts/plugin-names.mjs): each hyphenated name under examples/plugins/*/plugin.json in kebab, camel, or Pascal case (log-watch, logWatch, LogWatch), and the one-word plugins dx is moving out of its own code (huddles, artifacts) in identifiers and import paths. A plugin adds or changes a screen with no dx release, so draw what the install's manifest and the Apps list declare (wiki/plugin-screens-design.md). Stories and test fixtures are exempt; the built-in Huddles and Artifacts features are the baseline, which only goes down.";
 
 const messages = {
   "channel-names":
@@ -592,8 +596,80 @@ export const inspectWebArchitecture = ({
   );
 };
 
+/**
+ * plugin-names: the plugins each production file names, `{ path: count }`,
+ * one per plugin per file; undefined where the tree has no examples/plugins
+ * (the public export), which leaves the rule unmeasured.
+ */
+export const webPluginNames = ({
+  sourceRoot = defaultSourceRoot,
+  displayRoot = repositoryRoot,
+  sourceFiles,
+  root = repositoryRoot,
+} = {}) => {
+  const patterns = pluginNamePatterns(root);
+  if (patterns === undefined) return undefined;
+  const counts = {};
+  for (const path of (sourceFiles ?? walk(sourceRoot))
+    .filter(isProductionSource)
+    .filter((path) => !path.includes(".stories."))
+    .sort()) {
+    const source = readFileSync(path, "utf8");
+    const ast = parse(source, {
+      sourceType: "module",
+      sourceFilename: path,
+      plugins: ["typescript", ...(path.endsWith(".tsx") ? ["jsx"] : [])],
+    });
+    const count = pluginNamesIn(ast, patterns).size;
+    if (count > 0) counts[normalized(relative(displayRoot, path))] = count;
+  }
+  return counts;
+};
+
+/** plugin-names against its baseline: rises fail, and so does a stale baseline. */
+const checkPluginNames = (selectedPaths) => {
+  const counts = webPluginNames({
+    sourceFiles:
+      selectedPaths.length === 0
+        ? undefined
+        : selectedPaths.map((path) => resolve(repositoryRoot, path)),
+  });
+  if (counts === undefined) return true;
+  const baselinePath = join(repositoryRoot, PLUGIN_NAMES_BASELINE);
+  if (process.argv.includes("--update-plugin-names")) {
+    writeFileSync(baselinePath, `${JSON.stringify(counts, undefined, 2)}\n`);
+    console.log(`Wrote ${PLUGIN_NAMES_BASELINE}.`);
+    return true;
+  }
+  const baseline = existsSync(baselinePath)
+    ? JSON.parse(readFileSync(baselinePath, "utf8"))
+    : {};
+  const paths =
+    selectedPaths.length === 0
+      ? [...new Set([...Object.keys(counts), ...Object.keys(baseline)])]
+      : Object.keys(counts);
+  const rose = paths.filter(
+    (path) => (counts[path] ?? 0) > (baseline[path] ?? 0),
+  );
+  const fell = paths.filter(
+    (path) => (counts[path] ?? 0) < (baseline[path] ?? 0),
+  );
+  for (const path of rose)
+    console.error(
+      `${path} architecture/plugin-names ERROR names ${counts[path]} plugin(s), baseline ${baseline[path] ?? 0}. ${PLUGIN_NAMES_MESSAGE}`,
+    );
+  if (fell.length > 0 && rose.length === 0)
+    console.error(
+      `The plugin-names baseline only goes down: run node scripts/check-web-architecture.mjs --update-plugin-names and commit ${PLUGIN_NAMES_BASELINE}. Lower: ${fell.map((path) => `${path} ${counts[path] ?? 0} (baseline ${baseline[path]})`).join(", ")}.`,
+    );
+  return rose.length === 0 && fell.length === 0;
+};
+
 const main = () => {
-  const selectedPaths = process.argv.slice(2);
+  const selectedPaths = process.argv
+    .slice(2)
+    .filter((argument) => !argument.startsWith("--"));
+  const namesHold = checkPluginNames(selectedPaths);
   const violations = inspectWebArchitecture({
     sourceFiles:
       selectedPaths.length === 0
@@ -604,9 +680,9 @@ const main = () => {
     console.error(
       `${violation.path}:${violation.line}:${violation.column} architecture/${violation.rule} ERROR ${violation.message}`,
     );
-  if (violations.length > 0) {
+  if (violations.length > 0 || !namesHold) {
     console.error(
-      `Frontend architecture check failed: ${violations.length} violation(s).`,
+      `Frontend architecture check failed: ${violations.length} violation(s)${namesHold ? "" : ", and plugin-names above or below its baseline"}.`,
     );
     process.exitCode = 1;
     return;

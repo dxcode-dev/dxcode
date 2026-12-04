@@ -1,5 +1,12 @@
 import { DurableObject } from "cloudflare:workers";
 import { getLogger } from "@logtape/logtape";
+import {
+  type BrowserSessionBinding,
+  closeForEndedSession,
+  enforceBrowserSessions,
+  readBrowserSessionHeaders,
+  sessionSocketCheckMs,
+} from "../auth/session-sockets.js";
 import type { Bindings } from "../http/types.js";
 import { clientAddress } from "../off-cloudflare/settings.js";
 import {
@@ -52,6 +59,11 @@ interface DesktopSocketState {
   readonly kind: "desktop";
   readonly stream: number;
   readonly thread: string;
+  /**
+   * The browser session that opened it (session-sockets.ts): the viewer
+   * closes when that session ends, such as at sign-out.
+   */
+  readonly session?: BrowserSessionBinding;
 }
 
 const isDesktopSocket = (state: unknown): state is DesktopSocketState =>
@@ -112,6 +124,8 @@ const SUPPORTED_ASSETS = new Set([
  * It also holds the viewers of the machine's Desktop (`/desktop/ws`, after
  * Core's owner check): each is a hibernatable socket tagged with its
  * stream, relayed to and from voxl through the runner's own connection.
+ * A viewer opened with a browser session closes when that session ends
+ * (its alarm, every `sessionSocketCheckMs`), as other session sockets do.
  */
 export class RunnerSessionObject extends DurableObject<Bindings> {
   readonly #pending = new Map<string, Pending>();
@@ -321,6 +335,7 @@ export class RunnerSessionObject extends DurableObject<Bindings> {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket")
       return new Response(null, { status: 400 });
     const thread = request.headers.get("x-dx-thread-id") ?? "";
+    const session = readBrowserSessionHeaders(request.headers);
     const runner = await this.#awaitSocket();
     if (runner === undefined)
       return new Response(null, {
@@ -339,7 +354,12 @@ export class RunnerSessionObject extends DurableObject<Bindings> {
       kind: "desktop",
       stream,
       thread,
+      ...(session === undefined ? {} : { session }),
     } satisfies DesktopSocketState);
+    if (session !== undefined && (await this.ctx.storage.getAlarm()) === null)
+      await this.ctx.storage.setAlarm(
+        Date.now() + sessionSocketCheckMs(this.env),
+      );
     try {
       runner.send(JSON.stringify({ type: "stream-open", stream, path: "/ws" }));
     } catch {
@@ -350,6 +370,51 @@ export class RunnerSessionObject extends DurableObject<Bindings> {
       threadId: thread,
     });
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /**
+   * Closes the Desktop viewers whose browser session ended, and ends their
+   * streams to voxl, then checks again while any viewer has a session.
+   */
+  override async alarm(): Promise<void> {
+    const db = this.env.DB;
+    if (db === undefined) return;
+    let watching = true;
+    try {
+      watching = await enforceBrowserSessions(
+        db,
+        this.ctx.getWebSockets("desktop"),
+        {
+          binding: (socket) => {
+            const state = socket.deserializeAttachment() as unknown;
+            return isDesktopSocket(state) ? state.session : undefined;
+          },
+          renew: (socket, expiresAt) => {
+            const state = socket.deserializeAttachment() as unknown;
+            if (!isDesktopSocket(state) || state.session === undefined) return;
+            socket.serializeAttachment({
+              ...state,
+              session: { ...state.session, expiresAt },
+            } satisfies DesktopSocketState);
+          },
+          end: (socket) => {
+            const state = socket.deserializeAttachment() as unknown;
+            closeForEndedSession(socket);
+            if (!isDesktopSocket(state)) return;
+            this.#fromRunner.delete(state.stream);
+            this.#sendClose(state.stream, 1000, "The session ended.");
+          },
+        },
+      );
+    } catch {
+      logger.warn("Runner Desktop session check failed.", {
+        event: "runner_desktop_session_check_failed",
+      });
+    }
+    if (watching)
+      await this.ctx.storage.setAlarm(
+        Date.now() + sessionSocketCheckMs(this.env),
+      );
   }
 
   /** A viewer's message, to voxl through the runner. */

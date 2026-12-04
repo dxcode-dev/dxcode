@@ -467,6 +467,11 @@
       "filename": "0090_release_v0.2.245.sql",
       "sha256": "06231e683e09762fb8b1933f6f8bc5163f32c26eccaa653e23375ac7664ca7ad",
       "classification": "non-destructive"
+    },
+    {
+      "filename": "0091_release_v0.2.248.sql",
+      "sha256": "feef248829efa9ac10a6411417cf2f5efae824e246f3bf23c129a7b149bff04e",
+      "classification": "non-destructive"
     }
   ],
   "durableObjects": [
@@ -558,6 +563,12 @@
       "tag": "v14-source-control-token-coordinator",
       "newSqliteClasses": ["SourceControlTokenCoordinatorObject"],
       "sha256": "b8f7ac4eb0ce761c2a4d0194790c9a53dd19287b4a5baa73add679564059ae7b",
+      "classification": "non-destructive"
+    },
+    {
+      "tag": "v15-plugin-object-host",
+      "newSqliteClasses": ["PluginObjectHost"],
+      "sha256": "dc2df27ec6eac4c3b56d7c476009fe3c78a5c2545ce4057b550cba718d2ca1ae",
       "classification": "non-destructive"
     }
   ]

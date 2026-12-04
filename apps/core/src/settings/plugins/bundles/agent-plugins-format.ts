@@ -1,6 +1,8 @@
 import {
   isStdioMcpServer,
   MAX_PLUGIN_BUNDLE_MCP_SERVERS,
+  MAX_PLUGIN_DESCRIPTION,
+  MAX_PLUGIN_DISPLAY_NAME,
   MAX_PLUGIN_FILE_BYTES,
   McpServerEndpoint,
   McpServerName,
@@ -233,11 +235,11 @@ export const readAgentPluginsFolder = Effect.fn("readAgentPluginsFolder")(
       permitted.has("displayName") &&
       typeof manifest.displayName === "string" &&
       manifest.displayName.trim() !== ""
-        ? truncate(manifest.displayName.trim(), 96)
+        ? truncate(manifest.displayName.trim(), MAX_PLUGIN_DISPLAY_NAME)
         : pluginName.value;
     const description =
       typeof manifest.description === "string"
-        ? truncate(manifest.description.trim(), 1_024)
+        ? truncate(manifest.description.trim(), MAX_PLUGIN_DESCRIPTION)
         : "";
     const declaredVersion =
       typeof manifest.version === "string" && manifest.version.trim() !== ""

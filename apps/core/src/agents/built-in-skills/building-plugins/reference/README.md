@@ -80,8 +80,10 @@ browser. List each view in the manifest's `views`:
 ]
 ```
 
-- `show` says where it appears: `page` (a page at `/plugins/<name>/<id>`),
-  `panel` (a Thread tab from the Views menu), `card` (under a tool call),
+- `show` says where it appears: `page` (a tab of the plugin's app in Apps,
+  at `/launcher/<install id>/<id>`; an old `/plugins/<name>/<id>` link
+  redirects there), `panel` (a Thread tab from the Views menu), `card`
+  (under a tool call),
   and `app` (a kind of Thread whose main area it draws, with the chat
   beside it).
 - The code sets the view's state with `ctx.views.set(viewId, path, value)`,

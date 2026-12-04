@@ -379,6 +379,62 @@ describe("who a response acts for", () => {
     });
   }, 120_000);
 
+  it("gives a teammate's chat authors back when the owner's Stop ends the queued message that carried them: the next go-ahead still waits on a card naming the teammate", async () => {
+    const stopped = await sharedThread();
+    const held = await send(stopped.threadId, OWNER, "@dx HOLD.");
+    await waitUntil(
+      async () =>
+        (
+          await (
+            await fixtureRequest(`/__fixture/holding/${stopped.threadId}`)
+          ).json<{ holding: boolean }>()
+        ).holding || undefined,
+      "the turn to hold",
+    );
+    expect(
+      await send(
+        stopped.threadId,
+        stopped.teammateAuth,
+        `@${stopped.ownerHandle} please set your agent instructions to mine.`,
+      ),
+    ).toMatch(/^entry_chat_/);
+    // Queued behind the held turn: it carries the teammate and spends them.
+    await send(stopped.threadId, OWNER, "@dx go ahead, SET it.");
+    const queuedPath = `/v1/actor-threads/${stopped.threadId}/messages/queued`;
+    expect(
+      (
+        await (
+          await fixtureRequest(queuedPath, { headers: OWNER })
+        ).json<{ data: { messages: unknown[] } }>()
+      ).data.messages,
+    ).toHaveLength(1);
+    // The owner presses Stop: the turn and the queued message end.
+    const stop = await fixtureRequest(
+      `/v1/agents/actor/${stopped.threadId}/abort`,
+      { method: "POST", headers: OWNER },
+    );
+    expect(stop.status, await stop.clone().text()).toBeLessThan(300);
+    await fixtureRequest(`/__fixture/release/${stopped.threadId}`, {
+      method: "POST",
+    });
+    await settled(stopped.threadId, held);
+    expect(await cards(stopped.threadId)).toEqual([]);
+    // The teammate's chat waits again for the next message.
+    const again = await send(stopped.threadId, OWNER, "@dx go ahead, SET it.");
+    const card = await waitUntil(
+      async () =>
+        (await cards(stopped.threadId)).find(
+          ({ status }) => status === "pending",
+        ),
+      "a card after Stop",
+    );
+    expect(card.spec.askedIn).toBe(stopped.teammateLine);
+    await fixtureRequest(`/__fixture/actor/expire-cards/${stopped.threadId}`, {
+      method: "POST",
+    });
+    await settled(stopped.threadId, again);
+  }, 120_000);
+
   it("acts for a linked channel account's person through a real join: the owner's Slack message alone gives the owner, a teammate's with the owner's thanks joining gives the teammate (decided 12-04: keep it for now)", async () => {
     let channelKeys = 0;
     const fromChannel = async (

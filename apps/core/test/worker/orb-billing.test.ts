@@ -89,6 +89,7 @@ const orbStart = (policy: OrbBillingPolicy) => {
       },
     },
     makeExecutionActivation({ orbBilling: policy }, activationDeployment()),
+    policy,
     [{ providerId: "e2b", capabilities: ["execution.workspace"] }],
   );
   return {
@@ -556,6 +557,13 @@ describe("Orb billing policy, in workerd with real D1", () => {
           },
           activationDeployment(),
         ),
+        {
+          admitOrbStart: async () => ({ outcome: "meter" }),
+          recordUsage: async () => "continue",
+          startFailed: async (request) => {
+            failed.push(request);
+          },
+        },
         [{ providerId: "e2b", capabilities: ["execution.workspace"] }],
       );
       await expect(

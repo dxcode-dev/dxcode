@@ -280,6 +280,95 @@ describe("install actions in function code", () => {
     ).toMatchObject({ code: "thread_not_found" });
   });
 
+  it("lets a plugin's own object open a Thread and post to it with the SDK's arguments", async () => {
+    // this.dx in an object takes each operation's arguments as the table
+    // declares them, as ctx does: threads.post(threadId, text), not one
+    // input object (wiki/plugin-objects-design.md, step 2).
+    const owner = await person();
+    await install(
+      owner.personal,
+      owner.userId,
+      plugin(
+        "huddle",
+        {
+          permissions: { events: [], threads: ["create"] },
+          objects: [
+            {
+              name: "Room",
+              export: "Room",
+              access: "install",
+              methods: [{ name: "announce" }],
+            },
+          ],
+        },
+        `import { PluginObject } from "@dxcode/plugin";
+export class Room extends PluginObject {
+  async announce() {
+    const opened = await this.dx.threads.open({ key: "standup", title: "Standup", prompt: "The standup starts." });
+    await this.dx.threads.post(opened.threadId, "The call ended");
+    return opened;
+  }
+}
+export default (dx) => {
+  dx.registerTool({
+    name: "open",
+    description: "Opens the standup Thread.",
+    execute: (_input, ctx) => ctx.threads.open({ key: "standup", title: "Standup", prompt: "The standup starts." }),
+  });
+  dx.registerTool({
+    name: "announce",
+    description: "Asks the room to announce.",
+    execute: async (_input, ctx) => {
+      try { return await ctx.objects.call({ object: "Room", name: "standup", method: "announce", args: {} }); }
+      catch (error) { return { code: error.code, message: String(error.message) }; }
+    },
+  });
+};`,
+      ),
+    );
+    const dependencies = await dependenciesOf(
+      owner.threadId,
+      owner.userId,
+      "huddle",
+    );
+    // The Thread for the key, opened by function code; the object's open
+    // with the same key finds it (an object's own Threads service has no
+    // model in this test's Worker, so it opens nothing new).
+    const first = (await callPluginTool(dependencies, "open", {})) as {
+      threadId: string;
+      created: boolean;
+    };
+    expect(first).toMatchObject({ created: true });
+    const delivered = flue.delivered.length;
+    const opened = (await callPluginTool(
+      {
+        ...dependencies,
+        bindings: {
+          ...dependencies.bindings,
+          PLUGIN_OBJECT_HOST: env.PLUGIN_OBJECT_HOST,
+          DX_PLUGIN_OBJECTS: "preview",
+          DX_DEPLOYMENT_TARGET: "branch",
+        } as never,
+      },
+      "announce",
+      {},
+    )) as { threadId?: string; created?: boolean; code?: string };
+    expect(opened).toMatchObject({ threadId: first.threadId, created: false });
+    expect(
+      await env.DB.prepare("SELECT owner_user_id FROM threads WHERE id = ?")
+        .bind(opened.threadId)
+        .first("owner_user_id"),
+    ).toBe(owner.userId);
+    // The note the object posted reached the Thread it opened.
+    expect(
+      flue.delivered
+        .slice(delivered)
+        .filter(({ threadId }) => threadId === opened.threadId)
+        .map(({ body }) => JSON.stringify(body))
+        .some((body) => body.includes("The call ended")),
+    ).toBe(true);
+  });
+
   it("posts a plugin's message under the owner's tag, which no owner-only tool takes as the owner's word", async () => {
     // A plugin can relay any outside text (a webhook body) into the
     // owner's Thread; manage_dx must still ask the owner on a card.

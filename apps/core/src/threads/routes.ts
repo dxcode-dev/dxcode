@@ -313,8 +313,14 @@ export const createThreadRoutes = (
   titleAgent?: DxTitleAgentRunner,
   warmInitialAgent?: InitialThreadAgentWarmer,
   initialOrb?: InitialThreadOrb,
+  // Archiving Stops the agent: what was queued gives its chat authors back.
   stopAgent: ThreadAgentStopper = async (threadId, env) =>
-    (await import("./agent-routes.js")).stopThreadAgent(threadId, env),
+    (await import("./queue-drop.js")).dropQueued(
+      (await import("./queue-drop-agent.js")).threadQueueDropAgent,
+      env,
+      threadId,
+      "all",
+    ),
   warmThreadObjects?: InitialThreadObjectsWarmer,
 ) => {
   const threadRoutes = new Hono<AppEnv>();

@@ -3,6 +3,7 @@ import type { Sandbox } from "@flue/runtime";
 import { Effect, Redacted } from "effect";
 import { describe, expect, it, vi } from "vitest";
 import app from "../../src/app.js";
+import { noOrbBilling } from "../../src/execution/orb-billing.js";
 import type { Bindings } from "../../src/http/types.js";
 import { muteSpanLogRecords } from "../../src/observability/tracing.js";
 import { composeExecutionWorkspaces } from "../../src/plugins/execution/provider.js";
@@ -88,6 +89,7 @@ describe("agent turn D1 rounds in workerd with real D1", () => {
           recordResidentTerminalInput: vi.fn(),
           recordResidentTerminalHeartbeat: vi.fn(),
         }),
+        noOrbBilling,
         [{ providerId: "e2b", capabilities: ["execution.workspace"] }],
       ).sandboxFactory.createSandbox({ id: threadId });
     };

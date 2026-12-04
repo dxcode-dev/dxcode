@@ -33,6 +33,8 @@ import { workersAi } from "./workers-ai/clef.js";
 export { PortalFeedback } from "./feedback-widget/portal-feedback-entrypoint.js";
 export { OrbProviderPreparationObject } from "./plugins/execution/preparation-object.js";
 export { PluginDurableHostObject } from "./plugins/hosts/durable/object.js";
+export { PluginObjectCalls } from "./plugins/objects/calls.js";
+export { PluginObjectHost } from "./plugins/objects/host-object.js";
 export { RealtimeHub } from "./realtime/realtime-hub.js";
 export { RunnerSessionObject } from "./runners/session-object.js";
 export { ByokCredentialCoordinatorObject } from "./settings/model-byok/invocation.js";

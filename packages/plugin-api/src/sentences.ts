@@ -103,8 +103,12 @@ export const REVIEW = {
   log: sentence("Writes to dx's log"),
   storage: sentence("Keeps its own data in dx"),
   timers: sentence("Sets its own timers"),
+  objects: sentence("Keeps its own data in objects dx runs for it"),
   settings: sentence("Reads the settings you give it"),
   views: sentence("Updates the views it declares"),
+  screens: sentence(
+    "Runs its exported functions as the person using one of its screens",
+  ),
   triggers: sentence("Reads the URLs dx made for its triggers"),
   hosts: sentence("Runs its code in each of the places its manifest names"),
   channel: sentence("Reports how each delivery on its channel ended"),

@@ -2,6 +2,7 @@ import { ThreadId } from "@dx/domain";
 import type { Sandbox } from "@flue/runtime";
 import { Redacted, Schema } from "effect";
 import { describe, expect, it, vi } from "vitest";
+import { noOrbBilling } from "../../execution/orb-billing.js";
 import type { Bindings } from "../../http/types.js";
 import { TEST_RUNNER_PROFILE_CATALOG } from "../../testing/bindings.js";
 import {
@@ -105,6 +106,7 @@ describe("Execution provider contract", () => {
       deployed,
       { e2b: provider },
       activation,
+      noOrbBilling,
       [resolved],
       resolveProfile,
     );
@@ -181,6 +183,7 @@ describe("Execution provider contract", () => {
       deployed,
       { e2b: provider },
       claimed.activation,
+      noOrbBilling,
       [
         {
           ...resolved,
@@ -201,6 +204,7 @@ describe("Execution provider contract", () => {
       deployed,
       { e2b: { ...provider, residentDaemon } },
       implemented.activation,
+      noOrbBilling,
       [resolved],
       profileResolver(),
     );
@@ -244,6 +248,7 @@ describe("Execution provider contract", () => {
         },
       },
       stubActivation().activation,
+      noOrbBilling,
       undefined,
       profileResolver(),
     );
@@ -264,6 +269,7 @@ describe("Execution provider contract", () => {
       deployed,
       { e2b: provider },
       activation,
+      noOrbBilling,
       [resolved],
       profileResolver({
         ...e2bProfile,
@@ -286,6 +292,7 @@ describe("Execution provider contract", () => {
       bindings,
       { local: provider },
       activation,
+      noOrbBilling,
     );
     expect(workspaces.providers).toEqual([]);
     const unavailable = { _tag: "ExecutionProviderUnavailable" };
@@ -345,6 +352,7 @@ describe("Execution provider contract", () => {
         cloudflare: { ...cloudflare.provider, residentDaemon },
       },
       activation,
+      noOrbBilling,
       [
         {
           providerId: "e2b",
@@ -428,6 +436,7 @@ describe("Execution provider contract", () => {
       },
       { e2b: { ...provider, residentDaemon } },
       activation,
+      noOrbBilling,
       [
         {
           ...resolved,
@@ -492,6 +501,7 @@ describe("Execution provider contract", () => {
       deployed,
       { local: provider },
       activation,
+      noOrbBilling,
       [{ ...resolved, providerId: "local" }],
       vi.fn<ExecutionTargetResolver>(async () => ({
         profile: localProfile,

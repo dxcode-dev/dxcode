@@ -27,16 +27,22 @@
 //   X.layer of such a service, or a function in BUILDER_FUNCTIONS) anywhere
 //   but where the Worker or a Durable Object starts.
 // - unread-plugin-limits: limits in PLUGIN_LIMITS that no code reads.
-// - plugin-limit-literals: numbers compared where plugin operations are
-//   bound.
+// - plugin-limit-literals: numbers compared, or size caps handed to a
+//   bounded body reader, where plugin operations are bound, and in
+//   @dx/domain's plugin schemas also numbers in Schema bounds.
 // - install-secret-reach: reads or writes of the secrets plugin installs
 //   hold themselves outside plugins/secrets/ and its two readers.
+// - queued-drops-outside-owner: a queued message withdrawn or Stopped
+//   anywhere but threads/queue-drop.ts (dropQueued), which gives the chat
+//   authors it carried back.
 // - agent-newest-requester: names that bypass the response's authors in
 //   agents/dx-agent.ts (requesterUserId, deliveryRequester, deliveryAuthors,
 //   responseAuthorsOf), where tools get every author the response read, and
 //   responseAuthorsOf anywhere in apps/core/src but the hook's module.
 // - audit-action-literals: plugin audit actions written as a string instead
 //   of read from the operation table or CORE_AUDIT_ACTIONS (holds at zero).
+// - plugin-names: plugins named in Core (scripts/plugin-names.mjs), outside
+//   dx's own bundled plugins under plugins/code/.
 //
 // The first six counts read apps/core/src; tool-name-literals also reads
 // packages/transcript/src and apps/web/src, which keep their own lists.
@@ -57,6 +63,7 @@ import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse } from "@babel/parser";
 import traverse from "@babel/traverse";
+import { pluginNamePatterns, pluginNamesIn } from "./plugin-names.mjs";
 
 const repositoryRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const CORE_SOURCE = "apps/core/src";
@@ -78,6 +85,8 @@ export const COUNTS = {
     'Files outside claude-code/ that pick the agent harness from a model or provider id: they use isClaudeCodeModel or CLAUDE_CODE_PROVIDER_ID, or compare a value with "claude-code" or "claude-code/…". Ask the owning module instead.',
   "provider-names":
     "Providers named in code (identifiers, strings, import paths; not comments) outside the module that owns them, one per provider per file. Call the owning module's interface instead.",
+  "plugin-names":
+    "Plugins named in code, one per plugin per file: each hyphenated name under examples/plugins/*/plugin.json in kebab, camel, or Pascal case (log-watch, logWatch, LogWatch) in identifiers, strings, and template text, and the one-word plugins dx is moving out of its own code (huddles, artifacts) by their stem in identifiers and import paths (scripts/plugin-names.mjs). Core names no plugin: a plugin adds or changes a screen with no dx release (wiki/plugin-screens-design.md). Read what you need from the install's manifest instead. dx's own bundled plugins under plugins/code/ are exempt; the built-in Huddles and Artifacts features are the baseline, which falls as each moves out.",
   "channel-names":
     "Outside services a channel plugin provides (Slack, Telegram, Discord) named in code (identifiers, strings, template text; not comments), one per service per file. Core owns no channel: a kind, its title, and its words come from the plugin's declaration, so a second channel needs no Core change (wiki/architecture-direction.md, 12-04). Read the kind and title from the declared channel instead, and name a margin of time something other than slack.",
   "entry-bypass":
@@ -97,7 +106,7 @@ export const COUNTS = {
   "unread-plugin-limits":
     "Limits in PLUGIN_LIMITS (packages/plugin-api/src/limits.ts) that no code in Core, packages/*/src, or the web app reads, listed as operation.limit. A limit nothing reads limits nothing, or is enforced by a number written elsewhere. Read it from the table: PLUGIN_OPERATIONS[op].limits.name, PLUGIN_LIMITS[op].name, or limit(op, name) in the runtime source.",
   "plugin-limit-literals":
-    "Numbers other than 0 and 1, and `.length` against anything but 0 or 1, compared with <, <=, >, or >= in every folder under plugins/ that holds a file reading the operation table or PLUGIN_LIMITS (where operations are bound), and in each such file elsewhere, such as notifications/plugin-send.ts. A limit is written once, in PLUGIN_LIMITS: add it there and read it from the operation table, or name the constant where its meaning is not a plugin limit.",
+    "Numbers other than 0 and 1, and `.length` against anything but 0 or 1, compared with <, <=, >, or >=, and size caps written as numbers (or as a const of the file set to one) handed to a bounded body reader (readBoundedText and its kin), in every folder under plugins/ that holds a file reading the operation table or PLUGIN_LIMITS or calling dispatchPluginOperation (where operations are bound), and in each such file elsewhere, such as notifications/plugin-send.ts. A limit is written once, in PLUGIN_LIMITS: add it there and read it from the operation table, or name the constant where its meaning is not a plugin limit. In @dx/domain's plugin schemas (DOMAIN_LIMIT_SOURCES: packages/domain/src/plugins and settings/plugin-bundle.ts), where a stored row's limits are written, numbers other than 0 and 1 in a Schema bound (isMaxLength, isBetween, and the rest of SCHEMA_BOUNDS) count too: a guard's ceiling is PLUGIN_GUARDS[name].ceiling, and a length dx keeps everywhere is a constant in limits.ts.",
   "folders-without-entry":
     "Top-level folders of apps/core/src with no entry file: no X/X.ts and no entry in MODULE_ENTRIES. Listed by folder. A new folder arrives with its entry file, so entry-bypass keeps its inner files private from the start; an existing one gains an entry when its owner gives it one.",
   "limit-text-literals":
@@ -114,6 +123,8 @@ export const COUNTS = {
     'Plugin audit actions written as a string in Core: a string (or a branch of a conditional) as the action of a row passed to insertPluginAudit or pluginAuditStatement, or passed to a function in the same file that forwards its parameter as that action. Every action a row can carry is an operation\'s, in its audit entry in PLUGIN_OPERATIONS, or one in CORE_AUDIT_ACTIONS (packages/plugin-api/src/audit-actions.ts), so an audit reader finds them all in one place. Read it from there: operationAuditAction("exec") or CORE_AUDIT_ACTIONS.draftLoad.action; a new action goes into CORE_AUDIT_ACTIONS with a line on what it records.',
   "install-secret-reach":
     "Reaches into the secrets plugin installs hold themselves outside plugins/secrets/install-secrets.ts: text naming plugin_install_secret (reads included), or an import or use of readInstallSecret (under any alias) outside the plugin host's secrets.get (plugins/worker-host/host.ts) and a plugin service's environment (plugins/services/secrets.ts). Such a secret never reaches a Thread's commands or any other reader (wiki/hosted-slack-one-click.md, question 3). Call plugins/secrets/install-secrets.ts, and add a reader to INSTALL_SECRET_READERS only with review.",
+  "queued-drops-outside-owner":
+    "Ways to drop a Thread's queued messages outside threads/queue-drop.ts: stopThreadAgent or withdrawThreadMessage named, a call of agent.stop or agent.withdraw, or a string naming the agent's /abort route (auth/enforce-thread-active.ts only lets Stop through on an archived Thread). A queued message carried the chat authors waiting when it was admitted, and Flue copies that chat only when the agent reads the message, so dropping it any other way loses whose words the next response reads. Call dropQueued (one message, or Stop of all), which gives them back.",
   "agent-newest-requester":
     "Names that bypass the response's authors in agents/dx-agent.ts: the newest message's author alone (requesterUserId, deliveryRequester), one delivery's authors (deliveryAuthors), or a hand-built list (responseAuthorsOf, which nothing in apps/core/src names but spaces/agent/response-requesters.ts and the type's own module). The tool factories take ResponseAuthors, which only useResponseRequesters builds. When several people's messages join one response, the newest author is not who the response acts for: a teammate's request the owner's \"thanks\" joined would run as the owner's. Hand tools the response's authors (useResponseRequesters over deliveryAuthors) and let each ask responseActor (spaces/agent/response-actor.ts).",
   "source-control-thread-reads":
@@ -122,6 +133,8 @@ export const COUNTS = {
     'Reads of DX_PLUGIN_GUARDS (a member named so, or a destructured key), and imports or member reads of PLUGIN_GUARDS or brandGuardOverride, outside plugins/guards.ts. A guard is an operator setting with one reader, guard(bindings, name), so the operator\'s number always applies (wiki/plugin-objects-design.md, "Limits: ceilings and guards"). Call guard() instead of reading the setting or the defaults.',
   "install-timer-deletes":
     "Statements deleting from or dropping install_timer (an install's timers, in its Durable Object), also built from string pieces, anywhere but the cancel, #delivered, and emptyIfNoTimers methods of plugins/timers/object-timers.ts, and storage deleteAll calls in plugins/timers/ and plugins/hosts/durable/ anywhere but emptyIfNoTimers and object.ts's destroy (only for a removed install). Each must be the method's own code, not a closure in it. A timer never vanishes: it fires and is deleted, is cancelled, is destroyed with its removed install, or stays as failed (wiki/plugin-objects-design.md, \"Timers\"). Mark it failed instead of deleting it.",
+  "object-facets":
+    "Uses of Durable Object facets (a `facets` member, as in `ctx.facets`) and of `getDurableObjectClass` (a member or an import) outside plugins/objects/enter.ts. A plugin's class is loaded and mounted in one place, which remounts only forward to a higher activation and answers `busy` to an older one, so a late call never rolls a plugin's code back over its data (wiki/plugin-objects-design.md, \"Loading and versions\"). Call enterFacet, refreshFacet, closeFacet, or deleteFacet instead.",
   "tool-name-literals":
     'Strings equal to a dx agent tool\'s name (one with an underscore, from packages/domain/src/agent-tools/catalog.ts) in Core, the transcript package, or the web app, other than a tool\'s own `name:` and agentTool("…") arguments. Derive the list from the catalog (agentToolsWhere, agentToolEntry) or write the name as agentTool("…").',
 };
@@ -191,6 +204,8 @@ export const CONTRACTS = {
 };
 /** Counts at zero that may never rise again: --update cannot record them. */
 const ZERO_COUNTS = [
+  // 0 since it was added: every drop goes through dropQueued.
+  "queued-drops-outside-owner",
   // 0 since it was added: tools get every author (responseActor).
   "agent-newest-requester",
   // 0 since every action is read from the operation table or CORE_AUDIT_ACTIONS.
@@ -205,6 +220,8 @@ const ZERO_COUNTS = [
   // deleted only when handled or cancelled (wiki/plugin-objects-design.md).
   "plugin-guard-readers",
   "install-timer-deletes",
+  // 0 from the start: one module loads and mounts a plugin's class.
+  "object-facets",
 ];
 /** The agent whose tools act for the response's authors. */
 const AGENT_MODULE = "agents/dx-agent.ts";
@@ -242,6 +259,45 @@ const handBuiltAuthors = (ast) => {
   });
   return count;
 };
+/** The modules that may drop a Thread's queued messages. */
+const QUEUE_DROP_OWNERS = [
+  "threads/queue-drop.ts",
+  // The Thread's own agent, as dropQueued drives it.
+  "threads/queue-drop-agent.ts",
+  "threads/agent-routes.ts",
+  // Lets a person's Stop through on an archived Thread; drops nothing.
+  "auth/enforce-thread-active.ts",
+];
+const QUEUE_DROP_NAMES = new Set(["stopThreadAgent", "withdrawThreadMessage"]);
+/** Withdraws and Stops of queued messages outside dropQueued. */
+const queuedDrops = (ast) => {
+  let count = 0;
+  traverse(ast, {
+    Identifier(node) {
+      if (QUEUE_DROP_NAMES.has(node.node.name)) count += 1;
+    },
+    CallExpression(node) {
+      const callee = node.node.callee;
+      if (
+        callee.type === "MemberExpression" &&
+        callee.object.type === "Identifier" &&
+        callee.object.name === "agent" &&
+        callee.property.type === "Identifier" &&
+        (callee.property.name === "stop" || callee.property.name === "withdraw")
+      )
+        count += 1;
+    },
+    StringLiteral(node) {
+      if (/\/abort\b/.test(node.node.value)) count += 1;
+    },
+    TemplateElement(node) {
+      if (/\/abort\b/.test(node.node.value.raw)) count += 1;
+    },
+  });
+  return count;
+};
+/** dx's own bundled plugins, which plugin-names leaves out. */
+const BUNDLED_PLUGINS = "plugins/code/";
 /** The one module that holds install secrets. */
 const INSTALL_SECRETS_MODULE = "plugins/secrets/install-secrets.ts";
 /** The only files that read an install secret's value, besides its module. */
@@ -285,6 +341,8 @@ const installSecretReach = (ast, sourcePath) => {
 const TABLE_OWNERS = {
   plugin_event: "plugins/events",
   plugin_event_delivery: "plugins/events",
+  // A plugin's own object instances (plugins/objects/client.ts, sweep.ts).
+  plugin_object: "plugins/objects",
   // Secrets an install holds itself; every other folder calls its functions.
   plugin_install_secret: "plugins/secrets",
 };
@@ -420,7 +478,15 @@ const readsOperationTable = (ast) => {
   let reads = false;
   traverse(ast, {
     Identifier(node) {
-      if (["PLUGIN_OPERATIONS", "PLUGIN_LIMITS"].includes(node.node.name))
+      // The table, its limits, or the dispatcher that answers from it: a
+      // route that hands requests to `dispatchPluginOperation` binds them.
+      if (
+        [
+          "PLUGIN_OPERATIONS",
+          "PLUGIN_LIMITS",
+          "dispatchPluginOperation",
+        ].includes(node.node.name)
+      )
         reads = true;
     },
   });
@@ -2299,9 +2365,54 @@ const unreadPluginLimits = (root, exported) => {
   );
 };
 
+/** Readers of a request body with a size cap (`http/bounded-body.ts`). */
+const BOUNDED_READERS = new Set([
+  "readBoundedBody",
+  "readBoundedText",
+  "readBoundedJson",
+  "readBoundedFormData",
+]);
+
+/**
+ * Size caps written as numbers and handed to a bounded body reader: the
+ * number itself (`64 * 1_024`), or a const of this file set to one
+ * (`MAX_CALL_BODY_BYTES`). A limit set by hand, which no comparison shows.
+ */
+const boundedReadLiterals = (ast) => {
+  const numeric = (node) =>
+    node?.type === "NumericLiteral" ||
+    (node?.type === "BinaryExpression" &&
+      numeric(node.left) &&
+      numeric(node.right));
+  const numericConsts = new Set();
+  traverse(ast, {
+    VariableDeclarator(node) {
+      if (node.node.id.type === "Identifier" && numeric(node.node.init))
+        numericConsts.add(node.node.id.name);
+    },
+  });
+  let count = 0;
+  traverse(ast, {
+    CallExpression(node) {
+      const { callee } = node.node;
+      if (callee.type !== "Identifier" || !BOUNDED_READERS.has(callee.name))
+        return;
+      const size = node.node.arguments[1];
+      if (
+        numeric(size) ||
+        (size?.type === "Identifier" && numericConsts.has(size.name))
+      )
+        count += 1;
+    },
+  });
+  return count;
+};
+
 /**
  * Comparisons with <, <=, >, or >= of a number other than 0 and 1, or of a
- * `.length` with anything but 0 or 1: a limit checked by hand.
+ * `.length` with anything but 0 or 1: a limit checked by hand. Size caps
+ * written as numbers and handed to a bounded body reader count too
+ * (`boundedReadLiterals`).
  */
 const comparedNumbers = (ast) => {
   const small = (side) =>
@@ -2327,8 +2438,66 @@ const comparedNumbers = (ast) => {
         count += 1;
     },
   });
+  return count + boundedReadLiterals(ast);
+};
+
+/**
+ * @dx/domain's plugin schemas, where a stored row's limits are written:
+ * plugin-limit-literals counts compared numbers and Schema bounds here.
+ */
+const DOMAIN_LIMIT_SOURCES = [
+  "packages/domain/src/plugins",
+  "packages/domain/src/settings/plugin-bundle.ts",
+];
+const SCHEMA_BOUNDS = new Set([
+  "isMaxLength",
+  "isMinLength",
+  "isLengthBetween",
+  "isBetween",
+  "isLessThan",
+  "isLessThanOrEqualTo",
+  "isGreaterThan",
+  "isGreaterThanOrEqualTo",
+  "isMaxSize",
+  "isMinSize",
+  "isMaxEntries",
+  "isMinEntries",
+]);
+
+/** Numbers other than 0 and 1 in a Schema bound's arguments, each once. */
+const schemaBoundNumbers = (ast) => {
+  let count = 0;
+  traverse(ast, {
+    CallExpression(node) {
+      const { callee } = node.node;
+      const name =
+        callee.type === "MemberExpression" && !callee.computed
+          ? propertyName(callee.property)
+          : callee.type === "Identifier"
+            ? callee.name
+            : undefined;
+      if (!SCHEMA_BOUNDS.has(name)) return;
+      node.traverse({
+        NumericLiteral(literal) {
+          if (literal.node.value !== 0 && literal.node.value !== 1) count += 1;
+        },
+      });
+    },
+  });
   return count;
 };
+
+/** Every production file of DOMAIN_LIMIT_SOURCES, from the repository root. */
+const domainLimitSources = (root) =>
+  DOMAIN_LIMIT_SOURCES.flatMap((entry) => {
+    const absolutePath = join(root, entry);
+    if (!existsSync(absolutePath)) return [];
+    return (
+      entry.endsWith(".ts")
+        ? [absolutePath]
+        : walk(absolutePath).filter(isProductionSource)
+    ).map((path) => normalized(relative(root, path)));
+  }).sort();
 
 /** Whether a file reads `env` from cloudflare:workers. */
 /** Classes an entry point extends: a Durable Object or a Worker entrypoint. */
@@ -2449,6 +2618,10 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
   const counts = Object.fromEntries(
     Object.keys(COUNTS).map((key) => [key, {}]),
   );
+  // Unmeasured (null) where the tree has no examples/plugins, as the public
+  // export has none: the comparison then leaves the count as it is.
+  const pluginNames = pluginNamePatterns(root);
+  if (pluginNames === undefined) counts["plugin-names"] = null;
   const tables = migrationTables(root);
   const modules = moduleEntries(sourceRoot, entries);
   // A node of the import-cycle graph: the deepest module with an entry that
@@ -2518,6 +2691,8 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
       ).reduce((sum, { providers }) => sum + namedProviders(ast, providers), 0),
     );
     record("channel-names", namedProviders(ast, CHANNEL_NAMES));
+    if (pluginNames !== undefined && !sourcePath.startsWith(BUNDLED_PLUGINS))
+      record("plugin-names", pluginNamesIn(ast, pluginNames).size);
     for (const [folder, count] of Object.entries(
       entryBypasses(importSpecifiers(ast), absolutePath, sourceRoot, modules),
     ))
@@ -2528,6 +2703,8 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
     );
     if (sourcePath.startsWith("source-control/"))
       record("source-control-thread-reads", threadsReads(ast));
+    if (!QUEUE_DROP_OWNERS.includes(sourcePath))
+      record("queued-drops-outside-owner", queuedDrops(ast));
     if (sourcePath === AGENT_MODULE)
       record("agent-newest-requester", newestRequester(ast));
     else if (!RESPONSE_AUTHORS_BUILDERS.includes(sourcePath))
@@ -2535,6 +2712,7 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
     if (sourcePath !== GUARD_READER)
       record("plugin-guard-readers", guardReads(ast));
     record("install-timer-deletes", timerDeletes(ast, sourcePath));
+    if (sourcePath !== FACET_MOUNTER) record("object-facets", facetUses(ast));
     brandForgeryUses.push(...brandForgeries(ast, sourcePath, path));
     for (const name of forbiddenNames(ast))
       forbiddenNameUses.push(
@@ -2627,6 +2805,16 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
   for (const { path, sourcePath, tableReader, count } of literalCandidates)
     if (count > 0 && (tableReader || bindingFolders.has(dirname(sourcePath))))
       counts["plugin-limit-literals"][path] = count;
+  for (const path of domainLimitSources(root)) {
+    if (!exported(path)) continue;
+    const absolutePath = join(root, path);
+    const ast = parsed(
+      templates.get(path) ?? readFileSync(absolutePath, "utf8"),
+      absolutePath,
+    );
+    const count = comparedNumbers(ast) + schemaBoundNumbers(ast);
+    if (count > 0) counts["plugin-limit-literals"][path] = count;
+  }
   counts["service-built-outside-entry"] = servicesBuiltOutsideEntries(
     sources,
     sourceRoot,
@@ -2722,7 +2910,7 @@ export const forbiddenThreadAgentUses = (options) =>
   measure(options).threadAgentUses;
 
 const total = (entries) =>
-  Object.values(entries).reduce((sum, value) => sum + value, 0);
+  Object.values(entries ?? {}).reduce((sum, value) => sum + value, 0);
 
 /**
  * Compares measured counts with a baseline. `risen` lists counts above their
@@ -2746,6 +2934,8 @@ export const compareWithBaseline = (counts, baseline, modules = []) => {
     return !known.has(module) && !listed.has(module);
   };
   for (const key of Object.keys(COUNTS)) {
+    // A count this tree cannot measure (plugin-names without examples/).
+    if (counts[key] === null) continue;
     const all = counts[key] ?? {};
     const now = Object.fromEntries(
       Object.entries(all).filter(([path]) => !isNew(key, path)),
@@ -2864,6 +3054,41 @@ const guardReads = (ast) => {
     ImportSpecifier(node) {
       const imported = node.node.imported;
       if (GUARD_NAMES.has(imported.name ?? imported.value)) count += 1;
+    },
+  });
+  return count;
+};
+
+/** The one module that loads a plugin's class and mounts it as a facet. */
+const FACET_MOUNTER = "plugins/objects/enter.ts";
+const FACET_NAMES = new Set(["facets", "getDurableObjectClass"]);
+
+/** Members named facets or getDurableObjectClass, and imports of the latter. */
+const facetUses = (ast) => {
+  let count = 0;
+  const member = (node) => {
+    const property = node.node.property;
+    const name = node.node.computed
+      ? property.type === "StringLiteral"
+        ? property.value
+        : undefined
+      : property.name;
+    if (FACET_NAMES.has(name)) count += 1;
+  };
+  traverse(ast, {
+    MemberExpression: member,
+    OptionalMemberExpression: member,
+    ObjectPattern(node) {
+      for (const property of node.node.properties)
+        if (
+          property.type === "ObjectProperty" &&
+          FACET_NAMES.has(property.key.name ?? property.key.value)
+        )
+          count += 1;
+    },
+    ImportSpecifier(node) {
+      const imported = node.node.imported;
+      if (FACET_NAMES.has(imported.name ?? imported.value)) count += 1;
     },
   });
   return count;
@@ -3211,7 +3436,20 @@ const main = () => {
     }
     writeFileSync(
       baselinePath,
-      `${JSON.stringify({ ...counts, [ENTRY_MODULES]: modules.sort() }, undefined, 2)}\n`,
+      `${JSON.stringify(
+        {
+          ...counts,
+          // A count this tree cannot measure keeps what the baseline holds.
+          ...Object.fromEntries(
+            Object.keys(counts)
+              .filter((key) => counts[key] === null)
+              .map((key) => [key, baseline[key] ?? {}]),
+          ),
+          [ENTRY_MODULES]: modules.sort(),
+        },
+        undefined,
+        2,
+      )}\n`,
     );
     console.log(`Wrote ${normalized(relative(root, baselinePath))}.`);
     return;

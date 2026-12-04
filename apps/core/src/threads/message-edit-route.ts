@@ -17,6 +17,7 @@ import { threadPersistenceLogger } from "../logging.js";
 import { enqueueThreadSearchIndex } from "../thread-search/enqueue.js";
 import { ownerSearchIndex } from "../thread-search/index-client.js";
 import { sha256Hex } from "./agent-tools.js";
+import { dropQueued, type QueueDropAgent } from "./queue-drop.js";
 
 const decodeRequest = Schema.decodeUnknownOption(
   EditThreadMessageRequestSchema,
@@ -58,10 +59,11 @@ const refuse = (
     status,
   );
 
-/** The Thread's agent, as the edit route drives it. */
-export interface MessageEditAgent {
-  /** Ends the running turn and everything queued behind it, as Stop does. */
-  readonly stop: (threadId: string, env: Bindings) => Promise<void>;
+/**
+ * The Thread's agent, as the edit route drives it: its Stop drops what is
+ * queued, so it goes through `dropQueued` (queue-drop.ts).
+ */
+export interface MessageEditAgent extends QueueDropAgent {
   /** Flue's rewind, answered as Flue answers it (409 busy, 400 refused). */
   readonly rewind: (
     threadId: string,
@@ -138,7 +140,7 @@ export type RewindOutcome = "rewound" | "busy" | "changed";
  * retry with the same key converges: Flue records the rewind once.
  */
 export const stopAndRewind = async (
-  agent: Pick<MessageEditAgent, "stop" | "rewind">,
+  agent: Pick<MessageEditAgent, "stop" | "rewind" | "queued" | "withdraw">,
   env: Bindings,
   threadId: string,
   input: {
@@ -155,7 +157,7 @@ export const stopAndRewind = async (
   if (first.status === 400) return "changed";
   if (first.status !== 409)
     throw new Error(`Rewinding the Thread's agent failed (${first.status}).`);
-  await agent.stop(threadId, env);
+  await dropQueued(agent, env, threadId, "all");
   const deadline = Date.now() + SETTLE_WAIT_MS;
   for (;;) {
     const rewound = await agent.rewind(threadId, input, env);

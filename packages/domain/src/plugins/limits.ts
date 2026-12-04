@@ -4,6 +4,8 @@
  * first load stays small.
  */
 export {
+  MAX_WEB_PATH_CHARS,
+  PLUGIN_GUARDS,
   PLUGIN_LIMITS,
   type PluginLimit,
   type PluginLimits,

@@ -15,6 +15,7 @@ import {
   pluginServiceGrants,
   pluginThreadGrants,
   RETIRED_PLUGIN_UI_GRANT,
+  type ScreenPermission,
 } from "@dx/domain";
 
 /**
@@ -44,6 +45,15 @@ const SECRET_SOURCE_LABELS = {
   install: "kept by the plugin",
   admin: "entered on its card",
 } as const satisfies Record<PluginSecretSource, string>;
+
+const SCREEN_PERMISSION_WORDS = {
+  camera: "camera",
+  microphone: "microphone",
+  "display-capture": "screen sharing",
+  "clipboard-read": "clipboard (read)",
+  "clipboard-write": "clipboard (write)",
+  fullscreen: "full screen",
+} as const satisfies Record<ScreenPermission, string>;
 
 const THREAD_GRANT_LABELS = {
   create: "start Threads",
@@ -91,7 +101,14 @@ export const pluginGrantRows = {
     archivedThreads: null,
     iconAssets: null,
     dataViews: "views",
+    // A screen, the hosts it connects to, and what it uses in the browser.
+    screens: "views",
+    // Its files change with every version; what they may reach is in
+    // `screens`.
+    webTree: null,
     exports: "exports",
+    // Its own objects: classes of its code dx runs with their own storage.
+    objects: "service",
     // Events it tells the owner's other plugins, and events it hears.
     events: "events",
     subscribes: "events",
@@ -216,9 +233,21 @@ const lists = (manifest: Grants) => {
     ),
     // Other plugins it may call, and the views it draws.
     plugins: [...(permissions?.plugins ?? [])],
-    views: (code?.dataViews ?? []).map(
-      ({ title, show }) => `View: ${title} (${show.join(", ")})`,
-    ),
+    views: [
+      ...(code?.dataViews ?? []).map(
+        ({ title, show }) => `View: ${title} (${show.join(", ")})`,
+      ),
+      // A screen runs the plugin's code in the person's browser on dx's
+      // origin; each host and permission it adds is a new review.
+      ...(code?.screens ?? []).flatMap(({ title, connect, allow }) => [
+        `Screen: ${title}`,
+        ...connect.map((host) => `Screen ${title} connects to ${host}`),
+        ...allow.map(
+          (permission) =>
+            `Screen ${title} uses your ${SCREEN_PERMISSION_WORDS[permission]}`,
+        ),
+      ]),
+    ],
     // A new export is something more other plugins may call.
     exports: (code?.exports ?? []).map(({ name }) => name),
     hosts:

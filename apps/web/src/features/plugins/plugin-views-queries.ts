@@ -1,10 +1,13 @@
 import {
   GetPluginAppUrlEndpoint,
   GetPluginViewsCatalogEndpoint,
-  ListPluginAppsEndpoint,
 } from "@dx/api";
 import { queryOptions } from "@tanstack/react-query";
 import { dxClient } from "../../shared/api/client.js";
+import {
+  pluginAppsRoot,
+  pluginViewsRoot,
+} from "./launcher/apps-cache-queries.js";
 
 /**
  * The person's plugin views and Thread types (`pluginViews.catalog`).
@@ -12,7 +15,7 @@ import { dxClient } from "../../shared/api/client.js";
  */
 
 export const pluginViewsKeys = {
-  all: ["plugin-views"] as const,
+  all: pluginViewsRoot,
   catalog: () => [...pluginViewsKeys.all, "catalog"] as const,
 };
 
@@ -30,25 +33,15 @@ export const pluginViewsCatalogQueryOptions = () =>
   });
 
 /**
- * A plugin's own web app: the person's plugins that have one, and where a
- * frame loads one now. Loaded only by the app page and the command palette.
+ * A plugin's own web app: where a frame loads one now, for its tab in
+ * Apps. The list of apps is `apps-queries.ts`.
  */
 
 export const pluginAppKeys = {
-  all: ["plugin-apps"] as const,
-  list: () => [...pluginAppKeys.all, "list"] as const,
-  url: (plugin: string) => [...pluginAppKeys.all, "url", plugin] as const,
+  all: pluginAppsRoot,
+  url: (plugin: string, installId: string) =>
+    [...pluginAppKeys.all, "url", plugin, installId] as const,
 };
-
-export const pluginAppsQueryOptions = () =>
-  queryOptions({
-    queryKey: pluginAppKeys.list(),
-    queryFn: async ({ signal }) =>
-      (await dxClient.call(ListPluginAppsEndpoint, undefined, { signal })).data
-        .apps,
-    staleTime: 60_000,
-    retry: 1,
-  });
 
 /**
  * The app's frame URL. Starting the program can wake its plugin Orb, so a
@@ -56,14 +49,14 @@ export const pluginAppsQueryOptions = () =>
  * the Portal session it opens lasts longer, so it is not read again while
  * the page stays open.
  */
-export const pluginAppUrlQueryOptions = (plugin: string) =>
+export const pluginAppUrlQueryOptions = (plugin: string, installId: string) =>
   queryOptions({
-    queryKey: pluginAppKeys.url(plugin),
+    queryKey: pluginAppKeys.url(plugin, installId),
     queryFn: async ({ signal }) =>
       (
         await dxClient.call(
           GetPluginAppUrlEndpoint,
-          { params: { plugin } },
+          { params: { plugin }, query: { installId } },
           { signal },
         )
       ).data,

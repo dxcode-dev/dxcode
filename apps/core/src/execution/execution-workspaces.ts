@@ -81,12 +81,11 @@ export class ExecutionWorkspaces extends Context.Service<
               },
             },
           ),
+          orbBilling,
           undefined,
           undefined,
           (providerId) =>
             orbProviderConnectorsFor(bindings)[providerId] !== undefined,
-          undefined,
-          orbBilling,
         ),
       ),
     );

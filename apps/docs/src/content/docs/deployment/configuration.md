@@ -145,7 +145,7 @@ those, or set `"none"` to offer none. `notificationLimits` is JSON with any of
 `urgentPerHour`, `pluginAlertsPerHour`, `phoneTestsPerDay`, and
 `phoneTestIntervalSeconds`: the deployment's limits on phone calls and plugin
 alerts. A workspace's admins can set their own in Settings → Notifications;
-omit it to keep dx's defaults (10, 30, 5, and 60). `pluginGuards` is JSON with any of `timers.perInstall`, `timers.failedKept`, `timers.maxAheadDays`, and `timers.giveUpMinutes`: numbers that guard against a plugin's mistake, such as how many timers one install may hold; a refusal names the one to raise. Omit it to keep dx's defaults (256, 64, 30, and 60). `domain` and `zone` must appear together. Without them, the deploy
+omit it to keep dx's defaults (10, 30, 5, and 60). `pluginGuards` is JSON with any of `timers.perInstall`, `timers.failedKept`, `timers.maxAheadDays`, `objects.instancesPerInstall`, and `timers.giveUpMinutes`: numbers that guard against a plugin's mistake, such as how many timers one install may hold; a refusal names the one to raise. Omit it to keep dx's defaults (256, 64, 30, 10,000, and 60). `domain` and `zone` must appear together. Without them, the deploy
 uses the account's `workers.dev` subdomain. `dxdBinary` selects the checked local
 fallback instead of downloading the release asset.
 

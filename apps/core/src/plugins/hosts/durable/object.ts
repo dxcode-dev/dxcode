@@ -126,6 +126,19 @@ export class PluginDurableHostObject extends DurableObject<Bindings> {
     return (await this.#loadTimers()).set(installId, input, guards);
   }
 
+  /**
+   * A busy instance of one of the install's objects reports its usage, at
+   * most once an hour; this object writes one usage row for the install, at
+   * most once an hour (plugins/objects/usage.ts).
+   */
+  async addObjectUsage(
+    installId: string,
+    usage: import("../../objects/host.js").ObjectUsageReport,
+  ) {
+    const { addObjectUsage } = await import("../../objects/usage.js");
+    await addObjectUsage(this.ctx.storage, this.env.DB, installId, usage);
+  }
+
   async cancelTimer(timer: string) {
     return (await this.#loadTimers()).cancel(timer);
   }

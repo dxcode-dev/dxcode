@@ -3,6 +3,7 @@ import {
   PersistenceUnavailable,
   PluginBundleRepository,
   type PluginCodeModuleContent,
+  type PluginCodeSetting,
   PluginIntegrityConflict,
   PluginNotFound,
   PluginSecretMoveNeedsBrowserSession,
@@ -14,6 +15,11 @@ import { Effect, Layer, Schema } from "effect";
 import { deleteConversationsOfRemovedInstalls } from "../../../conversations/receive.js";
 import { deleteSecretsOfRemovedInstalls } from "../../../plugins/secrets/install-secrets.js";
 import { secretMoveStatements } from "./secret-move.js";
+import {
+  keptSettingStatements,
+  pluginSettingsOnUpdate,
+  storedPluginSettings,
+} from "./settings.js";
 import { deleteEventsOfRemovedInstalls } from "../../../plugins/events/deletion.js";
 import { pluginIconStatements } from "../../../plugins/icons/icons.js";
 import {
@@ -21,6 +27,7 @@ import {
   revokeDirectTriggers,
 } from "../../triggers/direct.js";
 import { workspaceCopiesFor } from "./overlap.js";
+import { webFileStatements } from "./web-files.js";
 
 const BundleRow = Schema.Struct({
   id: Schema.String,
@@ -127,8 +134,67 @@ export const PluginBundleRepositoryD1 = (
   },
 ) =>
   Layer.sync(PluginBundleRepository, () => {
-    // Moves an update read before its writes, by install and version.
+    // What an update read before its writes, by install and version.
     const prepared = new Map<string, ReadonlyArray<D1PreparedStatement>>();
+    /**
+     * The rows that keep each setting the active version runs on its default
+     * with, that the new version leaves empty (settings.ts
+     * pluginSettingsOnUpdate). Read while the old version is still active.
+     */
+    const keptFor = (bundle: StoredPluginBundle) =>
+      Effect.tryPromise({
+        try: async () => {
+          const active = await db
+            .prepare(
+              `SELECT version.manifest_json AS manifest_json
+                 FROM trusted_plugin
+                 JOIN trusted_plugin_version version
+                   ON version.plugin_id = trusted_plugin.id
+                  AND version.version = trusted_plugin.active_version
+                WHERE trusted_plugin.id = ?`,
+            )
+            .bind(bundle.id)
+            .first<{ manifest_json: string }>();
+          const before =
+            active === null
+              ? []
+              : ((
+                  JSON.parse(active.manifest_json) as {
+                    code?: { settings?: ReadonlyArray<PluginCodeSetting> };
+                  }
+                ).code?.settings ?? []);
+          const after = bundle.manifest.code?.settings ?? [];
+          if (before.length === 0 || after.length === 0)
+            return { statements: [], keys: [], losing: [] };
+          const { rows, needingValues } = pluginSettingsOnUpdate(
+            before,
+            after,
+            await storedPluginSettings(db, bundle.id),
+          );
+          return {
+            statements: keptSettingStatements(
+              db,
+              bundle.id,
+              rows,
+              encodedTimestamp(bundle.updatedAt),
+              bundle.installedByUserId,
+            ),
+            keys: rows.map(({ key }) => key),
+            losing: needingValues.map(({ key }) => key),
+          };
+        },
+        catch: unavailable("settings.pluginBundles.keptSettings"),
+      });
+    const writesFor = (bundle: StoredPluginBundle) =>
+      Effect.gen(function* () {
+        const moves = yield* movesFor(bundle);
+        const kept = yield* keptFor(bundle);
+        return {
+          statements: [...moves, ...kept.statements],
+          keptSettingKeys: kept.keys,
+          losingSettingKeys: kept.losing,
+        };
+      });
     const movesFor = (bundle: StoredPluginBundle) =>
       Effect.gen(function* () {
         const moves = yield* secretMoveStatements(
@@ -147,10 +213,15 @@ export const PluginBundleRepositoryD1 = (
         return moves.statements;
       });
     return PluginBundleRepository.of({
-      prepareSecretMoves: Effect.fn(
-        "PluginBundleRepository.prepareSecretMoves",
+      prepareUpdateWrites: Effect.fn(
+        "PluginBundleRepository.prepareUpdateWrites",
       )(function* (bundle) {
-        prepared.set(`${bundle.id}@${bundle.version}`, yield* movesFor(bundle));
+        const writes = yield* writesFor(bundle);
+        prepared.set(`${bundle.id}@${bundle.version}`, writes.statements);
+        return {
+          keptSettingKeys: writes.keptSettingKeys,
+          losingSettingKeys: writes.losingSettingKeys,
+        };
       }),
       list: Effect.fn("PluginBundleRepository.list")(function* (target) {
         return yield* query(
@@ -210,11 +281,14 @@ export const PluginBundleRepositoryD1 = (
         bundle,
         codeModules = [],
         iconFiles = [],
+        webFiles = [],
       ) {
         const files = [
           ...(yield* codeFileStatements(db, bundle, codeModules)),
           ...pluginIconStatements(db, iconFiles),
         ];
+        // After the version row: each names its version.
+        const web = webFileStatements(db, bundle.id, bundle.version, webFiles);
         const triggers = yield* triggerStatements(
           db,
           options.triggerSecret,
@@ -268,6 +342,7 @@ export const PluginBundleRepositoryD1 = (
                   bundle.installedByUserId,
                 ),
               ...files,
+              ...web,
               ...triggers,
               // After the install row: its secrets name it.
               ...moves,
@@ -279,10 +354,11 @@ export const PluginBundleRepositoryD1 = (
         });
       }),
       insertVersion: Effect.fn("PluginBundleRepository.insertVersion")(
-        function* (bundle, codeModules = [], iconFiles = []) {
+        function* (bundle, codeModules = [], iconFiles = [], webFiles = []) {
           const files = [
             ...(yield* codeFileStatements(db, bundle, codeModules)),
             ...pluginIconStatements(db, iconFiles),
+            ...webFileStatements(db, bundle.id, bundle.version, webFiles),
           ];
           const triggers = yield* triggerStatements(
             db,
@@ -292,7 +368,8 @@ export const PluginBundleRepositoryD1 = (
           );
           // Read before the update's first held-back write when it asked.
           const key = `${bundle.id}@${bundle.version}`;
-          const moves = prepared.get(key) ?? (yield* movesFor(bundle));
+          const writes =
+            prepared.get(key) ?? (yield* writesFor(bundle)).statements;
           prepared.delete(key);
           const results = yield* Effect.tryPromise({
             try: () =>
@@ -317,7 +394,8 @@ export const PluginBundleRepositoryD1 = (
                 db
                   .prepare(
                     `UPDATE trusted_plugin
-                        SET active_version = ?, updated_at = ?
+                        SET active_version = ?, updated_at = ?,
+                            activation = activation + 1
                       WHERE id = ? AND scope = ? AND target_id = ?
                         AND kind = 'bundle' AND removed_at IS NULL`,
                   )
@@ -331,8 +409,10 @@ export const PluginBundleRepositoryD1 = (
                 ...files,
                 // After the version row: a trigger names its version.
                 ...triggers,
-                // Secrets the new version marks leave Secrets & Env Vars.
-                ...moves,
+                // Secrets the new version marks leave Secrets & Env Vars,
+                // and each default the install runs on that the new version
+                // empties is kept as its own value.
+                ...writes,
               ]),
             catch: (cause) =>
               String(cause).includes("UNIQUE") ||

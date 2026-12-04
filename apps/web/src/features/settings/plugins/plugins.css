@@ -1,7 +1,24 @@
-/* A plugin status badge sits at the end of its row. */
-.plugin-status-badge {
+/* A plugin status badge sits at the end of its row, at its own size, even in
+   a review row whose other spans fill and clip the row. */
+.plugin-status-badge,
+.plugin-bundle-group li > .plugin-status-badge {
   flex: none;
   margin-left: auto;
+}
+
+/* A review row whose detail is a value to read in full, such as a setting
+   an update keeps: name and badge on top, the whole value below. */
+.plugin-bundle-group li.plugin-bundle-wrap {
+  flex-wrap: wrap;
+  row-gap: var(--space-0-5);
+}
+.plugin-bundle-group li.plugin-bundle-wrap > .plugin-bundle-detail {
+  order: 1;
+  flex-basis: 100%;
+  overflow: visible;
+  font-family: var(--font-mono);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* The Plugins page: the package browser, then dx's own plugins and rules. */

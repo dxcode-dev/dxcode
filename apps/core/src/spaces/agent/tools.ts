@@ -549,7 +549,9 @@ export const createSpaceTools = (
           throw new Error(
             responseActor(owner.owner_user_id, responseRequesters) ===
               owner.owner_user_id
-              ? "Only the Space's owner can add a thread to it, in a message of their own: this request came with one of the owner's automations, whose words may be anyone's. Ask the owner to post it themselves."
+              ? responseRequesters.byAutomation
+                ? "Only the Space's owner can add a thread to it, in a message of their own: this request came with one of the owner's automations, whose words may be anyone's. Ask the owner to post it themselves."
+                : "Only the Space's owner can add a thread to it, in a message of their own: this request came through another Thread. Ask the owner to post it here themselves."
               : responseRequesters.includes(owner.owner_user_id as UserId)
                 ? "Only the Space's owner can add a thread to it, and this response also read someone else's message. Ask the owner to post the request again on its own."
                 : "Only the Space's owner can add a thread to it. Ask the owner to add it.",

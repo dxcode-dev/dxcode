@@ -21,16 +21,26 @@ export type ResponseAuthors = ReadonlyArray<UserId | undefined> & {
    * still waits on the owner's card in such a response, as it always has.
    */
   readonly byAutomation: boolean;
+  /**
+   * Another Thread relayed one of the messages for a person
+   * (`on_behalf_of`): the response acts for them, but never with the
+   * owner's own authority (`actsAsOwner`), whatever the hops.
+   */
+  readonly relayed: boolean;
 };
 
 const brand = (
   people: ReadonlyArray<UserId | undefined>,
   byAutomation: boolean,
+  relayed: boolean,
 ): ResponseAuthors =>
-  Object.assign([...people], { byAutomation }) as unknown as ResponseAuthors;
+  Object.assign([...people], {
+    byAutomation,
+    relayed,
+  }) as unknown as ResponseAuthors;
 
 /** A response that read no one's words, as a tool built outside a turn. */
-export const NO_RESPONSE_AUTHORS: ResponseAuthors = brand([], false);
+export const NO_RESPONSE_AUTHORS: ResponseAuthors = brand([], false, false);
 
 /**
  * A response's authors as given: `useResponseRequesters` builds them so,
@@ -39,5 +49,6 @@ export const NO_RESPONSE_AUTHORS: ResponseAuthors = brand([], false);
  */
 export const responseAuthorsOf = (
   people: ReadonlyArray<UserId | undefined>,
-  options: { readonly byAutomation?: boolean } = {},
-): ResponseAuthors => brand(people, options.byAutomation === true);
+  options: { readonly byAutomation?: boolean; readonly relayed?: boolean } = {},
+): ResponseAuthors =>
+  brand(people, options.byAutomation === true, options.relayed === true);

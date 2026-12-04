@@ -154,7 +154,14 @@ export const PLUGIN_GUARD_KEYS = Object.freeze([
   "timers.perInstall",
   "timers.failedKept",
   "timers.maxAheadDays",
+  "objects.instancesPerInstall",
   "timers.giveUpMinutes",
+  "web.totalBytes",
+  "web.fileBytes",
+  "web.files",
+  "web.minWidthMax",
+  "web.connectHosts",
+  "views.perPlugin",
 ]);
 const pluginGuards = (value) => {
   const text = optionalString(value, "pluginGuards");

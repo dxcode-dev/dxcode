@@ -6,7 +6,7 @@ import {
   type PluginDataViewOption,
   PluginDataViewStateResponseSchema,
 } from "@dx/api";
-import type { DataViewPlace, Principal, UserId } from "@dx/domain";
+import type { DataViewPlace, Principal } from "@dx/domain";
 import { CORE_AUDIT_ACTIONS } from "@dxcode/plugin-api";
 import { getLogger } from "@logtape/logtape";
 import { Effect, Option, Schema } from "effect";
@@ -14,6 +14,7 @@ import { type Context, Hono } from "hono";
 import { authorizeThreadRequest } from "../../auth/authorize-thread.js";
 import { readBoundedText } from "../../http/bounded-body.js";
 import type { AppEnv } from "../../http/types.js";
+import { mayChangeInstall } from "../../settings/plugins/bundles/access.js";
 import { insertPluginAudit } from "../audit/audit.js";
 import {
   draftViewFile,
@@ -21,21 +22,24 @@ import {
   setDraftViewState,
   threadDrafts,
 } from "../drafts/views.js";
-import { callPluginService } from "../services/call.js";
 import type { PluginInstallRecord } from "../worker-host/host.js";
 import {
+  findOwnerCodePluginInstall,
   listOwnerCodePluginInstalls,
   listThreadCodePluginInstalls,
   readInstallViewFileFor,
 } from "../worker-host/resolve.js";
-import { TOOL_TIMEOUT_MS } from "../worker-host/runtime.js";
-import { callPluginExport } from "../worker-host/worker.js";
 import {
   dataViewOf,
   readDataViewFile,
   readPluginViewState,
   setPluginViewState,
 } from "./state.js";
+import {
+  notExportedMessage,
+  runViewFunction,
+  viewFunctionOf,
+} from "./view-call.js";
 import { signViewWatch, viewStateKey } from "./watch-token.js";
 
 /**
@@ -73,6 +77,10 @@ const MESSAGES: Record<PluginDataViewErrorCode, [number, string]> = {
   PLUGIN_VIEW_READ_ONLY: [
     403,
     "People who can only view this Thread cannot use its plugins.",
+  ],
+  PLUGIN_VIEW_SETTINGS_FORBIDDEN: [
+    403,
+    "Only people who can change this plugin's settings can use its settings view.",
   ],
   PLUGIN_VIEW_CALL_REFUSED: [400, "The plugin does not offer that function."],
   PLUGIN_VIEW_CALL_FAILED: [502, "The plugin's function failed."],
@@ -162,13 +170,19 @@ const findPageView = async (
   db: D1Database,
 ): Promise<Found | undefined> => {
   const userId = context.get("principal").userId;
-  const installs = await listOwnerCodePluginInstalls(db, userId);
-  const install = installs.find(
-    (candidate) => candidate.name === context.req.param("plugin"),
-  );
+  // Apps names the install (`?installId=`): a person may open either of
+  // two installs of one plugin, and one past a Thread's cap.
+  const installId = context.req.query("installId");
+  const install =
+    installId === undefined
+      ? (await listOwnerCodePluginInstalls(db, userId)).find(
+          (candidate) => candidate.name === context.req.param("plugin"),
+        )
+      : await findOwnerCodePluginInstall(db, userId, installId);
   if (
     install === undefined ||
     install.scope === "repository" ||
+    install.name !== context.req.param("plugin") ||
     dataViewOf(install, context.req.param("view") ?? "") === undefined
   )
     return undefined;
@@ -209,6 +223,34 @@ const findThreadView = async (
       : { actorUserId: actor }),
     access: context.get("threadAccess") ?? "owner",
   };
+};
+
+/**
+ * Whether `userId` may change `install`'s settings (`mayChangeInstall`): for
+ * a workspace install, their role there read from D1, when the workspace is
+ * active.
+ */
+const maySetInstall = async (
+  db: D1Database,
+  install: PluginInstallRecord,
+  userId: string,
+): Promise<boolean> => {
+  if (install.scope === "personal")
+    return mayChangeInstall({
+      scope: "personal",
+      owns: install.targetId === userId,
+    });
+  if (install.scope !== "workspace") return false;
+  const role = await db
+    .prepare(
+      `SELECT member.role FROM member
+         JOIN organization ON organization.id = member.organizationId
+        WHERE member.organizationId = ?1 AND member.userId = ?2
+          AND organization.lifecycleState = 'active'`,
+    )
+    .bind(install.targetId, userId)
+    .first<string>("role");
+  return mayChangeInstall({ scope: "workspace", role: role ?? undefined });
 };
 
 const readState = async (
@@ -348,79 +390,59 @@ const runCall = async (
     await audit("rejected", { code: "read-only" });
     return refuse(context, "PLUGIN_VIEW_READ_ONLY");
   }
+  // A view shown only in settings acts on the install's settings: only
+  // someone who may change them uses it, wherever it is drawn.
+  const view = dataViewOf(install, viewId);
+  if (
+    view?.show.every((place) => place === "settings") &&
+    !(await maySetInstall(db, install, found.actorUserId ?? found.ownerUserId))
+  ) {
+    logView(context, started, { ...base, outcome: "refused:settings" });
+    await audit("rejected", { code: "settings-forbidden" });
+    return refuse(context, "PLUGIN_VIEW_SETTINGS_FORBIDDEN");
+  }
   // Everyone who can write in the Thread acts on its plugins as the owner
   // does, personal ones included; the audit and `ctx.caller` name them.
-  const exported = (install.code.exports ?? []).some(
-    ({ name }) => name === request.fn,
-  );
-  // A function the plugin's program answers: a plugin with a service gets
-  // the call at `POST /calls/<fn>`, unless its code exports the name.
-  const service =
-    !exported &&
-    (install.code as { readonly service?: unknown }).service !== undefined;
-  if (!exported && !service) {
+  if (viewFunctionOf(install, request.fn) === undefined) {
     logView(context, started, { ...base, outcome: "refused:not-exported" });
     await audit("rejected", { code: "not-exported" });
     return refuse(
       context,
       "PLUGIN_VIEW_CALL_REFUSED",
-      `${install.name} does not expose ${request.fn}; its manifest's exports lists ${(install.code.exports ?? []).map(({ name }) => name).join(", ") || "nothing"}.`,
+      notExportedMessage(install, request.fn),
     );
   }
   // Written before the plugin runs, so no call goes unaudited.
   await audit("success", {});
   const waitUntil = waitUntilOf(context);
-  let value: unknown;
-  if (service) {
-    const served = await callPluginService(context.env, {
-      install,
-      kind: "call",
-      name: request.fn,
-      args: request.args ?? {},
-      actorUserId: found.actorUserId ?? found.ownerUserId,
-      ...(context.req.param("threadId") === undefined
-        ? {}
-        : { threadId: context.req.param("threadId") as string }),
+  const ran = await runViewFunction({
+    db,
+    bindings: context.env,
+    install,
+    fn: request.fn,
+    args: request.args ?? {},
+    ownerUserId: found.ownerUserId,
+    ...(found.actorUserId === undefined
+      ? {}
+      : { actorUserId: found.actorUserId }),
+    ...(context.req.param("threadId") === undefined
+      ? {}
+      : { threadId: context.req.param("threadId") as string }),
+    requestId: context.get("requestId"),
+    ...(waitUntil === undefined ? {} : { waitUntil }),
+  });
+  if (!ran.ok) {
+    const runtime = ran.runtime === undefined ? {} : { runtime: ran.runtime };
+    logView(context, started, {
+      ...base,
+      outcome: "failed",
+      reason: ran.reason,
+      ...runtime,
     });
-    if (!served.ok) {
-      logView(context, started, {
-        ...base,
-        outcome: "failed",
-        reason: served.code,
-        runtime: "service",
-      });
-      await audit("failed", { reason: served.code, runtime: "service" });
-      return refuse(context, "PLUGIN_VIEW_CALL_FAILED", served.message);
-    }
-    value = served.value;
-  } else
-    try {
-      value = await callPluginExport(
-        {
-          db,
-          bindings: context.env,
-          install,
-          ...(context.req.param("threadId") === undefined
-            ? {}
-            : { threadId: context.req.param("threadId") as string }),
-          ownerUserId: found.ownerUserId as UserId,
-          ...(found.actorUserId === undefined
-            ? {}
-            : { actorUserId: found.actorUserId }),
-          requestId: context.get("requestId"),
-          ...(waitUntil === undefined ? {} : { waitUntil }),
-        },
-        request.fn,
-        request.args ?? {},
-        TOOL_TIMEOUT_MS,
-      );
-    } catch (error) {
-      const reason =
-        error instanceof Error ? error.message.slice(0, 300) : "unknown";
-      logView(context, started, { ...base, outcome: "failed", reason });
-      await audit("failed", { reason });
-      return refuse(context, "PLUGIN_VIEW_CALL_FAILED", reason);
-    }
+    await audit("failed", { reason: ran.reason, ...runtime });
+    return refuse(context, "PLUGIN_VIEW_CALL_FAILED", ran.message);
+  }
+  const value = ran.value;
   let version: number | undefined;
   if (request.result !== undefined) {
     const set = await (install.draft !== undefined

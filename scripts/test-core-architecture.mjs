@@ -64,6 +64,10 @@ export const harness = (model) => (isClaudeCodeModel(model) ? "claude" : "dx");`
     `export const subscribe = (repository) => ({ provider: "github", repository });`,
   ],
   "channel-names": ["notifications/kinds.ts", `export const kind = "slack";`],
+  "plugin-names": [
+    "spaces/plugin-check.ts",
+    `export const isLogWatch = (install) => install.name === "log-watch";`,
+  ],
   "entry-bypass": [
     "mail/send.ts",
     `import { template } from "../email/templates.js";
@@ -141,6 +145,10 @@ export const later = (work) => waitUntil(work);`,
 const named = (path, entry) => entry ?? `apps/core/src/${path}`;
 
 try {
+  // plugin-names reads each example plugin's name.
+  const example = join(root, "examples", "plugins", "log-watch", "plugin.json");
+  mkdirSync(dirname(example), { recursive: true });
+  writeFileSync(example, JSON.stringify({ name: "com.example.log-watch" }));
   const catalog = join(root, "packages/domain/src/agent-tools/catalog.ts");
   mkdirSync(dirname(catalog), { recursive: true });
   writeFileSync(
@@ -202,6 +210,11 @@ export const named = agentTool("create_thread");`,
   write("email/sender.ts", `export { template } from "./templates.js";`);
   write("email/templates.ts", `export const template = "";`);
   // Code the counts must not see.
+  write(
+    "plugins/code/bundled.ts",
+    `// log-watch in a comment, and dx's own bundled plugins, do not count.
+export const bundled = ["log-watch", "huddles"];`,
+  );
   write(
     "source-control/github/app.ts",
     `export const githubApp = "github"; // The owner names its providers.`,
@@ -276,6 +289,7 @@ export const read = (env: Pick<Bindings, "DB">) => env.DB;`,
       },
       "harness-by-model-id": {},
       "provider-names": {},
+      "plugin-names": {},
       "channel-names": {},
       "entry-bypass": {},
       "import-cycle": {},
@@ -295,9 +309,11 @@ export const read = (env: Pick<Bindings, "DB">) => env.DB;`,
       "audit-action-literals": {},
       "source-control-thread-reads": {},
       "agent-newest-requester": {},
+      "queued-drops-outside-owner": {},
       "worker-platform-imports": {},
       "plugin-guard-readers": {},
       "install-timer-deletes": {},
+      "object-facets": {},
     },
     "A mounted Hono app's fetch and a wrapper's callers count; its forwarding call, comments (Slack in one), owners, tests, Copilot, logger names, type-only cycles, one folder's writes, SQL-like prose, and Bindings in types or a Pick do not",
   );
@@ -338,6 +354,7 @@ export const read = (env: Pick<Bindings, "DB">) => env.DB;`,
       },
       "harness-by-model-id": { "apps/core/src/spaces/agent-model.ts": 1 },
       "provider-names": { "apps/core/src/automations/subscriptions.ts": 1 },
+      "plugin-names": { "apps/core/src/spaces/plugin-check.ts": 1 },
       "channel-names": { "apps/core/src/notifications/kinds.ts": 1 },
       "entry-bypass": {
         "apps/core/src/mail/send.ts > apps/core/src/email": 1,
@@ -363,6 +380,7 @@ export const read = (env: Pick<Bindings, "DB">) => env.DB;`,
       "audit-action-literals": {},
       "source-control-thread-reads": {},
       "agent-newest-requester": {},
+      "queued-drops-outside-owner": {},
       "worker-platform-imports": { "apps/core/src/mail/later.ts": 1 },
     }),
   );
@@ -381,6 +399,38 @@ export const read = (env: Pick<Bindings, "DB">) => env.DB;`,
     );
     assert.equal(check().status, 0, `The lowered ${key} baseline passes`);
   }
+
+  // The public export ships no examples/: plugin-names is not measured
+  // there, so a name neither fails nor lowers its baseline, and --update
+  // keeps what the baseline holds.
+  write(...violations["plugin-names"]);
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0, "plugin-names is recorded");
+  rmSync(join(root, "examples"), { recursive: true });
+  write("spaces/plugin-other.ts", `export const name = "logWatch";`);
+  assert.equal(check().status, 0, "Without examples/ nothing is measured");
+  assert.equal(check("--update").status, 0, "--update without examples/");
+  assert.deepEqual(
+    counts()["plugin-names"],
+    { "apps/core/src/spaces/plugin-check.ts": 1 },
+    "--update keeps the baseline's plugin-names without examples/",
+  );
+  mkdirSync(dirname(example), { recursive: true });
+  writeFileSync(example, JSON.stringify({ name: "com.example.log-watch" }));
+  const measuredAgain = check();
+  assert.equal(
+    measuredAgain.status,
+    1,
+    "With examples/ the new name fails again",
+  );
+  assert.match(
+    measuredAgain.output,
+    /spaces\/plugin-other\.ts: 1 \(baseline 0\)/,
+  );
+  remove("spaces/plugin-other.ts");
+  remove(violations["plugin-names"][0]);
+  rmSync(baseline);
+  check("--update");
 
   // Each writer beyond a table's first counts: a third folder writing a
   // shared table fails, and removing a writer lowers the count.
@@ -1193,6 +1243,26 @@ export const tools = (delivery) => createThreadTools("thr", deliveryRequester(de
   rmSync(baseline);
   assert.equal(check("--update").status, 0, "The tree is clean again");
 
+  // queued-drops-outside-owner holds at zero: a Stop or withdraw outside
+  // dropQueued fails whatever the baseline.
+  write(
+    "threads/archive-stop.ts",
+    `import { stopThreadAgent } from "./agent-routes.js";
+export const archive = (threadId, env) => stopThreadAgent(threadId, env);
+export const unqueue = (agent, threadId, env) => agent.withdraw(threadId, "sub", "body", env);`,
+  );
+  for (const flags of [[], ["--update"]]) {
+    const refused = check(...flags);
+    assert.equal(refused.status, 1, "a Stop outside dropQueued fails");
+    assert.match(
+      refused.output,
+      /hold at zero[\s\S]*- queued-drops-outside-owner:[\s\S]*threads\/archive-stop\.ts: 4/,
+    );
+  }
+  remove("threads/archive-stop.ts");
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0, "The tree is clean again");
+
   // Nothing else in Core hand-builds a response's authors either: only the
   // hook's module and the type's own module name responseAuthorsOf.
   write(
@@ -1580,6 +1650,31 @@ export const wipe = (sql) => sql.exec("DELETE FROM install_timer");`,
   remove("plugins/hosts/durable/object.ts");
   remove("plugins/timers/object-timers.ts");
   assert.equal(check().status, 0, "Without the other deletes it passes");
+
+  // object-facets holds at zero: only plugins/objects/enter.ts mounts a
+  // plugin's class as a facet or loads it with getDurableObjectClass.
+  write(
+    "plugins/objects/enter.ts",
+    `export const enterFacet = (state, worker) => state.facets.get("main", () => ({ class: worker.getDurableObjectClass("Room") }));`,
+  );
+  assert.equal(check().status, 0, "The one mounter passes");
+  write(
+    "plugins/objects/host.ts",
+    `import { getDurableObjectClass } from "./loader.js";
+export const reset = (ctx) => ctx.facets.abort("main", new Error("x"));
+export const load = (worker) => worker?.["getDurableObjectClass"]("Room");
+export const take = ({ facets }) => facets.delete("main");`,
+  );
+  for (const flags of [[], ["--update"]]) {
+    const refused = check(...flags);
+    assert.equal(refused.status, 1, "object-facets holds at zero");
+    assert.match(refused.output, /hold at zero[\s\S]*- object-facets:/);
+    assert.match(refused.output, /plugins\/objects\/host\.ts: 4/);
+    assert.doesNotMatch(refused.output, /plugins\/objects\/enter\.ts: /);
+  }
+  remove("plugins/objects/host.ts");
+  remove("plugins/objects/enter.ts");
+  assert.equal(check().status, 0, "Without the second mounter it passes");
 
   // install-secret-reach holds at zero: only plugins/secrets/ names the
   // table, and only the host and a service's environment read a value.
@@ -2055,7 +2150,26 @@ export const some = (people) => people.length > 0 && people.length === 3;`,
   );
   write(
     "plugins/media/image.ts",
-    `export const png = (bytes) => bytes[0] === 137 && bytes.length > 8;`,
+    `export const png = (bytes) => bytes[0] === 137 && bytes.length > 8;
+export const read = (request) => readBoundedBody(request, 4096);`,
+  );
+  // A route that hands requests to the dispatcher binds operations, and a
+  // size cap written as a number, or as a const set to one, handed to a
+  // bounded body reader counts there; one read from the table does not.
+  write(
+    "plugins/screens/calls.ts",
+    `import { PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
+const MAX_CALL_BODY_BYTES = 64 * 1_024;
+export const body = (request) => readBoundedText(request, 64 * 1_024);
+export const again = (request) => readBoundedText(request, MAX_CALL_BODY_BYTES);
+export const json = (request) => readBoundedJson(request);
+export const table = (request) =>
+  readBoundedText(request, PLUGIN_OPERATIONS["exports.call"].limits.webInputBytes);`,
+  );
+  write(
+    "plugins/screens/route.ts",
+    `export const answer = (call) => dispatchPluginOperation(call);
+export const read = (request) => readBoundedText(request, 1_000_000);`,
   );
   write("notifications/quiet.ts", `export const quiet = (hour) => hour >= 22;`);
   rmSync(baseline);
@@ -2064,10 +2178,49 @@ export const some = (people) => people.length > 0 && people.length === 3;`,
     counts()["plugin-limit-literals"],
     {
       "apps/core/src/notifications/plugin-send.ts": 2,
+      "apps/core/src/plugins/screens/calls.ts": 2,
+      "apps/core/src/plugins/screens/route.ts": 1,
       "apps/core/src/plugins/store/keys.ts": 1,
       "apps/core/src/plugins/store/store.ts": 1,
     },
-    "Where an operation is bound, a compared number counts, and so does a length compared with anything but 0 or 1, each comparison once",
+    "Where an operation is bound (a file reads the table or calls the dispatcher), a compared number counts, a length compared with anything but 0 or 1, and a size cap written as a number handed to a bounded body reader, each once",
+  );
+  // In @dx/domain's plugin schemas a number in a Schema bound counts too,
+  // and so does a compared one; a named constant, 0, and 1 do not, nor a
+  // domain file outside them.
+  write(
+    "../../../packages/domain/src/plugins/view.ts",
+    `import { Schema } from "effect";
+const MAX_HOSTS = 64;
+export const Title = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200));
+export const Pixels = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100_000 }));
+export const Hosts = Schema.Array(Schema.String).check(Schema.isMaxLength(MAX_HOSTS));
+export const fits = (text) => text.length > 300;`,
+  );
+  write(
+    "../../../packages/domain/src/settings/plugin-bundle.ts",
+    `import { Schema } from "effect";
+export const WebPath = Schema.String.check(Schema.isMaxLength(512));`,
+  );
+  write(
+    "../../../packages/domain/src/threads/title.ts",
+    `import { Schema } from "effect";
+export const Title = Schema.String.check(Schema.isMaxLength(200));`,
+  );
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0);
+  const domainCounts = Object.fromEntries(
+    Object.entries(counts()["plugin-limit-literals"]).filter(([path]) =>
+      path.startsWith("packages/domain/"),
+    ),
+  );
+  assert.deepEqual(
+    domainCounts,
+    {
+      "packages/domain/src/plugins/view.ts": 3,
+      "packages/domain/src/settings/plugin-bundle.ts": 1,
+    },
+    "In the domain's plugin schemas, a number in a Schema bound or a comparison counts; a named constant does not, nor a file outside them",
   );
   for (const path of [
     "../../../packages/plugin-api/src/limits.ts",
@@ -2075,9 +2228,14 @@ export const some = (people) => people.length > 0 && people.length === 3;`,
     "plugins/worker-host/host.ts",
     "plugins/worker-host/runtime.ts",
     "notifications/plugin-send.ts",
+    "plugins/screens/calls.ts",
+    "plugins/screens/route.ts",
     "plugins/store/keys.ts",
     "plugins/media/image.ts",
     "notifications/quiet.ts",
+    "../../../packages/domain/src/plugins/view.ts",
+    "../../../packages/domain/src/settings/plugin-bundle.ts",
+    "../../../packages/domain/src/threads/title.ts",
   ])
     remove(path);
   rmSync(baseline);

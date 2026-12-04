@@ -30,6 +30,7 @@ import { admitThreadMessage } from "../../../src/thread-sharing/admission.js";
 import { attributeSubmission } from "../../../src/thread-sharing/middleware.js";
 import { createThreadMessageEditRoutes } from "../../../src/threads/message-edit-route.js";
 import { createThreadMessageQueueRoutes } from "../../../src/threads/message-queue-routes.js";
+import { dropQueuedOnStop } from "../../../src/threads/queue-drop.js";
 import { createThreadRoutes } from "../../../src/threads/routes.js";
 import { FixtureActorAgent } from "./agents/fixture-actor-agent.js";
 import { FixtureClaudeCodeAgent } from "./agents/fixture-claude-code-agent.js";
@@ -948,6 +949,14 @@ const actorAgentRoutes = new Hono<AppEnv>();
 actorAgentRoutes.use("/:threadId", authorizeThread);
 actorAgentRoutes.use("/:threadId/:subpath{.+}", authorizeThread);
 actorAgentRoutes.use("/:threadId", attributeSubmission);
+// A person's Stop drops the queue through dropQueued, as Core's agent
+// routes do.
+actorAgentRoutes.use("/:threadId/abort", (context, next) =>
+  dropQueuedOnStop(messageAgentFor(actorRouter, actorAgentRoutes).queued)(
+    context,
+    next,
+  ),
+);
 actorAgentRoutes.route("/", actorRouter);
 app.route("/v1/agents/actor", actorAgentRoutes);
 // A plugin's note into the actor's Thread, as a plugin's in-process thread

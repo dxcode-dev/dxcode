@@ -17,8 +17,14 @@
 // toMatchFileSnapshot path that does not ship: CI=1 fails on a missing
 // snapshot. A snapshot named by a build flag (__DX_RECORD_D1_CALLS__) is a
 // recording, written only when a run asks for one; the flag exempts only the
-// snapshot whose path names it. The public tree has no
-// export config, and every file it reads ships, so there the check passes.
+// snapshot whose path names it. A read is the whole call, across lines, and
+// a literal beside import.meta.url, import.meta.dirname, or __dirname is
+// resolved from the reading file's folder. The release writes its squashed
+// migrations into apps/core/migrations, so a read of that folder passes, but
+// one of a named migration does not: the export leaves each file out, and
+// #3131's web-files.test.ts failed Release on b053ebf reading
+// 0284_plugin_web_files.sql. The public tree has no export config, and
+// every file it reads ships, so there the check passes.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
@@ -48,6 +54,90 @@ const repositoryPath = /(["'`])((?:[\w@.-]+\/)+[\w@.-]+)\/?\1/g;
 // pattern such as "x/**/*" holds a comment opener, so the calls are read from
 // the file as written, and one on a line that is only a comment is skipped.
 const globCall = /\bimport\.meta\.glob\s*(?:<[^>]*>\s*)?\(/g;
+// A call that reads a file or folder, read whole: its arguments may span lines.
+const fileCall =
+  /\b(?:readFileSync|readdirSync|createReadStream|copyFileSync|cpSync|statSync|lstatSync|opendirSync|readFile|readdir)\s*\(/g;
+// What makes a literal relative to the reading file, not the repository.
+const fileRelative =
+  /\bimport\.meta\.(?:url|dirname|filename)\b|\b__dirname\b|\bdirname\s*\(/;
+// Where the string literal opening at `index` closes, past escaped
+// characters; -1 when it never does.
+const stringEnd = (text, index) => {
+  const quote = text[index];
+  for (let at = index + 1; at < text.length; at += 1) {
+    if (text[at] === "\\") at += 1;
+    else if (text[at] === quote) return at;
+  }
+  return -1;
+};
+// The text of a call's arguments, from after its "(" to its matching ")".
+const callArguments = (text, start) => {
+  let depth = 1;
+  for (let index = start; index < text.length; index += 1) {
+    const char = text[index];
+    if (char === '"' || char === "'" || char === "`") {
+      const close = stringEnd(text, index);
+      if (close === -1) return text.slice(start);
+      index = close;
+    } else if (char === "(") depth += 1;
+    else if (char === ")") {
+      depth -= 1;
+      if (depth === 0) return text.slice(start, index);
+    }
+  }
+  return text.slice(start);
+};
+// A call's arguments split at its own commas, each with its offset.
+const topLevelArguments = (args) => {
+  const parts = [];
+  let depth = 0;
+  let from = 0;
+  for (let index = 0; index < args.length; index += 1) {
+    const char = args[index];
+    if (char === '"' || char === "'" || char === "`") {
+      const close = stringEnd(args, index);
+      if (close === -1) break;
+      index = close;
+    } else if ("([{".includes(char)) depth += 1;
+    else if (")]}".includes(char)) depth -= 1;
+    else if (char === "," && depth === 0) {
+      parts.push({ text: args.slice(from, index), offset: from });
+      from = index + 1;
+    }
+  }
+  parts.push({ text: args.slice(from), offset: from });
+  return parts;
+};
+const pathJoin = /\b(?:join|resolve)\s*\(/g;
+const wholeLiteral = /^\s*(["'])((?:(?!\1)[^\\\n]|\\.)*)\1\s*$/;
+// The path a join(…) or resolve(…) inside a read call ends with, when its
+// last arguments are string literals: join(import.meta.dirname, "..",
+// "migrations", "0284_x.sql") names "../migrations/0284_x.sql", which no
+// single literal does. Each with the offset of its last literal.
+const joinedLiterals = (args) => {
+  const joined = [];
+  for (const found of args.matchAll(pathJoin)) {
+    const start = found.index + found[0].length;
+    const tail = [];
+    for (const part of topLevelArguments(
+      callArguments(args, start),
+    ).toReversed()) {
+      const literal = wholeLiteral.exec(part.text);
+      if (literal === null) break;
+      tail.unshift({ value: literal[2], index: start + part.offset });
+    }
+    if (tail.length > 1)
+      joined.push({
+        value: posix.join(...tail.map(({ value }) => value)),
+        index: tail.at(-1).index,
+      });
+  }
+  return joined;
+};
+// One migration under apps/core/migrations: a folder the release fills with
+// its own files, none of them the private ones.
+const namedMigration = /^apps\/core\/migrations\/[^/]+\.sql$/;
+
 // Vitest's file snapshot: CI=1 fails a test whose snapshot file is missing.
 const snapshotCall = /\btoMatchFileSnapshot\s*\(/g;
 const quoted = /(["'`])((?:(?!\1)[^\\\n]|\\.)*)\1/g;
@@ -122,7 +212,12 @@ const unexportedReads = ({ files, shipped, shippedFolders, read }) => {
   // artifacts/ file beside the two that ship). A dot-folder (.agents/skills)
   // names a place under a home directory.
   const shipsNoneOf = (path) => {
-    if (path.startsWith(".") || shippedFolders.has(path)) return false;
+    if (path.startsWith(".")) return false;
+    // A named file in a folder the release writes ships only if the export
+    // copies it.
+    if (namedMigration.test(path) && shippedFolders.has("apps/core/migrations"))
+      return files.includes(path) && !shipped(path);
+    if (shippedFolders.has(path)) return false;
     const inside = files.filter(
       (file) => file === path || file.startsWith(`${path}/`),
     );
@@ -159,6 +254,55 @@ const unexportedReads = ({ files, shipped, shippedFolders, read }) => {
         findings.push(`${file}:${index + 1} reads ${literal}`);
       }
     });
+    // Each read call whole, so a path on its own line, or one relative to
+    // this file, is judged too.
+    for (const found of text.matchAll(fileCall)) {
+      const start = found.index + found[0].length;
+      const args = callArguments(text, start);
+      if (args.includes("existsSync(")) continue;
+      const relative = fileRelative.test(args);
+      const literals = [
+        ...[...args.matchAll(quoted)].map((literal) => ({
+          value: literal[2],
+          index: literal.index,
+        })),
+        ...joinedLiterals(args),
+      ];
+      for (const literal of literals) {
+        const value = literal.value;
+        // Beside import.meta.url or dirname, any literal that is not
+        // absolute or a URL is relative to this file, "./x" or "x" alike.
+        const path = relative
+          ? value !== "" && !/^(?:\/|[a-z][\w+.-]*:)/i.test(value)
+            ? posix.normalize(posix.join(posix.dirname(file), value))
+            : undefined
+          : /^(?:[\w@.-]+\/)+[\w@.-]+\/?$/.test(value)
+            ? value.replace(/\/$/, "")
+            : undefined;
+        if (path === undefined || path.startsWith("..")) continue;
+        if (!shipsNoneOf(path)) continue;
+        if (
+          lines.some(
+            (other) =>
+              other.includes("existsSync(") &&
+              (other.includes(value) || other.includes(path)),
+          )
+        )
+          continue;
+        const line = text.slice(0, start + literal.index).split("\n").length;
+        const callLine =
+          lines[text.slice(0, found.index).split("\n").length - 1];
+        const assigned = /\b(?:const|let|var)\s+(\w+)\s*=/.exec(
+          callLine ?? "",
+        )?.[1];
+        if (
+          assigned !== undefined &&
+          new RegExp(`existsSync\\(\\s*${assigned}\\s*\\)`).test(text)
+        )
+          continue;
+        findings.push(`${file}:${line} reads ${path}`);
+      }
+    }
     for (const { pattern, line } of callPatterns(
       source,
       lines,
@@ -184,7 +328,7 @@ const unexportedReads = ({ files, shipped, shippedFolders, read }) => {
         findings.push(`${file}:${line} snapshots ${path}`);
     }
   }
-  return findings;
+  return [...new Set(findings)];
 };
 
 const main = () => {

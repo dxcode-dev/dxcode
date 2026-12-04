@@ -250,7 +250,9 @@ const errorOf = async (response: Response) =>
   ((await response.json()) as ThreadArtifactErrorResponse).data;
 
 beforeEach(async () => {
-  background.length = 0;
+  // The previous test's work after its responses (realtime publications)
+  // finishes before this test starts, rather than being dropped unawaited.
+  await settle();
   await env.DB.batch([
     ...[
       [owner, "Olive Owner"],
@@ -805,7 +807,11 @@ describe("artifacts", () => {
     const artifactFrames = frames.filter(
       (frame) => frame.type === "artifacts.invalidated",
     );
-    expect(artifactFrames).toHaveLength(3);
+    // Every frame the socket got, so a wrong count names the one too many.
+    expect(
+      artifactFrames,
+      `Thread ${threadId}; frames: ${JSON.stringify(frames)}`,
+    ).toHaveLength(3);
     for (const frame of artifactFrames) {
       expect(Object.keys(frame).sort()).toEqual([
         "revision",

@@ -1,13 +1,9 @@
 import type { DxChangeItem, DxCredentials, PluginPrompt } from "@dx/api";
+import { type CardLine, cardLineMarks, cardLines } from "@dx/client";
 import type { ThreadId } from "@dx/domain";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import {
-  ChevronRight,
-  KeyRound,
-  SlidersHorizontal,
-  TriangleAlert,
-} from "lucide-react";
-import { useState } from "react";
+import { KeyRound, SlidersHorizontal, TriangleAlert } from "lucide-react";
+import { Fragment } from "react";
 import { toast } from "sonner";
 import { Button } from "../../../shared/ui/button.js";
 import { Input } from "../../../shared/ui/input.js";
@@ -111,7 +107,7 @@ export function DxPromptCard({
               {prompt.askedIn === undefined ? null : (
                 <span className="dx-prompt-reason-label">The agent says: </span>
               )}
-              {prompt.message}
+              <CardText text={prompt.message} />
             </p>
           )}
           {prompt.kind === "change" ? (
@@ -190,67 +186,68 @@ export type ShownCredentials = DxCredentials & {
 };
 
 /**
- * What a change does, item by item. Text shows in full; files and diffs
- * fold, and render their lines only once opened. The first diff, or with
- * none the first file, starts open: it is usually the point of the change.
+ * What a change does, item by item, every item open: nothing on a card is
+ * folded away from the owner. Hidden characters show as marks and long runs
+ * of blank lines as one line saying how many (`cardLines`), each with a note
+ * under the item's label.
  */
 function ChangeItems({
   items,
 }: {
   readonly items: ReadonlyArray<DxChangeItem>;
 }) {
-  const firstDiff = items.findIndex(({ format }) => format === "diff");
-  const firstOpen =
-    firstDiff === -1
-      ? items.findIndex(({ format }) => format === "code")
-      : firstDiff;
   if (items.length === 0) return null;
   return (
     <ul className="dx-change-items">
-      {items.map((item, index) =>
-        item.format === "text" ? (
-          <li key={item.label} className="dx-change-text">
-            <span className="dx-change-label">{item.label}</span>
-            <p>{item.content}</p>
-          </li>
-        ) : (
-          <FoldedItem
-            key={item.label}
-            item={item}
-            initiallyOpen={index === firstOpen || items.length === 1}
-          />
-        ),
-      )}
+      {items.map((item) => (
+        <ChangeItem key={item.label} item={item} />
+      ))}
     </ul>
   );
 }
 
-function FoldedItem({
-  item,
-  initiallyOpen,
-}: {
-  readonly item: DxChangeItem;
-  readonly initiallyOpen: boolean;
-}) {
-  const [open, setOpen] = useState(initiallyOpen);
-  const lines = item.content.split("\n");
+function ChangeItem({ item }: { readonly item: DxChangeItem }) {
+  const lines = cardLines(item.content, item.format);
+  const marks = cardLineMarks(lines);
+  const note =
+    marks.hidden || marks.blankRuns ? (
+      <span className="dx-change-note" role="note">
+        <TriangleAlert aria-hidden="true" />
+        {[
+          marks.hidden ? "Has hidden characters, marked below." : "",
+          marks.blankRuns ? "Has long runs of blank lines, counted below." : "",
+        ]
+          .filter((text) => text !== "")
+          .join(" ")}
+      </span>
+    ) : null;
+  if (item.format === "text")
+    return (
+      <li className="dx-change-text">
+        <span className="dx-change-label">{item.label}</span>
+        {note}
+        <p>
+          {lines.map((line, index) => (
+            <Fragment key={line.at}>
+              {index > 0 ? "\n" : null}
+              <CardLineText line={line} />
+            </Fragment>
+          ))}
+        </p>
+      </li>
+    );
+  const raw = item.content.split("\n");
   const added =
     item.format === "diff"
-      ? lines.filter((line) => line.startsWith("+")).length
-      : lines.length;
+      ? raw.filter((line) => line.startsWith("+")).length
+      : raw.length;
   const removed =
     item.format === "diff"
-      ? lines.filter((line) => line.startsWith("-")).length
+      ? raw.filter((line) => line.startsWith("-")).length
       : 0;
   return (
-    <li className="dx-change-file" data-open={open ? "true" : undefined}>
-      <button
-        type="button"
-        className="dx-change-toggle"
-        aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
-      >
-        <ChevronRight aria-hidden="true" />
+    <li className="dx-change-file">
+      <div className="dx-change-head">
         <span className="dx-change-label">{item.label}</span>
         <span className="dx-change-count">
           {item.format === "diff" ? (
@@ -262,31 +259,71 @@ function FoldedItem({
             `${added} ${added === 1 ? "line" : "lines"}`
           )}
         </span>
-      </button>
-      {open ? (
-        <pre className="dx-change-code" data-format={item.format}>
-          {item.format === "diff"
-            ? lines.map((line, index) => (
-                <span
-                  // Lines of one diff never reorder.
-                  // biome-ignore lint/suspicious/noArrayIndexKey: static text
-                  key={index}
-                  data-line={
-                    line.startsWith("@@")
-                      ? "hunk"
-                      : line.startsWith("+")
-                        ? "add"
-                        : line.startsWith("-")
-                          ? "remove"
-                          : undefined
-                  }
-                >
-                  {line === "" ? " " : line}
-                </span>
-              ))
-            : item.content}
-        </pre>
-      ) : null}
+      </div>
+      {note}
+      <pre className="dx-change-code" data-format={item.format}>
+        {lines.map((line) => (
+          <span
+            key={line.at}
+            data-line={
+              item.format !== "diff"
+                ? undefined
+                : line.kind === "line" &&
+                    line.prefix === "" &&
+                    line.parts[0]?.kind === "text" &&
+                    line.parts[0].text.startsWith("@@")
+                  ? "hunk"
+                  : line.prefix === "+"
+                    ? "add"
+                    : line.prefix === "-"
+                      ? "remove"
+                      : undefined
+            }
+          >
+            {line.prefix}
+            <CardLineText line={line} />
+            {line.prefix === "" &&
+            line.kind === "line" &&
+            line.parts.length === 0
+              ? " "
+              : null}
+          </span>
+        ))}
+      </pre>
     </li>
+  );
+}
+
+/** Free text, such as the agent's reason, with the same marks as a value. */
+function CardText({ text }: { readonly text: string }) {
+  return cardLines(text, "text").map((line, index) => (
+    <Fragment key={line.at}>
+      {index > 0 ? "\n" : null}
+      <CardLineText line={line} />
+    </Fragment>
+  ));
+}
+
+/** One shown line: its text, hidden characters as marks, or a blank run. */
+function CardLineText({ line }: { readonly line: CardLine }) {
+  if (line.kind === "blank-lines")
+    return (
+      <mark className="dx-change-mark" data-mark="blank-lines">
+        {line.count} blank lines
+      </mark>
+    );
+  return line.parts.map((part) =>
+    part.kind === "text" ? (
+      <Fragment key={part.at}>{part.text}</Fragment>
+    ) : (
+      <mark
+        key={part.at}
+        className="dx-change-mark"
+        data-mark="hidden"
+        title={`Hidden character ${part.codePoint}`}
+      >
+        {part.codePoint}
+      </mark>
+    ),
   );
 }

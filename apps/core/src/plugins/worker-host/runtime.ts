@@ -122,6 +122,10 @@ export const MAX_THREAD_POSTS_PER_CALL = ${limit("threads.append", "perCall")};
 export const MAX_THREAD_POSTS_PER_MINUTE = ${limit("threads.append", "perMinute")};
 export const MAX_PLUGIN_CALL_DEPTH = ${limit("plugins.call", "depth")};
 export const definePlugin = (entry) => entry;
+// A plugin's own object class extends this; only a plugin object's Worker
+// (plugins/objects/worker.ts) gives it a body, so an entry module that
+// declares one still loads in function code and QuickJS.
+export class PluginObject {}
 `;
 
 /**
@@ -139,26 +143,13 @@ const runtimeOperations = JSON.stringify(
   ]),
 );
 
-export const runtimeModuleSource = (entry: string) => `
-import { WorkerEntrypoint } from "cloudflare:workers";
-import { AsyncLocalStorage } from "node:async_hooks";
-import * as pluginModule from ${JSON.stringify(`./${entry}`)};
-
-// dx answers each operation { value } or { refused, message }: a refusal
-// reaches the plugin's code as an Error whose code is the refusal.
-const answered = (answer) => {
-  if (answer !== null && typeof answer === "object" && typeof answer.refused === "string") {
-    const error = new Error(answer.message);
-    error.name = "PluginRefused";
-    error.code = answer.refused;
-    throw error;
-  }
-  return answer?.value;
-};
-const operate = (host, name, input) => Promise.resolve(host.call(name, input)).then(answered);
-// The operation table: every ctx call is operate(host, name, input).
-const OPERATIONS = new Map(${runtimeOperations});
-// A ctx method's arguments as the operation's input, each turned into JSON
+/**
+ * `inputOf(name, values)`: a ctx method's positional arguments as its
+ * operation's input, read from an `OPERATIONS` map of each operation's
+ * `args` and a `plain` in scope. Function code and a plugin object's
+ * `this.dx` (plugins/objects/worker.ts) both build their methods with it.
+ */
+export const INPUT_OF_SOURCE = `// A ctx method's arguments as the operation's input, each turned into JSON
 // the way its definition says.
 const inputOf = (name, values) => {
   const fields = {};
@@ -184,7 +175,28 @@ const inputOf = (name, values) => {
   });
   return { ...fields, ...input };
 };
-const EVENTS = new Set(${JSON.stringify(Object.keys(PLUGIN_HOOKS))});
+`;
+
+export const runtimeModuleSource = (entry: string) => `
+import { WorkerEntrypoint } from "cloudflare:workers";
+import { AsyncLocalStorage } from "node:async_hooks";
+import * as pluginModule from ${JSON.stringify(`./${entry}`)};
+
+// dx answers each operation { value } or { refused, message }: a refusal
+// reaches the plugin's code as an Error whose code is the refusal.
+const answered = (answer) => {
+  if (answer !== null && typeof answer === "object" && typeof answer.refused === "string") {
+    const error = new Error(answer.message);
+    error.name = "PluginRefused";
+    error.code = answer.refused;
+    throw error;
+  }
+  return answer?.value;
+};
+const operate = (host, name, input) => Promise.resolve(host.call(name, input)).then(answered);
+// The operation table: every ctx call is operate(host, name, input).
+const OPERATIONS = new Map(${runtimeOperations});
+${INPUT_OF_SOURCE}const EVENTS = new Set(${JSON.stringify(Object.keys(PLUGIN_HOOKS))});
 // Hooks that became dx's events: a handler under the bare name hears the
 // event (wiki/plugin-events-design.md, "dx's own events").
 const MOVED = new Set(${JSON.stringify(PLUGIN_EVENT_NAMES)});
@@ -565,6 +577,8 @@ const context = (call, dx, time) => {
   if (derived.events !== undefined) ctx.events = Object.freeze(derived.events);
   // Its own timers: a personal or workspace install's, outside a storage-only call.
   if (derived.timers !== undefined) ctx.timers = Object.freeze(derived.timers);
+  // Its own objects: an install that declares any.
+  if (derived.objects !== undefined) ctx.objects = Object.freeze(derived.objects);
   if (call.grants.plugins) {
     ctx.plugins = Object.freeze({
       // dx checks the grant and both installs, and audits it.

@@ -35,7 +35,7 @@ import { RESERVED_PLUGIN_NAMES } from "@dxcode/plugin-api";
 import { getLogger } from "@logtape/logtape";
 import { Context, DateTime, Effect, Layer, Schema } from "effect";
 import { D1WriteBatch } from "../../../persistence/d1-deferred-writes.js";
-import { SettingsAudit } from "../../audit.js";
+import { SettingsAudit, type SettingsAuditEvent } from "../../audit.js";
 import {
   effectiveMcpModuleId,
   McpServerService,
@@ -60,6 +60,7 @@ import {
   pluginPermissionDiff,
 } from "./permission-diff.js";
 import { PluginPackageStore } from "./plugin-package.js";
+import { PluginFeatures } from "./features.js";
 import { type ParsedBundle, readPluginBundle } from "./read-bundle.js";
 import { PluginShareLinks } from "./share-links.js";
 import {
@@ -70,6 +71,7 @@ import {
   verifyPluginSignature,
   withPublisher,
 } from "./signature.js";
+import { PluginWebStore } from "./web-files.js";
 import { readZipArchive } from "./zip.js";
 
 const writeLogger = getLogger(["dx", "settings", "plugins"]);
@@ -349,6 +351,13 @@ interface PluginBundleServiceShape {
     audit: AuditContext,
     /** The person accepted the wider grants the preview listed. */
     acceptPermissions?: boolean,
+    /**
+     * The settings the review listed as needing a value, when the caller
+     * holds the review to what it showed: the update refuses to leave any
+     * other setting with no value. Example: a card listed ["limit"]; a
+     * value saved since then that the new type refuses stops the update.
+     */
+    reviewedLosingSettings?: ReadonlyArray<string>,
   ) => Effect.Effect<StoredPluginBundle, unknown>;
   readonly setEnabled: (
     target: PluginTarget,
@@ -389,6 +398,7 @@ export class PluginBundleService extends Context.Service<
         (target: PluginTarget) =>
         <A, E, R>(change: Effect.Effect<A, E, R>) =>
           change.pipe(Effect.ensuring(installsChanged.changed(target)));
+      const features = yield* PluginFeatures;
       /**
        * Sends the install's or update's held-back writes as one atomic
        * batch (where the request deferred them); a unique-key clash means
@@ -495,6 +505,7 @@ export class PluginBundleService extends Context.Service<
       );
 
       const packages = yield* PluginPackageStore;
+      const webStore = yield* PluginWebStore;
       const shares = yield* PluginShareLinks;
       const signatures = yield* PluginSignatures;
 
@@ -539,6 +550,10 @@ export class PluginBundleService extends Context.Service<
         const pkg = shared.manifest.package;
         const packageFiles =
           pkg === undefined ? [] : yield* packages.files(pkg.sha256);
+        const webFiles =
+          shared.manifest.code?.webTree === undefined
+            ? []
+            : yield* webStore.files(shared.id, shared.version);
         const { bytes } = yield* Effect.promise(() =>
           exportPluginBundle({
             bundle: shared,
@@ -546,6 +561,7 @@ export class PluginBundleService extends Context.Service<
             mcpServers: sharedServers,
             codeModules,
             packageFiles,
+            webFiles,
           }),
         );
         const archive = yield* readZipArchive(bytes, limits);
@@ -621,6 +637,7 @@ export class PluginBundleService extends Context.Service<
         context: AuditContext,
         pluginId: PluginId,
         pluginVersion?: string,
+        extra: Pick<SettingsAuditEvent, "keptSettingKeys"> = {},
       ) =>
         settingsAudit.record({
           action,
@@ -630,6 +647,7 @@ export class PluginBundleService extends Context.Service<
           userId: context.userId,
           pluginId,
           ...(pluginVersion === undefined ? {} : { pluginVersion }),
+          ...extra,
         });
 
       /**
@@ -691,6 +709,16 @@ export class PluginBundleService extends Context.Service<
           updating?: StoredPluginBundle,
         ) {
           const conflicts: Array<string> = [];
+          // Plugin objects reach people only from the pull request that
+          // turns them on; until then a manifest that declares one is
+          // refused here (wiki/plugin-objects-design.md, "Build order").
+          if (
+            (bundle.manifest.code?.objects ?? []).length > 0 &&
+            !features.objects
+          )
+            conflicts.push(
+              "This plugin declares objects (its own Durable Objects), which dx does not run yet.",
+            );
           // A display name is what people read as the sender of a plugin's
           // notifications: none may be one of the names dx speaks under, in
           // any case, on install or update.
@@ -849,6 +877,8 @@ export class PluginBundleService extends Context.Service<
           yield* bundles
             .remove(target, id, removedAt)
             .pipe(Effect.catchTag("PluginNotFound", () => Effect.void));
+          // Its web/ files go with it; the minute sweep retries a failure.
+          yield* webStore.purge(id);
         },
       );
 
@@ -1048,6 +1078,7 @@ export class PluginBundleService extends Context.Service<
           reviewedIntegrity,
           auditContext,
           acceptPermissions = false,
+          reviewedLosingSettings,
         ) {
           const current = yield* bundles.find(target, id);
           const reviewed = yield* previewUpdate(target, id, input);
@@ -1087,9 +1118,26 @@ export class PluginBundleService extends Context.Service<
             installedByUserId: auditContext.userId,
             updatedAt: now,
           });
-          // Moving its marked secrets reads tables the steps below write
-          // (mcp_server), so it reads before the first held-back write.
-          yield* bundles.prepareSecretMoves(stored);
+          // Moving its marked secrets, and the settings it keeps, read tables
+          // the steps below write (mcp_server), so they read before the first
+          // held-back write.
+          const { keptSettingKeys, losingSettingKeys } =
+            yield* bundles.prepareUpdateWrites(stored);
+          // What its review showed is what applies: a setting that would
+          // now lose its value, which the review didn't list (a value saved
+          // since then that the new type refuses), stops the update before
+          // anything is written.
+          const unlisted =
+            reviewedLosingSettings === undefined
+              ? []
+              : losingSettingKeys.filter(
+                  (key) => !reviewedLosingSettings.includes(key),
+                );
+          if (unlisted.length > 0) {
+            return yield* new PluginBundleRejected({
+              reason: `Since its review, this update would also leave ${unlisted.join(", ")} with no value. Nothing changed: review the update again.`,
+            });
+          }
           // The plugin's files are stored before anything changes, so a
           // storage failure leaves the installed version as it was.
           yield* storePackage(bundle);
@@ -1232,19 +1280,31 @@ export class PluginBundleService extends Context.Service<
               );
             }
           }
-          yield* bundles.insertVersion(
-            stored,
-            bundle.codeModules,
-            bundle.iconFiles,
+          // Its web/ files are in R2 before a row names them; only the
+          // files the active version lacks are written. When the update
+          // fails because the install was removed meanwhile, its files go.
+          yield* Effect.gen(function* () {
+            yield* webStore.put(id, bundle.webFiles ?? [], {
+              keep: current.version,
+            });
+            yield* bundles.insertVersion(
+              stored,
+              bundle.codeModules,
+              bundle.iconFiles,
+              bundle.webFiles,
+            );
+            yield* recordSignature(id, bundle.version, reviewed.signature);
+            yield* commitWrites(auditContext);
+          }).pipe(
+            Effect.onError(() => webStore.purge(id, { failedInstall: true })),
           );
-          yield* recordSignature(id, bundle.version, reviewed.signature);
-          yield* commitWrites(auditContext);
           yield* audit(
             "plugin_bundle.update",
             target,
             auditContext,
             id,
             bundle.version,
+            keptSettingKeys.length === 0 ? {} : { keptSettingKeys },
           );
           return yield* bundles.find(target, id);
         }),
@@ -1296,43 +1356,56 @@ export class PluginBundleService extends Context.Service<
               { concurrency: "unbounded" },
             );
             yield* storePackage(bundle);
-            yield* bundles.insert(stored, bundle.codeModules, bundle.iconFiles);
-            yield* recordSignature(id, bundle.version, reviewed.signature);
+            // Its web/ files are in R2 before a row names them. An install
+            // that fails or is interrupted anywhere after the first write
+            // deletes them again, unless its rows did commit.
             yield* Effect.gen(function* () {
-              for (const skill of bundle.skills) {
-                yield* skills.createFromPreview(target, skill, auditContext, {
-                  enabled: true,
-                  pluginId: id,
-                  existing: scopeSkills,
-                });
-              }
-              for (const server of remoteServers(bundle.manifest)) {
-                yield* mcpServers.create(
-                  target as McpServerTarget,
-                  {
-                    name: server.name,
-                    endpoint: server.endpoint,
-                    authType: server.authType,
-                    timeoutMs: 10_000 as never,
-                    headers: server.headers.map(({ name, value }) => ({
-                      name,
-                      secret: false,
-                      value,
-                    })),
-                    // No grants: the server is available in every project.
-                    projectIds: [],
-                    roles: ["owner", "admin", "member"],
+              yield* webStore.put(id, bundle.webFiles ?? []);
+              yield* bundles.insert(
+                stored,
+                bundle.codeModules,
+                bundle.iconFiles,
+                bundle.webFiles,
+              );
+              yield* recordSignature(id, bundle.version, reviewed.signature);
+              yield* Effect.gen(function* () {
+                for (const skill of bundle.skills) {
+                  yield* skills.createFromPreview(target, skill, auditContext, {
+                    enabled: true,
                     pluginId: id,
-                  },
-                  auditContext,
-                  { existing: scopeServers },
-                );
-              }
-              yield* commitWrites(auditContext);
+                    existing: scopeSkills,
+                  });
+                }
+                for (const server of remoteServers(bundle.manifest)) {
+                  yield* mcpServers.create(
+                    target as McpServerTarget,
+                    {
+                      name: server.name,
+                      endpoint: server.endpoint,
+                      authType: server.authType,
+                      timeoutMs: 10_000 as never,
+                      headers: server.headers.map(({ name, value }) => ({
+                        name,
+                        secret: false,
+                        value,
+                      })),
+                      // No grants: the server is available in every project.
+                      projectIds: [],
+                      roles: ["owner", "admin", "member"],
+                      pluginId: id,
+                    },
+                    auditContext,
+                    { existing: scopeServers },
+                  );
+                }
+                yield* commitWrites(auditContext);
+              }).pipe(
+                Effect.tapError(() =>
+                  removeInstalled(target, id, auditContext).pipe(Effect.ignore),
+                ),
+              );
             }).pipe(
-              Effect.tapError(() =>
-                removeInstalled(target, id, auditContext).pipe(Effect.ignore),
-              ),
+              Effect.onError(() => webStore.purge(id, { failedInstall: true })),
             );
             yield* audit(
               "plugin_bundle.install",

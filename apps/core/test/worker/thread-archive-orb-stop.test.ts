@@ -53,6 +53,7 @@ vi.mock("../../src/execution/execution-workspaces.js", async () => {
   const { composeExecutionWorkspaces } = await import(
     "../../src/plugins/execution/provider.js"
   );
+  const { noOrbBilling } = await import("../../src/execution/orb-billing.js");
   const { makeCloudflareExecutionProvider } = await import(
     "../../src/execution/cloudflare/provider.js"
   );
@@ -74,6 +75,7 @@ vi.mock("../../src/execution/execution-workspaces.js", async () => {
       recordResidentTerminalInput: unused,
       recordResidentTerminalHeartbeat: () => undefined,
     }),
+    noOrbBilling,
     [
       {
         providerId: "cloudflare",

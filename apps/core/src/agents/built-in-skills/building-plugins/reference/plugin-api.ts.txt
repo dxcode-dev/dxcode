@@ -108,6 +108,7 @@ import type {
   PluginModel,
   PluginNoticeLevel,
   PluginNotifications,
+  PluginObjects,
   PluginQuickActionSpec,
   PluginReasoningEffort,
   PluginRefusal,
@@ -186,6 +187,7 @@ export type {
   PluginModel,
   PluginNoticeLevel,
   PluginNotifications,
+  PluginObjects,
   PluginOperationTypes,
   PluginPromptField,
   PluginPromptOptions,
@@ -526,8 +528,30 @@ export interface PluginInstall {
 
 /** Who a call runs for. */
 export interface PluginCaller {
-  /** The Thread's owner: everything in a Thread runs as its owner. */
+  /**
+   * The person the call acts for: the Thread's owner, the member of a shared
+   * Thread whose words or click started it, or the person using a view or a
+   * screen. In a call nobody asked for (a schedule, an event, a timer, a
+   * webhook, or a response that read no person's words) it names the
+   * Thread's owner or the installer, who did not ask.
+   */
   readonly userId: string;
+  /**
+   * What that person may do to this install: `owner` of a personal install
+   * (or the Thread's owner, for a repository's plugin), `admin` of a
+   * workspace install (they may change it), or `member`. dx reads it only
+   * when that one person asked for the call themselves: their click on a
+   * view's button or a screen, or a tool call in a response whose every
+   * word they wrote, with no schedule or subscription delivering any of
+   * it. Every other call is `member`: a response that also read someone
+   * else's words or a plugin's post, a schedule's or a subscription's
+   * response, a hook, an event, a timer, a trigger, or a channel's message.
+   * What a plugin may rely on: `role` is the least the call can be trusted
+   * with, never more, so `if (ctx.caller.role !== "admin") throw ...` keeps a
+   * save to admins wherever the call comes from; and in a call nobody asked
+   * for, `userId` names the Thread's owner, who did not ask.
+   */
+  readonly role: "owner" | "admin" | "member";
 }
 
 export interface PluginLog {
@@ -562,6 +586,13 @@ export interface PluginContext {
    * plugin, and in a call that may reach only its storage (`changes.prompt`).
    */
   readonly timers?: PluginTimers;
+  /**
+   * The install's own objects (the manifest's `objects`,
+   * wiki/plugin-objects-design.md): classes of this code that dx runs as
+   * Durable Objects, each instance with its own SQLite. Present for a
+   * personal or workspace install whose manifest declares objects.
+   */
+  readonly objects?: PluginObjects;
   readonly settings: PluginSettings;
   readonly log: PluginLog;
   /** HTTPS requests to the hosts `permissions.network` lists. */
@@ -982,6 +1013,81 @@ export type PluginEntry = (dx: PluginAPI) => void | Promise<void>;
 
 /** Types a plugin's default export: `export default definePlugin((dx) => …)`. */
 export const definePlugin = (entry: PluginEntry): PluginEntry => entry;
+
+// ─── Objects ────────────────────────────────────────────────────────────────
+
+/** What a method of a plugin object is told about its call. */
+export interface PluginObjectCall {
+  /** The object, as the manifest names it, such as `Room`. */
+  readonly object: string;
+  /** The instance: the `name` the call gave, such as a Thread id. */
+  readonly name: string;
+  /** Who called: `server` for `ctx.objects.call` from the plugin's own code. */
+  readonly via: "server";
+}
+
+/**
+ * `this.dx` inside a plugin object: what its code may ask dx, as the
+ * install. Every call checks that the install still runs, so an object of
+ * an install that was turned off or removed can change only its own storage.
+ * An object cannot call objects or emit events yet: those come with a call
+ * depth that stops an object calling itself without end.
+ */
+export interface PluginObjectApi {
+  readonly settings: Pick<PluginSettings, "get">;
+  readonly threads: Required<Pick<PluginThreadOperations, "open" | "post">>;
+}
+
+/** An instance's own storage: Cloudflare's SQLite-backed Durable Object storage. */
+export interface PluginObjectStorage {
+  readonly sql: {
+    exec<Row extends Record<string, unknown> = Record<string, unknown>>(
+      query: string,
+      ...bindings: ReadonlyArray<unknown>
+    ): Iterable<Row> & {
+      toArray(): Array<Row>;
+      one(): Row;
+      readonly rowsRead: number;
+      readonly rowsWritten: number;
+    };
+    readonly databaseSize: number;
+  };
+  get<T = unknown>(key: string): Promise<T | undefined>;
+  put(key: string, value: unknown): Promise<void>;
+  delete(key: string): Promise<boolean>;
+  transactionSync<T>(run: () => T): T;
+}
+
+/**
+ * The base class of a plugin's object (the manifest's `objects`): dx runs
+ * each instance as a Durable Object with its own SQLite, loads the install's
+ * current code into it, and calls only the methods the manifest lists, each
+ * as `method(args, call)`. dx provides this class when it loads the code;
+ * the package's own throws if constructed anywhere else.
+ *
+ * ```ts
+ * export class Room extends PluginObject {
+ *   join(args: { user: string }) {
+ *     this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS member (user TEXT PRIMARY KEY)");
+ *     this.ctx.storage.sql.exec("INSERT OR IGNORE INTO member VALUES (?)", args.user);
+ *     return { members: this.ctx.storage.sql.exec("SELECT user FROM member").toArray().length };
+ *   }
+ * }
+ * ```
+ */
+export abstract class PluginObject {
+  protected declare readonly ctx: {
+    readonly storage: PluginObjectStorage;
+    blockConcurrencyWhile<T>(run: () => Promise<T>): Promise<T>;
+  };
+  protected declare readonly dx: PluginObjectApi;
+  constructor(_ctx: unknown, _env: unknown) {
+    // dx's own PluginObject replaces this one when it loads the code.
+    throw new Error(
+      "PluginObject runs only inside dx, which provides it when it loads a plugin's objects.",
+    );
+  }
+}
 
 // ─── Tied to the operation table ────────────────────────────────────────────
 

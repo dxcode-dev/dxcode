@@ -22,6 +22,7 @@ import {
 } from "../../skills/import.js";
 import { frontMatter, skillFileMediaType } from "../../skills/skill-files.js";
 import type { PluginCodeModule, ReadPluginCode } from "./dx-extension.js";
+import type { PluginWebFile } from "./dx-screens.js";
 import { PluginBundleRejected } from "./errors.js";
 import {
   type PluginIconFile,
@@ -47,6 +48,12 @@ export interface ParsedBundle {
   readonly packageBytes?: Uint8Array;
   /** Icon files to store in `plugin_icon` by hash. */
   readonly iconFiles?: ReadonlyArray<PluginIconFile>;
+  /**
+   * Its `web/` files with their bytes, when it declares a screen: an
+   * install puts each in R2 under the install, and lists them in
+   * `trusted_plugin_web_file` with the version.
+   */
+  readonly webFiles?: ReadonlyArray<PluginWebFile>;
 }
 
 const encoder = new TextEncoder();
@@ -476,6 +483,12 @@ export const finishBundle = Effect.fn("finishBundle")(function* (
           ...(input.code.dataViews === undefined
             ? {}
             : { dataViews: input.code.dataViews }),
+          ...(input.code.screens === undefined
+            ? {}
+            : { screens: input.code.screens }),
+          ...(input.code.webTree === undefined
+            ? {}
+            : { webTree: input.code.webTree }),
           ...(input.code.exports === undefined
             ? {}
             : { exports: input.code.exports }),
@@ -485,6 +498,9 @@ export const finishBundle = Effect.fn("finishBundle")(function* (
           ...(input.code.subscribes === undefined
             ? {}
             : { subscribes: input.code.subscribes }),
+          ...(input.code.objects === undefined
+            ? {}
+            : { objects: input.code.objects }),
           ...(input.code.triggers === undefined
             ? {}
             : { triggers: input.code.triggers }),
@@ -556,5 +572,8 @@ export const finishBundle = Effect.fn("finishBundle")(function* (
       ? {}
       : { packageBytes: input.package.bytes }),
     ...(iconFiles.length === 0 ? {} : { iconFiles }),
+    ...(input.code?.webFiles === undefined || input.code.webFiles.length === 0
+      ? {}
+      : { webFiles: input.code.webFiles }),
   } satisfies ParsedBundle;
 });

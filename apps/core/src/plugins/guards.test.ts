@@ -45,4 +45,10 @@ describe("DX_PLUGIN_GUARDS", () => {
     for (const raw of ["[]", "7", "not json"])
       expect(readGuardSettings(raw).valid).toBe(false);
   });
+  it("refuses a value above a guard's ceiling, the most a stored version holds", () => {
+    const settings = readGuardSettings('{ "views.perPlugin": 65 }');
+    expect(settings.valid).toBe(false);
+    if (!settings.valid) expect(settings.problem).toContain("at most 64");
+    expect(readGuardSettings('{ "views.perPlugin": 64 }').valid).toBe(true);
+  });
 });

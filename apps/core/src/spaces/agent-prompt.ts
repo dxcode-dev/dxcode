@@ -1,4 +1,4 @@
-import { parseMessageAuthor } from "@dx/api";
+import { parseMessageAuthor, parseRelay } from "@dx/api";
 import type { UserId } from "@dx/domain";
 import type { DeliveredMessage } from "@flue/runtime";
 import { Effect } from "effect";
@@ -56,7 +56,11 @@ export const deliveryRequester = (
   if (tag.author === undefined || tag.plugin !== undefined) return undefined;
   if (tag.automation !== undefined)
     return tag.createdBy === undefined ? undefined : (tag.createdBy as UserId);
-  if (tag.sourceThreadId !== undefined || tag.chat === true) return undefined;
+  // Another Thread's message acts for whom its response acted for, as Core
+  // wrote it (`on_behalf_of`); else for no one.
+  if (tag.sourceThreadId !== undefined)
+    return parseRelay(delivery.body)?.userId as UserId | undefined;
+  if (tag.chat === true) return undefined;
   return tag.author.userId as UserId;
 };
 
@@ -64,8 +68,17 @@ export const deliveryRequester = (
 export interface DeliveredAuthors {
   /** Undefined stands for words no person wrote. */
   readonly people: ReadonlyArray<UserId | undefined>;
-  /** A schedule or subscription firing delivered it (`created_by`). */
+  /**
+   * A schedule or subscription firing delivered it (`created_by`), or
+   * another Thread relayed a response such a firing woke
+   * (`on_behalf_of` ending in `;automation`): no person asked.
+   */
   readonly byAutomation: boolean;
+  /**
+   * Another Thread relayed it for a person (`on_behalf_of`): it acts for
+   * them, never with the owner's own authority.
+   */
+  readonly relayed: boolean;
 }
 
 /**
@@ -79,14 +92,23 @@ export const deliveryAuthors = (
 ): DeliveredAuthors => {
   const tag =
     delivery?.kind === "user" ? parseMessageAuthor(delivery.body) : undefined;
+  const relay =
+    delivery?.kind === "user" ? parseRelay(delivery.body) : undefined;
   return {
     people: [
       ...(tag?.chatAuthors ?? []).map((id) => id as UserId),
       deliveryRequester(delivery),
     ],
     byAutomation:
-      tag?.automation !== undefined &&
+      (tag?.automation !== undefined &&
+        tag.plugin === undefined &&
+        tag.createdBy !== undefined) ||
+      (tag?.sourceThreadId !== undefined &&
+        tag.plugin === undefined &&
+        relay?.automation === true),
+    relayed:
+      tag?.sourceThreadId !== undefined &&
       tag.plugin === undefined &&
-      tag.createdBy !== undefined,
+      relay !== undefined,
   };
 };

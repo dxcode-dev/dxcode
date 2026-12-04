@@ -108,7 +108,7 @@ export interface ThreadOpenOptions {
   /** Who besides the actor the first message comes from. */
   readonly attribution?: Pick<
     MessageAttribution,
-    "sourceThreadId" | "automation" | "createdBy" | "channel"
+    "sourceThreadId" | "automation" | "createdBy" | "onBehalfOf" | "channel"
   >;
   /** A Space's child: the person whose message made the Space start it. */
   readonly requestedBy?: UserId;

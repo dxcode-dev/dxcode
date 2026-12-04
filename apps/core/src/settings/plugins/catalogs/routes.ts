@@ -42,7 +42,9 @@ import {
 import { pluginBundleFailureResponse } from "../bundles/routes.js";
 import { PluginBundleService } from "../bundles/service.js";
 import { previewSignature } from "../bundles/signature.js";
+import { pluginObjectsTurnedOn } from "../../../plugins/objects/capability.js";
 import { PluginCatalogService } from "./service.js";
+import type { GuardBindings } from "../../../plugins/guards.js";
 
 const layers = (
   db: D1Database,
@@ -50,6 +52,8 @@ const layers = (
   triggerSecret: string | undefined,
   configKeys: string | undefined,
   installsChanged: (target: PluginTarget) => Promise<void>,
+  objects: boolean,
+  guards: GuardBindings,
 ) => {
   // Catalog routes read and preview; installing goes through the bundle
   // routes, which check the browser session.
@@ -58,6 +62,8 @@ const layers = (
     configKeys,
     browserSession: false,
     installsChanged,
+    objects,
+    guards,
   });
   return Layer.mergeAll(
     base,
@@ -140,6 +146,8 @@ const registerRoutes = (
                 context.env,
                 target,
               ),
+            pluginObjectsTurnedOn(context.env),
+            context.env,
           ),
         ),
       );

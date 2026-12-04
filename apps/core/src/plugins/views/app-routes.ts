@@ -4,7 +4,10 @@ import { Schema } from "effect";
 import { type Context, Hono } from "hono";
 import type { AppEnv } from "../../http/types.js";
 import { pluginAppUrl } from "../services/app.js";
-import { listOwnerCodePluginInstalls } from "../worker-host/resolve.js";
+import {
+  findOwnerCodePluginInstall,
+  listOwnerCodePluginInstalls,
+} from "../worker-host/resolve.js";
 
 /**
  * A plugin's own web app (`service.app`), at `/v1/plugins/views/apps`:
@@ -89,13 +92,23 @@ export const pluginAppRoutes = new Hono<AppEnv>()
     const db = context.env.DB;
     const viewerUserId = context.get("principal").userId;
     const plugin = context.req.param("plugin");
-    const install =
+    // Apps names the install (`?installId=`): a person may open either of
+    // two installs of one plugin, and one past a Thread's cap.
+    const installId = context.req.query("installId");
+    const found =
       db === undefined
         ? undefined
-        : (await listOwnerCodePluginInstalls(db, viewerUserId)).find(
-            (candidate) =>
-              candidate.name === plugin && candidate.scope !== "repository",
-          );
+        : installId === undefined
+          ? (await listOwnerCodePluginInstalls(db, viewerUserId)).find(
+              (candidate) => candidate.name === plugin,
+            )
+          : await findOwnerCodePluginInstall(db, viewerUserId, installId);
+    const install =
+      found === undefined ||
+      found.scope === "repository" ||
+      found.name !== plugin
+        ? undefined
+        : found;
     const log = (outcome: string, extra: Record<string, unknown> = {}) =>
       logger.info("Plugin app opened.", {
         event: "plugin_app",

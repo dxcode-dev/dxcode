@@ -1,8 +1,20 @@
 import type { PluginBundleData, PluginBundleUpdatePreviewData } from "@dx/api";
-import { CircleAlert, KeyRound, Library, PlugZap } from "lucide-react";
+import {
+  CircleAlert,
+  History,
+  KeyRound,
+  Library,
+  PlugZap,
+  SlidersHorizontal,
+} from "lucide-react";
 import { Button } from "../../../shared/ui/button.js";
 import { DialogDescription, DialogTitle } from "../../../shared/ui/dialog.js";
-import { changeItems, permissionItems } from "./plugin-bundle-changes.js";
+import {
+  changeItems,
+  keptSettingItems,
+  losingSettingItems,
+  permissionItems,
+} from "./plugin-bundle-changes.js";
 import { PluginBundleGroup } from "./plugin-bundle-group.js";
 import {
   type BundleRun,
@@ -52,6 +64,8 @@ export function PluginBundleUpdate({
   const cleared = update.mcpServers.flatMap(({ name, credentialsCleared }) =>
     credentialsCleared ? [name] : [],
   );
+  const kept = update.settingsKept ?? [];
+  const losing = update.settingsLosingValues ?? [];
   const serversToReview = update.mcpServers.some(
     ({ change, command }) =>
       command === undefined && (change === "added" || change === "changed"),
@@ -84,6 +98,7 @@ export function PluginBundleUpdate({
             title="What changes"
             items={permissionItems(update.permissions.changes)}
           />
+          <SettingsOnUpdateGroups kept={kept} losing={losing} />
           <PluginBundleGroup
             icon={<Library aria-hidden="true" />}
             title="Skills"
@@ -123,6 +138,9 @@ export function PluginBundleUpdate({
             : ""}
         </p>
       ) : null}
+      {update.upToDate ? null : (
+        <SettingsOnUpdateNotes kept={kept} losing={losing} />
+      )}
       {update.upToDate ? null : (
         <MovingSecretsNote names={update.movingSecrets} scope={bundle.scope} />
       )}
@@ -220,5 +238,66 @@ export function MovingSecretsNote({
     <p className="plugin-bundle-help plugin-bundle-warning" role="note">
       {note}
     </p>
+  );
+}
+
+type KeptSettings = NonNullable<PluginBundleUpdatePreviewData["settingsKept"]>;
+type LosingSettings = NonNullable<
+  PluginBundleUpdatePreviewData["settingsLosingValues"]
+>;
+
+/**
+ * What an update does to the install's settings, as review groups: values
+ * kept from the previous version, in full, and settings left needing a
+ * value. The update review and a proposed update's approval both show them.
+ */
+export function SettingsOnUpdateGroups({
+  kept,
+  losing,
+}: {
+  readonly kept: KeptSettings;
+  readonly losing: LosingSettings;
+}) {
+  return (
+    <>
+      <PluginBundleGroup
+        icon={<History aria-hidden="true" />}
+        title="Kept from the previous version"
+        items={keptSettingItems(kept)}
+      />
+      <PluginBundleGroup
+        icon={<SlidersHorizontal aria-hidden="true" />}
+        title="Settings to fill in"
+        items={losingSettingItems(losing)}
+      />
+    </>
+  );
+}
+
+/** The notes under those groups: what keeping means, and what to enter. */
+export function SettingsOnUpdateNotes({
+  kept,
+  losing,
+}: {
+  readonly kept: KeptSettings;
+  readonly losing: LosingSettings;
+}) {
+  return (
+    <>
+      {kept.length === 0 ? null : (
+        <p className="plugin-bundle-help" role="note">
+          {kept.length === 1
+            ? `This version gives ${kept[0]?.label} no default, so updating saves the value it runs with today as its own.`
+            : `This version gives ${kept.length} settings no default, so updating saves the values they run with today as their own.`}
+        </p>
+      )}
+      {losing.length === 0 ? null : (
+        <p className="plugin-bundle-help plugin-bundle-warning" role="note">
+          {losing.length === 1
+            ? `After this update, ${losing[0]?.label} has no value: this version can't take the one it has today. Enter one in the plugin's settings once it's updated.`
+            : `After this update, ${losing.length} settings have no value: this version can't take the ones they have today. Enter each in the plugin's settings once it's updated.`}
+        </p>
+      )}
+    </>
   );
 }

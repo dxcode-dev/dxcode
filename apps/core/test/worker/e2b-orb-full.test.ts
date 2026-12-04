@@ -14,6 +14,7 @@ import {
   makeE2BExecutionProvider,
 } from "../../src/execution/e2b/provider.js";
 import type { E2BResolverApi } from "../../src/execution/e2b/resolver.js";
+import { noOrbBilling } from "../../src/execution/orb-billing.js";
 import type { Bindings } from "../../src/http/types.js";
 import { composeExecutionWorkspaces } from "../../src/plugins/execution/provider.js";
 import { TEST_RUNNER_PROFILE_CATALOG } from "../../src/testing/bindings.js";
@@ -93,7 +94,11 @@ const startTurn = async (
         refusingE2B(creates, refusal),
       ),
     },
-    makeExecutionActivation({}, activationDeployment()),
+    makeExecutionActivation(
+      { orbBilling: noOrbBilling },
+      activationDeployment(),
+    ),
+    noOrbBilling,
   );
   return workspaces.sandboxFactory.createSandbox({ id: threadId }).then(
     () => {

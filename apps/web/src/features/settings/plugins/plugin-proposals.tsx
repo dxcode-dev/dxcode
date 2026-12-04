@@ -22,7 +22,11 @@ import {
 } from "./plugin-bundle-mutations.js";
 import { errorMessage } from "./plugin-bundle-presentation.js";
 import { PluginBundleSourceLine } from "./plugin-bundle-source.js";
-import { MovingSecretsNote } from "./plugin-bundle-update.js";
+import {
+  MovingSecretsNote,
+  SettingsOnUpdateGroups,
+  SettingsOnUpdateNotes,
+} from "./plugin-bundle-update.js";
 import type { PluginsTarget } from "./plugins-queries.js";
 
 function PluginProposalDialog({
@@ -90,6 +94,10 @@ function PluginProposalDialog({
                 title="What changes"
                 items={permissionItems(proposal.permissions?.changes ?? [])}
               />
+              <SettingsOnUpdateGroups
+                kept={proposal.settingsKept ?? []}
+                losing={proposal.settingsLosingValues ?? []}
+              />
               <PluginBundleGroup
                 icon={<Library aria-hidden="true" />}
                 title="Skills"
@@ -106,6 +114,12 @@ function PluginProposalDialog({
             <p className="plugin-bundle-help plugin-bundle-warning" role="note">
               This version does more than the one you allowed: see What changes.
             </p>
+          ) : null}
+          {proposal.change === "update" ? (
+            <SettingsOnUpdateNotes
+              kept={proposal.settingsKept ?? []}
+              losing={proposal.settingsLosingValues ?? []}
+            />
           ) : null}
           <MovingSecretsNote
             names={proposal.movingSecrets}

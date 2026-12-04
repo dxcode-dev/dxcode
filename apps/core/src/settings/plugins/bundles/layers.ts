@@ -6,6 +6,10 @@ import {
   D1WriteBatch,
   deferredWritesD1,
 } from "../../../persistence/d1-deferred-writes.js";
+import {
+  type GuardBindings,
+  PluginGuardBindings,
+} from "../../../plugins/guards.js";
 import { SettingsAudit } from "../../audit.js";
 import { EnvironmentVariableRepositoryD1 } from "../../environment-variables/repository-d1.js";
 import { McpServerRepositoryD1 } from "../../mcp-servers/repository-d1.js";
@@ -20,9 +24,11 @@ import { PluginCatalogRepositoryD1 } from "../catalogs/repository-d1.js";
 import { PluginInstallsChanged } from "./installs-changed.js";
 import { PluginPackageStore } from "./plugin-package.js";
 import { PluginBundleRepositoryD1 } from "./repository-d1.js";
+import { PluginFeatures } from "./features.js";
 import { PluginBundleService } from "./service.js";
 import { PluginShareLinksD1 } from "./share-links.js";
 import { PluginSignaturesD1 } from "./signature.js";
+import { PluginWebStore } from "./web-files.js";
 
 /** Everything plugin bundle routes and the agent's proposals run on. */
 export const pluginBundleLayers = (
@@ -56,6 +62,18 @@ export const pluginBundleLayers = (
      * updates, turns on or off, or removes one leaves them unaware.
      */
     readonly installsChanged: (target: PluginTarget) => Promise<void>;
+    /**
+     * Whether this deployment runs plugin objects yet
+     * (plugins/objects/capability.ts): until then an install or update that
+     * declares one is refused.
+     */
+    readonly objects: boolean;
+    /**
+     * The deployment's guard setting (`DX_PLUGIN_GUARDS`), which the bundle
+     * reader's web/ and views guards read. Required, so no install path
+     * leaves the operator's numbers out.
+     */
+    readonly guards: GuardBindings;
   },
 ) => {
   const writes =
@@ -113,6 +131,10 @@ export const pluginBundleLayers = (
         SettingsAudit.layer,
         PluginPackageStore.r2(storage),
         PluginInstallsChanged.from(options.installsChanged),
+        // A value, not a service built from env: what this deployment turns on.
+        Layer.succeed(PluginFeatures, { objects: options.objects }),
+        // Its purge marks a removed install at once, outside held writes.
+        PluginWebStore.r2(binding, storage),
         writeBatch,
       ),
     ),
@@ -130,5 +152,6 @@ export const pluginBundleLayers = (
     policy,
     service,
     SettingsAudit.layer,
+    Layer.succeed(PluginGuardBindings, options.guards),
   );
 };

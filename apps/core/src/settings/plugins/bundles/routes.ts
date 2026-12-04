@@ -46,6 +46,7 @@ import {
   MAX_PLUGIN_INSTALL_SECRET_CHARS,
   PersistenceUnavailable,
   PluginBundleRepository,
+  type PluginCodeSetting,
   type PluginId,
   PluginIntegrity,
   PluginIntegrityConflict,
@@ -112,6 +113,7 @@ import {
   type InstallManager,
   type RouteScope,
 } from "./access.js";
+import { pluginObjectsTurnedOn } from "../../../plugins/objects/capability.js";
 import { pluginBundleLayers as layers } from "./layers.js";
 import { personalOverlapState } from "./overlap.js";
 import { conversationPlaces, PLACES_TIMEOUT_MS } from "./places.js";
@@ -137,7 +139,12 @@ import {
   removePluginSecret,
   writePluginSecret,
 } from "./secrets.js";
-import { readPluginSettings, writePluginSettings } from "./settings.js";
+import {
+  pluginSettingsOnUpdate,
+  readPluginSettings,
+  storedPluginSettings,
+  writePluginSettings,
+} from "./settings.js";
 import { PluginShareLinks } from "./share-links.js";
 import {
   describeSignature,
@@ -146,6 +153,7 @@ import {
   previewSignature,
 } from "./signature.js";
 import { writeZip, type ZipFile } from "./zip-writer.js";
+import { versionWebFiles } from "./web-files.js";
 
 /**
  * The places of a list setting's kind, from the install's
@@ -427,10 +435,19 @@ const installInput = (context: Context<AppEnv>, updating = false) =>
           () => rejected("Preview the archive before installing it."),
         );
         const input = yield* previewInput(context);
+        const reviewed = context.req.query("reviewedLosingSettings");
         return {
           input,
           integrity,
           acceptPermissions: context.req.query("acceptPermissions") === "1",
+          ...(reviewed === undefined
+            ? {}
+            : {
+                reviewedLosingSettings: reviewed
+                  .split(",")
+                  .map((key) => key.trim())
+                  .filter((key) => key !== ""),
+              }),
         };
       })
     : decodeJsonBody(context.req, InstallPluginBundleRequestSchema, () =>
@@ -698,6 +715,8 @@ const registerRoutes = (
                 context.env,
                 target,
               ),
+            objects: pluginObjectsTurnedOn(context.env),
+            guards: context.env,
           }),
         ),
       );
@@ -743,6 +762,57 @@ const registerRoutes = (
         ),
     }).pipe(Effect.map(secretMoveReview));
 
+  /**
+   * What an update does to the install's settings, for its review: the
+   * values it keeps and those needing a value (settings.ts
+   * pluginSettingsOnUpdate), from the installed version's settings, the new
+   * one's, and what is saved. The update applies the same rule itself.
+   */
+  const settingsOnUpdate = (
+    db: D1Database,
+    target: PluginTarget,
+    id: PluginId,
+    next: ReadonlyArray<PluginCodeSetting> | undefined,
+  ) =>
+    Effect.gen(function* () {
+      const current = yield* (yield* PluginBundleRepository).find(target, id);
+      const stored = yield* Effect.tryPromise({
+        try: () => storedPluginSettings(db, id),
+        catch: (cause) =>
+          PersistenceUnavailable.new(
+            { operation: "settings.pluginBundles.settingsOnUpdate" },
+            cause,
+          ),
+      });
+      const { kept, needingValues } = pluginSettingsOnUpdate(
+        current.manifest.code?.settings ?? [],
+        next ?? [],
+        stored,
+      );
+      return {
+        ...(kept.length === 0
+          ? {}
+          : {
+              settingsKept: kept.map(({ key, label, value }) => ({
+                key,
+                label,
+                value: value ?? "",
+              })),
+            }),
+        ...(needingValues.length === 0
+          ? {}
+          : {
+              settingsLosingValues: needingValues.map(
+                ({ key, label, value }) => ({
+                  key,
+                  label,
+                  ...(value === undefined ? {} : { previous: value }),
+                }),
+              ),
+            }),
+      };
+    });
+
   router.get("/", (context) =>
     run(
       context,
@@ -777,14 +847,30 @@ const registerRoutes = (
                 Effect.option,
               ),
             )).flatMap(Option.toArray);
-            // Each one lists the secrets approving it would move, as the
-            // install and update reviews do.
-            const proposals = yield* Effect.forEach(decoded, (proposal) =>
-              movingSecrets(db, {
-                id: proposal.pluginId,
-                target: access.target,
-                code: proposal.manifest.code,
-              }).pipe(Effect.map((moving) => ({ ...proposal, ...moving }))),
+            // Each one lists the secrets approving it would move, and an
+            // update what it does to the install's settings, as the install
+            // and update reviews do: read now, since saved values change.
+            const proposals = yield* Effect.forEach(
+              decoded,
+              ({ settingsKept, settingsLosingValues, ...proposal }) =>
+                Effect.gen(function* () {
+                  const moving = yield* movingSecrets(db, {
+                    id: proposal.pluginId,
+                    target: access.target,
+                    code: proposal.manifest.code,
+                  });
+                  const settingsLists =
+                    proposal.change === "update" &&
+                    proposal.pluginId !== undefined
+                      ? yield* settingsOnUpdate(
+                          db,
+                          access.target,
+                          proposal.pluginId,
+                          proposal.manifest.code?.settings,
+                        ).pipe(Effect.orElseSucceed(() => ({})))
+                      : {};
+                  return { ...proposal, ...moving, ...settingsLists };
+                }),
             );
             return yield* Schema.encodeUnknownEffect(
               ListPluginBundlesResponseSchema,
@@ -1204,6 +1290,20 @@ const registerRoutes = (
       const iconFiles = yield* Effect.promise(() =>
         exportIconFiles(context.env.DB, bundle.manifest),
       );
+      const webFiles =
+        bundle.manifest.code?.webTree === undefined ||
+        context.env.DB === undefined
+          ? []
+          : yield* Effect.tryPromise({
+              try: () =>
+                versionWebFiles(
+                  context.env.DB as D1Database,
+                  storage,
+                  bundle.id,
+                  bundle.version,
+                ),
+              catch: () => rejected("dx could not read the plugin's files."),
+            });
       const input = {
         bundle,
         skills,
@@ -1211,6 +1311,7 @@ const registerRoutes = (
         codeModules,
         packageFiles,
         iconFiles,
+        webFiles,
       };
       return { bundle, input, files: pluginExportFiles(input) };
     });
@@ -1394,6 +1495,12 @@ const registerRoutes = (
               target: access.target,
               code: preview.bundle.manifest.code,
             });
+            const losing = yield* settingsOnUpdate(
+              db,
+              access.target,
+              id,
+              preview.bundle.manifest.code?.settings,
+            );
             return yield* Schema.encodeUnknownEffect(
               PreviewPluginBundleUpdateResponseSchema,
             )({
@@ -1410,6 +1517,7 @@ const registerRoutes = (
                 )),
                 upToDate: preview.upToDate,
                 permissions: preview.permissions,
+                ...losing,
                 ...moving,
                 skills: preview.skills,
                 mcpServers: preview.mcpServers,
@@ -1555,6 +1663,12 @@ const registerRoutes = (
               target: access.target,
               code: preview.bundle.manifest.code,
             });
+            const losing = yield* settingsOnUpdate(
+              db,
+              access.target,
+              id,
+              preview.bundle.manifest.code?.settings,
+            );
             return yield* Schema.encodeUnknownEffect(
               PreviewPluginBundleUpdateResponseSchema,
             )({
@@ -1571,6 +1685,7 @@ const registerRoutes = (
                 )),
                 upToDate: preview.upToDate,
                 permissions: preview.permissions,
+                ...losing,
                 ...moving,
                 skills: preview.skills,
                 mcpServers: preview.mcpServers,
@@ -1590,18 +1705,18 @@ const registerRoutes = (
         (access) =>
           Effect.gen(function* () {
             const id = yield* parseId(context);
-            const { input, integrity, acceptPermissions } = yield* installInput(
-              context,
-              true,
-            );
+            const installing = yield* installInput(context, true);
             const service = yield* PluginBundleService;
             const updated = yield* service.update(
               access.target,
               id,
-              input,
-              integrity,
+              installing.input,
+              installing.integrity,
               audit(context),
-              acceptPermissions,
+              installing.acceptPermissions,
+              "reviewedLosingSettings" in installing
+                ? (installing.reviewedLosingSettings as ReadonlyArray<string>)
+                : undefined,
             );
             return yield* Schema.encodeUnknownEffect(
               UpdatePluginBundleSourceResponseSchema,

@@ -56,6 +56,13 @@ export interface SettingsAuditEvent {
   readonly skillVersion?: number;
   readonly pluginId?: string;
   readonly pluginVersion?: string;
+  /**
+   * A plugin update's settings it kept from the previous version: defaults
+   * the install ran on that the new version empties, saved as the install's
+   * own values. Tells a kept value from one a person saved.
+   * Example: ["awsRoleArn", "gcpProvider"].
+   */
+  readonly keptSettingKeys?: ReadonlyArray<string>;
   readonly experimentalFeatureId?: ExperimentalFeatureId;
   readonly signingKeyId?: string;
   readonly verificationKeyId?: string;
