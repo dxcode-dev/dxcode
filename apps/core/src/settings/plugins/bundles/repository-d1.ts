@@ -11,6 +11,8 @@ import {
 } from "@dx/domain";
 import { Effect, Layer, Schema } from "effect";
 import { deleteConversationsOfRemovedInstalls } from "../../../conversations/receive.js";
+import { deleteSecretsOfRemovedInstalls } from "../../../plugins/secrets/install-secrets.js";
+import { secretMoveStatements } from "./secret-move.js";
 import { deleteEventsOfRemovedInstalls } from "../../../plugins/events/deletion.js";
 import { pluginIconStatements } from "../../../plugins/icons/icons.js";
 import {
@@ -106,7 +108,15 @@ export const PluginBundleRepositoryD1 = (
    * install's direct triggers by leaving it out: undefined says this
    * deployment has no secret to derive their URLs from.
    */
-  options: { readonly triggerSecret: string | undefined },
+  options: {
+    readonly triggerSecret: string | undefined;
+    /**
+     * The deployment's `DX_CONFIG_ENCRYPTION_KEYS`, which moving a
+     * version's marked secrets into its install needs (secret-move.ts).
+     * Required for the same reason: undefined moves none.
+     */
+    readonly configKeys: string | undefined;
+  },
 ) =>
   Layer.succeed(
     PluginBundleRepository,
@@ -180,6 +190,15 @@ export const PluginBundleRepositoryD1 = (
           bundle,
           bundle.installedAt,
         );
+        const moves = yield* secretMoveStatements(
+          db,
+          options.configKeys,
+          { id: bundle.id, target: bundle.target, code: bundle.manifest.code },
+          {
+            actorUserId: bundle.installedByUserId,
+            at: encodedTimestamp(bundle.installedAt),
+          },
+        );
         yield* Effect.tryPromise({
           try: () =>
             db.batch([
@@ -227,6 +246,8 @@ export const PluginBundleRepositoryD1 = (
                 ),
               ...files,
               ...triggers,
+              // After the install row: its secrets name it.
+              ...moves,
             ]),
           catch: (cause) =>
             String(cause).includes("UNIQUE")
@@ -245,6 +266,19 @@ export const PluginBundleRepositoryD1 = (
             options.triggerSecret,
             bundle,
             bundle.updatedAt,
+          );
+          const moves = yield* secretMoveStatements(
+            db,
+            options.configKeys,
+            {
+              id: bundle.id,
+              target: bundle.target,
+              code: bundle.manifest.code,
+            },
+            {
+              actorUserId: bundle.installedByUserId,
+              at: encodedTimestamp(bundle.updatedAt),
+            },
           );
           const results = yield* Effect.tryPromise({
             try: () =>
@@ -283,6 +317,8 @@ export const PluginBundleRepositoryD1 = (
                 ...files,
                 // After the version row: a trigger names its version.
                 ...triggers,
+                // Secrets the new version marks leave Secrets & Env Vars.
+                ...moves,
               ]),
             catch: (cause) =>
               String(cause).includes("UNIQUE") ||
@@ -347,6 +383,8 @@ export const PluginBundleRepositoryD1 = (
                   { pluginId: id },
                   at,
                 ),
+                // So do the secrets it held itself.
+                deleteSecretsOfRemovedInstalls(db, { pluginId: id }, at),
                 // So do the event deliveries waiting for it.
                 ...deleteEventsOfRemovedInstalls(db, { pluginId: id }, at),
               ]),

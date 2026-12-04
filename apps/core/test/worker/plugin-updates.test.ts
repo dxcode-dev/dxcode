@@ -517,7 +517,10 @@ describe("a workspace plugin update", () => {
         );
       }).pipe(
         Effect.provide(
-          PluginBundleRepositoryD1(env.DB, { triggerSecret: undefined }),
+          PluginBundleRepositoryD1(env.DB, {
+            triggerSecret: undefined,
+            configKeys: undefined,
+          }),
         ),
       ),
     );
@@ -537,7 +540,10 @@ describe("a workspace plugin update", () => {
         );
       }).pipe(
         Effect.provide(
-          PluginBundleRepositoryD1(env.DB, { triggerSecret: undefined }),
+          PluginBundleRepositoryD1(env.DB, {
+            triggerSecret: undefined,
+            configKeys: undefined,
+          }),
         ),
       ),
     );

@@ -9,6 +9,8 @@ import {
   type PluginCodePermissions,
   type PluginCodeThreadGrant,
   type PluginPermission,
+  type PluginSecretSource,
+  pluginSecretSource,
   pluginHostKinds,
   pluginServiceGrants,
   pluginThreadGrants,
@@ -38,6 +40,11 @@ export interface PluginPermissionDiff {
 
 type Grants = Pick<PluginBundleManifest, "code" | "mcpServers">;
 
+const SECRET_SOURCE_LABELS = {
+  install: "kept by the plugin",
+  admin: "entered on its card",
+} as const satisfies Record<PluginSecretSource, string>;
+
 const THREAD_GRANT_LABELS = {
   create: "start Threads",
   read: "read Threads",
@@ -55,6 +62,8 @@ export const pluginGrantRows = {
     hooks: "hooks",
     network: "network",
     secrets: "secrets",
+    // Where each secret comes from shows on its name in the secrets list.
+    secretSources: "secrets",
     tools: "tools",
     ai: "ai",
     ui: "ui",
@@ -142,7 +151,17 @@ const lists = (manifest: Grants) => {
       ),
     ],
     network: permissions?.network ?? [],
-    secrets: permissions?.secrets ?? [],
+    // A name the install holds itself reads differently, so moving one
+    // between Secrets & Env Vars and the install shows in the review.
+    secrets: (permissions?.secrets ?? []).map((name) => {
+      const source =
+        permissions === undefined
+          ? undefined
+          : pluginSecretSource(permissions, name);
+      return source === undefined
+        ? name
+        : `${name} (${SECRET_SOURCE_LABELS[source]})`;
+    }),
     tools: permissions?.tools ?? [],
     // The retired `pane` grant an old version may hold grants nothing.
     ui: (permissions?.ui ?? []).filter(

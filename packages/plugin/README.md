@@ -203,6 +203,13 @@ export default definePlugin((dx) => {
   stream.
 - Plugin secrets stay with the Worker code: `ctx.secrets` is refused in the
   Orb host, where anything with the Thread's rights could read them.
+- A secret the plugin holds itself is a `permissions.secrets` entry
+  `{ "name": "BOT_TOKEN", "from": "install" }`, which the code writes with
+  `ctx.secrets.set(name, value)` and removes with `ctx.secrets.delete(name)`
+  (an admin may also paste it), or `{ "name": "SIGNING_SECRET", "from":
+  "admin" }`, which only an admin enters on the plugin's details, write-only. dx keeps both encrypted with the
+  install, apart from Secrets & Env Vars: no Thread's commands receive them,
+  and `ctx.secrets.get` never reads such a name from another scope.
 
 ## Icons and archived Threads
 
@@ -443,7 +450,7 @@ person's choices, addresses, and limits apply.
     "permissions": {
       "hooks": ["tool.call", "tool.result", "agent.start", "agent.end", "session.start"],
       "network": ["api.example.com", "*.example.org"],
-      "secrets": ["EXAMPLE_TOKEN"],
+      "secrets": ["EXAMPLE_TOKEN", { "name": "EXAMPLE_BOT_TOKEN", "from": "install" }],
       "tools": ["read_web_page"],
       "ai": true,
       "ui": ["prompt", "notify", "quick-action"],

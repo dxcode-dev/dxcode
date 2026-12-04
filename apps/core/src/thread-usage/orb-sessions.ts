@@ -80,7 +80,7 @@ const accountOf = (row: WorkspaceRow): ExecutionAccount =>
 export const recordOrbSession = async (
   db: D1Database,
   catalog: string | undefined,
-  /** The deployment's billing policy, as `registeredOrbBilling(env)`. */
+  /** The deployment's billing policy, as the Thread workspaces service holds it. */
   orbBilling: OrbBillingPolicy,
   run: {
     readonly threadId: string;

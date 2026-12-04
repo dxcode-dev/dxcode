@@ -19,6 +19,39 @@ export const errorMessage = (error: unknown) =>
 export const plural = (count: number, one: string, many: string) =>
   `${count} ${count === 1 ? one : many}`;
 
+const listInWords = (items: ReadonlyArray<string>) =>
+  items.length <= 2
+    ? items.join(" and ")
+    : `${items.slice(0, -1).join(", ")}, and ${items.at(-1)}`;
+
+/**
+ * The review's lines for secrets a version takes out of Secrets & Env Vars
+ * (Thread commands stop receiving them) and for those it copies but leaves
+ * there, because another plugin still reads them. Empty when there are none.
+ */
+export const movingSecretsNote = (
+  names: ReadonlyArray<string> | undefined,
+  scope: "personal" | "workspace",
+  kept: ReadonlyArray<{
+    readonly name: string;
+    readonly readBy: ReadonlyArray<string>;
+  }> = [],
+) => {
+  const where = scope === "workspace" ? "the workspace's" : "your personal";
+  const lines = [
+    ...(names === undefined || names.length === 0
+      ? []
+      : [
+          `${listInWords(names)} ${names.length === 1 ? "leaves" : "leave"} ${where} secrets, and Threads stop receiving ${names.length === 1 ? "it" : "them"}. The plugin keeps ${names.length === 1 ? "it" : "them"} for itself, and removing the plugin deletes ${names.length === 1 ? "it" : "them"}.`,
+        ]),
+    ...kept.map(
+      ({ name, readBy }) =>
+        `${name} stays in ${where} secrets because ${listInWords(readBy)} still ${readBy.length === 1 ? "reads" : "read"} it there, so Threads still receive it. The plugin keeps its own copy.`,
+    ),
+  ];
+  return lines.length === 0 ? undefined : lines.join(" ");
+};
+
 export const sourceLabel = (source: PluginBundleData["source"]) =>
   source.type !== "github"
     ? source.label

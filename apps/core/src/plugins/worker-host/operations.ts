@@ -73,6 +73,11 @@ export interface OperationCall {
   readonly runtime: PluginRuntime;
   readonly install: PluginInstallRecord;
   readonly grants: PluginCallGrants;
+  /**
+   * The call serves a storage-only hook (`PLUGIN_HOOKS`): only operations
+   * the table marks `storageOnly` run, every other is `wrong_context`.
+   */
+  readonly storageOnly?: boolean;
   readonly db: D1Database;
   readonly bindings: Bindings;
   /**
@@ -315,6 +320,9 @@ const BINDINGS: { readonly [Name in PluginOperationName]: Binding<Name> } = {
       record(init) as Parameters<PluginHost["fetch"]>[1],
     ),
   "secrets.get": (call, { name }) => hostOf(call).secret(text(name)),
+  "secrets.set": (call, { name, value }) =>
+    hostOf(call).setSecret(text(name), text(value)),
+  "secrets.delete": (call, { name }) => hostOf(call).deleteSecret(text(name)),
   "tools.call": (call, { name, input }) =>
     hostOf(call).callTool(text(name), record(input)),
   "ai.generate": (call, input) =>
@@ -821,6 +829,20 @@ export const dispatchPluginOperation = async (
     typeof input === "object" && input !== null && !Array.isArray(input)
       ? input
       : {};
+  // A storage-only hook's handler reaches what the table marks for it,
+  // whatever the manifest grants.
+  if (
+    call.storageOnly === true &&
+    (operation as { readonly storageOnly?: true }).storageOnly !== true
+  ) {
+    await auditRow(call, operation, record(fields)).refusedBefore(
+      "wrong_context",
+    );
+    return {
+      refused: "wrong_context",
+      message: `${operation.name} does not run here: this hook's handlers reach only the plugin's own storage, settings, and log.`,
+    };
+  }
   // The grant first: a call the install may not make learns nothing of
   // the operation's input.
   if (operation.grant !== undefined && call.grants[operation.grant] !== true) {

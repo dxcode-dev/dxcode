@@ -12,6 +12,8 @@ import {
   PluginBundleNotFoundResponseSchema,
   PluginBundleParamsSchema,
   PluginBundleRejectedResponseSchema,
+  PluginBundleSecretParamsSchema,
+  PluginBundleSecretsResponseSchema,
   PluginBundleSettingsResponseSchema,
   PluginBundleSourceUnavailableResponseSchema,
   PluginBundlesForbiddenResponseSchema,
@@ -23,6 +25,7 @@ import {
   RemovePluginBundleResponseSchema,
   RevokePluginShareLinksResponseSchema,
   SetPluginBundlePolicyRequestSchema,
+  SetPluginBundleSecretRequestSchema,
   UpdatePluginBundleRequestSchema,
   UpdatePluginBundleResponseSchema,
   UpdatePluginBundleSettingsRequestSchema,
@@ -148,6 +151,76 @@ export const SetWorkspacePluginBundleSettingsEndpoint = defineEndpoint({
   }),
   body: UpdatePluginBundleSettingsRequestSchema,
   success: PluginBundleSettingsResponseSchema,
+  refusals: pluginBundleRefusals,
+});
+
+const WorkspacePluginBundleSecretParamsSchema = Schema.Struct({
+  ...WorkspacePluginBundlesParamsSchema.fields,
+  ...PluginBundleSecretParamsSchema.fields,
+});
+
+/**
+ * The secrets the install holds itself, without values, each with every
+ * other place its name is set (so Thread commands there still receive it).
+ */
+export const GetPersonalPluginBundleSecretsEndpoint = defineEndpoint({
+  id: "pluginBundles.personal.getSecrets",
+  method: "GET",
+  path: `${PluginBundlesPersonalPath}/:pluginId/secrets`,
+  params: PluginBundleParamsSchema,
+  success: PluginBundleSecretsResponseSchema,
+  refusals: pluginBundleRefusals,
+});
+
+export const GetWorkspacePluginBundleSecretsEndpoint = defineEndpoint({
+  id: "pluginBundles.workspace.getSecrets",
+  method: "GET",
+  path: `${PluginBundlesWorkspacePath}/:pluginId/secrets`,
+  params: Schema.Struct({
+    ...WorkspacePluginBundlesParamsSchema.fields,
+    ...PluginBundleParamsSchema.fields,
+  }),
+  success: PluginBundleSecretsResponseSchema,
+  refusals: pluginBundleRefusals,
+});
+
+/** Enters a secret the manifest marks `from: "admin"`; write-only. */
+export const SetPersonalPluginBundleSecretEndpoint = defineEndpoint({
+  id: "pluginBundles.personal.setSecret",
+  method: "PUT",
+  path: `${PluginBundlesPersonalPath}/:pluginId/secrets/:name`,
+  params: PluginBundleSecretParamsSchema,
+  body: SetPluginBundleSecretRequestSchema,
+  success: PluginBundleSecretsResponseSchema,
+  refusals: pluginBundleRefusals,
+});
+
+export const SetWorkspacePluginBundleSecretEndpoint = defineEndpoint({
+  id: "pluginBundles.workspace.setSecret",
+  method: "PUT",
+  path: `${PluginBundlesWorkspacePath}/:pluginId/secrets/:name`,
+  params: WorkspacePluginBundleSecretParamsSchema,
+  body: SetPluginBundleSecretRequestSchema,
+  success: PluginBundleSecretsResponseSchema,
+  refusals: pluginBundleRefusals,
+});
+
+/** Deletes a secret the install holds, whoever wrote it. */
+export const DeletePersonalPluginBundleSecretEndpoint = defineEndpoint({
+  id: "pluginBundles.personal.deleteSecret",
+  method: "DELETE",
+  path: `${PluginBundlesPersonalPath}/:pluginId/secrets/:name`,
+  params: PluginBundleSecretParamsSchema,
+  success: PluginBundleSecretsResponseSchema,
+  refusals: pluginBundleRefusals,
+});
+
+export const DeleteWorkspacePluginBundleSecretEndpoint = defineEndpoint({
+  id: "pluginBundles.workspace.deleteSecret",
+  method: "DELETE",
+  path: `${PluginBundlesWorkspacePath}/:pluginId/secrets/:name`,
+  params: WorkspacePluginBundleSecretParamsSchema,
+  success: PluginBundleSecretsResponseSchema,
   refusals: pluginBundleRefusals,
 });
 

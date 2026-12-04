@@ -1,4 +1,5 @@
 import {
+  MAX_PLUGIN_INSTALL_SECRET_CHARS,
   MAX_PLUGIN_SETTING_TEXT,
   McpServerEndpoint,
   McpServerId,
@@ -155,6 +156,24 @@ export const PluginProposalDataSchema = Schema.Struct({
   integrity: PluginIntegrity,
   manifest: PluginBundleManifest,
   iconFiles: PreviewIconFiles,
+  /**
+   * Secrets approving it moves out of Secrets & Env Vars into the install,
+   * as the install and update reviews list them.
+   */
+  movingSecrets: Schema.optional(Schema.Array(Schema.String)),
+  /**
+   * Secrets it copies into the install but leaves in Secrets & Env Vars,
+   * because another plugin there still reads them, so Thread commands still
+   * receive them: each with the plugins that read it.
+   */
+  keptSecrets: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        name: Schema.String,
+        readBy: Schema.Array(Schema.String),
+      }),
+    ),
+  ),
   /** An update only: what it changes, as the update review shows it. */
   permissions: Schema.optional(
     Schema.Struct({
@@ -243,6 +262,25 @@ export const PluginBundlePreviewDataSchema = Schema.Struct({
   conflicts: Schema.Array(Schema.String),
   /** Its verified signature; an invalid one is listed as a conflict. */
   signature: Schema.optional(PluginSignatureDataSchema),
+  /**
+   * Secrets this version marks as the install's own that Secrets & Env Vars
+   * hold at the install's scope. Installing it moves them into the install,
+   * so Thread commands stop receiving them; the review says so.
+   */
+  movingSecrets: Schema.optional(Schema.Array(Schema.String)),
+  /**
+   * Secrets it copies into the install but leaves in Secrets & Env Vars,
+   * because another plugin there still reads them, so Thread commands still
+   * receive them: each with the plugins that read it.
+   */
+  keptSecrets: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        name: Schema.String,
+        readBy: Schema.Array(Schema.String),
+      }),
+    ),
+  ),
 });
 
 export type PluginBundlePreviewData = typeof PluginBundlePreviewDataSchema.Type;
@@ -400,6 +438,62 @@ export const PluginBundleSettingsResponseSchema = successResponse(
 /** New values by key; null clears a value back to its default. */
 export const UpdatePluginBundleSettingsRequestSchema = Schema.Struct({
   values: Schema.Record(Schema.String, Schema.NullOr(PluginSettingValue)),
+});
+
+/**
+ * Where else a secret the install holds itself is set, so Thread commands
+ * there still receive it: a workspace's, a Project's, or the viewer's own
+ * personal secret of the same name.
+ */
+export const PluginBundleSecretExposureSchema = Schema.Struct({
+  scope: Schema.Literals(["workspace", "project", "personal"]),
+  /** The workspace's or Project's name, for the warning. */
+  name: Schema.optional(Schema.String),
+  /** The Project, so Settings can link to its secrets. */
+  projectId: Schema.optional(Schema.String),
+  /** Other plugins at that scope that still read it there. */
+  readBy: Schema.optional(Schema.Array(Schema.String)),
+});
+
+export type PluginBundleSecretExposure =
+  typeof PluginBundleSecretExposureSchema.Type;
+
+/**
+ * A secret the plugin's manifest marks as its install's own, without its
+ * value: whether one is stored, and where else the name is set.
+ */
+export const PluginBundleSecretDataSchema = Schema.Struct({
+  name: Schema.String,
+  /** `install`: its code writes it. `admin`: someone enters it here. */
+  from: Schema.Literals(["install", "admin"]),
+  set: Schema.Boolean,
+  /**
+   * A value the install still holds under a name its version no longer
+   * marks: nothing reads it, and only Clear applies.
+   */
+  unused: Schema.optional(Schema.Boolean),
+  updatedAt: Schema.optional(Schema.String),
+  /** Every other place the name is set; empty when none. */
+  alsoSet: Schema.Array(PluginBundleSecretExposureSchema),
+});
+
+export type PluginBundleSecretData = typeof PluginBundleSecretDataSchema.Type;
+
+export const PluginBundleSecretsResponseSchema = successResponse(
+  Schema.Struct({ secrets: Schema.Array(PluginBundleSecretDataSchema) }),
+);
+
+export const PluginBundleSecretParamsSchema = Schema.Struct({
+  pluginId: PluginId,
+  name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+});
+
+/** A new value for a secret an admin enters; write-only. */
+export const SetPluginBundleSecretRequestSchema = Schema.Struct({
+  value: Schema.String.check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(MAX_PLUGIN_INSTALL_SECRET_CHARS),
+  ),
 });
 
 export const RemovePluginBundleResponseSchema = successResponse(

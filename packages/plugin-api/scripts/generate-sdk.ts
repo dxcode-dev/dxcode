@@ -227,6 +227,29 @@ for (const [name, spec] of specs) {
   }
 }
 
+// A storage-only hook's handler is refused, with wrong_context, every
+// operation not marked storageOnly: each such operation lists the refusal.
+const storageOnlyHooks = Object.entries(PLUGIN_HOOKS)
+  .filter(([, hook]) => (hook as { storageOnly?: true }).storageOnly === true)
+  .map(([name]) => name);
+if (storageOnlyHooks.length > 0) {
+  const marked = specs.filter(
+    ([, spec]) => (spec as { storageOnly?: true }).storageOnly === true,
+  );
+  if (marked.length === 0)
+    throw new Error(
+      `${storageOnlyHooks.join(", ")} run storage-only, but no operation is marked storageOnly.`,
+    );
+  for (const [name, spec] of specs)
+    if (
+      (spec as { storageOnly?: true }).storageOnly !== true &&
+      !spec.refusals.includes("wrong_context")
+    )
+      throw new Error(
+        `${name} is refused to ${storageOnlyHooks.join(", ")}'s storage-only handlers, but its refusals lack wrong_context.`,
+      );
+}
+
 const print = (ast: Ast, indent: string, top = false): string => {
   const identifier = identifierOf(ast);
   if (identifier !== undefined && !top) {

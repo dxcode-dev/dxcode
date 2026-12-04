@@ -24,6 +24,7 @@
 const LIMITS = {
   "storage.set": { keys: 1_000, keyChars: 256, valueBytes: 65_536 },
   "storage.list": { keys: 1_000 },
+  "secrets.set": { valueChars: 8_192 },
   "tools.call": { perCall: 32 },
   fetch: { responseBytes: 1_048_576, timeoutMs: 15_000 },
   "ai.generate": {

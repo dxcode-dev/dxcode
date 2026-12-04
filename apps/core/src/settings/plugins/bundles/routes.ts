@@ -13,6 +13,7 @@ import {
   PluginBundleNotFoundResponseSchema,
   PluginBundleParamsSchema,
   PluginBundleRejectedResponseSchema,
+  PluginBundleSecretsResponseSchema,
   PluginBundleSettingsResponseSchema,
   PluginBundleSourceUnavailableResponseSchema,
   PluginBundlesForbiddenResponseSchema,
@@ -30,6 +31,7 @@ import {
   SetPluginBundlePolicyRequestSchema,
   UpdatePluginBundleRequestSchema,
   UpdatePluginBundleResponseSchema,
+  SetPluginBundleSecretRequestSchema,
   UpdatePluginBundleSettingsRequestSchema,
   UpdatePluginBundleSourceResponseSchema,
 } from "@dx/api";
@@ -40,6 +42,7 @@ import {
   McpServerLimitExceeded,
   McpServerRepository,
   type McpServerTarget,
+  MAX_PLUGIN_INSTALL_SECRET_CHARS,
   PersistenceUnavailable,
   PluginBundleRepository,
   type PluginId,
@@ -47,7 +50,6 @@ import {
   PluginIntegrityConflict,
   PluginNotFound,
   type PluginTarget,
-  type Principal,
   SettingsMembershipInvariantViolation,
   SettingsScopeForbidden,
   SkillLimitExceeded,
@@ -57,7 +59,6 @@ import {
   WorkspacePolicyConflict,
   WorkspacePolicyRepository,
   WorkspaceSlug,
-  workspaceRoleHasPermission,
 } from "@dx/domain";
 import { Effect, Option, Result, Schema } from "effect";
 import { type Context, Hono } from "hono";
@@ -75,9 +76,9 @@ import { readPluginIcon as readStoredIcon } from "../../../plugins/icons/icons.j
 import { settleOwnerAsk } from "../../../thread-artifacts/owner-ask.js";
 import { threadsOf } from "../../../threads/threads.js";
 import { SettingsAudit } from "../../audit.js";
+import { loadConfigEncryptionKeyring } from "../../config-encryption.js";
 import { McpModuleIdTaken } from "../../mcp-servers/service.js";
 import { wakeOnProposalDecided } from "../../proposal-decided.js";
-import { SettingsService } from "../../service.js";
 import { SkillImportRejected } from "../../skills/import.js";
 import { directTriggerSecret } from "../../triggers/direct.js";
 import {
@@ -96,7 +97,12 @@ import {
   withSkillFiles,
 } from "./export.js";
 import { gitHubFolderChanged } from "./github.js";
-import { type InstallManager, installManagerOf } from "./install-manager.js";
+import {
+  authorizePluginBundles,
+  type BundleAccess,
+  type InstallManager,
+  type RouteScope,
+} from "./access.js";
 import { pluginBundleLayers as layers } from "./layers.js";
 import { personalOverlapState } from "./overlap.js";
 import { conversationPlaces, PLACES_TIMEOUT_MS } from "./places.js";
@@ -112,6 +118,16 @@ import {
   rejectPluginProposal,
 } from "./proposals.js";
 import { type PluginBundleInput, PluginBundleService } from "./service.js";
+import {
+  pendingSecretMoves,
+  type SecretMoveInstall,
+  secretMoveReview,
+} from "./secret-move.js";
+import {
+  readPluginSecrets,
+  removePluginSecret,
+  writePluginSecret,
+} from "./secrets.js";
 import { readPluginSettings, writePluginSettings } from "./settings.js";
 import { PluginShareLinks } from "./share-links.js";
 import {
@@ -154,40 +170,6 @@ const placesFor =
         PLACES_TIMEOUT_MS,
       ),
     );
-
-export type RouteScope =
-  | { readonly mode: "personal" }
-  | { readonly mode: "workspace"; readonly workspaceSlug: string };
-
-export interface BundleAccess {
-  readonly target: PluginTarget;
-  readonly canMutate: boolean;
-}
-
-export const authorizePluginBundles = Effect.fn("authorizePluginBundles")(
-  function* (route: RouteScope, principal: Principal) {
-    const settings = yield* SettingsService;
-    if (route.mode === "personal") {
-      yield* settings.personal(principal);
-      return {
-        target: { scope: "personal", id: principal.userId },
-        canMutate: true,
-      } satisfies BundleAccess;
-    }
-    const slug = Schema.decodeOption(WorkspaceSlug)(route.workspaceSlug);
-    if (Option.isNone(slug)) {
-      return yield* new SettingsScopeForbidden({ scope: "workspace" });
-    }
-    const access = yield* settings.workspace(principal, slug.value);
-    return {
-      target: { scope: "workspace", id: access.workspace.workspace.id },
-      canMutate: workspaceRoleHasPermission(
-        access.workspace.role,
-        "integrations:manage",
-      ),
-    } satisfies BundleAccess;
-  },
-);
 
 /**
  * What every bundle row needs beyond the bundle, read once and together for
@@ -665,6 +647,7 @@ const registerRoutes = (
           layers(db, context.env.DX_STORAGE, {
             deferWrites: options.deferWrites === true,
             triggerSecret: directTriggerSecret(context.env),
+            configKeys: context.env.DX_CONFIG_ENCRYPTION_KEYS,
           }),
         ),
       );
@@ -698,6 +681,18 @@ const registerRoutes = (
       () => new PluginNotFound(),
     ).pipe(Effect.map(({ pluginId }) => pluginId));
 
+  // The secrets installing a version would move out of Secrets & Env
+  // Vars, for its review (secret-move.ts).
+  const movingSecrets = (db: D1Database, install: SecretMoveInstall) =>
+    Effect.tryPromise({
+      try: () => pendingSecretMoves(db, install),
+      catch: (cause) =>
+        PersistenceUnavailable.new(
+          { operation: "settings.pluginBundles.movingSecrets" },
+          cause,
+        ),
+    }).pipe(Effect.map(secretMoveReview));
+
   router.get("/", (context) =>
     run(
       context,
@@ -727,11 +722,20 @@ const registerRoutes = (
             const items = bundles.map((bundle) => bundleData(bundle, known));
             // A row that no longer decodes is left out rather than failing
             // the page.
-            const proposals = (yield* Effect.forEach(pending, (row) =>
+            const decoded = (yield* Effect.forEach(pending, (row) =>
               pluginProposalData(row, context.get("principal").userId).pipe(
                 Effect.option,
               ),
             )).flatMap(Option.toArray);
+            // Each one lists the secrets approving it would move, as the
+            // install and update reviews do.
+            const proposals = yield* Effect.forEach(decoded, (proposal) =>
+              movingSecrets(db, {
+                id: proposal.pluginId,
+                target: access.target,
+                code: proposal.manifest.code,
+              }).pipe(Effect.map((moving) => ({ ...proposal, ...moving }))),
+            );
             return yield* Schema.encodeUnknownEffect(
               ListPluginBundlesResponseSchema,
             )({
@@ -1310,7 +1314,7 @@ const registerRoutes = (
       context,
       operation(
         context,
-        (access) =>
+        (access, db) =>
           Effect.gen(function* () {
             const body = yield* decodeJsonBody(
               context.req,
@@ -1327,6 +1331,11 @@ const registerRoutes = (
               id,
               input,
             );
+            const moving = yield* movingSecrets(db, {
+              id,
+              target: access.target,
+              code: preview.bundle.manifest.code,
+            });
             return yield* Schema.encodeUnknownEffect(
               PreviewPluginBundleUpdateResponseSchema,
             )({
@@ -1343,6 +1352,7 @@ const registerRoutes = (
                 )),
                 upToDate: preview.upToDate,
                 permissions: preview.permissions,
+                ...moving,
                 skills: preview.skills,
                 mcpServers: preview.mcpServers,
               },
@@ -1400,11 +1410,16 @@ const registerRoutes = (
       context,
       operation(
         context,
-        (access) =>
+        (access, db) =>
           Effect.gen(function* () {
             const input = yield* previewInput(context);
             const service = yield* PluginBundleService;
             const preview = yield* service.preview(access.target, input);
+            const moving = yield* movingSecrets(db, {
+              id: undefined,
+              target: access.target,
+              code: preview.bundle.manifest.code,
+            });
             return yield* Schema.encodeUnknownEffect(
               PreviewPluginBundleResponseSchema,
             )({
@@ -1419,6 +1434,7 @@ const registerRoutes = (
                   preview.signature,
                   context.get("principal").userId,
                 )),
+                ...moving,
               },
             });
           }),
@@ -1464,7 +1480,7 @@ const registerRoutes = (
       context,
       operation(
         context,
-        (access) =>
+        (access, db) =>
           Effect.gen(function* () {
             const id = yield* parseId(context);
             const zip = isZip(context)
@@ -1476,6 +1492,11 @@ const registerRoutes = (
               id,
               zip?.type === "zip" ? zip : undefined,
             );
+            const moving = yield* movingSecrets(db, {
+              id,
+              target: access.target,
+              code: preview.bundle.manifest.code,
+            });
             return yield* Schema.encodeUnknownEffect(
               PreviewPluginBundleUpdateResponseSchema,
             )({
@@ -1492,6 +1513,7 @@ const registerRoutes = (
                 )),
                 upToDate: preview.upToDate,
                 permissions: preview.permissions,
+                ...moving,
                 skills: preview.skills,
                 mcpServers: preview.mcpServers,
               },
@@ -1598,12 +1620,7 @@ const registerRoutes = (
                   db,
                   bundle,
                   { manages: access.canMutate },
-                  placesFor(
-                    context,
-                    db,
-                    bundle.id,
-                    installManagerOf(access, context.get("principal").userId),
-                  ),
+                  placesFor(context, db, bundle.id, access.manager),
                 ),
               catch: (cause) =>
                 PersistenceUnavailable.new(
@@ -1616,6 +1633,141 @@ const registerRoutes = (
             )({ status: "success", data: { settings } });
           }),
         { mutate: false },
+      ),
+    ),
+  );
+
+  // Secrets the install holds itself: names and where else each is set,
+  // never a value. Anyone who can list the plugin reads them; entering or
+  // deleting one takes the right to change the plugin.
+  const secretsAnswer = (
+    context: Context<AppEnv>,
+    access: BundleAccess,
+    bundle: StoredPluginBundle,
+    db: D1Database,
+  ) =>
+    Effect.gen(function* () {
+      const secrets = yield* Effect.tryPromise({
+        try: () =>
+          readPluginSecrets(db, bundle, {
+            scope: access.target.scope,
+            targetId: access.target.id,
+            userId: context.get("principal").userId,
+          }),
+        catch: (cause) =>
+          PersistenceUnavailable.new(
+            { operation: "settings.pluginBundles.readSecrets" },
+            cause,
+          ),
+      });
+      return yield* Schema.encodeUnknownEffect(
+        PluginBundleSecretsResponseSchema,
+      )({ status: "success", data: { secrets } });
+    });
+
+  const secretName = (context: Context<AppEnv>) =>
+    Effect.gen(function* () {
+      const name = context.req.param("name");
+      if (name === undefined || name.length === 0 || name.length > 64)
+        return yield* rejected("Name a secret of 1 to 64 characters.");
+      return name;
+    });
+
+  router.get("/:pluginId/secrets", (context) =>
+    run(
+      context,
+      operation(
+        context,
+        (access) =>
+          Effect.gen(function* () {
+            const id = yield* parseId(context);
+            const bundle = yield* (yield* PluginBundleRepository).find(
+              access.target,
+              id,
+            );
+            const db = yield* decodeD1Binding(context.env.DB);
+            return yield* secretsAnswer(context, access, bundle, db);
+          }),
+        { mutate: false },
+      ),
+    ),
+  );
+
+  router.put("/:pluginId/secrets/:name", (context) =>
+    run(
+      context,
+      operation(
+        context,
+        (access) =>
+          Effect.gen(function* () {
+            const id = yield* parseId(context);
+            const name = yield* secretName(context);
+            const body = yield* decodeJsonBody(
+              context.req,
+              SetPluginBundleSecretRequestSchema,
+              () =>
+                rejected(
+                  `Send value: the secret, 1 to ${MAX_PLUGIN_INSTALL_SECRET_CHARS.toLocaleString("en-US")} characters.`,
+                ),
+            );
+            const bundle = yield* (yield* PluginBundleRepository).find(
+              access.target,
+              id,
+            );
+            const db = yield* decodeD1Binding(context.env.DB);
+            const keyring = yield* loadConfigEncryptionKeyring(context.env);
+            yield* Effect.tryPromise({
+              try: () =>
+                writePluginSecret(
+                  db,
+                  keyring,
+                  bundle,
+                  name,
+                  body.value,
+                  audit(context),
+                ),
+              catch: (cause) =>
+                cause instanceof PluginBundleRejected
+                  ? cause
+                  : PersistenceUnavailable.new(
+                      { operation: "settings.pluginBundles.writeSecret" },
+                      cause,
+                    ),
+            });
+            return yield* secretsAnswer(context, access, bundle, db);
+          }),
+        { mutate: true },
+      ),
+    ),
+  );
+
+  router.delete("/:pluginId/secrets/:name", (context) =>
+    run(
+      context,
+      operation(
+        context,
+        (access) =>
+          Effect.gen(function* () {
+            const id = yield* parseId(context);
+            const name = yield* secretName(context);
+            const bundle = yield* (yield* PluginBundleRepository).find(
+              access.target,
+              id,
+            );
+            const db = yield* decodeD1Binding(context.env.DB);
+            yield* Effect.tryPromise({
+              try: () => removePluginSecret(db, bundle, name, audit(context)),
+              catch: (cause) =>
+                cause instanceof PluginBundleRejected
+                  ? cause
+                  : PersistenceUnavailable.new(
+                      { operation: "settings.pluginBundles.deleteSecret" },
+                      cause,
+                    ),
+            });
+            return yield* secretsAnswer(context, access, bundle, db);
+          }),
+        { mutate: true },
       ),
     ),
   );
@@ -1701,12 +1853,7 @@ const registerRoutes = (
                   db,
                   bundle,
                   { manages: access.canMutate },
-                  placesFor(
-                    context,
-                    db,
-                    bundle.id,
-                    installManagerOf(access, context.get("principal").userId),
-                  ),
+                  placesFor(context, db, bundle.id, access.manager),
                 ),
               catch: (cause) =>
                 PersistenceUnavailable.new(

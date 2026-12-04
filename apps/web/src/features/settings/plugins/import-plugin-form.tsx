@@ -17,6 +17,7 @@ import {
   errorMessage,
 } from "./plugin-bundle-presentation.js";
 import { PluginBundleSourceLine } from "./plugin-bundle-source.js";
+import { MovingSecretsNote } from "./plugin-bundle-update.js";
 import { PluginCatalogTab } from "./plugin-catalog-tab.js";
 import { PluginPayerNote } from "./plugin-payer-note.js";
 import type { PluginsTarget } from "./plugins-queries.js";
@@ -131,35 +132,11 @@ export function ImportPluginForm({
           code={manifest.code}
           skipped={manifest.skipped}
         />
-        {manifest.code?.service === undefined ? null : (
-          <PluginPayerNote target={target} />
-        )}
-        {manifest.code?.hosts?.orb === undefined ? null : (
-          <p className="plugin-bundle-help plugin-bundle-warning" role="note">
-            Its Orb code runs in each Thread&apos;s Orb with the Thread&apos;s
-            files, environment, and secrets, whatever its secrets grant says.
-          </p>
-        )}
-        {review.upload.type === "catalog" &&
-        source.type === "github" &&
-        source.catalog === undefined ? (
-          <p className="plugin-bundle-help">
-            The catalog hasn't proven who publishes this plugin, so it installs
-            as a plain GitHub plugin.
-          </p>
-        ) : null}
-        {manifest.mcpServers.some((server) => !isStdioMcpServer(server)) ? (
-          <p className="plugin-bundle-help">
-            MCP servers run no tools until you connect them and approve their
-            tools in Integrations &amp; MCP.
-          </p>
-        ) : null}
-        {manifest.mcpServers.some(isStdioMcpServer) ? (
-          <p className="plugin-bundle-help">
-            Local MCP servers run this plugin's command in each Thread's Orb.
-            Install only plugins you trust.
-          </p>
-        ) : null}
+        <ReviewNotes
+          data={review.data}
+          upload={review.upload}
+          target={target}
+        />
         {conflicts.length === 0 ? null : (
           <div className="plugin-bundle-conflicts" role="alert">
             <strong>This plugin can't be installed here</strong>
@@ -333,5 +310,56 @@ export function ImportPluginForm({
         </Button>
       </footer>
     </form>
+  );
+}
+
+/** What the install review notes below the plugin's contents. */
+function ReviewNotes({
+  data,
+  upload,
+  target,
+}: {
+  readonly data: PluginBundlePreviewData;
+  readonly upload: PluginBundleUpload;
+  readonly target: PluginsTarget;
+}) {
+  const { manifest, source } = data;
+  return (
+    <>
+      {manifest.code?.service === undefined ? null : (
+        <PluginPayerNote target={target} />
+      )}
+      {manifest.code?.hosts?.orb === undefined ? null : (
+        <p className="plugin-bundle-help plugin-bundle-warning" role="note">
+          Its Orb code runs in each Thread&apos;s Orb with the Thread&apos;s
+          files, environment, and secrets, whatever its secrets grant says.
+        </p>
+      )}
+      {upload.type === "catalog" &&
+      source.type === "github" &&
+      source.catalog === undefined ? (
+        <p className="plugin-bundle-help">
+          The catalog hasn't proven who publishes this plugin, so it installs as
+          a plain GitHub plugin.
+        </p>
+      ) : null}
+      {manifest.mcpServers.some((server) => !isStdioMcpServer(server)) ? (
+        <p className="plugin-bundle-help">
+          MCP servers run no tools until you connect them and approve their
+          tools in Integrations &amp; MCP.
+        </p>
+      ) : null}
+      {manifest.mcpServers.some(isStdioMcpServer) ? (
+        <p className="plugin-bundle-help">
+          Local MCP servers run this plugin's command in each Thread's Orb.
+          Install only plugins you trust.
+        </p>
+      ) : null}
+      <MovingSecretsNote
+        names={data.movingSecrets}
+        kept={data.keptSecrets}
+        scope={target.scope}
+      />
+    </>
   );
 }

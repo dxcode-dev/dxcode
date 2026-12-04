@@ -23,15 +23,18 @@ import {
 import { errorMessage } from "./plugin-bundle-presentation.js";
 import { PluginBundleSourceLine } from "./plugin-bundle-source.js";
 import type { PluginsTarget } from "./plugins-queries.js";
+import { MovingSecretsNote } from "./plugin-bundle-update.js";
 
 function PluginProposalDialog({
   proposal,
+  scope,
   pending,
   error,
   onDecide,
   onClose,
 }: {
   readonly proposal: PluginProposalData;
+  readonly scope: PluginsTarget["scope"];
   readonly pending?: Decision | undefined;
   readonly error?: string | undefined;
   readonly onDecide: (decision: Decision) => void;
@@ -104,6 +107,11 @@ function PluginProposalDialog({
               This version does more than the one you allowed: see What changes.
             </p>
           ) : null}
+          <MovingSecretsNote
+            names={proposal.movingSecrets}
+            kept={proposal.keptSecrets}
+            scope={scope}
+          />
           {error === undefined ? null : (
             <p className="plugin-bundle-error" role="alert">
               {error}
@@ -220,6 +228,7 @@ export function PluginProposals({
       </SettingsCard>
       {reviewing === undefined ? null : (
         <PluginProposalDialog
+          scope={target.scope}
           proposal={reviewing}
           pending={pending}
           error={error}

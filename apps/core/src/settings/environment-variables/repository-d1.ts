@@ -164,6 +164,50 @@ const insertAudit = (db: D1Database, audit: EnvironmentVariableAuditRecord) =>
     );
 
 /**
+ * The statements that delete one stored variable and record who deleted
+ * it, for the caller's batch: a plugin update that moves a secret into its
+ * install deletes the original in the batch that stores the copy. The
+ * audit row's id is null unless the delete removed one, so a value changed
+ * or deleted since it was read fails the whole batch.
+ */
+export const deleteVariableStatements = (
+  db: D1Database,
+  variable: {
+    readonly id: string;
+    readonly scope: "personal" | "project" | "workspace";
+    readonly targetId: string;
+    /** The `updated_at` it was read at: a later change deletes nothing. */
+    readonly updatedAt: string;
+    /** The plugin install taking it: one removed meanwhile deletes nothing. */
+    readonly whileInstallLive: string;
+  },
+  audit: EnvironmentVariableAuditRecord,
+) => [
+  db
+    .prepare(
+      `DELETE FROM environment_variable
+        WHERE scope = ?1 AND target_id = ?2 AND id = ?3 AND updated_at = ?4
+          AND EXISTS (SELECT 1 FROM trusted_plugin
+                       WHERE id = ?5 AND removed_at IS NULL)
+          -- A trigger or MCP server that came to point at it meanwhile
+          -- keeps it: nothing is deleted, and the audit row fails the batch.
+          AND NOT EXISTS (SELECT 1 FROM plugin_trigger
+                           WHERE status <> 'revoked'
+                             AND json_extract(hmac_reference_json, '$.id') = ?3)
+          AND NOT EXISTS (SELECT 1 FROM mcp_server
+                           WHERE auth_environment_variable_id = ?3)`,
+    )
+    .bind(
+      variable.scope,
+      variable.targetId,
+      variable.id,
+      variable.updatedAt,
+      variable.whileInstallLive,
+    ),
+  insertAudit(db, audit),
+];
+
+/**
  * The statement that erases the variables of a Project deleted at
  * `deletedAt`, for the caller's D1 batch. It deletes nothing unless the
  * Project's `deleted_at` is exactly `deletedAt`, so it runs only when the

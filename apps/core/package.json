@@ -1,7 +1,7 @@
 {
   "name": "@dx/core",
   "private": true,
-  "version": "0.2.235",
+  "version": "0.2.236",
   "license": "FSL-1.1-ALv2",
   "type": "module",
   "scripts": {
@@ -23,8 +23,8 @@
     "@dxcode/plugin-api": "workspace:^",
     "@dxcode/plugin-ui": "workspace:^",
     "@effect/sql-d1": "4.0.5",
-    "@flue/runtime": "file:../../third-party/flue/runtime-32706d316130302ce76e58d587da5fa797a8feb2.tgz",
-    "@flue/sdk": "file:../../third-party/flue/sdk-32706d316130302ce76e58d587da5fa797a8feb2.tgz",
+    "@flue/runtime": "file:../../third-party/flue/runtime-398c4b780848b7f55938b7eddb689f62b9accadd.tgz",
+    "@flue/sdk": "file:../../third-party/flue/sdk-398c4b780848b7f55938b7eddb689f62b9accadd.tgz",
     "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
     "@logtape/logtape": "2.3.1",
     "@modelcontextprotocol/client": "2.3.0",
@@ -55,7 +55,7 @@
     "@cloudflare/vitest-plugin": "1.0.0",
     "@cloudflare/workers-types": "5.20260820.1",
     "@earendil-works/pi-ai": "1.1.0",
-    "@flue/vite": "file:../../third-party/flue/vite-32706d316130302ce76e58d587da5fa797a8feb2.tgz",
+    "@flue/vite": "file:../../third-party/flue/vite-398c4b780848b7f55938b7eddb689f62b9accadd.tgz",
     "@msw/cloudflare": "^0.0.1",
     "@types/omggif": "1.0.5",
     "@types/ws": "8.18.1",

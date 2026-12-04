@@ -10,6 +10,7 @@ import {
   RemovePluginCatalogResponseSchema,
 } from "@dx/api";
 import {
+  PersistenceUnavailable,
   PluginCatalogNotFound,
   PluginCatalogRepository,
   SettingsScopeForbidden,
@@ -28,11 +29,15 @@ import { directTriggerSecret } from "../../triggers/direct.js";
 import { PluginBundleRejected } from "../bundles/errors.js";
 import { pluginBundleLayers } from "../bundles/layers.js";
 import {
+  pendingSecretMoves,
+  secretMoveReview,
+} from "../bundles/secret-move.js";
+import {
   authorizePluginBundles,
   type BundleAccess,
-  pluginBundleFailureResponse,
   type RouteScope,
-} from "../bundles/routes.js";
+} from "../bundles/access.js";
+import { pluginBundleFailureResponse } from "../bundles/routes.js";
 import { PluginBundleService } from "../bundles/service.js";
 import { previewSignature } from "../bundles/signature.js";
 import { PluginCatalogService } from "./service.js";
@@ -41,8 +46,9 @@ const layers = (
   db: D1Database,
   storage: R2Bucket | undefined,
   triggerSecret: string | undefined,
+  configKeys: string | undefined,
 ) => {
-  const base = pluginBundleLayers(db, storage, { triggerSecret });
+  const base = pluginBundleLayers(db, storage, { triggerSecret, configKeys });
   return Layer.mergeAll(
     base,
     PluginCatalogService.layer.pipe(Layer.provide(base)),
@@ -113,7 +119,12 @@ const registerRoutes = (
         return yield* use(access);
       }).pipe(
         Effect.provide(
-          layers(db, context.env.DX_STORAGE, directTriggerSecret(context.env)),
+          layers(
+            db,
+            context.env.DX_STORAGE,
+            directTriggerSecret(context.env),
+            context.env.DX_CONFIG_ENCRYPTION_KEYS,
+          ),
         ),
       );
     });
@@ -222,6 +233,22 @@ const registerRoutes = (
             const input = yield* catalogs.entryInput(access.target, id, name);
             const bundles = yield* PluginBundleService;
             const preview = yield* bundles.preview(access.target, input);
+            // The secrets installing it would move, as the bundle preview
+            // lists them.
+            const db = yield* decodeD1Binding(context.env.DB);
+            const moving = yield* Effect.tryPromise({
+              try: () =>
+                pendingSecretMoves(db, {
+                  id: undefined,
+                  target: access.target,
+                  code: preview.bundle.manifest.code,
+                }),
+              catch: (cause) =>
+                PersistenceUnavailable.new(
+                  { operation: "settings.pluginCatalogs.movingSecrets" },
+                  cause,
+                ),
+            });
             return yield* Schema.encodeUnknownEffect(
               PreviewPluginBundleResponseSchema,
             )({
@@ -235,6 +262,7 @@ const registerRoutes = (
                   preview.signature,
                   context.get("principal").userId,
                 )),
+                ...secretMoveReview(moving),
               },
             });
           }),

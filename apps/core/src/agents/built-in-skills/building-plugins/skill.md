@@ -51,6 +51,8 @@ mcp.json                   # remote MCP servers: optional
 - Grant the least the code needs. `permissions` fields:
   - `network`: hostnames `ctx.fetch` may reach over HTTPS, such as `api.openai.com` or `*.example.org`.
   - `secrets`: secret names `ctx.secrets.get` may read. A plugin reads its own scope's secret (personal or workspace) first, then the Thread's Project secret.
+    A credential the plugin should hold itself is an entry `{ "name": "BOT_TOKEN", "from": "install" }` (its code writes it with `ctx.secrets.set` and deletes it with `ctx.secrets.delete`, and whoever may change the install may also paste it) or `{ "name": "SIGNING_SECRET", "from": "admin" }` (only whoever may change the install enters it, write-only, on the plugin's details). dx keeps those apart from Secrets & Env Vars, so no Thread's commands receive them, and never reads such a name from another scope. Installing or updating to a version that marks a name moves an existing secret of that name at the install's scope into the plugin; the review says so. `from: "deployment"` is not served yet.
+  - `secretSources`: not written by hand. dx records each `{ name, from }` entry of `secrets` here.
   - `ai`: `true` for `ctx.ai.generate`, which uses the owner's model connections with no key: the Thread's model, or one listed in `models`.
   - `models`: models the code may choose, as `provider/model` IDs from Model Routing (`cloudflare/@cf/moonshotai/kimi-k2.6`) or dx modes (`low`, `medium`, `high`, `ultra`).
   - `agents`: `true` for `dx.createAgent(...).run` and agent modes, which run as Threads.
@@ -245,7 +247,7 @@ Give every plugin an icon in `extensions["dev.dxcode"]`; dx shows it on the Plug
 | `notification.outcome` | A channel reported how a delivery of one of its asks ended. No Thread, 5 minutes | `{ ask, notificationId, userId, channel, outcome, at }` | nothing |
 | `job.run` | A manifest schedule is due, for a plugin with no `service`. No Thread, 5 minutes | `{ name, scheduledAt }` | nothing |
 | `listener.event` | A message arrived on a manifest listener's `url`. No Thread, one at a time, 5 minutes | `{ name, data }` | nothing |
-| `changes.prompt` | The Changes pane builds its ship prompt | `{ threadId, action, baseBranch?, prompt }` | `{ prompt }` replaces it (at most 10,000 characters, 8 s for all plugins) |
+| `changes.prompt` | The Changes pane builds its ship prompt | `{ threadId, action, baseBranch?, prompt }` | `{ prompt }` replaces it (at most 10,000 characters, 8 s for all plugins). Storage-only: its `ctx` has only storage, settings, and log, and any other operation is refused `wrong_context`, whatever the manifest grants |
 
 `tool.call` decides whether a call runs. Return nothing or `{ action: "allow" }` to let it run; `{ action: "reject-and-continue", message }` to skip it and tell the agent why; `{ action: "modify", input }` to run it with a new input; `{ action: "synthesize", output }` to skip it and return `output` as its result. The first handler that does not allow wins, and a handler that throws or times out rejects the call. Tool names are what the model sees: `shell_command`, `edit_file`, `create_file`, and so on (`Bash`, `Edit`, `Write` in Claude Code mode), so match both when it matters.
 

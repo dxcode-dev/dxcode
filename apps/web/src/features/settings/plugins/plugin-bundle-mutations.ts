@@ -27,15 +27,18 @@ import {
 import { mcpServerKeys } from "../integrations/mcp-queries.js";
 import { skillKeys } from "../skills/skills-queries.js";
 import {
+  deletePluginBundleSecret,
   installPluginBundle,
   type PluginBundleUpload,
   pluginBundleKeys,
+  pluginBundleSecretsKey,
   pluginBundleSettingsKey,
   pluginBundleUpdatesKey,
   previewPluginBundle,
   previewPluginBundleUpdate,
   removePluginBundle,
   setPluginBundleEnabled,
+  setPluginBundleSecret,
   setPluginBundleSettings,
   updatePluginBundle,
 } from "./plugin-bundle-queries.js";
@@ -181,6 +184,30 @@ export const pluginBundleSettingsMutationOptions = (
     ) => setPluginBundleSettings(target, pluginId, values),
     onSuccess: (next) =>
       queryClient.setQueryData(pluginBundleSettingsKey(target, pluginId), next),
+  });
+
+/**
+ * Enters (a value) or deletes (undefined) one of the install's own
+ * secrets, and caches what the server read back.
+ */
+export const pluginBundleSecretMutationOptions = (
+  queryClient: QueryClient,
+  target: PluginsTarget,
+  pluginId: PluginId,
+) =>
+  mutationOptions({
+    mutationFn: ({
+      name,
+      value,
+    }: {
+      readonly name: string;
+      readonly value: string | undefined;
+    }) =>
+      value === undefined
+        ? deletePluginBundleSecret(target, pluginId, name)
+        : setPluginBundleSecret(target, pluginId, name, value),
+    onSuccess: (next) =>
+      queryClient.setQueryData(pluginBundleSecretsKey(target, pluginId), next),
   });
 
 /**

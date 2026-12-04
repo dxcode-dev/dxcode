@@ -28,6 +28,7 @@ import { PluginBundleUpdate } from "./plugin-bundle-update.js";
 import type { EditedPluginFile } from "./plugin-files-queries.js";
 import { PluginRunsOn } from "./plugin-runs-on.js";
 import type { PluginsTarget } from "./plugins-queries.js";
+import { PluginSecretsSection } from "./plugin-secrets-section.js";
 
 /** A dialog the details open over the page. */
 export type Panel =
@@ -170,6 +171,13 @@ export function PluginDetails({
           </p>
         )}
       </PackageBrowserSection>
+      {bundle.code === undefined ? null : (
+        <PluginSecretsSection
+          target={target}
+          pluginId={bundle.id}
+          canMutate={canMutate}
+        />
+      )}
       <PluginActivity bundle={bundle} target={target} />
       {/* M3 fills this row: where the plugin's program runs, who pays for
           its Orb time, and the estimate in money. */}

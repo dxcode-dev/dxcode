@@ -1,6 +1,7 @@
 import {
   EnvironmentVariableName,
   EnvironmentVariableRepository,
+  pluginSecretSource,
 } from "@dx/domain";
 import { D1Client } from "@effect/sql-d1";
 import { Effect, Layer, Option, Schema } from "effect";
@@ -8,6 +9,10 @@ import type { Bindings } from "../../http/types.js";
 import { loadConfigEncryptionKeyring } from "../../settings/config-encryption.js";
 import { decryptEnvironmentVariable } from "../../settings/environment-variables/encryption.js";
 import { EnvironmentVariableRepositoryD1 } from "../../settings/environment-variables/repository-d1.js";
+import {
+  pluginSecretsAllowed,
+  readInstallSecret,
+} from "../secrets/install-secrets.js";
 import type { ServiceInstall } from "./installs.js";
 
 /**
@@ -17,28 +22,40 @@ import type { ServiceInstall } from "./installs.js";
  * install: the workspace's), as the install review listed them. A service
  * has no Thread, so no Project secret is a fallback. A personal secret is
  * skipped when the person's workspace turns personal secrets off for
- * plugins. A name with no usable secret is left out.
+ * plugins. A name the manifest marks `from: "install"` or `"admin"` comes
+ * from the install's own secrets and no other scope. A name with no usable
+ * secret is left out.
  */
 export const serviceSecrets = async (
   bindings: Bindings,
   db: D1Database,
   install: ServiceInstall,
 ): Promise<Record<string, string>> => {
-  const names = install.code.permissions.secrets;
-  if (names.length === 0) return {};
-  if (install.scope === "personal") {
-    const denied = await db
-      .prepare(
-        `SELECT 1 FROM member
-           JOIN workspace_policy policy
-             ON policy.workspace_id = member.organizationId
-          WHERE member.userId = ? AND policy.allow_personal_secret_overrides = 0
-          LIMIT 1`,
-      )
-      .bind(install.targetId)
-      .first();
-    if (denied !== null) return {};
+  const all = install.code.permissions.secrets;
+  if (all.length === 0) return {};
+  // A workspace that turns personal secrets off for plugins gives a
+  // personal install's service none, its own included.
+  if (!(await pluginSecretsAllowed(db, install))) return {};
+  // A name the install holds itself comes from its own secrets only.
+  const held: Record<string, string> = {};
+  const keyring = await Effect.runPromise(
+    loadConfigEncryptionKeyring(bindings),
+  );
+  for (const name of all) {
+    const source = pluginSecretSource(install.code.permissions, name);
+    if (source === undefined) continue;
+    const value = await readInstallSecret(db, keyring, {
+      pluginId: install.pluginId,
+      name,
+      source,
+    });
+    if (value !== undefined) held[name] = value;
   }
+  const names = all.filter(
+    (name) => pluginSecretSource(install.code.permissions, name) === undefined,
+  );
+  if (names.length === 0) return held;
+
   const own = { scope: install.scope, id: install.targetId } as const;
   const values = await Effect.runPromise(
     Effect.gen(function* () {
@@ -75,5 +92,5 @@ export const serviceSecrets = async (
       ),
     ),
   );
-  return values;
+  return { ...values, ...held };
 };

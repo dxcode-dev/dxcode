@@ -225,7 +225,7 @@ const reachOf = async (response: Response): Promise<Reach> => {
 const SHAPER = `export default function (dx) {
   const helper = dx.createAgent({ name: "helper", instructions: "Ship it." });
   dx.on("changes.prompt", async (event, ctx) => {
-    // Logging is allowed: were it refused, its audit row would come first.
+    // The table marks log storageOnly, as storage and settings are.
     ctx.log.info("shaping the Ship prompt");
     const own = new Set(["install", "caller", "storage", "settings", "log", "thread"]);
     const reach = Object.keys(ctx).filter((key) => !own.has(key));
@@ -296,7 +296,7 @@ describe("a changes.prompt handler (#2392)", () => {
         stored: person,
       });
 
-    // dx audited each refusal, once per call, as the person who asked.
+    // dx audited each refused agent.run as the person who asked.
     const audited = async () =>
       (
         await env.DB.prepare(
@@ -313,8 +313,8 @@ describe("a changes.prompt handler (#2392)", () => {
           null,
       ]);
     expect(await audited()).toEqual([
-      ["agents.run", "rejected", null],
-      ["agents.run", "rejected", shared.member.userId],
+      ["agent.run", "rejected", null],
+      ["agent.run", "rejected", shared.member.userId],
     ]);
     // No agent started: no child Thread exists.
     expect(

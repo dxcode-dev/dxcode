@@ -291,6 +291,7 @@ export const read = (env: Pick<Bindings, "DB">) => env.DB;`,
       "unread-plugin-limits": {},
       "plugin-limit-literals": {},
       "sql-exports-outside-owner": {},
+      "install-secret-reach": {},
       "source-control-thread-reads": {},
       "worker-platform-imports": {},
     },
@@ -354,6 +355,7 @@ export const read = (env: Pick<Bindings, "DB">) => env.DB;`,
         "apps/core/src/plugins/worker-host/shell.ts": 1,
       },
       "sql-exports-outside-owner": { "apps/core/src/mail/members.ts": 1 },
+      "install-secret-reach": {},
       "source-control-thread-reads": {},
       "worker-platform-imports": { "apps/core/src/mail/later.ts": 1 },
     }),
@@ -961,32 +963,45 @@ export const sourceThreadRead = (thread: string) => ({ thread, active: true }) a
   }
   remove("source-control/forge.ts");
   // An InstallManager is proof the caller may change a plugin install, which
-  // only the plugin settings authorization builds (#3063): a route that
-  // forges one to run a manager-only hook fails.
+  // only the plugin settings authorization (access.ts) builds as it decides
+  // canMutate (#3063): any other file that forges one to run a manager-only
+  // hook fails, the routes beside it included.
   write(
-    "settings/plugins/bundles/install-manager.ts",
+    "settings/plugins/bundles/access.ts",
     `export type InstallManager = { readonly userId: string } & { readonly brand: "InstallManager" };
-export const installManagerOf = (canMutate: boolean, userId: string) => canMutate ? ({ userId }) as InstallManager : undefined;`,
+export const authorize = (canMutate: boolean, userId: string) => ({ canMutate, manager: canMutate ? ({ userId }) as InstallManager : undefined });`,
   );
   assert.equal(
     check("--update").status,
     0,
-    "settings/plugins/bundles/ may build an InstallManager",
+    "settings/plugins/bundles/access.ts may build an InstallManager",
   );
-  for (const forged of [
-    "export const a = (userId) => ({ userId }) as InstallManager;",
-    "export const b = (t) => { const m: InstallManager = JSON.parse(t); return m; };",
+  for (const [file, forged] of [
+    [
+      "plugins/forge.ts",
+      "export const a = (userId) => ({ userId }) as InstallManager;",
+    ],
+    [
+      "plugins/forge.ts",
+      "export const b = (t) => { const m: InstallManager = JSON.parse(t); return m; };",
+    ],
+    [
+      "settings/plugins/bundles/forge.ts",
+      "export const c = (access, userId) => access.canMutate ? ({ userId }) as InstallManager : undefined;",
+    ],
   ]) {
-    write("plugins/forge.ts", forged);
+    write(file, forged);
     const refused = check("--update");
     assert.equal(refused.status, 1, `A forged InstallManager fails: ${forged}`);
     assert.match(
       refused.output,
-      /apps\/core\/src\/plugins\/forge\.ts:1: InstallManager/,
+      new RegExp(
+        `apps/core/src/${file.replaceAll(".", "\\.")}:1: InstallManager`,
+      ),
     );
+    remove(file);
   }
-  remove("plugins/forge.ts");
-  remove("settings/plugins/bundles/install-manager.ts");
+  remove("settings/plugins/bundles/access.ts");
   remove("threads/source-thread.ts");
   remove("projects/grant-check.ts");
   remove("source-control/grants.ts");
@@ -1247,6 +1262,33 @@ export const c = (env) => keptThreads(env);`,
     "A limit in packages/client's text counts",
   );
   remove("spaces/links.ts");
+
+  // registeredOrbBilling builds the Orb billing policy from bindings
+  // (BUILDER_FUNCTIONS): a call counts like X.fromEnv, by its name, an alias,
+  // or a lazily imported module's member.
+  write(
+    "execution/orb-billing-registration.ts",
+    `export const registeredOrbBilling = (bindings) => ({ bindings });`,
+  );
+  write(
+    "mail/billing.ts",
+    `import { registeredOrbBilling, registeredOrbBilling as policyFor } from "../execution/orb-billing-registration.js";
+export const a = (env) => registeredOrbBilling(env);
+export const b = (env) => policyFor(env);
+export const c = async (env) =>
+  (await import("../execution/orb-billing-registration.js")).registeredOrbBilling(env);`,
+  );
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0);
+  assert.equal(
+    counts()["service-built-outside-entry"]["apps/core/src/mail/billing.ts"],
+    3,
+    "A call of registeredOrbBilling builds a service, under any name",
+  );
+  remove("mail/billing.ts");
+  remove("execution/orb-billing-registration.ts");
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0, "The tree is clean again");
   remove("threads/threads.ts");
   rmSync(join(root, "packages/client"), { recursive: true, force: true });
   rmSync(baseline);
@@ -1409,6 +1451,58 @@ export interface TokenRenewerHandles { readonly db: D1Database }`,
   remove("plugins/services/events.ts");
   remove("plugins/events/outbox.ts");
   assert.equal(check().status, 0, "Without the second writer it passes");
+
+  // install-secret-reach holds at zero: only plugins/secrets/ names the
+  // table, and only the host and a service's environment read a value.
+  write(
+    "plugins/secrets/install-secrets.ts",
+    `export const readInstallSecret = (db, id) => db.prepare("SELECT ciphertext FROM plugin_install_secret WHERE plugin_id = ?1").bind(id);`,
+  );
+  write(
+    "plugins/worker-host/host.ts",
+    `import { readInstallSecret } from "../secrets/install-secrets.js";
+export const secret = (db, id) => readInstallSecret(db, id);`,
+  );
+  const reach = check();
+  assert.equal(
+    reach.status,
+    0,
+    `The module and its reader reach install secrets: ${reach.output}`,
+  );
+  for (const [path, source] of [
+    [
+      "settings/environment-variables/execution.ts",
+      `import { readInstallSecret } from "../../plugins/secrets/install-secrets.js";
+export const values = (db, id) => readInstallSecret(db, id);`,
+    ],
+    [
+      "settings/environment-variables/alias.ts",
+      `import { readInstallSecret as read } from "../../plugins/secrets/install-secrets.js";
+export const values = (db, id) => read(db, id);`,
+    ],
+    [
+      "plugins/secrets/second-reader.ts",
+      `export const all = (db) => db.prepare("SELECT name FROM plugin_install_secret").all();`,
+    ],
+    [
+      "settings/environment-variables/leak.ts",
+      `export const all = (db) => db.prepare("SELECT name FROM plugin_install_secret").all();`,
+    ],
+  ]) {
+    write(path, source);
+    for (const flags of [[], ["--update"]]) {
+      const refused = check(...flags);
+      assert.equal(refused.status, 1, "install-secret-reach holds at zero");
+      assert.match(
+        refused.output,
+        /hold at zero[\s\S]*- install-secret-reach:/,
+      );
+    }
+    remove(path);
+  }
+  remove("plugins/worker-host/host.ts");
+  remove("plugins/secrets/install-secrets.ts");
+  assert.equal(check().status, 0, "Without the outside reader it passes");
 
   // inner-app-services holds at zero: an app of its own that mounts /v1/
   // routes gives its requests app.ts's services, by inheriting them from the

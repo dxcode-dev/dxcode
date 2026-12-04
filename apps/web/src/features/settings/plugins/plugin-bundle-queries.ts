@@ -1,6 +1,10 @@
 import type { PluginBundleSettingData } from "@dx/api";
 import {
+  DeletePersonalPluginBundleSecretEndpoint,
+  DeleteWorkspacePluginBundleSecretEndpoint,
+  GetPersonalPluginBundleSecretsEndpoint,
   GetPersonalPluginBundleSettingsEndpoint,
+  GetWorkspacePluginBundleSecretsEndpoint,
   GetPersonalPluginHostUsageEndpoint,
   GetWorkspacePluginBundleSettingsEndpoint,
   GetWorkspacePluginHostUsageEndpoint,
@@ -27,7 +31,9 @@ import {
   RemovePersonalPluginBundleEndpoint,
   RemoveWorkspacePluginBundleEndpoint,
   SetPersonalPluginBundleEnabledEndpoint,
+  SetPersonalPluginBundleSecretEndpoint,
   SetPersonalPluginBundleSettingsEndpoint,
+  SetWorkspacePluginBundleSecretEndpoint,
   SetWorkspacePluginBundleEnabledEndpoint,
   SetWorkspacePluginBundleSettingsEndpoint,
   UpdatePersonalPluginBundleEndpoint,
@@ -178,6 +184,61 @@ export const setPluginBundleSettings = async (
         body: { values },
       })
   ).data.settings;
+
+/**
+ * The secrets the install holds itself, without values, each with every
+ * other place its name is set.
+ */
+export const getPluginBundleSecrets = async (
+  target: PluginsTarget,
+  pluginId: PluginId,
+  signal?: AbortSignal,
+) =>
+  (target.scope === "personal"
+    ? await dxClient.call(
+        GetPersonalPluginBundleSecretsEndpoint,
+        { params: { pluginId } },
+        { signal },
+      )
+    : await dxClient.call(
+        GetWorkspacePluginBundleSecretsEndpoint,
+        { params: { ...workspace(target), pluginId } },
+        { signal },
+      )
+  ).data.secrets;
+
+/** Enters a secret the plugin's manifest marks for an admin; write-only. */
+export const setPluginBundleSecret = async (
+  target: PluginsTarget,
+  pluginId: PluginId,
+  name: string,
+  value: string,
+) =>
+  (target.scope === "personal"
+    ? await dxClient.call(SetPersonalPluginBundleSecretEndpoint, {
+        params: { pluginId, name },
+        body: { value },
+      })
+    : await dxClient.call(SetWorkspacePluginBundleSecretEndpoint, {
+        params: { ...workspace(target), pluginId, name },
+        body: { value },
+      })
+  ).data.secrets;
+
+/** Deletes a secret the install holds. */
+export const deletePluginBundleSecret = async (
+  target: PluginsTarget,
+  pluginId: PluginId,
+  name: string,
+) =>
+  (target.scope === "personal"
+    ? await dxClient.call(DeletePersonalPluginBundleSecretEndpoint, {
+        params: { pluginId, name },
+      })
+    : await dxClient.call(DeleteWorkspacePluginBundleSecretEndpoint, {
+        params: { ...workspace(target), pluginId, name },
+      })
+  ).data.secrets;
 
 /**
  * Reads an installed plugin's source again: the latest commit of its GitHub
@@ -364,6 +425,23 @@ export const pluginBundleSettingsQueryOptions = (
   queryOptions({
     queryKey: pluginBundleSettingsKey(target, pluginId),
     queryFn: ({ signal }) => getPluginBundleSettings(target, pluginId, signal),
+    staleTime: 15_000,
+  });
+
+export const pluginBundleSecretsKey = Object.assign(
+  (target: PluginsTarget, pluginId: PluginId) =>
+    ["plugin-bundle-secrets", target, pluginId] as const,
+  { root: ["plugin-bundle-secrets"] as const },
+);
+
+/** The install's own secrets, and where else each name is set. */
+export const pluginBundleSecretsQueryOptions = (
+  target: PluginsTarget,
+  pluginId: PluginId,
+) =>
+  queryOptions({
+    queryKey: pluginBundleSecretsKey(target, pluginId),
+    queryFn: ({ signal }) => getPluginBundleSecrets(target, pluginId, signal),
     staleTime: 15_000,
   });
 

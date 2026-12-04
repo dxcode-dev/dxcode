@@ -4,7 +4,11 @@ import { Button } from "../../../shared/ui/button.js";
 import { DialogDescription, DialogTitle } from "../../../shared/ui/dialog.js";
 import { changeItems, permissionItems } from "./plugin-bundle-changes.js";
 import { PluginBundleGroup } from "./plugin-bundle-group.js";
-import { type BundleRun, plural } from "./plugin-bundle-presentation.js";
+import {
+  type BundleRun,
+  movingSecretsNote,
+  plural,
+} from "./plugin-bundle-presentation.js";
 import { PluginBundleSourceLine } from "./plugin-bundle-source.js";
 import { PluginPayerNote } from "./plugin-payer-note.js";
 import type { PluginsTarget } from "./plugins-queries.js";
@@ -119,6 +123,9 @@ export function PluginBundleUpdate({
             : ""}
         </p>
       ) : null}
+      {update.upToDate ? null : (
+        <MovingSecretsNote names={update.movingSecrets} scope={bundle.scope} />
+      )}
       {!update.upToDate && cleared.length > 0 ? (
         <p className="plugin-bundle-help plugin-bundle-warning" role="note">
           Credentials cleared because the server address changed:{" "}
@@ -190,5 +197,28 @@ export function PluginBundleUpdate({
         )}
       </footer>
     </div>
+  );
+}
+
+/** The review's note on secrets this version moves out of Secrets & Env Vars. */
+export function MovingSecretsNote({
+  names,
+  kept,
+  scope,
+}: {
+  readonly names: ReadonlyArray<string> | undefined;
+  readonly kept?:
+    | ReadonlyArray<{
+        readonly name: string;
+        readonly readBy: ReadonlyArray<string>;
+      }>
+    | undefined;
+  readonly scope: "personal" | "workspace";
+}) {
+  const note = movingSecretsNote(names, scope, kept);
+  return note === undefined ? null : (
+    <p className="plugin-bundle-help plugin-bundle-warning" role="note">
+      {note}
+    </p>
   );
 }

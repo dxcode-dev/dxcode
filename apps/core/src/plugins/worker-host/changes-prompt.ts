@@ -34,8 +34,8 @@ export const CHANGES_PROMPT_DEADLINE_MS = 8_000;
 /**
  * The install as this event sees it: its code and settings, and only the
  * `changes.prompt` hook. Built from an allowlist, so a grant the manifest
- * gains later stays off here too; the call is also `storageOnly`, which
- * turns off every grant and refuses every operation beyond its storage.
+ * gains later stays off here too. The hook is also `storageOnly` in
+ * `PLUGIN_HOOKS`, so its calls reach only operations the table marks so.
  */
 const pure = (install: PluginInstallRecord): PluginInstallRecord => ({
   ...install,
@@ -109,7 +109,6 @@ export const applyChangesPromptPlugins = async (
             ...(input.actorUserId === undefined
               ? {}
               : { actorUserId: input.actorUserId }),
-            storageOnly: true,
           },
           "changes.prompt",
           {

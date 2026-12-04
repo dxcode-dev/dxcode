@@ -243,6 +243,7 @@ export const createSkillTools = (
             Effect.provide(
               pluginBundleLayers(db, context.bindings.DX_STORAGE, {
                 triggerSecret: directTriggerSecret(context.bindings),
+                configKeys: context.bindings.DX_CONFIG_ENCRYPTION_KEYS,
               }),
             ),
           ),
@@ -355,6 +356,7 @@ export const createSkillTools = (
             Effect.provide(
               pluginBundleLayers(db, context.bindings.DX_STORAGE, {
                 triggerSecret: directTriggerSecret(context.bindings),
+                configKeys: context.bindings.DX_CONFIG_ENCRYPTION_KEYS,
               }),
             ),
           ),

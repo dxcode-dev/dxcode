@@ -122,7 +122,6 @@ import {
   executionWorkspacesOf,
 } from "../execution/execution-workspaces.js";
 import { loadDaemonReleaseMetadata } from "../execution/guest/daemon-release.js";
-import { registeredOrbBilling } from "../execution/orb-billing-registration.js";
 import { readBoundedText } from "../http/bounded-body.js";
 import type { Bindings } from "../http/types.js";
 import { threadDaemonLogger } from "../logging.js";
@@ -883,7 +882,7 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
       recordOrbSession(
         db,
         this.env.DX_RUNNER_PROFILE_CATALOG,
-        registeredOrbBilling(this.env),
+        this.#workspaces.orbBilling,
         {
           threadId,
           startedAt: since,

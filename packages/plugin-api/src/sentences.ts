@@ -16,6 +16,10 @@ export interface PluginReviewManifest {
   readonly permissions: {
     readonly network: ReadonlyArray<string>;
     readonly secrets: ReadonlyArray<string>;
+    /** Secrets the install holds itself, by name. */
+    readonly secretSources?:
+      | Readonly<Record<string, "install" | "admin">>
+      | undefined;
     readonly tools: ReadonlyArray<string>;
     readonly models?: ReadonlyArray<string> | undefined;
     readonly plugins?: ReadonlyArray<string> | undefined;
@@ -42,8 +46,33 @@ const sentence =
 export const REVIEW = {
   network: (({ permissions }) =>
     `Calls ${listInWords(permissions.network.map((host) => (host.startsWith("*.") ? `any address under ${host.slice(2)}` : host)))}`) as PluginOperationReview,
-  secrets: (({ permissions }) =>
-    `Uses your ${permissions.secrets.length === 1 ? "secret" : "secrets"} ${listInWords(permissions.secrets)}`) as PluginOperationReview,
+  secrets: (({ permissions }) => {
+    const sources = permissions.secretSources ?? {};
+    const from = (source: "install" | "admin" | undefined) =>
+      permissions.secrets.filter((name) =>
+        source === undefined
+          ? !Object.hasOwn(sources, name)
+          : Object.hasOwn(sources, name) && sources[name] === source,
+      );
+    const plural = (names: ReadonlyArray<string>) =>
+      names.length === 1 ? "secret" : "secrets";
+    const yours = from(undefined);
+    const kept = from("install");
+    const entered = from("admin");
+    return [
+      yours.length === 0
+        ? undefined
+        : `Uses your ${plural(yours)} ${listInWords(yours)}`,
+      kept.length === 0
+        ? undefined
+        : `Keeps its own ${plural(kept)} ${listInWords(kept)}, which no Thread's commands receive`,
+      entered.length === 0
+        ? undefined
+        : `Uses the ${plural(entered)} ${listInWords(entered)} that an admin enters on its card, which no Thread's commands receive`,
+    ]
+      .filter((part) => part !== undefined)
+      .join("; ");
+  }) as PluginOperationReview,
   tools: (({ permissions }) =>
     `Uses dx's ${listInWords(permissions.tools)} tools`) as PluginOperationReview,
   ai: (({ permissions }) =>

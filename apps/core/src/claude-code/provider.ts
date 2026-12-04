@@ -25,6 +25,7 @@ import type {
   getModelInvocationContext,
   Sandbox,
   SelectContextAttachments,
+  SelectContextMessages,
 } from "@flue/runtime";
 import { claudeCodeExecutor } from "../executor/sandbox.js";
 import { claudeCodeLogger } from "../logging.js";
@@ -484,6 +485,38 @@ const EARLIER_TOOL_CHARS = 600;
 const shorten = (text: string, limit: number) =>
   text.length <= limit ? text : `${text.slice(0, limit)} …`;
 
+/** One message as the earlier conversation gives it to a new session. */
+const earlierEntries = (message: Context["messages"][number]): string[] => {
+  if (message.role === "user") {
+    if (isLifecycleSignal(message)) return [];
+    const text =
+      typeof message.content === "string"
+        ? message.content
+        : message.content
+            .map((block) => (block.type === "text" ? block.text : "[image]"))
+            .join("\n");
+    return [`User: ${text.trim()}`];
+  }
+  if (message.role === "assistant")
+    return message.content.flatMap((block): string[] =>
+      block.type === "text" && block.text.trim() !== ""
+        ? [`Assistant: ${block.text.trim()}`]
+        : block.type === "toolCall"
+          ? [
+              `Assistant used ${block.name}: ${shorten(JSON.stringify(block.arguments), EARLIER_TOOL_CHARS)}`,
+            ]
+          : [],
+    );
+  if (message.role !== "toolResult") return [];
+  const output = message.content
+    .map((block) => (block.type === "text" ? block.text : "[image]"))
+    .join("\n")
+    .trim();
+  return [
+    `${message.isError ? "Tool error" : "Tool result"}: ${shorten(output, EARLIER_TOOL_CHARS)}`,
+  ];
+};
+
 /**
  * The conversation before this turn, for a new Claude session: one that
  * replaced a lost one, or one an edit started. Messages, Claude's tool calls
@@ -492,36 +525,7 @@ const shorten = (text: string, limit: number) =>
  * turn is the Thread's first.
  */
 const earlierConversation = (messages: Context["messages"]) => {
-  const entries = messages.flatMap((message): string[] => {
-    if (message.role === "user") {
-      if (isLifecycleSignal(message)) return [];
-      const text =
-        typeof message.content === "string"
-          ? message.content
-          : message.content
-              .map((block) => (block.type === "text" ? block.text : "[image]"))
-              .join("\n");
-      return [`User: ${text.trim()}`];
-    }
-    if (message.role === "assistant")
-      return message.content.flatMap((block): string[] =>
-        block.type === "text" && block.text.trim() !== ""
-          ? [`Assistant: ${block.text.trim()}`]
-          : block.type === "toolCall"
-            ? [
-                `Assistant used ${block.name}: ${shorten(JSON.stringify(block.arguments), EARLIER_TOOL_CHARS)}`,
-              ]
-            : [],
-      );
-    if (message.role !== "toolResult") return [];
-    const output = message.content
-      .map((block) => (block.type === "text" ? block.text : "[image]"))
-      .join("\n")
-      .trim();
-    return [
-      `${message.isError ? "Tool error" : "Tool result"}: ${shorten(output, EARLIER_TOOL_CHARS)}`,
-    ];
-  });
+  const entries = messages.flatMap(earlierEntries);
   if (entries.length === 0) return undefined;
   let text = entries.join("\n\n");
   if (text.length > EARLIER_CONVERSATION_CHARS)
@@ -640,6 +644,36 @@ export const claudeCodeContextAttachments: SelectContextAttachments = (
   return context.map(
     (message, index) => index > turnStart && message.role === "user",
   );
+};
+
+/**
+ * Where the messages Claude Code reads begin: the turn before the latest
+ * one, which tells whether an edit or a model switch starts a new session,
+ * and as much earlier conversation as a new session is given
+ * (`EARLIER_CONVERSATION_CHARS`), from a user message. Claude's session holds
+ * the rest, so Flue lets its settled messages leave the Durable Object's
+ * memory instead of holding a long Thread's whole history (#3039).
+ */
+export const claudeCodeContextMessages: SelectContextMessages = (messages) => {
+  const context = messages as Context["messages"];
+  const { turnStart } = turnBounds(context);
+  const previousInput = context.findLastIndex(
+    (message, index) => isInput(message) && index <= turnStart,
+  );
+  // The entries joined with blank lines: one separator fewer than entries.
+  let chars = -2;
+  let index = turnStart;
+  for (; index >= 0 && chars < EARLIER_CONVERSATION_CHARS; index -= 1) {
+    const message = context[index];
+    if (message !== undefined)
+      for (const entry of earlierEntries(message)) chars += entry.length + 2;
+  }
+  if (chars < EARLIER_CONVERSATION_CHARS) return 0;
+  // From the user message at or before the budget's first message.
+  const budgetStart = context.findLastIndex(
+    (message, at) => isInput(message) && at <= index + 1,
+  );
+  return Math.max(0, Math.min(budgetStart, previousInput));
 };
 
 /**

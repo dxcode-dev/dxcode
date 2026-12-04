@@ -20,6 +20,10 @@ import {
   registeredDeploymentOrbs,
 } from "../../execution/deployment-orbs-registration.js";
 import {
+  noOrbBilling,
+  type OrbBillingPolicy,
+} from "../../execution/orb-billing.js";
+import {
   rescueUnsavedWork,
   restoreUnsavedWork,
   type UnsavedWorkRescue,
@@ -669,6 +673,12 @@ export interface ExecutionWorkspaces {
     threadId: ThreadId,
     foregroundCommand: boolean | undefined,
   ) => void;
+  /**
+   * The deployment's Orb billing policy, built once with the service: the
+   * one activation admits Orb starts with. Example:
+   * `workspaces.orbBilling.meteredOrbUsage`.
+   */
+  readonly orbBilling: OrbBillingPolicy;
 }
 
 /** A Thread's owner: who they are and their experimental features (JSON). */
@@ -833,6 +843,7 @@ export const composeExecutionWorkspaces = (
     providerId: ExecutionProviderId,
   ) => boolean = connectableUnlessDevelopment,
   deploymentOrbs: DeploymentOrbs = registeredDeploymentOrbs,
+  orbBilling: OrbBillingPolicy = noOrbBilling,
 ): ExecutionWorkspaces => {
   const plugin = findPlugin("execution");
   const deploymentIds = new Set(resolved.map(({ providerId }) => providerId));
@@ -886,6 +897,7 @@ export const composeExecutionWorkspaces = (
     const unavailable = () =>
       Promise.reject(new ExecutionProviderUnavailable());
     return {
+      orbBilling,
       providers: [],
       sandboxFactory: {
         createSandbox: unavailable,
@@ -1085,6 +1097,7 @@ export const composeExecutionWorkspaces = (
     ({ residentDaemon }) => residentDaemon,
   );
   return {
+    orbBilling,
     providers: [...entries.values()].map(({ provider }) => provider),
     sandboxFactory: {
       createSandbox: async (request) => {

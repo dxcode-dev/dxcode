@@ -81,9 +81,12 @@ describe("a Claude Code Thread whose history holds many screenshots", () => {
       }),
     );
 
-    const calls = await (
-      await fixtureRequest("/__fixture/claude-code-calls")
-    ).json<ClaudeCodeCall[]>();
+    const calls = await (await fixtureRequest("/__fixture/claude-code-calls"))
+      .json<ClaudeCodeCall[]>()
+      // Only this Thread's calls: other Claude Code cases run beside it.
+      .then((all) =>
+        all.filter(({ lastUser }) => !lastUser.startsWith("Run the command")),
+      );
     // Two calls a turn (read, then answer), and one for the attached image.
     expect(calls).toHaveLength(TURNS * 2 + 1);
     const proof = {

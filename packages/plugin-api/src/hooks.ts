@@ -46,6 +46,12 @@ export interface PluginHookSpec<
   readonly context: PluginHookContext;
   readonly timeout: PluginHookTimeout;
   /**
+   * Its handlers reach only the operations marked `storageOnly`, whatever
+   * the manifest grants: dx runs it where it must have no side effects,
+   * such as a page's read.
+   */
+  readonly storageOnly?: true;
+  /**
    * The first handler that answers answers the caller; dx asks no other.
    * Otherwise every handler runs, in order.
    */
@@ -562,6 +568,8 @@ export const PLUGIN_HOOKS = {
     result: ChangesPromptResult,
     context: "thread",
     timeout: "handler",
+    // Asking for the Ship plan is a GET: its own storage, nothing else.
+    storageOnly: true,
     ...PLUGIN_HOOK_REVIEWS["changes.prompt"],
   }),
   "job.run": defineHook({

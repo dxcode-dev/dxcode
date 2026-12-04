@@ -38,6 +38,11 @@ export const pluginBundleLayers = (
      * so no path that writes a version leaves it out by mistake.
      */
     readonly triggerSecret: string | undefined;
+    /**
+     * `DX_CONFIG_ENCRYPTION_KEYS`: an install or update moves the secrets
+     * its version marks out of Secrets & Env Vars with it (secret-move.ts).
+     */
+    readonly configKeys: string | undefined;
   },
 ) => {
   const writes =
@@ -58,6 +63,7 @@ export const pluginBundleLayers = (
   const skills = SkillRepositoryD1(db, storage);
   const bundles = PluginBundleRepositoryD1(db, {
     triggerSecret: options.triggerSecret,
+    configKeys: options.configKeys,
   });
   const catalogs = PluginCatalogRepositoryD1(db);
   const shares = PluginShareLinksD1(db);

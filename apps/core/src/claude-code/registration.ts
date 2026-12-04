@@ -9,6 +9,7 @@ import type { ClaudePlanAccess } from "./plan.js";
 import {
   type ClaudeCodeProviderDeps,
   claudeCodeContextAttachments,
+  claudeCodeContextMessages,
   claudeCodeRuntimeModel,
   createClaudeCodeProvider,
 } from "./provider.js";
@@ -92,10 +93,12 @@ export const registerClaudeCodeProvider = (input: {
         return (await response.json<{ plan: ClaudePlanAccess }>()).plan;
       },
     }),
-    // Flue loads only the images Claude Code is sent: a long Thread's
-    // history of screenshots would not fit in the Durable Object.
+    // Flue loads only the images Claude Code is sent, and keeps only the
+    // messages it reads: a long Thread's history of screenshots and tool
+    // output would not fit in the Durable Object (#2184, #3039).
     {
       selectContextAttachments: claudeCodeContextAttachments,
+      selectContextMessages: claudeCodeContextMessages,
       // A Claude model the plan listed after this isolate loaded its
       // catalog: the coordinator already checked the pin against the
       // runtime catalog (live-catalog.ts), so any Claude id runs.

@@ -133,34 +133,38 @@ export class PluginHookCauseRefused extends Error {
 /**
  * Sends one event to the install's worker and returns its combined result.
  * A hook the table keeps to the install's managers is refused, before any
- * code runs, for a call that does not carry one.
+ * code runs, for a call that does not carry one. A hook the table marks
+ * `storageOnly` runs storage-only, whoever calls.
  */
 export const dispatchPluginEvent = async (
-  dependencies: PluginHostDependencies,
+  given: PluginHostDependencies,
   event: PluginHandlerName,
   payload: unknown,
   /** The worker times each handler; this bounds a worker that never answers. */
   timeoutMs?: number,
-): Promise<unknown> =>
-  pluginHook(event)?.causedBy === "manager" &&
-  dependencies.causedByManager === undefined
-    ? Promise.reject(new PluginHookCauseRefused(event))
-    : dependencies.install.draft !== undefined
-      ? event.includes(":")
-        ? // A draft is installed for no principal, so it hears no event
-          // between plugins (wiki/plugin-events-design.md).
-          Promise.reject(new Error("A draft plugin does not hear events."))
-        : (await drafts()).invokeDraft(dependencies, {
-            kind: "event",
-            event: event as PluginCodeEvent,
-            payload,
-          })
-      : (await calls()).dispatchPluginEvent(
-          dependencies,
-          event,
+): Promise<unknown> => {
+  const hook = pluginHook(event);
+  if (hook?.causedBy === "manager" && given.causedByManager === undefined)
+    throw new PluginHookCauseRefused(event);
+  const dependencies =
+    hook?.storageOnly === true ? { ...given, storageOnly: true } : given;
+  return dependencies.install.draft !== undefined
+    ? event.includes(":")
+      ? // A draft is installed for no principal, so it hears no event
+        // between plugins (wiki/plugin-events-design.md).
+        Promise.reject(new Error("A draft plugin does not hear events."))
+      : (await drafts()).invokeDraft(dependencies, {
+          kind: "event",
+          event: event as PluginCodeEvent,
           payload,
-          timeoutMs,
-        );
+        })
+    : (await calls()).dispatchPluginEvent(
+        dependencies,
+        event,
+        payload,
+        timeoutMs,
+      );
+};
 
 /** Runs one of the install's registered tools. */
 export const callPluginTool = async (

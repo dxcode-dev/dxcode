@@ -27,6 +27,7 @@ import {
   PLUGIN_CODE_UI_GRANTS,
   PLUGIN_HOOKS_OLD_KEY,
   PLUGIN_HOST_KINDS,
+  PLUGIN_SECRET_SOURCES,
   PLUGIN_SERVICE_APP_PATH,
   PLUGIN_SETTING_COLUMN_TYPE_NAMES,
   PLUGIN_SETTING_TYPES,
@@ -54,6 +55,7 @@ import {
   pluginSettingTypeList,
   RESERVED_CHANNEL_KINDS,
   RETIRED_PLUGIN_UI_GRANT,
+  type PluginSecretSource,
 } from "@dx/domain";
 import { DX_EVENT_EMITTER, PLUGIN_EVENT_NAMES } from "@dxcode/plugin-api";
 import { Effect, Option, Schema } from "effect";
@@ -232,6 +234,46 @@ const stringList = (value: unknown): ReadonlyArray<string> | undefined =>
     : Array.isArray(value) && value.every((item) => typeof item === "string")
       ? value
       : undefined;
+
+interface SecretEntry {
+  readonly name: string;
+  readonly from?: PluginSecretSource;
+}
+
+/**
+ * `permissions.secrets`: names from Secrets & Env Vars, or
+ * `{ name, from }` for a secret the install holds itself.
+ */
+const secretList = (value: unknown): ReadonlyArray<SecretEntry> | undefined => {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) return undefined;
+  const entries: Array<SecretEntry> = [];
+  for (const item of value) {
+    if (typeof item === "string") entries.push({ name: item });
+    else if (
+      typeof item === "object" &&
+      item !== null &&
+      !Array.isArray(item) &&
+      typeof (item as { name?: unknown }).name === "string" &&
+      (PLUGIN_SECRET_SOURCES as ReadonlyArray<unknown>).includes(
+        (item as { from?: unknown }).from,
+      ) &&
+      Object.keys(item).every((key) => key === "name" || key === "from")
+    )
+      entries.push(item as SecretEntry);
+    else return undefined;
+  }
+  return entries;
+};
+
+const secretSourcesOf = (entries: ReadonlyArray<SecretEntry>) => {
+  const sources = Object.fromEntries(
+    entries.flatMap((entry) =>
+      entry.from === undefined ? [] : [[entry.name, entry.from] as const],
+    ),
+  );
+  return Object.keys(sources).length === 0 ? {} : { secretSources: sources };
+};
 
 /**
  * Whether the plugin's own files must be kept for the Orb (and exported
@@ -451,7 +493,20 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
       `${hook} is one of dx's events now; dx reads it as subscribes: ["${DX_EVENT_EMITTER}:${hook}"]. Write that instead.`,
     );
   const network = stringList(rawPermissions.network);
-  const secrets = stringList(rawPermissions.secrets);
+  if (
+    Array.isArray(rawPermissions.secrets) &&
+    rawPermissions.secrets.some(
+      (item) =>
+        typeof item === "object" &&
+        item !== null &&
+        (item as { from?: unknown }).from === "deployment",
+    )
+  )
+    return off(
+      'This dx does not provide deployment secrets yet: permissions.secrets may mark a name { name, from: "install" } or { name, from: "admin" }.',
+    );
+  const secretEntries = secretList(rawPermissions.secrets);
+  const secrets = secretEntries?.map((entry) => entry.name);
   const tools = stringList(rawPermissions.tools);
   // The retired `pane` grant is skipped (skipRetired says why), not refused.
   const ui = stringList(rawPermissions.ui)?.filter(
@@ -466,7 +521,20 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
     tools === undefined ||
     ui === undefined
   )
-    return off("Each permission list must be a list of text.");
+    return off(
+      'Each permission list must be a list of text; a secret may also be { name, from: "install" | "admin" }.',
+    );
+  const twice = secretEntries?.find(
+    (entry, index) =>
+      secretEntries.findIndex((other) => other.name === entry.name) !== index &&
+      secretEntries.some(
+        (other) => other.name === entry.name && other.from !== entry.from,
+      ),
+  );
+  if (twice !== undefined)
+    return off(
+      `permissions.secrets lists ${twice.name} twice, from different places.`,
+    );
   const unknownHooks = hooks.filter(
     (hook) => !(PLUGIN_CODE_EVENTS as ReadonlyArray<string>).includes(hook),
   );
@@ -588,6 +656,7 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
     hooks: [...new Set([...hooks, ...implied])],
     network: [...new Set(network.map((host) => host.toLowerCase()))],
     secrets: [...new Set(secrets)],
+    ...secretSourcesOf(secretEntries ?? []),
     tools: [...new Set(tools)],
     ai: rawPermissions.ai === true,
     ...(ui.length === 0 ? {} : { ui: [...new Set(ui)] }),

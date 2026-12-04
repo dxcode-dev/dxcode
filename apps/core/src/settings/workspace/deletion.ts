@@ -8,6 +8,7 @@ import {
 } from "../../conversations/receive.js";
 import { deleteWorkspaceVocabulary } from "../../dictation/vocabulary.js";
 import { settingsAuditLogger } from "../../logging.js";
+import { deleteSecretsOfRemovedInstalls } from "../../plugins/secrets/install-secrets.js";
 import { deleteEventsOfRemovedInstalls } from "../../plugins/events/deletion.js";
 import { deleteWorkspaceProjects } from "../../projects/deletion.js";
 import { workspaceDeletionStatements } from "../../source-control/source-control.js";
@@ -221,6 +222,8 @@ export const deleteWorkspace = async (
     ),
     // Its installs' conversations go with them.
     ...deleteConversationsOfRemovedInstalls(db, { workspaceId }, now),
+    // And the secrets they held themselves.
+    deleteSecretsOfRemovedInstalls(db, { workspaceId }, now),
     ...deleteEventsOfRemovedInstalls(db, { workspaceId }, now),
     statement(
       `DELETE FROM plugin_catalog WHERE scope = 'workspace' AND target_id = ?1`,

@@ -325,6 +325,13 @@ export interface PluginOperationSpec<
    * `perMinute` or `perHour` limit from `limits.ts`.
    */
   readonly rates?: ReadonlyArray<PluginOperationRate>;
+  /**
+   * A storage-only hook's handler may call it: it reaches only the
+   * install's own storage, settings, or log. dx refuses every operation
+   * without it to such a handler, with `wrong_context`, so each of those
+   * lists that refusal (`generate-sdk.ts` checks).
+   */
+  readonly storageOnly?: true;
   /** Its row in the plugin audit; an operation without one writes none. */
   readonly audit?: PluginOperationAudit;
   /**

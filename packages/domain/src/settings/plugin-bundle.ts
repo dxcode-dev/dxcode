@@ -299,6 +299,33 @@ const PluginCodeName = Schema.String.check(
   Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_.-]*$/),
 );
 
+/**
+ * Where an install's own secret comes from: `install`, its code writes it
+ * (`ctx.secrets.set`); `admin`, someone who may change the install enters
+ * it on its card, write-only.
+ */
+export const PLUGIN_SECRET_SOURCES = ["install", "admin"] as const;
+
+/**
+ * The longest value an install secret holds, whether its code writes it
+ * (`secrets.set`) or an admin enters it: the operation's limit.
+ */
+export const MAX_PLUGIN_INSTALL_SECRET_CHARS =
+  PLUGIN_LIMITS["secrets.set"].valueChars;
+export const PluginSecretSource = Schema.Literals(PLUGIN_SECRET_SOURCES);
+export type PluginSecretSource = typeof PluginSecretSource.Type;
+
+/** Where the install's secret `name` comes from, or undefined for Secrets & Env Vars. */
+export const pluginSecretSource = (
+  permissions: {
+    readonly secretSources?: Readonly<Record<string, PluginSecretSource>>;
+  },
+  name: string,
+): PluginSecretSource | undefined =>
+  Object.hasOwn(permissions.secretSources ?? {}, name)
+    ? permissions.secretSources?.[name]
+    : undefined;
+
 /** At most this many models a plugin's code may choose. */
 export const MAX_PLUGIN_CODE_MODELS = 16;
 /** At most this many agent modes a plugin declares. */
@@ -484,8 +511,21 @@ const PluginCodePermissionFields = Schema.Struct({
   hooks: Schema.Array(PluginCodeEvent).check(Schema.isMaxLength(16)),
   /** Hosts `ctx.fetch` may reach; `*.example.com` covers subdomains. */
   network: Schema.Array(PluginCodeHost).check(Schema.isMaxLength(128)),
-  /** Secret names from Secrets & Env Vars, in the install's scope. */
+  /**
+   * Every secret name the code may read. A name without an entry in
+   * `secretSources` comes from Secrets & Env Vars, in the install's scope.
+   */
   secrets: Schema.Array(PluginCodeName).check(Schema.isMaxLength(32)),
+  /**
+   * Secrets the install holds itself, by name: `install` its code writes
+   * with `ctx.secrets.set`, `admin` an admin enters on its card. dx keeps
+   * them apart from Secrets & Env Vars, so no Thread's commands receive
+   * them, and never reads such a name from another scope. Absent in a
+   * manifest that marks none.
+   */
+  secretSources: Schema.optional(
+    Schema.Record(PluginCodeName, PluginSecretSource),
+  ),
   /** dx tools `ctx.tools.call` may call. */
   tools: Schema.Array(PluginCodeName).check(Schema.isMaxLength(64)),
   /** `ctx.ai`: model calls on the Thread's model route. */

@@ -10,6 +10,7 @@ import {
   type PluginHostKind,
   type PluginIconSet,
   pluginHostKinds,
+  pluginSecretSource,
   pluginThreadGrants,
   type UserId,
 } from "@dx/domain";
@@ -30,7 +31,7 @@ import {
   loadConfigEncryptionKeyring,
 } from "../../settings/environment-variables/encryption.js";
 import { EnvironmentVariableRepositoryD1 } from "../../settings/environment-variables/repository-d1.js";
-import type { InstallManager } from "../../settings/plugins/bundles/install-manager.js";
+import type { InstallManager } from "../../settings/plugins/bundles/access.js";
 import { redactTriggerCapabilities } from "../../settings/triggers/direct.js";
 import { readCallingThread } from "../../threads/calling-thread.js";
 import { ownerPrincipal } from "../../threads/owner-principal.js";
@@ -52,6 +53,12 @@ import {
 } from "../agents/agents.js";
 import { insertPluginAudit } from "../audit/audit.js";
 import { pluginCallLimitMs } from "../limits.js";
+import {
+  deleteInstallSecret,
+  pluginSecretsAllowed,
+  putInstallSecret,
+  readInstallSecret,
+} from "../secrets/install-secrets.js";
 import { PluginStore } from "../store/store.js";
 import {
   deleteQuickAction,
@@ -295,24 +302,13 @@ export interface PluginHostDependencies {
    */
   readonly store?: Layer.Layer<PluginStore>;
   /**
-   * The call reaches only the install's own storage and settings, whatever
-   * its manifest grants: every grant is off, and dx refuses every other
-   * operation (`STORAGE_ONLY_OPERATIONS`). A hook whose run must have no
-   * side effects sets it, such as `changes.prompt`, which a GET runs.
+   * The call serves a hook the table marks `storageOnly`, such as
+   * `changes.prompt`, which a GET runs: every grant is off, and the
+   * dispatcher runs only operations the table marks `storageOnly`.
+   * `dispatchPluginEvent` sets it from the hook.
    */
   readonly storageOnly?: boolean;
 }
-
-/** The operations a `storageOnly` call may make. */
-const STORAGE_ONLY_OPERATIONS: ReadonlySet<unknown> = new Set([
-  "storage.get",
-  "storage.set",
-  "storage.delete",
-  "storage.list",
-  "settings.get",
-  // Core's own log lines about the call; nothing leaves dx.
-  "log",
-]);
 
 /** No grant: a `storageOnly` call's. */
 const NO_GRANTS: PluginCallGrants = {
@@ -530,8 +526,6 @@ export class PluginHost extends RpcTarget {
   readonly #waiting = new Set<string>();
   /** Set from the moment a prompt is asked until it resolves. */
   #asking = false;
-  /** A `storageOnly` call's refusal is audited, once. */
-  #refusedBeyondStorage = false;
 
   /**
    * Every operation the plugin's code calls, by its name in the operation
@@ -550,23 +544,6 @@ export class PluginHost extends RpcTarget {
         message: "This plugin call has ended; dx no longer serves it.",
       } as const;
     const dependencies = this.#check();
-    if (
-      dependencies.storageOnly === true &&
-      !STORAGE_ONLY_OPERATIONS.has(name)
-    ) {
-      // One row per call, so a handler that loops writes one.
-      if (!this.#refusedBeyondStorage) {
-        this.#refusedBeyondStorage = true;
-        await this.#audit(String(name).slice(0, 64), "rejected", {
-          reason: "storage only",
-        });
-      }
-      return {
-        refused: "wrong_context",
-        message:
-          "This call reaches only the plugin's own storage and settings, whatever its manifest grants.",
-      } as const;
-    }
     return dispatchPluginOperation(
       {
         // QuickJS and the Orb host say where the code runs; a Dynamic
@@ -574,6 +551,7 @@ export class PluginHost extends RpcTarget {
         runtime: from === "quickjs" || from === "orb" ? from : "worker",
         install: dependencies.install,
         grants: pluginCallInfo(dependencies).grants,
+        ...(dependencies.storageOnly === true ? { storageOnly: true } : {}),
         db: dependencies.db,
         bindings: dependencies.bindings,
         store: dependencies.store ?? PluginStore.layer(dependencies.db),
@@ -748,23 +726,25 @@ export class PluginHost extends RpcTarget {
         "Plugins from a repository get no secrets.",
       );
     // A personal install's secret is a personal override: a workspace the
-    // owner belongs to may turn those off.
-    if (install.scope === "personal") {
-      const denied = await db
-        .prepare(
-          `SELECT 1 FROM member
-             JOIN workspace_policy policy
-               ON policy.workspace_id = member.organizationId
-            WHERE member.userId = ? AND policy.allow_personal_secret_overrides = 0
-            LIMIT 1`,
-        )
-        .bind(install.targetId)
-        .first();
-      if (denied !== null)
-        throw refused(
-          "denied",
-          "Your workspace does not allow personal secrets for plugins, so dx did not read it.",
-        );
+    // owner belongs to may turn those off, the install's own included.
+    if (!(await pluginSecretsAllowed(db, install)))
+      throw refused(
+        "denied",
+        "Your workspace does not allow personal secrets for plugins, so dx did not read it.",
+      );
+    // A name the install holds itself is read from its own secrets and
+    // nowhere else: no workspace, personal, or Project secret stands in.
+    const source = pluginSecretSource(install.code.permissions, name);
+    if (source !== undefined) {
+      if (install.draft !== undefined) return undefined;
+      const keyring = await Effect.runPromise(
+        loadConfigEncryptionKeyring(bindings),
+      );
+      return readInstallSecret(db, keyring, {
+        pluginId: install.pluginId,
+        name,
+        source,
+      });
     }
     const decodedName = Schema.decodeUnknownOption(EnvironmentVariableName)(
       name,
@@ -839,6 +819,52 @@ export class PluginHost extends RpcTarget {
         ),
       ),
     );
+  }
+
+  /**
+   * The install's own secret `name`, which the manifest marks
+   * `from: "install"`: stored encrypted with the install, never in Secrets &
+   * Env Vars, so no Thread's commands receive it.
+   */
+  async setSecret(name: string, value: string) {
+    const { install, db, bindings } = this.#writableSecret(name);
+    const keyring = await Effect.runPromise(
+      loadConfigEncryptionKeyring(bindings),
+    );
+    await putInstallSecret(
+      db,
+      keyring,
+      { pluginId: install.pluginId, name, source: "install" },
+      value,
+      { now: new Date().toISOString() },
+    );
+  }
+
+  /** Deletes the install's own secret `name`; nothing when none is stored. */
+  async deleteSecret(name: string) {
+    const { install, db } = this.#writableSecret(name);
+    await deleteInstallSecret(db, { pluginId: install.pluginId, name });
+  }
+
+  /** The call's dependencies when its code may write the secret `name`. */
+  #writableSecret(name: string) {
+    const dependencies = this.#check();
+    const { install } = dependencies;
+    if (
+      !install.code.permissions.secrets.includes(name) ||
+      pluginSecretSource(install.code.permissions, name) !== "install"
+    )
+      throw refused(
+        "not_granted",
+        `${install.name} may write only secrets its manifest marks { name, from: "install" }; ${name} is not one.`,
+      );
+    // A repository's or a draft's plugin has no install row to hold it.
+    if (install.scope === "repository" || install.draft !== undefined)
+      throw refused(
+        "wrong_context",
+        "Only an installed plugin holds secrets of its own.",
+      );
+    return dependencies;
   }
 
   async callTool(name: string, input: Readonly<Record<string, unknown>>) {

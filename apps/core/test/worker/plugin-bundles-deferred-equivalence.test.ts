@@ -128,6 +128,7 @@ const run = <A>(
         pluginBundleLayers(db, env.DX_STORAGE, {
           deferWrites,
           triggerSecret: undefined,
+          configKeys: undefined,
         }),
       ),
     ),

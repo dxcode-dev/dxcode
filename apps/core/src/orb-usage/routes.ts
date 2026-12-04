@@ -6,7 +6,7 @@ import {
 import { ThreadId } from "@dx/domain";
 import { DateTime, Schema } from "effect";
 import { Hono } from "hono";
-import { registeredOrbBilling } from "../execution/orb-billing-registration.js";
+import { requestExecutionWorkspaces } from "../execution/execution-workspaces.js";
 import type { AppEnv } from "../http/types.js";
 import { orbProvidersLogger } from "../logging.js";
 import { ORB_USAGE_WINDOW_MS, type OrbRunSummary } from "./runs.js";
@@ -146,7 +146,8 @@ personalOrbUsageRoutes.get("/", async (context) => {
     const threads = results.map((row) =>
       Schema.decodeUnknownSync(OrbThreadRow)(row),
     );
-    const usage = registeredOrbBilling(context.env).meteredOrbUsage;
+    const usage =
+      requestExecutionWorkspaces(context).orbBilling.meteredOrbUsage;
     const monthFrom = monthStart(now);
     const [summaries, metered, month] = await Promise.all([
       Promise.all(threads.map((thread) => runSummary(context.env, thread.id))),

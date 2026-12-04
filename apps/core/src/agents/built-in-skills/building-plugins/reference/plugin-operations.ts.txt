@@ -999,6 +999,22 @@ export interface SecretsGetInput {
 /** What `secrets.get` returns. */
 export type SecretsGetOutput = string | undefined;
 
+/** What `secrets.set` takes. */
+export interface SecretsSetInput {
+  readonly name: string;
+  /** At most 8,192 characters. */
+  readonly value: string;
+}
+/** What `secrets.set` returns. */
+export type SecretsSetOutput = void;
+
+/** What `secrets.delete` takes. */
+export interface SecretsDeleteInput {
+  readonly name: string;
+}
+/** What `secrets.delete` returns. */
+export type SecretsDeleteOutput = void;
+
 /** What `tools.call` takes. */
 export interface ToolsCallInput {
   readonly name: string;
@@ -1623,6 +1639,7 @@ export interface PluginOperationTypes {
     readonly input: FetchInput;
     readonly output: FetchOutput;
     readonly refusals:
+      | "wrong_context"
       | "not_granted"
       | "bad_input"
       | "too_large"
@@ -1640,6 +1657,26 @@ export interface PluginOperationTypes {
       | "not_granted"
       | "wrong_context"
       | "denied"
+      | "call_ended"
+      | "not_found";
+  };
+  readonly "secrets.set": {
+    readonly input: SecretsSetInput;
+    readonly output: SecretsSetOutput;
+    readonly refusals:
+      | "not_granted"
+      | "wrong_context"
+      | "bad_input"
+      | "too_large"
+      | "call_ended"
+      | "not_found";
+  };
+  readonly "secrets.delete": {
+    readonly input: SecretsDeleteInput;
+    readonly output: SecretsDeleteOutput;
+    readonly refusals:
+      | "not_granted"
+      | "wrong_context"
       | "call_ended"
       | "not_found";
   };
@@ -1686,7 +1723,11 @@ export interface PluginOperationTypes {
   readonly "views.get": {
     readonly input: ViewsGetInput;
     readonly output: ViewsGetOutput;
-    readonly refusals: "not_granted" | "not_found" | "call_ended";
+    readonly refusals:
+      | "wrong_context"
+      | "not_granted"
+      | "not_found"
+      | "call_ended";
   };
   readonly "threads.create": {
     readonly input: ThreadsCreateInput;
@@ -1724,6 +1765,7 @@ export interface PluginOperationTypes {
     readonly input: ThreadsPostInput;
     readonly output: ThreadsPostOutput;
     readonly refusals:
+      | "wrong_context"
       | "not_granted"
       | "bad_input"
       | "too_large"
@@ -1739,6 +1781,7 @@ export interface PluginOperationTypes {
     readonly input: ThreadsInfoInput;
     readonly output: ThreadsInfoOutput;
     readonly refusals:
+      | "wrong_context"
       | "not_granted"
       | "no_thread"
       | "bad_input"
@@ -1750,6 +1793,7 @@ export interface PluginOperationTypes {
     readonly input: ThreadsMessagesInput;
     readonly output: ThreadsMessagesOutput;
     readonly refusals:
+      | "wrong_context"
       | "not_granted"
       | "no_thread"
       | "bad_input"
@@ -1782,6 +1826,7 @@ export interface PluginOperationTypes {
     readonly input: ThreadCreateQuickActionInput;
     readonly output: ThreadCreateQuickActionOutput;
     readonly refusals:
+      | "wrong_context"
       | "not_granted"
       | "no_thread"
       | "bad_input"
@@ -1792,7 +1837,12 @@ export interface PluginOperationTypes {
   readonly "thread.removeQuickAction": {
     readonly input: ThreadRemoveQuickActionInput;
     readonly output: ThreadRemoveQuickActionOutput;
-    readonly refusals: "not_granted" | "no_thread" | "call_ended" | "not_found";
+    readonly refusals:
+      | "wrong_context"
+      | "not_granted"
+      | "no_thread"
+      | "call_ended"
+      | "not_found";
   };
   readonly "ui.prompt": {
     readonly input: UiPromptInput;
@@ -1812,6 +1862,7 @@ export interface PluginOperationTypes {
     readonly input: UiNotifyInput;
     readonly output: UiNotifyOutput;
     readonly refusals:
+      | "wrong_context"
       | "not_granted"
       | "no_thread"
       | "bad_input"
@@ -1855,6 +1906,7 @@ export interface PluginOperationTypes {
     readonly input: PluginsCallInput;
     readonly output: PluginsCallOutput;
     readonly refusals:
+      | "wrong_context"
       | "not_granted"
       | "bad_input"
       | "too_deep"
@@ -1899,6 +1951,7 @@ export interface PluginOperationTypes {
     readonly input: TriggersUrlInput;
     readonly output: TriggersUrlOutput;
     readonly refusals:
+      | "wrong_context"
       | "not_granted"
       | "not_found"
       | "unavailable"
@@ -1908,6 +1961,7 @@ export interface PluginOperationTypes {
     readonly input: NotificationsSendInput;
     readonly output: NotificationsSendOutput;
     readonly refusals:
+      | "wrong_context"
       | "not_granted"
       | "bad_input"
       | "too_large"
@@ -1920,37 +1974,72 @@ export interface PluginOperationTypes {
   readonly "notifications.outcome": {
     readonly input: NotificationsOutcomeInput;
     readonly output: NotificationsOutcomeOutput;
-    readonly refusals: "not_granted" | "bad_input" | "call_ended" | "not_found";
+    readonly refusals:
+      | "wrong_context"
+      | "not_granted"
+      | "bad_input"
+      | "call_ended"
+      | "not_found";
   };
   readonly "notifications.respond": {
     readonly input: NotificationsRespondInput;
     readonly output: NotificationsRespondOutput;
-    readonly refusals: "not_granted" | "bad_input" | "call_ended" | "not_found";
+    readonly refusals:
+      | "wrong_context"
+      | "not_granted"
+      | "bad_input"
+      | "call_ended"
+      | "not_found";
   };
   readonly "asks.get": {
     readonly input: AsksGetInput;
     readonly output: AsksGetOutput;
-    readonly refusals: "not_granted" | "bad_input" | "call_ended" | "not_found";
+    readonly refusals:
+      | "wrong_context"
+      | "not_granted"
+      | "bad_input"
+      | "call_ended"
+      | "not_found";
   };
   readonly "asks.update": {
     readonly input: AsksUpdateInput;
     readonly output: AsksUpdateOutput;
-    readonly refusals: "not_granted" | "bad_input" | "call_ended" | "not_found";
+    readonly refusals:
+      | "wrong_context"
+      | "not_granted"
+      | "bad_input"
+      | "call_ended"
+      | "not_found";
   };
   readonly "asks.answer": {
     readonly input: AsksAnswerInput;
     readonly output: AsksAnswerOutput;
-    readonly refusals: "not_granted" | "bad_input" | "call_ended" | "not_found";
+    readonly refusals:
+      | "wrong_context"
+      | "not_granted"
+      | "bad_input"
+      | "call_ended"
+      | "not_found";
   };
   readonly "asks.close": {
     readonly input: AsksCloseInput;
     readonly output: AsksCloseOutput;
-    readonly refusals: "not_granted" | "bad_input" | "call_ended" | "not_found";
+    readonly refusals:
+      | "wrong_context"
+      | "not_granted"
+      | "bad_input"
+      | "call_ended"
+      | "not_found";
   };
   readonly "accounts.complete": {
     readonly input: AccountsCompleteInput;
     readonly output: AccountsCompleteOutput;
-    readonly refusals: "not_granted" | "bad_input" | "call_ended" | "not_found";
+    readonly refusals:
+      | "wrong_context"
+      | "not_granted"
+      | "bad_input"
+      | "call_ended"
+      | "not_found";
   };
   readonly "conversations.receive": {
     readonly input: ConversationsReceiveInput;
@@ -1982,7 +2071,11 @@ export interface PluginOperationTypes {
   readonly "mcp.servers": {
     readonly input: McpServersInput;
     readonly output: McpServersOutput;
-    readonly refusals: "bad_input" | "not_found" | "call_ended";
+    readonly refusals:
+      | "wrong_context"
+      | "bad_input"
+      | "not_found"
+      | "call_ended";
   };
 }
 
@@ -2174,6 +2267,7 @@ export const PLUGIN_OPERATION_LIMITS = {
   "storage.set": { keys: 1000, keyChars: 256, valueBytes: 65536 },
   "storage.list": { keys: 1000 },
   fetch: { responseBytes: 1048576, timeoutMs: 15000 },
+  "secrets.set": { valueChars: 8192 },
   "tools.call": { perCall: 32 },
   "ai.generate": { maxTokens: 4096, defaultMaxTokens: 1024, timeoutMs: 60000 },
   "views.set": { stateBytes: 524288 },
@@ -2321,13 +2415,38 @@ export interface PluginSettings {
 export interface PluginSecrets {
   /**
    * `secrets.get`: A secret the manifest's permissions.secrets lists, or
-   * undefined when none is set. An Orb process gets one only for a draft.
+   * undefined when none is set. A name marked { name, from: "install" |
+   * "admin" } is read from the install's own secrets and nowhere else. An Orb
+   * process gets one only for a draft.
    * Install review, when the manifest grants `secrets`: "Uses your secret
    * API_TOKEN".
    * Refusals: `not_granted`, `wrong_context`, `denied`, `call_ended`,
    * `not_found`.
    */
   get(name: string): Promise<string | undefined>;
+  /**
+   * `secrets.set`: Stores the install's own secret: a name the manifest's
+   * permissions.secrets marks { name, from: "install" }. dx keeps it encrypted
+   * with the install, apart from Secrets & Env Vars, so no Thread's commands
+   * receive it; secrets.get reads it back.
+   *
+   * Limits: valueChars 8,192.
+   * Install review, when the manifest grants `secrets`: "Uses your secret
+   * API_TOKEN".
+   * Refusals: `not_granted`, `wrong_context`, `bad_input`, `too_large`,
+   * `call_ended`, `not_found`.
+   *
+   * @param value At most 8,192 characters.
+   */
+  set(name: string, value: string): Promise<void>;
+  /**
+   * `secrets.delete`: Deletes the install's own secret, a name marked { name,
+   * from: "install" }; nothing when none is stored.
+   * Install review, when the manifest grants `secrets`: "Uses your secret
+   * API_TOKEN".
+   * Refusals: `not_granted`, `wrong_context`, `call_ended`, `not_found`.
+   */
+  delete(name: string): Promise<void>;
 }
 
 /** `ctx.tools`. */
@@ -2386,7 +2505,7 @@ export interface PluginViewOperations {
    * `views.get`: A declared view's state, or the value at a path in it.
    * Every install may do this, so the install review does not list it:
    * "Updates the views it declares".
-   * Refusals: `not_granted`, `not_found`, `call_ended`.
+   * Refusals: `wrong_context`, `not_granted`, `not_found`, `call_ended`.
    */
   get<T = unknown>(viewId: string, path?: string): Promise<T>;
 }
@@ -2454,9 +2573,9 @@ export interface PluginThreadOperations {
    * Limits: textChars 30,000.
    * Install review, when the manifest grants `threads:post`: "Posts messages
    * into Threads".
-   * Refusals: `not_granted`, `bad_input`, `too_large`, `thread_not_found`,
-   * `read_only`, `thread_archived`, `unavailable`, `failed`, `call_ended`,
-   * `not_found`.
+   * Refusals: `wrong_context`, `not_granted`, `bad_input`, `too_large`,
+   * `thread_not_found`, `read_only`, `thread_archived`, `unavailable`,
+   * `failed`, `call_ended`, `not_found`.
    *
    * @param text At most 30,000 characters.
    */
@@ -2533,7 +2652,8 @@ export interface PluginTriggers {
    * Triggers, so read it when it is needed.
    * Every install may do this, so the install review does not list it: "Reads
    * the URLs dx made for its triggers".
-   * Refusals: `not_granted`, `not_found`, `unavailable`, `call_ended`.
+   * Refusals: `wrong_context`, `not_granted`, `not_found`, `unavailable`,
+   * `call_ended`.
    */
   url(name: string): Promise<string>;
 }
@@ -2552,8 +2672,8 @@ export interface PluginNotifications {
    * about Threads, and may ask them to acknowledge an alert by phone, push,
    * email, or in dx: your workspace's members for a workspace install, you for
    * your own".
-   * Refusals: `not_granted`, `bad_input`, `too_large`, `thread_not_found`,
-   * `conflict`, `failed`, `call_ended`, `not_found`.
+   * Refusals: `wrong_context`, `not_granted`, `bad_input`, `too_large`,
+   * `thread_not_found`, `conflict`, `failed`, `call_ended`, `not_found`.
    */
   send?(options: {
     /** At most 128 characters. */
@@ -2595,7 +2715,8 @@ export interface PluginNotifications {
    * plugin provides; once each.
    * Every install may do this, so the install review does not list it:
    * "Reports how each delivery on its channel ended".
-   * Refusals: `not_granted`, `bad_input`, `call_ended`, `not_found`.
+   * Refusals: `wrong_context`, `not_granted`, `bad_input`, `call_ended`,
+   * `not_found`.
    */
   outcome?(options: {
     readonly deliveryId: string;
@@ -2611,7 +2732,8 @@ export interface PluginNotifications {
    * answer.
    * Every install may do this, so the install review does not list it:
    * "Reports how each delivery on its channel ended".
-   * Refusals: `not_granted`, `bad_input`, `call_ended`, `not_found`.
+   * Refusals: `wrong_context`, `not_granted`, `bad_input`, `call_ended`,
+   * `not_found`.
    */
   respond?(options: {
     readonly deliveryId: string;
@@ -2636,7 +2758,8 @@ export interface PluginAsks {
    * about Threads, and may ask them to acknowledge an alert by phone, push,
    * email, or in dx: your workspace's members for a workspace install, you for
    * your own".
-   * Refusals: `not_granted`, `bad_input`, `call_ended`, `not_found`.
+   * Refusals: `wrong_context`, `not_granted`, `bad_input`, `call_ended`,
+   * `not_found`.
    *
    * @param id At most 128 characters.
    */
@@ -2649,7 +2772,8 @@ export interface PluginAsks {
    * about Threads, and may ask them to acknowledge an alert by phone, push,
    * email, or in dx: your workspace's members for a workspace install, you for
    * your own".
-   * Refusals: `not_granted`, `bad_input`, `call_ended`, `not_found`.
+   * Refusals: `wrong_context`, `not_granted`, `bad_input`, `call_ended`,
+   * `not_found`.
    *
    * @param id At most 128 characters.
    */
@@ -2669,7 +2793,8 @@ export interface PluginAsks {
    * about Threads, and may ask them to acknowledge an alert by phone, push,
    * email, or in dx: your workspace's members for a workspace install, you for
    * your own".
-   * Refusals: `not_granted`, `bad_input`, `call_ended`, `not_found`.
+   * Refusals: `wrong_context`, `not_granted`, `bad_input`, `call_ended`,
+   * `not_found`.
    *
    * @param id At most 128 characters.
    */
@@ -2691,7 +2816,8 @@ export interface PluginAsks {
    * about Threads, and may ask them to acknowledge an alert by phone, push,
    * email, or in dx: your workspace's members for a workspace install, you for
    * your own".
-   * Refusals: `not_granted`, `bad_input`, `call_ended`, `not_found`.
+   * Refusals: `wrong_context`, `not_granted`, `bad_input`, `call_ended`,
+   * `not_found`.
    *
    * @param id At most 128 characters.
    */
@@ -2725,7 +2851,8 @@ export interface PluginAccounts {
    * Limits: linkMinutes 15.
    * Every install may do this, so the install review does not list it: "Links
    * the accounts people connect on its channel".
-   * Refusals: `not_granted`, `bad_input`, `call_ended`, `not_found`.
+   * Refusals: `wrong_context`, `not_granted`, `bad_input`, `call_ended`,
+   * `not_found`.
    */
   complete(options: {
     /** From `account.link`, as dx gave it. */

@@ -57,6 +57,9 @@ export class ExecutionWorkspaces extends Context.Service<
     > = executionProvidersFor(bindings, platform),
   ): Layer.Layer<ExecutionWorkspaces> => {
     let activationSourceControl: SourceControlShape | undefined;
+    // Built once with the service: activation admits Orb starts with it, and
+    // callers read it as `orbBilling`.
+    const orbBilling = registeredOrbBilling(bindings);
     return Layer.succeed(
       ExecutionWorkspaces,
       ExecutionWorkspaces.of(
@@ -64,7 +67,7 @@ export class ExecutionWorkspaces extends Context.Service<
           bindings,
           providers,
           makeExecutionActivation(
-            { orbBilling: registeredOrbBilling(bindings) },
+            { orbBilling },
             {
               bindings,
               waitUntil: platform.waitUntil,
@@ -82,6 +85,8 @@ export class ExecutionWorkspaces extends Context.Service<
           undefined,
           (providerId) =>
             orbProviderConnectorsFor(bindings)[providerId] !== undefined,
+          undefined,
+          orbBilling,
         ),
       ),
     );

@@ -168,7 +168,7 @@ overrides:
   '@earendil-works/pi-ai': 1.1.0
   '@earendil-works/pi-agent-core': 1.1.0
   '@earendil-works/pi-telemetry': 1.1.0
-  '@flue/runtime': file:third-party/flue/runtime-32706d316130302ce76e58d587da5fa797a8feb2.tgz
+  '@flue/runtime': file:third-party/flue/runtime-398c4b780848b7f55938b7eddb689f62b9accadd.tgz
   '@hono/node-server@>=1 <2.1.6': 2.1.6
   '@modelcontextprotocol/client@>=2 <2.3.0': 2.3.0
   '@modelcontextprotocol/sdk@>=1 <1.32.0': 1.32.0
@@ -297,11 +297,11 @@ importers:
         specifier: 4.0.5
         version: 4.0.5(effect@4.0.5)
       '@flue/runtime':
-        specifier: file:../../third-party/flue/runtime-32706d316130302ce76e58d587da5fa797a8feb2.tgz
-        version: file:third-party/flue/runtime-32706d316130302ce76e58d587da5fa797a8feb2.tgz(@aws-sdk/credential-provider-node@3.972.87)(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.6))(@smithy/signature-v4@5.7.4)(supports-color@10.2.2)(typescript@7.0.2)(undici@7.30.1)(ws@8.23.0)(zod@4.6.6)
+        specifier: file:../../third-party/flue/runtime-398c4b780848b7f55938b7eddb689f62b9accadd.tgz
+        version: file:third-party/flue/runtime-398c4b780848b7f55938b7eddb689f62b9accadd.tgz(@aws-sdk/credential-provider-node@3.972.87)(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.6))(@smithy/signature-v4@5.7.4)(supports-color@10.2.2)(typescript@7.0.2)(undici@7.30.1)(ws@8.23.0)(zod@4.6.6)
       '@flue/sdk':
-        specifier: file:../../third-party/flue/sdk-32706d316130302ce76e58d587da5fa797a8feb2.tgz
-        version: file:third-party/flue/sdk-32706d316130302ce76e58d587da5fa797a8feb2.tgz
+        specifier: file:../../third-party/flue/sdk-398c4b780848b7f55938b7eddb689f62b9accadd.tgz
+        version: file:third-party/flue/sdk-398c4b780848b7f55938b7eddb689f62b9accadd.tgz
       '@jitl/quickjs-wasmfile-release-sync':
         specifier: 0.32.0
         version: 0.32.0
@@ -388,8 +388,8 @@ importers:
         specifier: 1.1.0
         version: 1.1.0(@aws-sdk/credential-provider-node@3.972.87)(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.6))(@smithy/signature-v4@5.7.4)(supports-color@10.2.2)(undici@7.30.1)(ws@8.23.0)(zod@4.6.6)
       '@flue/vite':
-        specifier: file:../../third-party/flue/vite-32706d316130302ce76e58d587da5fa797a8feb2.tgz
-        version: file:third-party/flue/vite-32706d316130302ce76e58d587da5fa797a8feb2.tgz(@aws-sdk/credential-provider-node@3.972.87)(@babel/core@8.0.1)(@babel/runtime@7.29.7)(@cloudflare/workers-types@5.20260820.1)(@modelcontextprotocol/client@2.3.0)(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.6))(@modelcontextprotocol/server@2.3.0)(@smithy/signature-v4@5.7.4)(hono@4.13.16)(react@19.2.8)(rolldown@1.3.3)(supports-color@10.2.2)(typescript@7.0.2)(undici@7.30.1)(vite@8.2.4(@types/node@26.2.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.12)(yaml@2.9.0))(ws@8.23.0)(zod@4.6.6)
+        specifier: file:../../third-party/flue/vite-398c4b780848b7f55938b7eddb689f62b9accadd.tgz
+        version: file:third-party/flue/vite-398c4b780848b7f55938b7eddb689f62b9accadd.tgz(@aws-sdk/credential-provider-node@3.972.87)(@babel/core@8.0.1)(@babel/runtime@7.29.7)(@cloudflare/workers-types@5.20260820.1)(@modelcontextprotocol/client@2.3.0)(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.6))(@modelcontextprotocol/server@2.3.0)(@smithy/signature-v4@5.7.4)(hono@4.13.16)(react@19.2.8)(rolldown@1.3.3)(supports-color@10.2.2)(typescript@7.0.2)(undici@7.30.1)(vite@8.2.4(@types/node@26.2.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.12)(yaml@2.9.0))(ws@8.23.0)(zod@4.6.6)
       '@msw/cloudflare':
         specifier: ^0.0.1
         version: 0.0.1(msw@2.15.0(@types/node@26.2.0)(typescript@7.0.2))
@@ -479,11 +479,11 @@ importers:
         specifier: 0.18.1
         version: 0.18.1(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
       '@flue/react':
-        specifier: file:../../third-party/flue/react-32706d316130302ce76e58d587da5fa797a8feb2.tgz
-        version: file:third-party/flue/react-32706d316130302ce76e58d587da5fa797a8feb2.tgz(@flue/sdk@file:third-party/flue/sdk-32706d316130302ce76e58d587da5fa797a8feb2.tgz)(react@19.2.8)
+        specifier: file:../../third-party/flue/react-398c4b780848b7f55938b7eddb689f62b9accadd.tgz
+        version: file:third-party/flue/react-398c4b780848b7f55938b7eddb689f62b9accadd.tgz(@flue/sdk@file:third-party/flue/sdk-398c4b780848b7f55938b7eddb689f62b9accadd.tgz)(react@19.2.8)
       '@flue/sdk':
-        specifier: file:../../third-party/flue/sdk-32706d316130302ce76e58d587da5fa797a8feb2.tgz
-        version: file:third-party/flue/sdk-32706d316130302ce76e58d587da5fa797a8feb2.tgz
+        specifier: file:../../third-party/flue/sdk-398c4b780848b7f55938b7eddb689f62b9accadd.tgz
+        version: file:third-party/flue/sdk-398c4b780848b7f55938b7eddb689f62b9accadd.tgz
       '@fontsource/dm-mono':
         specifier: 5.3.0
         version: 5.3.0
@@ -705,11 +705,11 @@ importers:
         specifier: workspace:^
         version: link:../packages/transcript
       '@flue/runtime':
-        specifier: file:../third-party/flue/runtime-32706d316130302ce76e58d587da5fa797a8feb2.tgz
-        version: file:third-party/flue/runtime-32706d316130302ce76e58d587da5fa797a8feb2.tgz(@aws-sdk/credential-provider-node@3.972.87)(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.6))(@smithy/signature-v4@5.7.4)(supports-color@10.2.2)(typescript@7.0.2)(undici@7.30.1)(ws@8.23.0)(zod@4.6.6)
+        specifier: file:../third-party/flue/runtime-398c4b780848b7f55938b7eddb689f62b9accadd.tgz
+        version: file:third-party/flue/runtime-398c4b780848b7f55938b7eddb689f62b9accadd.tgz(@aws-sdk/credential-provider-node@3.972.87)(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.6))(@smithy/signature-v4@5.7.4)(supports-color@10.2.2)(typescript@7.0.2)(undici@7.30.1)(ws@8.23.0)(zod@4.6.6)
       '@flue/sdk':
-        specifier: file:../third-party/flue/sdk-32706d316130302ce76e58d587da5fa797a8feb2.tgz
-        version: file:third-party/flue/sdk-32706d316130302ce76e58d587da5fa797a8feb2.tgz
+        specifier: file:../third-party/flue/sdk-398c4b780848b7f55938b7eddb689f62b9accadd.tgz
+        version: file:third-party/flue/sdk-398c4b780848b7f55938b7eddb689f62b9accadd.tgz
       e2b:
         specifier: 2.44.0
         version: 2.44.0
@@ -739,8 +739,8 @@ importers:
         specifier: 1.1.0
         version: 1.1.0(@aws-sdk/credential-provider-node@3.972.87)(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.6))(@smithy/signature-v4@5.7.4)(supports-color@10.2.2)(undici@7.30.1)(ws@8.23.0)(zod@4.6.6)
       '@flue/vite':
-        specifier: file:../third-party/flue/vite-32706d316130302ce76e58d587da5fa797a8feb2.tgz
-        version: file:third-party/flue/vite-32706d316130302ce76e58d587da5fa797a8feb2.tgz(@aws-sdk/credential-provider-node@3.972.87)(@babel/core@8.0.1)(@babel/runtime@7.29.7)(@cloudflare/workers-types@5.20260820.1)(@modelcontextprotocol/client@2.3.0)(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.6))(@modelcontextprotocol/server@2.3.0)(@smithy/signature-v4@5.7.4)(hono@4.13.16)(react@19.2.8)(rolldown@1.3.3)(supports-color@10.2.2)(typescript@7.0.2)(undici@7.30.1)(vite@8.2.4(@types/node@26.2.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.12)(yaml@2.9.0))(ws@8.23.0)(zod@4.6.6)
+        specifier: file:../third-party/flue/vite-398c4b780848b7f55938b7eddb689f62b9accadd.tgz
+        version: file:third-party/flue/vite-398c4b780848b7f55938b7eddb689f62b9accadd.tgz(@aws-sdk/credential-provider-node@3.972.87)(@babel/core@8.0.1)(@babel/runtime@7.29.7)(@cloudflare/workers-types@5.20260820.1)(@modelcontextprotocol/client@2.3.0)(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.6))(@modelcontextprotocol/server@2.3.0)(@smithy/signature-v4@5.7.4)(hono@4.13.16)(react@19.2.8)(rolldown@1.3.3)(supports-color@10.2.2)(typescript@7.0.2)(undici@7.30.1)(vite@8.2.4(@types/node@26.2.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.12)(yaml@2.9.0))(ws@8.23.0)(zod@4.6.6)
       '@types/ws':
         specifier: 8.18.1
         version: 8.18.1
@@ -781,8 +781,8 @@ importers:
         specifier: workspace:^
         version: link:../transcript
       '@flue/sdk':
-        specifier: file:../../third-party/flue/sdk-32706d316130302ce76e58d587da5fa797a8feb2.tgz
-        version: file:third-party/flue/sdk-32706d316130302ce76e58d587da5fa797a8feb2.tgz
+        specifier: file:../../third-party/flue/sdk-398c4b780848b7f55938b7eddb689f62b9accadd.tgz
+        version: file:third-party/flue/sdk-398c4b780848b7f55938b7eddb689f62b9accadd.tgz
       effect:
         specifier: 4.0.5
         version: 4.0.5
@@ -819,8 +819,8 @@ importers:
         specifier: workspace:^
         version: link:../domain
       '@flue/sdk':
-        specifier: file:../../third-party/flue/sdk-32706d316130302ce76e58d587da5fa797a8feb2.tgz
-        version: file:third-party/flue/sdk-32706d316130302ce76e58d587da5fa797a8feb2.tgz
+        specifier: file:../../third-party/flue/sdk-398c4b780848b7f55938b7eddb689f62b9accadd.tgz
+        version: file:third-party/flue/sdk-398c4b780848b7f55938b7eddb689f62b9accadd.tgz
 
 packages:
 
@@ -2428,24 +2428,24 @@ packages:
   '@floating-ui/utils@0.2.12':
     resolution: {integrity: sha512-HpCo8tmWzLVad5s2d19EhAz5zqrrQ6s69qd6moPMQvkOuSwDT1YgRfWSVuc4ennqrgv3OHppiOGMQ7oC13yIww==}
 
-  '@flue/react@file:third-party/flue/react-32706d316130302ce76e58d587da5fa797a8feb2.tgz':
-    resolution: {integrity: sha512-wgi0x1EOtpoim8PCbGLBnsFL9mFJlDxNOzb95sISHlkWp6zF3Jj1+rU25bERWeJjKx26iAL+j5kwYmnHnOjxxQ==, tarball: file:third-party/flue/react-32706d316130302ce76e58d587da5fa797a8feb2.tgz}
+  '@flue/react@file:third-party/flue/react-398c4b780848b7f55938b7eddb689f62b9accadd.tgz':
+    resolution: {integrity: sha512-Cb3u17Om6UsDAgN9fAgUNdOJfcGzHF4yWmku6yes5n7YEzI9yG6GSWU/4qvT6XFCl4Ew+TTZbpG/ydCUqv8PIg==, tarball: file:third-party/flue/react-398c4b780848b7f55938b7eddb689f62b9accadd.tgz}
     version: 2.3.0
     peerDependencies:
       '@flue/sdk': 2.3.0
       react: '>=18'
 
-  '@flue/runtime@file:third-party/flue/runtime-32706d316130302ce76e58d587da5fa797a8feb2.tgz':
-    resolution: {integrity: sha512-vVcg5PWV6GnEPNedzcWg7FerK1bZ1JXsIN7yyO5sEkyj344uNC4E4uj8SGA9HMOLhCzfH55ENT0a+MleRpd6Yg==, tarball: file:third-party/flue/runtime-32706d316130302ce76e58d587da5fa797a8feb2.tgz}
+  '@flue/runtime@file:third-party/flue/runtime-398c4b780848b7f55938b7eddb689f62b9accadd.tgz':
+    resolution: {integrity: sha512-iV/ly1p0SHruNEh+VgsWRRRI6kFehHKTzETbkuVVwCFU4a3FBEOI2BxzlMgB0cty+dDopdCCh+CZlpfrCRlSoA==, tarball: file:third-party/flue/runtime-398c4b780848b7f55938b7eddb689f62b9accadd.tgz}
     version: 2.3.0
     engines: {node: '>=22.19.0'}
 
-  '@flue/sdk@file:third-party/flue/sdk-32706d316130302ce76e58d587da5fa797a8feb2.tgz':
-    resolution: {integrity: sha512-6y+PBDIZ5bBFqur6XM/88K2tTiJeQDSPoG2DeMcAnmcIigkcVYxliAJt7OxrCqQQ2ObIxtuzFLLoyxYJjI7fTA==, tarball: file:third-party/flue/sdk-32706d316130302ce76e58d587da5fa797a8feb2.tgz}
+  '@flue/sdk@file:third-party/flue/sdk-398c4b780848b7f55938b7eddb689f62b9accadd.tgz':
+    resolution: {integrity: sha512-kI3P/C0ZTAAdIoIyp98AlfDcEvfXRg3v8/X7iUWR9iebtyMNibFy0B2ii4orfE19TKwmi7RZfZ760iSUGlNs4Q==, tarball: file:third-party/flue/sdk-398c4b780848b7f55938b7eddb689f62b9accadd.tgz}
     version: 2.3.0
 
-  '@flue/vite@file:third-party/flue/vite-32706d316130302ce76e58d587da5fa797a8feb2.tgz':
-    resolution: {integrity: sha512-AsarPKgKXRJjq80R+KGg3e4hFF8Ve8acslzzlq6Dwn/79LVtca3aW8jplritbm8yKkdv4hnzn3a3N1kJIYkvtg==, tarball: file:third-party/flue/vite-32706d316130302ce76e58d587da5fa797a8feb2.tgz}
+  '@flue/vite@file:third-party/flue/vite-398c4b780848b7f55938b7eddb689f62b9accadd.tgz':
+    resolution: {integrity: sha512-AevSG3dItJHsMxxWBF+86xiLTT/wIqAE+Z1iD7HXZIUsLGobzl3CrAoTeB8FWVR118J+sNdtTq4lPPZof+pTyw==, tarball: file:third-party/flue/vite-398c4b780848b7f55938b7eddb689f62b9accadd.tgz}
     version: 2.3.0
     engines: {node: '>=22.19.0'}
     peerDependencies:
@@ -11567,12 +11567,12 @@ snapshots:
 
   '@floating-ui/utils@0.2.12': {}
 
-  '@flue/react@file:third-party/flue/react-32706d316130302ce76e58d587da5fa797a8feb2.tgz(@flue/sdk@file:third-party/flue/sdk-32706d316130302ce76e58d587da5fa797a8feb2.tgz)(react@19.2.8)':
+  '@flue/react@file:third-party/flue/react-398c4b780848b7f55938b7eddb689f62b9accadd.tgz(@flue/sdk@file:third-party/flue/sdk-398c4b780848b7f55938b7eddb689f62b9accadd.tgz)(react@19.2.8)':
     dependencies:
-      '@flue/sdk': file:third-party/flue/sdk-32706d316130302ce76e58d587da5fa797a8feb2.tgz
+      '@flue/sdk': file:third-party/flue/sdk-398c4b780848b7f55938b7eddb689f62b9accadd.tgz
       react: 19.2.8
 
-  '@flue/runtime@file:third-party/flue/runtime-32706d316130302ce76e58d587da5fa797a8feb2.tgz(@aws-sdk/credential-provider-node@3.972.87)(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.6))(@smithy/signature-v4@5.7.4)(supports-color@10.2.2)(typescript@7.0.2)(undici@7.30.1)(ws@8.23.0)(zod@4.6.6)':
+  '@flue/runtime@file:third-party/flue/runtime-398c4b780848b7f55938b7eddb689f62b9accadd.tgz(@aws-sdk/credential-provider-node@3.972.87)(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.6))(@smithy/signature-v4@5.7.4)(supports-color@10.2.2)(typescript@7.0.2)(undici@7.30.1)(ws@8.23.0)(zod@4.6.6)':
     dependencies:
       '@earendil-works/pi-agent-core': 1.1.0(@aws-sdk/credential-provider-node@3.972.87)(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.6))(@smithy/signature-v4@5.7.4)(supports-color@10.2.2)(undici@7.30.1)(ws@8.23.0)(zod@4.6.6)
       '@earendil-works/pi-ai': 1.1.0(@aws-sdk/credential-provider-node@3.972.87)(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.6))(@smithy/signature-v4@5.7.4)(supports-color@10.2.2)(undici@7.30.1)(ws@8.23.0)(zod@4.6.6)
@@ -11597,13 +11597,13 @@ snapshots:
       - ws
       - zod
 
-  '@flue/sdk@file:third-party/flue/sdk-32706d316130302ce76e58d587da5fa797a8feb2.tgz':
+  '@flue/sdk@file:third-party/flue/sdk-398c4b780848b7f55938b7eddb689f62b9accadd.tgz':
     dependencies:
       '@durable-streams/client': 0.2.6
 
-  '@flue/vite@file:third-party/flue/vite-32706d316130302ce76e58d587da5fa797a8feb2.tgz(@aws-sdk/credential-provider-node@3.972.87)(@babel/core@8.0.1)(@babel/runtime@7.29.7)(@cloudflare/workers-types@5.20260820.1)(@modelcontextprotocol/client@2.3.0)(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.6))(@modelcontextprotocol/server@2.3.0)(@smithy/signature-v4@5.7.4)(hono@4.13.16)(react@19.2.8)(rolldown@1.3.3)(supports-color@10.2.2)(typescript@7.0.2)(undici@7.30.1)(vite@8.2.4(@types/node@26.2.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.12)(yaml@2.9.0))(ws@8.23.0)(zod@4.6.6)':
+  '@flue/vite@file:third-party/flue/vite-398c4b780848b7f55938b7eddb689f62b9accadd.tgz(@aws-sdk/credential-provider-node@3.972.87)(@babel/core@8.0.1)(@babel/runtime@7.29.7)(@cloudflare/workers-types@5.20260820.1)(@modelcontextprotocol/client@2.3.0)(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.6))(@modelcontextprotocol/server@2.3.0)(@smithy/signature-v4@5.7.4)(hono@4.13.16)(react@19.2.8)(rolldown@1.3.3)(supports-color@10.2.2)(typescript@7.0.2)(undici@7.30.1)(vite@8.2.4(@types/node@26.2.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.12)(yaml@2.9.0))(ws@8.23.0)(zod@4.6.6)':
     dependencies:
-      '@flue/runtime': file:third-party/flue/runtime-32706d316130302ce76e58d587da5fa797a8feb2.tgz(@aws-sdk/credential-provider-node@3.972.87)(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.6))(@smithy/signature-v4@5.7.4)(supports-color@10.2.2)(typescript@7.0.2)(undici@7.30.1)(ws@8.23.0)(zod@4.6.6)
+      '@flue/runtime': file:third-party/flue/runtime-398c4b780848b7f55938b7eddb689f62b9accadd.tgz(@aws-sdk/credential-provider-node@3.972.87)(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.6))(@smithy/signature-v4@5.7.4)(supports-color@10.2.2)(typescript@7.0.2)(undici@7.30.1)(ws@8.23.0)(zod@4.6.6)
       '@hono/node-server': 2.1.6(hono@4.13.16)
       agents: 0.20.1(@babel/core@8.0.1)(@babel/runtime@7.29.7)(@cloudflare/workers-types@5.20260820.1)(@modelcontextprotocol/client@2.3.0)(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.6))(@modelcontextprotocol/server@2.3.0)(react@19.2.8)(rolldown@1.3.3)(vite@8.2.4(@types/node@26.2.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.12)(yaml@2.9.0))(zod@4.6.6)
       magic-string: 1.4.5

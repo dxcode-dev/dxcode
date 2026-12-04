@@ -2,6 +2,7 @@ import {
   MAX_PLUGIN_ARCHIVE_BYTES,
   MAX_PLUGIN_ARCHIVE_ENTRIES,
   PLUGIN_CALL_ID_MAX_CHARS,
+  pluginSecretSource,
   type ThreadId,
 } from "@dx/domain";
 import { getLogger } from "@logtape/logtape";
@@ -353,8 +354,12 @@ export const handlePluginDraftRequest = async (
         ? environment.success.values.map(({ name: variable }) => variable)
         : [],
     );
+    // A secret the install would hold itself has no install here: the
+    // draft reads none, and loads without it.
     const missing = code.permissions.secrets.filter(
-      (secret) => !names.has(secret),
+      (secret) =>
+        pluginSecretSource(code.permissions, secret) === undefined &&
+        !names.has(secret),
     );
     if (missing.length > 0)
       return refuse(

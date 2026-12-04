@@ -24,11 +24,13 @@
 // - contract-handles: Bindings, D1 handles, and members named …Sql in a
 //   contract a provider or plugin implements.
 // - service-built-outside-entry: services built from env (X.fromEnv, or
-//   X.layer of such a service) anywhere but where the Worker or a Durable
-//   Object starts.
+//   X.layer of such a service, or a function in BUILDER_FUNCTIONS) anywhere
+//   but where the Worker or a Durable Object starts.
 // - unread-plugin-limits: limits in PLUGIN_LIMITS that no code reads.
 // - plugin-limit-literals: numbers compared where plugin operations are
 //   bound.
+// - install-secret-reach: reads or writes of the secrets plugin installs
+//   hold themselves outside plugins/secrets/ and its two readers.
 //
 // The first six counts read apps/core/src; tool-name-literals also reads
 // packages/transcript/src and apps/web/src, which keep their own lists.
@@ -84,7 +86,7 @@ export const COUNTS = {
   "contract-handles":
     'References to Bindings, D1Database, or D1PreparedStatement, members whose name ends in Sql or is secret or schemaObjects, typeof env and typeof fetch, and parameters typed as a string-index record (Record<string, …>), in a contract a provider or plugin implements (CONTRACTS in this script, and every type passed to ContractTakesValues<…>, as a registry does) or any type it reaches in its own file or a relative import. A contract takes values: ids and plain data. Let the adapter build what it needs from handles it is given where the service is built, and replace an SQL fragment with a function that answers the question (wiki/architecture-direction.md, "An owner function takes values, not SQL text").',
   "service-built-outside-entry":
-    "Calls that build a service outside the entry points. A build is any call of fromEnv (X.fromEnv, X[\"fromEnv\"], a namespace's, import()'s, or one destructured or aliased), and X.layer or X.make on a service class (a static fromEnv, or Context.Service, Context.Tag, Effect.Service) outside its own file, or a layer or make imported from one. The entry points: a class cloudflare.ts exports, where only a field's initialiser or ??= builds once; its scheduled and email handlers; ENTRY_BUILDERS in this script; and a service's own static fromEnv, which composes the services it needs (fromEnv itself counts where it is called). A call to a top-level function (exported or local) that builds one counts at each caller. Build the service where the Worker or the Durable Object starts and hand it to the code that needs it (wiki/architecture-direction.md, decided 12-02: a module is handed what it needs through an Effect layer).",
+    "Calls that build a service outside the entry points. A build is any call of fromEnv (X.fromEnv, X[\"fromEnv\"], a namespace's, import()'s, or one destructured or aliased), a call of a function in BUILDER_FUNCTIONS (registeredOrbBilling, which builds the deployment's Orb billing policy from bindings) by its name or an alias, and X.layer or X.make on a service class (a static fromEnv, or Context.Service, Context.Tag, Effect.Service) outside its own file, or a layer or make imported from one. The entry points: a class cloudflare.ts exports, where only a field's initialiser or ??= builds once; its scheduled and email handlers; ENTRY_BUILDERS in this script; and a service's own static fromEnv, which composes the services it needs (fromEnv itself counts where it is called). A call to a top-level function (exported or local) that builds one counts at each caller. Build the service where the Worker or the Durable Object starts and hand it to the code that needs it (wiki/architecture-direction.md, decided 12-02: a module is handed what it needs through an Effect layer).",
   "unread-plugin-limits":
     "Limits in PLUGIN_LIMITS (packages/plugin-api/src/limits.ts) that no code in Core, packages/*/src, or the web app reads, listed as operation.limit. A limit nothing reads limits nothing, or is enforced by a number written elsewhere. Read it from the table: PLUGIN_OPERATIONS[op].limits.name, PLUGIN_LIMITS[op].name, or limit(op, name) in the runtime source.",
   "plugin-limit-literals":
@@ -101,6 +103,8 @@ export const COUNTS = {
     "Files outside the Worker's entry (app.ts, cloudflare.ts) that read env from cloudflare:workers: a named env import, or env on a namespace import. A module that reads the platform's env at load is state an installation on another platform cannot hand it. Take what the code needs as a parameter, or a service built where the Worker or a Durable Object starts.",
   "worker-platform-imports":
     "Files outside the Worker's entry (app.ts, cloudflare.ts) that import a platform value from cloudflare:workers other than env (counted by worker-env-imports) and the classes an entry point extends (DurableObject, WorkerEntrypoint, WorkflowEntrypoint): such as waitUntil, RpcTarget, or the module as a namespace. A module that holds the platform's handle cannot run where another platform hands it in. Take it as a parameter from the entry point that starts the work.",
+  "install-secret-reach":
+    "Reaches into the secrets plugin installs hold themselves outside plugins/secrets/install-secrets.ts: text naming plugin_install_secret (reads included), or an import or use of readInstallSecret (under any alias) outside the plugin host's secrets.get (plugins/worker-host/host.ts) and a plugin service's environment (plugins/services/secrets.ts). Such a secret never reaches a Thread's commands or any other reader (wiki/hosted-slack-one-click.md, question 3). Call plugins/secrets/install-secrets.ts, and add a reader to INSTALL_SECRET_READERS only with review.",
   "source-control-thread-reads":
     "Reads of the threads table (FROM or JOIN threads, in a string or template) in source-control/. Source control answers questions about repositories and connections and is handed the Thread's ids and owner; dx picks the Thread (#2947 moved openingThread to automations/). Take the value as a parameter instead of reading threads.",
   "tool-name-literals":
@@ -174,14 +178,56 @@ export const CONTRACTS = {
 const ZERO_COUNTS = [
   "contract-handles",
   "inner-app-services",
+  "install-secret-reach",
   "owned-table-writes",
   // 0 since #3042: source control is handed a branded SourceThreadRead.
   "source-control-thread-reads",
 ];
+/** The one module that holds install secrets. */
+const INSTALL_SECRETS_MODULE = "plugins/secrets/install-secrets.ts";
+/** The only files that read an install secret's value, besides its module. */
+const INSTALL_SECRET_READERS = [
+  "plugins/worker-host/host.ts",
+  "plugins/services/secrets.ts",
+];
+/** Counts text naming plugin_install_secret and uses of readInstallSecret. */
+const installSecretReach = (ast, sourcePath) => {
+  // The module itself, by name: a new file beside it is a new reader.
+  if (sourcePath === INSTALL_SECRETS_MODULE) return 0;
+  let count = 0;
+  const reader = !INSTALL_SECRET_READERS.includes(sourcePath);
+  traverse(ast, {
+    StringLiteral(node) {
+      if (node.node.value.includes("plugin_install_secret")) count += 1;
+      // A computed property, such as module["readInstallSecret"].
+      else if (reader && node.node.value === "readInstallSecret") count += 1;
+    },
+    TemplateElement(node) {
+      if (node.node.value.raw.includes("plugin_install_secret")) count += 1;
+    },
+    // An import counts by the name it imports, so an alias counts too.
+    ImportSpecifier(node) {
+      const imported = node.node.imported;
+      if (reader && (imported.name ?? imported.value) === "readInstallSecret")
+        count += 1;
+    },
+    Identifier(node) {
+      if (
+        reader &&
+        node.node.name === "readInstallSecret" &&
+        !node.parentPath?.isImportSpecifier()
+      )
+        count += 1;
+    },
+  });
+  return count;
+};
 /** Tables one folder below the top level writes, and the folder. */
 const TABLE_OWNERS = {
   plugin_event: "plugins/events",
   plugin_event_delivery: "plugins/events",
+  // Secrets an install holds itself; every other folder calls its functions.
+  plugin_install_secret: "plugins/secrets",
 };
 /**
  * Members a contract may not have: a Worker secret's name, and the names of
@@ -257,6 +303,13 @@ export const ENTRY_BUILDERS = {
   // call so the host never does (architecture direction, Progress and drift).
   "plugins/worker-host/worker-calls.ts": ["withHost"],
 };
+/**
+ * Functions that build a service from bindings without being a fromEnv: a
+ * call of one counts like X.fromEnv(…). registeredOrbBilling builds the
+ * deployment's Orb billing policy (execution/orb-billing-registration.ts);
+ * ExecutionWorkspaces.fromEnv builds it once and hands it out.
+ */
+const BUILDER_FUNCTIONS = new Set(["registeredOrbBilling"]);
 /** The Worker's entry: what it exports is where a service may be built. */
 const WORKER_ENTRY = "cloudflare.ts";
 /** Where limit-text-literals looks: the operation table and the hooks. */
@@ -917,8 +970,8 @@ const BRAND_OWNERS = [
   },
   {
     type: "InstallManager",
-    owner: "settings/plugins/bundles/",
-    why: "proof the caller may change a plugin install, which only the plugin settings authorization builds, so a route cannot pass true to run a manager-only hook such as conversation.places (#3063)",
+    owner: "settings/plugins/bundles/access.ts",
+    why: "proof the caller may change a plugin install, which only the plugin settings authorization (settings/plugins/bundles/access.ts) builds as it decides canMutate, so no route, not even one beside it, can turn a flag into one to run a manager-only hook such as conversation.places (#3063)",
   },
 ];
 
@@ -1803,6 +1856,7 @@ const servicesBuiltOutsideEntries = (files, sourceRoot) => {
             imported.set(specifier.local.name, `${target}#${name}`);
             if (
               name === "fromEnv" ||
+              BUILDER_FUNCTIONS.has(name) ||
               (["layer", "make"].includes(name) && serviceFiles.has(target))
             )
               builderNames.add(specifier.local.name);
@@ -1823,9 +1877,12 @@ const servicesBuiltOutsideEntries = (files, sourceRoot) => {
       },
     });
     const isBuild = (callee) => {
-      if (callee.type === "Identifier") return builderNames.has(callee.name);
+      if (callee.type === "Identifier")
+        return (
+          builderNames.has(callee.name) || BUILDER_FUNCTIONS.has(callee.name)
+        );
       const name = memberName(callee);
-      if (name === "fromEnv") return true;
+      if (name === "fromEnv" || BUILDER_FUNCTIONS.has(name)) return true;
       if (name !== "layer" && name !== "make") return false;
       const service = serviceOf(callee.object);
       return (
@@ -2280,6 +2337,7 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
       if (value > 0) counts[key][path] = value;
     };
     record("route-calls", routeCalls(ast, absolutePath));
+    record("install-secret-reach", installSecretReach(ast, sourcePath));
     if (INNER_APPS_WITHOUT_ROUTES[sourcePath] === undefined)
       record("inner-app-services", innerAppWithoutServices(ast));
     record(
