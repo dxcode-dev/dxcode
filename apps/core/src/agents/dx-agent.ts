@@ -545,10 +545,10 @@ const dxTools = (
    */
   agentKeeps: (name: string) => boolean = () => true,
   /**
-   * In a Space, everyone whose message this response has read
+   * Everyone whose message this response has read
    * (`useResponseRequesters`): the owner's authority needs all of them.
    */
-  responseRequesters?: ReadonlyArray<UserId | undefined>,
+  responseRequesters: ReadonlyArray<UserId | undefined> = [requesterUserId],
 ): ToolDefinition[] => {
   const tools: ToolDefinition[] = [];
   const space = promptData?.space !== undefined;
@@ -590,7 +590,7 @@ const dxTools = (
     threadId,
     agentThreadToolsContext,
     promptData?.plugins?.submissionId,
-    requesterUserId,
+    responseRequesters,
   ))
     tools.push(withToolFailureMessage(tool));
   // list_bug_reports and read_bug_report: only for the deployment's report
@@ -612,7 +612,7 @@ const dxTools = (
         createManageDxTool(
           threadId,
           agentThreadToolsContext,
-          requesterUserId,
+          responseRequesters,
           promptData?.plugins?.submissionId,
         ),
       ),
@@ -1215,6 +1215,16 @@ export function DxAgent(props: AgentProps) {
     dxResponseStartedAt: new Date().toISOString(),
   }));
   const requesterUserId = currentRequester();
+  // Every author this response read: manage_dx, the automation tools, and
+  // the Space tools act as the owner only when all of them are the owner.
+  // The local model preview mounts no tools, so it records none.
+  const responseRequesters =
+    agentRuntimeComposition.capabilities === "workspace"
+      ? useResponseRequesters(
+          promptData?.plugins?.submissionId,
+          requesterUserId,
+        )
+      : [requesterUserId];
   const skills = initialData?.skills ?? [];
   const space = promptData?.space;
   if (
@@ -1230,10 +1240,6 @@ export function DxAgent(props: AgentProps) {
     // repository.
     if (space === undefined) throw new Error("This Space is unavailable.");
     const onOrb = promptData?.orbFree !== true;
-    const responseRequesters = useResponseRequesters(
-      promptData?.plugins?.submissionId,
-      requesterUserId,
-    );
     const profile = spaceAgentProfile({
       space,
       instructions: settingsInstructionsPrompt(
@@ -1370,7 +1376,14 @@ export function DxAgent(props: AgentProps) {
       for (const tool of claudeCodeDxTools(
         props.id,
         keep([
-          ...dxTools(props.id, promptData, ["search"], requesterUserId),
+          ...dxTools(
+            props.id,
+            promptData,
+            ["search"],
+            requesterUserId,
+            undefined,
+            responseRequesters,
+          ),
           claudeViewMedia,
         ]),
       ))
@@ -1429,6 +1442,7 @@ export function DxAgent(props: AgentProps) {
         [],
         requesterUserId,
         (name) => keep([{ name }]).length > 0,
+        responseRequesters,
       ),
     ))
       useTool(tool);

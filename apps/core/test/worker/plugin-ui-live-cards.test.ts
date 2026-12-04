@@ -234,7 +234,7 @@ const manageDx = (
           SourceControl.fromEnv({ ...bindings, DB: env.DB }),
         ),
       }) as never,
-    who.userId,
+    [who.userId],
   );
   return tool
     .run({

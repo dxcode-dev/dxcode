@@ -216,13 +216,23 @@ const bindings: Bindings = createTestBindings({
 /** As the agent's Durable Object builds it where it starts. */
 const sourceControl = sourceControlOf(SourceControl.fromEnv(bindings));
 
-const tools = (threadId: string, requester?: UserId) =>
+/**
+ * Who the response read: one person, or every author of a response another
+ * message joined (`useResponseRequesters`); none for an automation.
+ */
+type Requesters = UserId | ReadonlyArray<UserId | undefined>;
+
+const tools = (threadId: string, requester?: Requesters) =>
   Object.fromEntries(
     createAutomationTools(
       threadId,
       () => ({ db: env.DB, bindings, sourceControl }),
       "sub_turn",
-      requester,
+      requester === undefined
+        ? []
+        : typeof requester === "string"
+          ? [requester]
+          : requester,
     ).map((tool) => [tool.name, tool]),
   );
 
@@ -231,7 +241,7 @@ const call = async (
   name: string,
   data: Record<string, unknown>,
   toolCallId = crypto.randomUUID(),
-  requester?: UserId,
+  requester?: Requesters,
 ) =>
   (
     (await (
@@ -543,6 +553,38 @@ describe("schedules", () => {
     await sweepAutomations(bindings, at("2099-03-01T00:00:00Z"));
     expect(delivered.messages).toHaveLength(2);
     expect(delivered.messages[1]?.threadId).toBe(main.id);
+  });
+
+  it("records the member, not the owner, when the owner's message joins the member's request (#3040)", async () => {
+    await shareMainWithMember();
+    // The member asks for a schedule; the owner's "thanks" joins the same
+    // response, so the newest message is the owner's.
+    await call(
+      main.id,
+      "set_schedule",
+      {
+        title: "Hourly",
+        prompt: "Look at the queue.",
+        schedule: "DTSTART:20990101T000000Z\nRRULE:FREQ=HOURLY",
+        schedule_label: "Hourly",
+      },
+      undefined,
+      [member, owner],
+    );
+    await sweepAutomations(bindings, at("2099-01-01T00:00:00Z"));
+    expect(delivered.messages).toHaveLength(1);
+
+    // It is still the member's: it stops once their access ends.
+    await endContribute();
+    await sweepAutomations(bindings, at("2099-01-01T01:00:00Z"));
+    expect(delivered.messages).toHaveLength(1);
+    expect(await call(main.id, "get_schedule", {})).toMatchObject({
+      status: "paused",
+      lastRun: {
+        status: "skipped",
+        detail: expect.stringMatching(/no longer has Contribute access/),
+      },
+    });
   });
 
   it("refuses another owner's Thread and polling-speed rules", async () => {

@@ -44,7 +44,7 @@ const factoryToolNames = (): string[] =>
     ...createAutomationTools("thr_catalog", unused),
     ...createBugReportTools("thr_catalog", unused),
     ...createMailTools("thr_catalog", unused),
-    createManageDxTool("thr_catalog", unused, undefined),
+    createManageDxTool("thr_catalog", unused, []),
     createSkillFileTool("thr_catalog", unused, []),
     ...createWebTools(["web.search", "web.read"], unused),
     // tool_search is built only beside an MCP connection.

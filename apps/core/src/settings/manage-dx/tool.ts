@@ -436,8 +436,8 @@ interface RunContext {
   };
   readonly signal?: AbortSignal;
   /**
-   * The owner's own message started this turn. Otherwise every change
-   * waits on their card, which `askedIn` explains.
+   * Every message this response read is the owner's own. Otherwise every
+   * change waits on their card, which `askedIn` explains.
    */
   readonly ownerTurn: boolean;
   /** dx's line on a card raised in a turn the owner did not start. */
@@ -2636,7 +2636,12 @@ const requireSourceControl = (context: ThreadToolsContext) => {
 export const createManageDxTool = (
   threadId: string,
   getContext: () => ThreadToolsContext,
-  requesterUserId: UserId | undefined,
+  /**
+   * Everyone whose message this response has read, the waking one and each
+   * that joined it (`useResponseRequesters`); undefined for a message no
+   * person wrote.
+   */
+  responseRequesters: ReadonlyArray<UserId | undefined>,
   submissionId?: string,
 ): ToolDefinition =>
   defineTool({
@@ -2647,9 +2652,17 @@ export const createManageDxTool = (
       const { db, bindings } = getContext();
       const loaded = await loadRunContext(db, threadId);
       // Any turn reads; a turn the owner did not start changes nothing
-      // without their card (`confirm`).
+      // without their card (`confirm`). Every message the response read
+      // must be the owner's: a member's request stays theirs when the
+      // owner's message joins the same response.
       const ownerTurn =
-        requesterUserId !== undefined && requesterUserId === loaded.owner;
+        responseRequesters.length > 0 &&
+        responseRequesters.every((id) => id === loaded.owner);
+      // The card names a teammate who asked before an automation.
+      const requesterUserId =
+        responseRequesters.find(
+          (id) => id !== undefined && id !== loaded.owner,
+        ) ?? responseRequesters.find((id) => id !== loaded.owner);
       if (!ownerTurn)
         logger.info("manage_dx ran in a turn the owner did not start.", {
           event: "manage_dx_other_turn",

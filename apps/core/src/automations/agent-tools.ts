@@ -106,11 +106,15 @@ export const createAutomationTools = (
   callingThreadId: string,
   getContext: () => ThreadToolsContext,
   submissionId?: string,
-  /** The person whose message this turn answers, if one did. */
-  requesterUserId?: UserId,
+  /**
+   * Everyone whose message this response has read, the waking one and each
+   * that joined it (`useResponseRequesters`); undefined for a message no
+   * person wrote.
+   */
+  responseRequesters: ReadonlyArray<UserId | undefined> = [],
 ): ToolDefinition[] => {
   const creator = (owner: CallingThread) =>
-    automationCreator(owner.ownerUserId, requesterUserId);
+    automationCreator(owner.ownerUserId, responseRequesters);
 
   const withOwner = async <T>(
     use: (context: ThreadToolsContext, owner: CallingThread) => Promise<T>,

@@ -19,6 +19,10 @@ const hooks = vi.hoisted(() => ({
     value,
     vi.fn(),
   ]),
+  // Outside a delivery, as in tooling: no requester.
+  useDelivery: vi.fn((): unknown => {
+    throw new Error("No delivery.");
+  }),
   useMcpConnection: vi.fn(),
   useModel: vi.fn(),
   useResponseStart: vi.fn(),
@@ -303,7 +307,7 @@ describe("DxAgent", () => {
       "thr_existing",
       pluginHost.agentThreadToolsContext,
       "sub_1",
-      undefined,
+      [undefined],
     );
     expect(
       hooks.useTool.mock.calls.map(([tool]) => (tool as { name: string }).name),
@@ -536,6 +540,36 @@ describe("DxAgent", () => {
       await DxAgent.resolvePromptData?.(undefined, context("thr_preview"));
       expect(runtime.execution.createSandbox).not.toHaveBeenCalled();
     });
+  });
+
+  it("hands manage_dx and the automation tools every author the response read, not only the newest (#3040)", () => {
+    const owner = "usr_owner";
+    const member = "usr_member";
+    // The member's message woke the response; the owner's joined it.
+    hooks.usePersistentState.mockImplementationOnce(
+      (_name: string, _value: unknown) => [
+        { submissionId: "sub_joined", people: [member] },
+        vi.fn(),
+      ],
+    );
+    hooks.useDelivery.mockReturnValueOnce({
+      kind: "user",
+      body: `<dx_message_author role="owner" user_id="${owner}" identifier="Alex" />\nthanks`,
+    });
+    hooks.usePromptData.mockReturnValueOnce({
+      plugins: { submissionId: "sub_joined", tools: [] },
+    } as never);
+    manageDxTool.createManageDxTool.mockClear();
+    automationTools.createAutomationTools.mockClear();
+
+    DxAgent({ id: "thr_joined" });
+
+    expect(
+      (manageDxTool.createManageDxTool.mock.calls.at(-1) as unknown[])[2],
+    ).toEqual([member, owner]);
+    expect(
+      (automationTools.createAutomationTools.mock.calls.at(-1) as unknown[])[3],
+    ).toEqual([member, owner]);
   });
 
   it("pins the durable identity", () => {

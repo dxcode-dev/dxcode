@@ -13,7 +13,9 @@ interface ResponseRequesters {
  * it and each that joined it since, undefined for a message no person wrote
  * (`deliveryRequester`). `useDelivery` names only the newest, so a member's
  * request would otherwise run as the owner once the owner's message joins
- * the same response. Flue runs `useAgentStart` once per delivered message,
+ * the same response. DxAgent reads it in every Thread for the tools that
+ * act as the owner: manage_dx, the automation tools, and the Space tools.
+ * Flue runs `useAgentStart` once per delivered message,
  * after rendering with it, and keeps the write with that message, so a
  * resumed attempt still knows every author.
  */

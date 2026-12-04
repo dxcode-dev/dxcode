@@ -9,19 +9,23 @@ import { findSharedThreadGrant } from "../thread-sharing/access.js";
  */
 
 /**
- * The creator a write records: null when the owner asked, the member when
- * someone else did, and undefined (keep what is recorded) when no person's
- * message started the turn, such as an automation or another Thread.
+ * The creator a write records, from everyone whose message the response
+ * read (`useResponseRequesters`): the first member when someone other than
+ * the owner wrote one, so the owner's message joining a member's request
+ * does not make it the owner's; null when only the owner asked; undefined
+ * (keep what is recorded) when no person's message is in the response,
+ * such as an automation or another Thread.
  */
 export const automationCreator = (
   ownerUserId: string,
-  requesterUserId: UserId | undefined,
-): string | null | undefined =>
-  requesterUserId === undefined
-    ? undefined
-    : requesterUserId === ownerUserId
-      ? null
-      : requesterUserId;
+  responseRequesters: ReadonlyArray<UserId | undefined>,
+): string | null | undefined => {
+  const member = responseRequesters.find(
+    (id) => id !== undefined && id !== ownerUserId,
+  );
+  if (member !== undefined) return member;
+  return responseRequesters.includes(ownerUserId as UserId) ? null : undefined;
+};
 
 /**
  * Why a member's automation may no longer run as the owner, or undefined
