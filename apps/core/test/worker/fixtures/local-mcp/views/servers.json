@@ -1,0 +1,114 @@
+{
+  "title": "Local MCP",
+  "description": "The MCP servers this plugin runs, and how each one is doing.",
+  "state": {
+    "rows": [],
+    "count": 0,
+    "running": 0,
+    "selected": null
+  },
+  "parts": [
+    {
+      "type": "text",
+      "tone": "muted",
+      "text": "Add, edit, and turn off servers in Settings → Integrations & MCP, at the scope this plugin is installed in. This page shows what runs here: pick a server to see its log and tools."
+    },
+    {
+      "type": "stat",
+      "label": "Servers",
+      "bind": "count",
+      "format": "number"
+    },
+    {
+      "type": "stat",
+      "label": "Running",
+      "bind": "running",
+      "format": "number"
+    },
+    {
+      "type": "table",
+      "id": "servers",
+      "label": "Servers",
+      "bind": "rows",
+      "rowKey": "id",
+      "columns": [
+        { "key": "name", "label": "Name" },
+        {
+          "key": "status",
+          "label": "Status",
+          "tones": {
+            "Running": "success",
+            "Starting": "info",
+            "Installing": "info",
+            "Restarting": "warning",
+            "Failed": "danger",
+            "Stopped": "neutral",
+            "Off": "neutral"
+          }
+        },
+        { "key": "tools", "label": "Tools", "format": "number" },
+        { "key": "command", "label": "Command", "secondary": true }
+      ],
+      "rowAction": {
+        "type": "call",
+        "fn": "select",
+        "args": { "id": "{{row.id}}" }
+      },
+      "empty": "No servers yet. Add one in Settings → Integrations & MCP."
+    },
+    {
+      "type": "heading",
+      "id": "selected-name",
+      "bind": "selected.name",
+      "level": 2,
+      "when": "selected"
+    },
+    {
+      "type": "text",
+      "id": "selected-message",
+      "bind": "selected.message",
+      "tone": "muted",
+      "when": "selected.message"
+    },
+    {
+      "type": "text",
+      "id": "selected-missing",
+      "bind": "selected.missing",
+      "when": "selected.missing"
+    },
+    {
+      "type": "tabs",
+      "id": "selected-tabs",
+      "when": "selected",
+      "tabs": [
+        {
+          "label": "Log",
+          "parts": [
+            {
+              "type": "log",
+              "id": "selected-log",
+              "label": "Recent lines",
+              "bind": "selected.logs",
+              "empty": "Nothing yet."
+            }
+          ]
+        },
+        {
+          "label": "Tools",
+          "parts": [
+            {
+              "type": "list",
+              "id": "selected-tools",
+              "label": "Tools",
+              "bind": "selected.tools",
+              "itemKey": "name",
+              "primary": "name",
+              "secondary": "description",
+              "empty": "No tools yet. They show once the server runs."
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -44,12 +44,18 @@ const ThreadViewParamsSchema = Schema.Struct({
   view: Schema.String,
 });
 
-/** A view file, by its install and the sha256 of its text. */
+/**
+ * A view file, by its install and the sha256 of its text, for someone who
+ * may see the install: their own personal one, or one of a workspace they
+ * belong to now. `threadId` names a Thread they can read that runs it, as
+ * its members reach the owner's personal plugins. Anything else is 404.
+ */
 export const GetPluginDataViewDefinitionEndpoint = defineEndpoint({
   id: "pluginViews.definition.get",
   method: "GET",
   path: "/v1/plugins/views/definitions/:installId/:integrity",
   params: Schema.Struct({ installId: Schema.String, integrity: Schema.String }),
+  query: Schema.Struct({ threadId: Schema.optional(ThreadId) }),
   success: FileAnswerSchema,
   answer: "file",
   refusals: viewRefusals,

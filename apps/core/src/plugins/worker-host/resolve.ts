@@ -479,3 +479,41 @@ export const describeCodePlugins = (
       };
     }
   });
+
+/**
+ * A view file of an install the person may see, by its sha256
+ * (wiki/plugin-screens-design.md): their own personal install, or an
+ * install of a workspace they actively belong to now. Paused and replaced
+ * copies count, since Settings still draws their cards; a removed install,
+ * someone else's personal one, and a workspace's after its member left do
+ * not. A switched-off install counts too: Settings still lists it. One
+ * read, whether or not the person may see it.
+ *
+ * `userId` is a person signed in. An application's principal carries its
+ * creator's id, and `/v1/plugins/views` grants applications no scope
+ * today; one that did would need its workspace checked here as well.
+ */
+export const readInstallViewFileFor = async (
+  db: D1Database,
+  file: {
+    readonly userId: string;
+    readonly installId: string;
+    readonly integrity: string;
+  },
+): Promise<string | undefined> => {
+  const row = await db
+    .prepare(
+      `SELECT file.content FROM trusted_plugin_file file
+         JOIN trusted_plugin plugin ON plugin.id = file.plugin_id
+        WHERE file.plugin_id = ?1 AND file.integrity = ?2
+          AND file.media_type = 'application/json'
+          AND plugin.removed_at IS NULL
+          AND ((plugin.scope = 'personal' AND plugin.target_id = ?3)
+            OR (plugin.scope = 'workspace'
+              AND ${activeMemberSql("plugin.target_id", "?3")}))
+        LIMIT 1`,
+    )
+    .bind(file.installId, file.integrity, file.userId)
+    .first<{ content: string }>();
+  return row?.content;
+};

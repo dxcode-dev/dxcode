@@ -6,11 +6,12 @@ import {
   type PluginDataViewOption,
   PluginDataViewStateResponseSchema,
 } from "@dx/api";
-import type { DataViewPlace, UserId } from "@dx/domain";
+import type { DataViewPlace, Principal, UserId } from "@dx/domain";
 import { CORE_AUDIT_ACTIONS } from "@dxcode/plugin-api";
 import { getLogger } from "@logtape/logtape";
-import { Option, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { type Context, Hono } from "hono";
+import { authorizeThreadRequest } from "../../auth/authorize-thread.js";
 import { readBoundedText } from "../../http/bounded-body.js";
 import type { AppEnv } from "../../http/types.js";
 import { insertPluginAudit } from "../audit/audit.js";
@@ -25,6 +26,7 @@ import type { PluginInstallRecord } from "../worker-host/host.js";
 import {
   listOwnerCodePluginInstalls,
   listThreadCodePluginInstalls,
+  readInstallViewFileFor,
 } from "../worker-host/resolve.js";
 import { TOOL_TIMEOUT_MS } from "../worker-host/runtime.js";
 import { callPluginExport } from "../worker-host/worker.js";
@@ -40,8 +42,12 @@ import { signViewWatch, viewStateKey } from "./watch-token.js";
  * Views described as data, outside and inside a Thread.
  *
  * - `GET /v1/plugins/views/definitions/:installId/:integrity`: a view file,
- *   by its install and the sha256 of its text. The same address is always
- *   the same file, so the browser keeps it for a year.
+ *   by its install and the sha256 of its text, for someone who may see the
+ *   install: their own personal one, or one of a workspace they belong to
+ *   now. With `?threadId=`, also an install that runs in a Thread they can
+ *   read. Anything else is the same 404 as a file that does not exist. The
+ *   same address is always the same file, so the browser keeps it for a
+ *   year.
  * - `GET /v1/plugins/views/:plugin/data/:view/state` and
  *   `POST …/call`: a page's state and actions, for the caller's own installs
  *   (their personal ones and their workspaces').
@@ -451,34 +457,95 @@ const runCall = async (
 
 const HASH = /^[0-9a-f]{64}$/;
 
+/** A view file of an install, whoever may see it: the caller checks. */
+const readInstallViewFile = async (
+  db: D1Database,
+  installId: string,
+  integrity: string,
+): Promise<string | undefined> =>
+  (
+    await db
+      .prepare(
+        `SELECT content FROM trusted_plugin_file
+          WHERE plugin_id = ? AND integrity = ? AND media_type = 'application/json'
+          LIMIT 1`,
+      )
+      .bind(installId, integrity)
+      .first<{ content: string }>()
+  )?.content;
+
+/**
+ * The caller can read the Thread, and the install runs in it: how a
+ * Thread's members see the owner's personal plugins' panels and cards. A
+ * malformed, unreadable, or deleted Thread reaches nothing. Answers the
+ * Thread's decoded id, the only form of it the log keeps.
+ */
+const threadRunningInstall = async (
+  db: D1Database,
+  principal: Principal,
+  threadId: string,
+  installId: string,
+): Promise<string | undefined> => {
+  const access = await Effect.runPromise(
+    authorizeThreadRequest(threadId, principal, db),
+  );
+  if (!access.authorized || access.threadId === undefined) return undefined;
+  return (await listThreadCodePluginInstalls(db, access.threadId)).some(
+    (install) => install.pluginId === installId,
+  )
+    ? access.threadId
+    : undefined;
+};
+
 /** Mounted at `/v1/plugins/views`, before the page routes. */
 export const pluginDataViewRoutes = new Hono<AppEnv>()
   .get("/definitions/:installId/:integrity", async (context) => {
     const started = Date.now();
     const db = context.env.DB;
+    const installId = context.req.param("installId");
     const integrity = context.req.param("integrity");
-    const row =
-      db === undefined || !HASH.test(integrity)
-        ? null
-        : await db
-            .prepare(
-              `SELECT content FROM trusted_plugin_file
-                WHERE plugin_id = ? AND integrity = ? AND media_type = 'application/json'
-                LIMIT 1`,
-            )
-            .bind(context.req.param("installId"), integrity)
-            .first<{ content: string }>();
+    const threadId = context.req.query("threadId");
+    const principal = context.get("principal");
+    let reach: "own" | "thread" | undefined;
+    let viaThreadId: string | undefined;
+    let content: string | undefined;
+    if (db !== undefined && HASH.test(integrity)) {
+      content = await readInstallViewFileFor(db, {
+        userId: principal.userId,
+        installId,
+        integrity,
+      });
+      if (content !== undefined) reach = "own";
+      else if (threadId !== undefined) {
+        viaThreadId = await threadRunningInstall(
+          db,
+          principal,
+          threadId,
+          installId,
+        );
+        if (viaThreadId !== undefined) {
+          content = await readInstallViewFile(db, installId, integrity);
+          if (content !== undefined) reach = "thread";
+        }
+      }
+    }
     logView(context, started, {
       route: "definition",
-      outcome: row === null ? "not-found" : "success",
-      installId: context.req.param("installId"),
+      outcome: content === undefined ? "not-found" : "success",
+      installId,
+      ...(reach === undefined ? {} : { reach }),
+      ...(viaThreadId === undefined ? {} : { viaThreadId }),
     });
-    if (row === null) return refuse(context, "PLUGIN_VIEW_NOT_FOUND");
-    // One address is always one file.
+    // Not stored, not the caller's to see, and a Thread that does not reach
+    // it are one answer, never kept: a person who rejoins sees it again.
+    if (content === undefined) return refuse(context, "PLUGIN_VIEW_NOT_FOUND");
+    // One address is always one file. A browser that read it keeps it
+    // after its person leaves: the same layout they already saw, never its
+    // state, which every read checks again.
     context.header("Cache-Control", "private, max-age=31536000, immutable");
     context.header("Content-Type", "application/json");
     context.header("X-Content-Type-Options", "nosniff");
-    return context.body(row.content);
+    return context.body(content);
   })
   .get("/:plugin/data/:view/state", (context) =>
     readState(context, findPageView),

@@ -1,0 +1,69 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "name": "local-mcp",
+  "displayName": "Local MCP",
+  "version": "1.1.0",
+  "description": "Runs MCP servers that only work on a machine (stdio commands such as an npx or uvx package, or a binary) on an Orb of its own that keeps running. Add them in Settings → Integrations & MCP, where they list with your other MCP servers.",
+  "extensions": {
+    "dev.dxcode": {
+      "apiVersion": 1,
+      "icon": {
+        "src": "assets/icon.svg",
+        "monochrome": "assets/icon-mono.svg"
+      },
+      "service": {
+        "run": "node service/main.mjs",
+        "orb": "own",
+        "keepRunning": true,
+        "http": true,
+        "mcp": {
+          "presets": [
+            {
+              "id": "grafana",
+              "name": "Grafana",
+              "description": "Dashboards, metrics, and logs from your Grafana",
+              "command": "mcp-grafana",
+              "env": { "GRAFANA_URL": "https://your-grafana.example.com" },
+              "secrets": {
+                "GRAFANA_SERVICE_ACCOUNT_TOKEN": "GRAFANA_SERVICE_ACCOUNT_TOKEN"
+              },
+              "install": "test -x \"$LOCAL_MCP_BIN/mcp-grafana\" || curl -fsSL \"https://github.com/grafana/mcp-grafana/releases/download/v2.4.0/mcp-grafana_Linux_$(uname -m | sed s/aarch64/arm64/).tar.gz\" | tar -xz -C \"$LOCAL_MCP_BIN\" mcp-grafana"
+            },
+            {
+              "id": "memory",
+              "name": "Memory",
+              "description": "A knowledge graph the agent keeps between Threads",
+              "command": "npx",
+              "args": ["-y", "@modelcontextprotocol/server-memory"],
+              "env": {
+                "MEMORY_FILE_PATH": "$LOCAL_MCP_DATA/memory.jsonl"
+              }
+            }
+          ]
+        }
+      },
+      "permissions": {
+        "secrets": [
+          "GRAFANA_SERVICE_ACCOUNT_TOKEN",
+          "LOCAL_MCP_SECRET_1",
+          "LOCAL_MCP_SECRET_2",
+          "LOCAL_MCP_SECRET_3",
+          "LOCAL_MCP_SECRET_4",
+          "LOCAL_MCP_SECRET_5",
+          "LOCAL_MCP_SECRET_6",
+          "LOCAL_MCP_SECRET_7",
+          "LOCAL_MCP_SECRET_8"
+        ]
+      },
+      "views": [
+        {
+          "id": "servers",
+          "title": "Local MCP",
+          "icon": "lucide:server",
+          "file": "views/servers.json",
+          "show": ["page", "panel"]
+        }
+      ]
+    }
+  }
+}

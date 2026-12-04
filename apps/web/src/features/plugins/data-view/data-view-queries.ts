@@ -45,8 +45,16 @@ const threadParams = (address: DataViewAddress, threadId: string) => ({
 
 export const dataViewKeys = {
   all: ["plugin-data-view"] as const,
-  definition: (installId: string, integrity: string) =>
-    [...dataViewKeys.all, "definition", installId, integrity] as const,
+  // By source: who may read the file depends on it, so a page's answer is
+  // never a Thread's, nor one Thread's another's.
+  definition: (address: DataViewAddress) =>
+    [
+      ...dataViewKeys.all,
+      "definition",
+      address.source.kind === "page" ? "page" : address.source.threadId,
+      address.installId,
+      address.integrity,
+    ] as const,
   state: (address: DataViewAddress) =>
     [
       ...dataViewKeys.all,
@@ -59,10 +67,11 @@ export const dataViewKeys = {
 
 export const dataViewDefinitionQueryOptions = (address: DataViewAddress) =>
   queryOptions({
-    queryKey: dataViewKeys.definition(address.installId, address.integrity),
+    queryKey: dataViewKeys.definition(address),
     // dx checked the file when the plugin was installed, or the draft
     // loaded. A draft's file is kept with its Thread, so it is read through
-    // that Thread; the address carries the file's sha256 either way.
+    // that Thread; an install's names the Thread, so its members see the
+    // owner's personal plugins. The address carries the file's sha256.
     queryFn: async ({ signal }) => {
       const { source } = address;
       const file =
@@ -82,6 +91,10 @@ export const dataViewDefinitionQueryOptions = (address: DataViewAddress) =>
                   installId: address.installId,
                   integrity: address.integrity,
                 },
+                query:
+                  source.kind === "thread"
+                    ? { threadId: source.threadId as ThreadId }
+                    : {},
               },
               { signal },
             );
