@@ -45,6 +45,8 @@ const requiredScope = (
   if (path === "/v1/settings" || path.startsWith("/v1/settings/")) {
     return read ? "settings:read" : "settings:write";
   }
+  // The release Settings → Account shows, for an install check's token.
+  if (path === "/v1/deployment/release" && read) return "settings:read";
   return undefined;
 };
 

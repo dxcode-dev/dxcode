@@ -28,6 +28,16 @@ const fixture = (rule, path, source, supporting = {}) => {
 
 try {
   fixture(
+    "channel-names",
+    "features/settings/integrations/slack-card.tsx",
+    `export const SlackCard = () => <h2>Slack channels</h2>;`,
+  );
+  fixture(
+    "channel-names",
+    "features/settings/integrations/channel-kinds.ts",
+    `export const kinds = ["telegram"];`,
+  );
+  fixture(
     "browser-persistence-ownership",
     "shared/draft-store.ts",
     `export const draft = localStorage.getItem("draft");`,
@@ -313,6 +323,7 @@ export const cached = cache.fetch("project");
 export const local = fetch("project");
 export const text = "fetch('/not-a-request')";
 // fetch("/not-a-request");
+// A channel such as Slack named in a comment is fine.
 `,
   );
   assert.deepEqual(

@@ -52,7 +52,7 @@ export const SHELL_RUNS_PER_CALL: PluginLimit =
 export const SHELL_CONCURRENT_PER_CALL: PluginLimit =
   PLUGIN_OPERATIONS.exec.limits.concurrentPerCall;
 /** What the guest gets beyond the command's own limit to start and report. */
-const GUEST_SLACK_MS = 15_000;
+const GUEST_MARGIN_MS = 15_000;
 
 export interface PluginShellRequest {
   readonly command: string;
@@ -519,7 +519,7 @@ export const pluginShellRunner = (input: {
             `bash -c ${quote(
               shellGuestScript(command, absolute(workdir), timeoutMs, runId),
             )}`,
-            { timeoutMs: timeoutMs + GUEST_SLACK_MS },
+            { timeoutMs: timeoutMs + GUEST_MARGIN_MS },
           );
         } catch (cause) {
           throw new PluginShellRefused(

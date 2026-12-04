@@ -23,6 +23,7 @@ import {
   bugReportRoutes,
   threadBugReportRoutes,
 } from "./bug-reports/routes.js";
+import { deploymentReleaseRoutes } from "./deployment-release/deployment-release.js";
 import { dictationRoutes } from "./dictation/routes.js";
 import { threadOrbFaultRoutes } from "./execution/cloudflare/orb-fault-route.js";
 import {
@@ -81,6 +82,7 @@ import {
   desktopOwnerOnlyOnRunner,
   ownerOnlyOnRunner,
 } from "./runners/thread-gate.js";
+import { waitUntil } from "./runtime/wait-until.js";
 import { contentSecurityPolicy } from "./security/headers.js";
 import { cspReportRoutes } from "./security/reports.js";
 import {
@@ -164,7 +166,7 @@ const provideExecutionWorkspaces: MiddlewareHandler<AppEnv> = async (
   next,
 ) => {
   workerExecutionWorkspaces ??= executionWorkspacesOf(
-    ExecutionWorkspaces.fromEnv(env as Bindings),
+    ExecutionWorkspaces.fromEnv(env as Bindings, { waitUntil }),
   );
   context.set("executionWorkspaces", workerExecutionWorkspaces);
   await next();
@@ -265,6 +267,8 @@ app.route(
   "/v1/deployment-admin",
   makeDeploymentAdminRoutes(registeredDeploymentAdminRoutes),
 );
+// The release this deployment runs, for every signed-in person.
+app.route("/v1/deployment", deploymentReleaseRoutes);
 // A deployment's own routes for every signed-in person.
 app.route("/v1/deployment", registeredDeploymentRoutes);
 app.route("/v1/dictation", dictationRoutes);

@@ -600,7 +600,9 @@ export class ThreadExecutionObject extends DurableObject<Bindings> {
   #workspacesLayer: ExecutionWorkspacesLayer | undefined;
   #builtWorkspaces: ExecutionWorkspacesShape | undefined;
   get #workspaces(): ExecutionWorkspacesShape {
-    this.#workspacesLayer ??= ExecutionWorkspaces.fromEnv(this.env);
+    this.#workspacesLayer ??= ExecutionWorkspaces.fromEnv(this.env, {
+      waitUntil: (work) => this.ctx.waitUntil(work),
+    });
     this.#builtWorkspaces ??= executionWorkspacesOf(this.#workspacesLayer);
     return this.#builtWorkspaces;
   }

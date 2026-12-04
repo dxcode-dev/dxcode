@@ -472,7 +472,7 @@ const BINDINGS: { readonly [Name in PluginOperationName]: Binding<Name> } = {
     const accounts = call.accounts;
     if (accounts === undefined)
       throw refused("unavailable", "This plugin call has no linked accounts.");
-    const [conversations, linked, threads, auth, access, sharing] =
+    const [conversations, linked, threads, auth, access, sharing, projects] =
       await Promise.all([
         import("../../conversations/receive.js"),
         import("../../notifications/notifications.js"),
@@ -480,6 +480,7 @@ const BINDINGS: { readonly [Name in PluginOperationName]: Binding<Name> } = {
         import("../../auth/requirements.js"),
         import("../../thread-sharing/access.js"),
         import("../../thread-sharing/service.js"),
+        import("../../projects/access.js"),
       ]);
     const origin = await Effect.runPromise(
       auth.loadAuthenticationRequirements(call.bindings),
@@ -497,6 +498,7 @@ const BINDINGS: { readonly [Name in PluginOperationName]: Binding<Name> } = {
         sharedAccess: async (threadId, userId) =>
           (await access.findSharedThreadGrant(call.db, threadId, userId))
             ?.access,
+        projectsNamed: (query) => projects.projectsNamed(call.db, query),
         ownerWorkspace: (userId) =>
           sharing.ownerWorkspaceId(call.db, userId as UserId),
         shareWithWorkspace: (share) =>

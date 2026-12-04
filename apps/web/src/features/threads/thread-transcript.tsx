@@ -937,15 +937,22 @@ function useTranscriptViewport({
       const sizes = measuredTurnSizes(turnSizesRef, restored);
       const cached = sizes.get(key);
       firstMeasureRef.current = cached === undefined ? key : undefined;
+      const held = heldSizesRef.current.has(key);
       if (
         entry === undefined &&
         cached !== undefined &&
-        !heldSizesRef.current.has(key) &&
+        !held &&
         (restored === undefined ||
           restored.width === instance.scrollElement?.clientWidth)
       )
         return cached;
-      const size = measureObservedElement(element, entry, instance);
+      // TanStack's `measureElement` returns its own `itemSizeCache` when
+      // `entry` is undefined, so flushing a held turn or re-measuring after
+      // a width change must read the element's live border-box height.
+      const size =
+        entry === undefined
+          ? Math.round(element.getBoundingClientRect().height)
+          : measureObservedElement(element, entry, instance);
       // Mid-scroll on iOS, a correction would wait until the scroll settles,
       // so a turn above the viewport that changes height (an image loading)
       // would move the page meanwhile. While all of it stays above the
@@ -1127,6 +1134,7 @@ function useTranscriptViewport({
         const saved = position.saved() ?? restored;
         width = element.clientWidth;
         measuredTurnSizes(turnSizesRef, restored).clear();
+        virtualizer.measure();
         if (saved !== undefined) restoreAnchor(saved);
       });
       frame = requestAnimationFrame(() => {

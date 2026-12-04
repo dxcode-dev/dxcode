@@ -1,11 +1,19 @@
 import {
   DXD_WORKSPACE_ROUTE_FEATURE_ID,
   productionExperimentalFeatureRegistry,
-  type ThreadId,
 } from "@dx/domain";
-import type { Bindings } from "../../http/types.js";
-import { threadSandboxReadiness } from "../../threads/daemon-client.js";
 import type { WorkspaceSandboxRoute } from "./dxd-guest-client.js";
+
+/**
+ * Whether the Thread's dxd serves `sandbox` now, as the Thread execution
+ * object answers after waiting up to `waitMs` (`threadSandboxReadiness`).
+ */
+export type WorkspaceSandboxReadiness = (
+  waitMs: number,
+) => Promise<
+  | { readonly ready: true; readonly release: string | null }
+  | { readonly ready: false; readonly reason: "not-ready" | "outdated" }
+>;
 
 const routeDefault =
   productionExperimentalFeatureRegistry.features.find(
@@ -86,13 +94,13 @@ export const dxdWorkspaceRouteOn = async (
 
 /**
  * The route the agent's sandbox takes for this activation: dxd when the
- * owner turned it on and the Thread's daemon serves `sandbox` within the
- * bound, else the provider, with the reason.
+ * owner's flag is on (its default) and the Thread's daemon serves
+ * `sandbox` within the bound, else the provider, with the reason.
  */
 export const chooseWorkspaceSandboxRoute = async (input: {
-  readonly bindings: Pick<Bindings, "THREAD_EXECUTION">;
-  readonly threadId: ThreadId;
   readonly provider: string;
+  /** Undefined where the deployment has no Thread execution object. */
+  readonly readiness: WorkspaceSandboxReadiness | undefined;
   /** The owner's flag, read early so it overlaps the Orb's open. */
   readonly flag: Promise<boolean>;
   readonly waitMs?: number;
@@ -103,7 +111,7 @@ export const chooseWorkspaceSandboxRoute = async (input: {
   if (
     input.provider === "local" ||
     input.provider === "runner" ||
-    input.bindings.THREAD_EXECUTION === undefined
+    input.readiness === undefined
   )
     return { route: "provider", reason: "unsupported" };
   let on: boolean;
@@ -113,9 +121,7 @@ export const chooseWorkspaceSandboxRoute = async (input: {
     return { route: "provider", reason: "flag-unreadable" };
   }
   if (!on) return { route: "provider", reason: "flag-off" };
-  const readiness = await threadSandboxReadiness(
-    input.bindings,
-    input.threadId,
+  const readiness = await input.readiness(
     input.waitMs ?? DXD_ROUTE_READY_WAIT_MS,
   );
   return readiness.ready

@@ -261,6 +261,7 @@ import { env } from "cloudflare:workers";
 import type { Bindings } from "../http/types.js";
 import { composeExecutionWorkspaces } from "../plugins/execution/provider.js";
 import { FIRST_PARTY_PLUGINS } from "../plugins/registry.js";
+import { waitUntil } from "../runtime/wait-until.js";
 import {
   SourceControl,
   sourceControlOf,
@@ -279,6 +280,7 @@ import {
 /** What activation is handed: the mocked Worker env and its source control. */
 const testDeployment = {
   bindings: mocks.workerEnv as unknown as Bindings,
+  waitUntil,
   sourceControl: () =>
     sourceControlOf(
       SourceControl.fromEnv(mocks.workerEnv as unknown as Bindings),
@@ -287,7 +289,7 @@ const testDeployment = {
 
 // The service as the Worker builds it where it starts, from its env.
 const ExecutionWorkspaces = executionWorkspacesOf(
-  ExecutionWorkspacesService.fromEnv(env as Bindings),
+  ExecutionWorkspacesService.fromEnv(env as Bindings, { waitUntil }),
 );
 
 const thread = (value: string) => Schema.decodeUnknownSync(ThreadId)(value);
@@ -318,7 +320,7 @@ beforeEach(() => {
 it("implements exactly the resident daemon each registered Execution provider claims", () => {
   const execution = FIRST_PARTY_PLUGINS.find(({ id }) => id === "execution");
   for (const [providerId, implementation] of Object.entries(
-    executionProvidersFor(mocks.workerEnv),
+    executionProvidersFor(mocks.workerEnv, { waitUntil }),
   ))
     expect(
       execution?.providers
@@ -1559,7 +1561,7 @@ describe("execution workspace admission", () => {
     });
     const workspaces = composeExecutionWorkspaces(
       mocks.workerEnv,
-      executionProvidersFor(mocks.workerEnv),
+      executionProvidersFor(mocks.workerEnv, { waitUntil }),
       makeExecutionActivation({ prepared }, testDeployment),
     );
 

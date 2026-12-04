@@ -21,7 +21,7 @@ const shellWaitMs = (value?: number) =>
  */
 const START_BUDGET_MS = 30_000;
 /** Beyond the wait itself, what the guest gets to spawn and read. */
-const WAIT_SLACK_MS = 5_000;
+const WAIT_MARGIN_MS = 5_000;
 
 // Each read keeps at most the last 51,200 bytes and 2,000 lines. The cursor
 // advances past discarded bytes too. Guest log files themselves are retained.
@@ -322,7 +322,7 @@ state="$root/$pid"
 [[ -d "$state" ]] || { echo "Unknown shell process pid: $pid" >&2; exit 1; }
 ${index === 2 ? killGroup : ""}
 ${readScript(index === 2 ? 1000 : wait, context)}`,
-          wait + WAIT_SLACK_MS,
+          wait + WAIT_MARGIN_MS,
         ).catch((cause: unknown) => {
           if (index === 2 || signal?.aborted === true) throw cause;
           logger.warn("Reading a shell command's output failed", {

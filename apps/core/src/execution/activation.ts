@@ -40,7 +40,6 @@ import {
   publishRealtimeInvalidation,
   publishRealtimeWorkspaceStatus,
 } from "../realtime/publication.js";
-import { waitUntil } from "../runtime/wait-until.js";
 import { resolveExecutionEnvironment } from "../settings/environment-variables/execution.js";
 import { withExecutionEnvironment } from "../settings/environment-variables/sandbox.js";
 import type { SourceControlShape } from "../source-control/source-control.js";
@@ -59,6 +58,7 @@ import {
 import {
   queueThreadChangesRefresh,
   startThreadDaemonActivation,
+  threadSandboxReadiness,
 } from "../threads/daemon-client.js";
 import { createWorkspaceActivity, type WorkspaceActivity } from "./activity.js";
 import type {
@@ -435,6 +435,8 @@ export const assertThreadLifecycleState = async (
  */
 export interface ExecutionActivationDeployment {
   readonly bindings: Bindings;
+  /** How work outlives its call, handed in by the platform. */
+  readonly waitUntil: (work: Promise<unknown>) => void;
   readonly sourceControl: () => SourceControlShape;
 }
 
@@ -1202,10 +1204,13 @@ const activationFor =
           createSandbox: async () => {
             const startedAt = Date.now();
             routeChoice ??= chooseWorkspaceSandboxRoute({
-              bindings,
-              threadId,
               provider: context.profile.adapter,
               flag: routeFlag,
+              readiness:
+                bindings.THREAD_EXECUTION === undefined
+                  ? undefined
+                  : (waitMs) =>
+                      threadSandboxReadiness(bindings, threadId, waitMs),
             });
             const route = await routeChoice;
             executionWorkspaceLogger.info("The agent's sandbox route.", {
@@ -1279,7 +1284,7 @@ const activationFor =
           db,
           threadId,
           residentRefresh: residentRefreshFor(bindings, threadId),
-          waitUntil,
+          waitUntil: deployment.waitUntil,
           onInitialSyncSettled: () => {
             void recordActiveSubmissionPhase(bindings, id, "changes_synced");
           },

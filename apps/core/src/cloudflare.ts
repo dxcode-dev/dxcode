@@ -20,6 +20,7 @@ import { installContentFreeFlueTracing } from "./observability/flue-tracing.js";
 import { createDxCloudflareModelProvider } from "./runtime/cloudflare-model-provider.js";
 import { dxContextAttachments } from "./runtime/context-attachments.js";
 import { classifyRunFailure, runRetryDelayMs } from "./runtime/run-failure.js";
+import { waitUntil } from "./runtime/wait-until.js";
 import { scheduled } from "./scheduled.js";
 import { createDxModelRoutingProvider } from "./settings/model-byok/flue-provider.js";
 import { routedProviderIds } from "./settings/model-routing/catalog.js";
@@ -132,7 +133,7 @@ if (
 let builtExecutionWorkspaces: ExecutionWorkspacesShape | undefined;
 const workerExecutionWorkspaces = () => {
   builtExecutionWorkspaces ??= executionWorkspacesOf(
-    ExecutionWorkspaces.fromEnv(bindings),
+    ExecutionWorkspaces.fromEnv(bindings, { waitUntil }),
   );
   return builtExecutionWorkspaces;
 };

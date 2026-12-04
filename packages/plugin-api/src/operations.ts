@@ -1215,6 +1215,10 @@ export const PLUGIN_OPERATIONS = {
         textOfAtMost(PLUGIN_LIMITS["conversations.receive"].projectIdChars),
         "The Project for a new Thread, such as the plugin's setting for the channel: one of the install's workspace, or the sender's own for a personal install. Unset: a Thread with no Project.",
       ),
+      projectName: optional(
+        textOfAtMost(PLUGIN_LIMITS["conversations.receive"].projectNameChars),
+        "A Project the message names for its new Thread, such as `web` from `@dx project=web fix the flaky test`; it wins over `projectId`. dx looks among the Projects the install reaches (as for `projectId`) that the sender may open a Thread in: a name equal to the text, ignoring case, first; otherwise every name that contains it. One match opens the Thread there; none is `project_not_found`, several `project_ambiguous`. Read only by a message that opens a Thread: a message into a bound conversation keeps its Thread's Project.",
+      ),
     }),
     output: Schema.Union([
       Struct({
@@ -1266,6 +1270,23 @@ export const PLUGIN_OPERATIONS = {
         declined: described(
           Schema.Literal("project_not_reachable"),
           "`projectId` is not a Project of the install's workspace (a workspace install) or the sender's own personal Project (a personal install). Nothing was opened.",
+        ),
+      }),
+      Struct({
+        declined: described(
+          Schema.Literal("project_not_found"),
+          "No Project the install reaches and the sender may open a Thread in is named `projectName`, or has a name containing it. Nothing was opened.",
+        ),
+        matches: described(Schema.Array(Str), "Always empty."),
+      }),
+      Struct({
+        declined: described(
+          Schema.Literal("project_ambiguous"),
+          "No Project is named `projectName` exactly, and several have a name containing it. Nothing was opened; the sender names one of `matches`.",
+        ),
+        matches: described(
+          Schema.Array(Str),
+          `The names that contain \`projectName\`, in order, at most ${PLUGIN_LIMITS["conversations.receive"].projectMatches} of them.`,
         ),
       }),
     ]),

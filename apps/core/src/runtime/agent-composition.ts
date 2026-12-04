@@ -20,6 +20,7 @@ import {
 } from "./composition.js";
 import { LOCAL_MODEL_FIXTURE_ROUTE } from "./model-fixture-route.js";
 import { markRunFailure, type RunFailureClass } from "./run-failure.js";
+import { waitUntil } from "./wait-until.js";
 
 export { LOCAL_MODEL_FIXTURE_ROUTE } from "./model-fixture-route.js";
 
@@ -244,7 +245,7 @@ export const makeAgentRuntimeComposition = (
 let builtExecutionWorkspaces: ExecutionWorkspacesShape | undefined;
 const agentExecutionWorkspaces = () => {
   builtExecutionWorkspaces ??= executionWorkspacesOf(
-    ExecutionWorkspaces.fromEnv(env as Bindings),
+    ExecutionWorkspaces.fromEnv(env as Bindings, { waitUntil }),
   );
   return builtExecutionWorkspaces;
 };

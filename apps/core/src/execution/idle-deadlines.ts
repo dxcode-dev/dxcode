@@ -6,8 +6,7 @@ import { resolveExecutionTarget } from "./runner-profiles/execution.js";
 
 /**
  * Core-side idle pause, for a provider without a pause deadline of its own
- * (Lizard: a sandbox's timeout deletes it; Agent37: its auto-sleep cannot
- * see dxd). The Orb's handle stores when it
+ * (Agent37: its auto-sleep cannot see dxd). The Orb's handle stores when it
  * goes idle (`orb_idle_deadline`, migration 0165); every activity moves
  * that, and the Worker's minute cron pauses each Orb past its deadline.
  * Each provider names how it pauses one sandbox (`IdlePausers`).

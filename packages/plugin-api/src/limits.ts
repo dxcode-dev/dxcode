@@ -124,6 +124,10 @@ const LIMITS = {
     conversationChars: 256,
     fromChars: 256,
     projectIdChars: 128,
+    /** The longest `projectName`: a Project's name is at most 64 characters. */
+    projectNameChars: 64,
+    /** Project names a `project_ambiguous` answer lists at most. */
+    projectMatches: 10,
     /** Threads one conversation may have had deleted before it opens no more. */
     threadsPerConversation: 64,
     /** Days dx keeps a received message's key, so the same key repeats. */

@@ -5,6 +5,8 @@
  *
  * Ways it could fail (tasks/dxd-workspace-route.md):
  * - the flag off still reaches dxd, or the flag on never does;
+ * - an owner who never set the flag stays on the provider route, though
+ *   the route is on by default;
  * - a daemon without the `sandbox` capability takes requests it can't serve;
  * - file bytes are corrupted crossing as text, or a file larger than one
  *   frame is truncated or misassembled (writes `DXW1`, reads `DXF1`);
@@ -37,7 +39,10 @@ import {
   chooseWorkspaceSandboxRoute,
   dxdWorkspaceRouteOn,
 } from "../../src/execution/guest/workspace-route.js";
-import { DaemonUnavailable } from "../../src/threads/daemon-client.js";
+import {
+  DaemonUnavailable,
+  threadSandboxReadiness,
+} from "../../src/threads/daemon-client.js";
 import { forwardDaemonUpgrade } from "../../src/threads/daemon-ingress.js";
 import { project, thread } from "./fixtures.js";
 import { runRepositories } from "./runtime.js";
@@ -47,6 +52,8 @@ const projectId = "prj_00000000-0000-4000-8000-000000000c01";
 const threadId = "thr_00000000-0000-4000-8000-000000000c01" as ThreadId;
 const DAEMON_KEY = "dxd_workspace-route-test-key-0123456789";
 const now = "2026-11-20T03:00:00.000Z";
+const readiness = (waitMs: number) =>
+  threadSandboxReadiness(env, threadId, waitMs);
 
 const seed = async (flag: boolean | undefined) => {
   await env.DB.prepare(
@@ -64,7 +71,13 @@ const seed = async (flag: boolean | undefined) => {
       );
     }),
   );
-  if (flag !== undefined)
+  if (flag === undefined)
+    await env.DB.prepare(
+      "DELETE FROM personal_experimental_feature_preferences WHERE user_id = ?",
+    )
+      .bind(owner)
+      .run();
+  else
     await env.DB.prepare(
       `INSERT OR REPLACE INTO personal_experimental_feature_preferences
          (user_id, preferences, revision, updated_at) VALUES (?, ?, 1, ?)`,
@@ -431,8 +444,7 @@ describe("the dxd workspace route", () => {
     const daemon = await connectDaemon();
     daemons.push(daemon);
     const route = await chooseWorkspaceSandboxRoute({
-      bindings: env,
-      threadId,
+      readiness,
       provider: "e2b",
       flag: dxdWorkspaceRouteOn(env.DB, threadId),
       waitMs: 2_000,
@@ -573,28 +585,39 @@ describe("the dxd workspace route", () => {
     expect(providerCalls).toEqual([]);
   });
 
+  it("takes the dxd route for an owner who never set the flag", async () => {
+    await seed(undefined);
+    const daemon = await connectDaemon();
+    daemons.push(daemon);
+    expect(
+      await chooseWorkspaceSandboxRoute({
+        readiness,
+        provider: "e2b",
+        flag: dxdWorkspaceRouteOn(env.DB, threadId),
+        waitMs: 2_000,
+      }),
+    ).toEqual({ route: "dxd", release: DXD_RELEASE });
+  });
+
   it("keeps the provider route when the flag is off or the daemon predates the route", async () => {
     await seed(false);
     expect(
       await chooseWorkspaceSandboxRoute({
-        bindings: env,
-        threadId,
+        readiness,
         provider: "e2b",
         flag: dxdWorkspaceRouteOn(env.DB, threadId),
       }),
     ).toEqual({ route: "provider", reason: "flag-off" });
     expect(
       await chooseWorkspaceSandboxRoute({
-        bindings: env,
-        threadId,
+        readiness,
         provider: "local",
         flag: Promise.resolve(true),
       }),
     ).toEqual({ route: "provider", reason: "unsupported" });
     expect(
       await chooseWorkspaceSandboxRoute({
-        bindings: env,
-        threadId,
+        readiness,
         provider: "runner",
         flag: Promise.resolve(true),
       }),
@@ -608,8 +631,7 @@ describe("the dxd workspace route", () => {
     daemons.push(older);
     expect(
       await chooseWorkspaceSandboxRoute({
-        bindings: env,
-        threadId,
+        readiness,
         provider: "e2b",
         flag: Promise.resolve(true),
         waitMs: 600,

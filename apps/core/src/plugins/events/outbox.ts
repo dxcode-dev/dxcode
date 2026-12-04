@@ -4,6 +4,7 @@ import {
   limitRefusal,
   type PLUGIN_EVENTS,
   PLUGIN_LIMITS,
+  RESERVED_PLUGIN_NAMES,
 } from "@dxcode/plugin-api";
 import { getLogger } from "@logtape/logtape";
 import { insertPluginAudit } from "../audit/audit.js";
@@ -39,7 +40,7 @@ const DAY_MS = 86_400_000;
 /** An HTTP status from which a program's answer is a failure. */
 const HTTP_FAILURE = 400;
 /** What a handler call has beyond its handlers' own limit, to answer. */
-const HANDLER_SLACK_MS = 5_000;
+const HANDLER_MARGIN_MS = 5_000;
 const logger = getLogger(["dx", "plugins", "events"]);
 
 /** What a subscriber's handler receives. */
@@ -99,6 +100,13 @@ export const emitPluginEvent = async (
     throw refused(
       "wrong_context",
       "Only an installed plugin emits events: a repository's or a draft's plugin is installed for no workspace or person.",
+    );
+  // dx speaks under these names: a plugin installed with one before the
+  // install refused them may not emit as dx.
+  if (RESERVED_PLUGIN_NAMES.includes(install.name))
+    throw refused(
+      "not_granted",
+      `The name ${install.name} is reserved for dx itself, so a plugin named so emits no events.`,
     );
   const declared = (install.code.events ?? []).find(
     ({ name }) => name === input.name,
@@ -222,8 +230,8 @@ export const emitThreadEvent = async (
       .prepare(
         `INSERT INTO plugin_event
            (id, emitter_plugin_id, emitter, name, key, scope, target_id,
-            data_json, chain_json, emitted_at)
-         VALUES (?1, ?2, ?2, ?3, ?4, 'personal', ?5, ?6, '[]', ?7)
+            data_json, chain_json, emitted_at, origin)
+         VALUES (?1, ?2, ?2, ?3, ?4, 'personal', ?5, ?6, '[]', ?7, 'dx')
          ON CONFLICT (emitter_plugin_id, name, key) DO NOTHING`,
       )
       .bind(
@@ -309,6 +317,8 @@ interface EventRow {
   readonly data_json: string | null;
   readonly chain_json: string;
   readonly emitted_at: number;
+  /** `dx` only for a row Core wrote for one of dx's own events. */
+  readonly origin: "plugin" | "dx";
 }
 
 /** What one sweep did, and what it read, for its log line and the proof. */
@@ -401,7 +411,7 @@ export const runPluginEvent =
         },
         name,
         { ...envelope, threadId: thread.threadId },
-        pluginCallLimitMs(install.scope) + HANDLER_SLACK_MS,
+        pluginCallLimitMs(install.scope) + HANDLER_MARGIN_MS,
       );
       return;
     }
@@ -427,7 +437,7 @@ export const runPluginEvent =
       },
       name,
       envelope,
-      pluginCallLimitMs(install.scope) + HANDLER_SLACK_MS,
+      pluginCallLimitMs(install.scope) + HANDLER_MARGIN_MS,
     );
   };
 
@@ -585,7 +595,7 @@ const deliverOne = async (
   const event = await db
     .prepare(
       `SELECT id, emitter, name, key, scope, target_id, data_json, chain_json,
-              emitted_at
+              emitted_at, origin
          FROM plugin_event WHERE id = ?1`,
     )
     .bind(delivery.event_id)
@@ -609,6 +619,10 @@ const deliverOne = async (
   };
   if (event === null || event.data_json === null)
     return drop("the event is gone");
+  // A row a plugin wrote under a name dx speaks under is never delivered,
+  // whatever wrote it: dx's own rows say so in `origin`.
+  if (event.origin !== "dx" && RESERVED_PLUGIN_NAMES.includes(event.emitter))
+    return drop(`a plugin may not speak as ${event.emitter}`);
   const firstTryWaitMs =
     delivery.attempts === 1 ? now - event.emitted_at : undefined;
   const subscription = `${event.emitter}:${event.name}`;
@@ -620,10 +634,10 @@ const deliverOne = async (
   if (!(install.code.subscribes ?? []).includes(subscription))
     return drop(`the subscriber no longer subscribes to ${subscription}`);
   // dx's Thread events go to the installs that run in the Thread; every
-  // other event to its emitter's principal.
+  // other event to its emitter's principal. Only Core writes `origin: dx`.
   const data = JSON.parse(event.data_json) as unknown;
   const thread =
-    event.emitter === DX_EVENT_EMITTER
+    event.origin === "dx"
       ? {
           threadId: String((data as { threadId?: unknown }).threadId),
           ownerUserId: event.target_id,

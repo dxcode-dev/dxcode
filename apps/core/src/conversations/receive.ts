@@ -127,6 +127,18 @@ export interface ReceiveHandles extends DeliveryHandles {
     userId: string,
   ) => Promise<"contribute" | "view" | undefined>;
   /**
+   * The Projects a message's `projectName` picks among, from projects/
+   * (`projectsNamed`): live ones of `workspaceId`, or the sender's private
+   * ones (null), that the sender reaches as a new Thread's owner. An equal
+   * name ignoring case alone, or else those containing it, at most `limit`.
+   */
+  readonly projectsNamed: (query: {
+    readonly userId: string;
+    readonly workspaceId: string | null;
+    readonly name: string;
+    readonly limit: number;
+  }) => Promise<ReadonlyArray<{ readonly id: string; readonly name: string }>>;
+  /**
    * Keeps the delivery running after the answer; without it, the answer
    * waits for the delivery.
    */
@@ -445,6 +457,63 @@ const projectReachable = async (
     : project.workspace_id === null && project.owner_user_id === sender;
 };
 
+/**
+ * The Project a new Thread opens in: the one `projectName` names, which
+ * wins over `projectId`, or `projectId` when the install reaches it. A
+ * name is looked for only among the Projects the install reaches (its
+ * workspace's, or the sender's private ones for a personal install) that
+ * the sender may open a Thread in, so it names nothing of another
+ * workspace or another person.
+ *
+ * Example: in a channel set to `api-server`, `project=web` answers the
+ * workspace's `web`; `project=we` with `web` and `web-site` answers
+ * `project_ambiguous` with both names.
+ */
+const newThreadProject = async (
+  handles: ReceiveHandles,
+  install: ReceivingInstall,
+  sender: string,
+  input: ReceiveInput,
+): Promise<
+  | { readonly projectId: string | undefined }
+  | Extract<
+      ReceiveAnswer,
+      {
+        readonly declined:
+          | "project_not_found"
+          | "project_ambiguous"
+          | "project_not_reachable";
+      }
+    >
+> => {
+  const name = input.projectName?.trim();
+  if (name !== undefined && name !== "") {
+    const matches = await handles.projectsNamed({
+      userId: sender,
+      workspaceId: install.scope === "workspace" ? install.targetId : null,
+      name,
+      limit: RECEIVE_LIMITS.projectMatches + 1,
+    });
+    const [only] = matches;
+    if (only === undefined)
+      return { declined: "project_not_found", matches: [] };
+    if (matches.length > 1)
+      return {
+        declined: "project_ambiguous",
+        matches: matches
+          .slice(0, RECEIVE_LIMITS.projectMatches)
+          .map((project) => project.name),
+      };
+    return { projectId: only.id };
+  }
+  if (
+    input.projectId !== undefined &&
+    !(await projectReachable(handles.db, install, sender, input.projectId))
+  )
+    return { declined: "project_not_reachable" };
+  return { projectId: input.projectId };
+};
+
 /** How long a message waits for its first delivery before the cron's. */
 const SWEEP_AFTER_MS = 60_000;
 /** The longest the cron waits between two attempts at one message. */
@@ -538,11 +607,8 @@ export const receiveConversationMessage = async (
     // recorded, so the same message arriving again with `start` (Slack's
     // `app_mention` after its `message`) still opens one.
     if (input.start !== true) return { ignored: "not_bound" };
-    if (
-      input.projectId !== undefined &&
-      !(await projectReachable(db, install, sender, input.projectId))
-    )
-      return { declined: "project_not_reachable" };
+    const project = await newThreadProject(handles, install, sender, input);
+    if ("declined" in project) return project;
     const threadId = await nextConversationThreadId(
       db,
       pluginId,
@@ -571,7 +637,7 @@ export const receiveConversationMessage = async (
           input.place,
           sender,
           input.key,
-          input.projectId ?? null,
+          project.projectId ?? null,
           channelThreadWorkspace(input.place, install),
           at,
         ),

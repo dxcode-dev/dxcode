@@ -214,9 +214,10 @@ import {
 
 // The service as the Worker builds it where it starts, from its env.
 const ExecutionWorkspaces = executionWorkspacesOf(
-  ExecutionWorkspacesService.fromEnv(env as Bindings),
+  ExecutionWorkspacesService.fromEnv(env as Bindings, { waitUntil }),
 );
 
+import { waitUntil } from "../runtime/wait-until.js";
 import { executeTrustedSourceCommand } from "./guest/source-command-admission.js";
 
 beforeEach(() => {

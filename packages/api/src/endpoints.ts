@@ -51,6 +51,7 @@ import {
   ResetUsernameChangeEndpoint,
   SetMailSendingEndpoint,
 } from "./deployment-admin/users-endpoints.js";
+import { GetDeploymentReleaseEndpoint } from "./deployment-release/deployment-release-endpoints.js";
 import {
   CancelDictationEndpoint,
   CreateDictationEndpoint,
@@ -701,6 +702,7 @@ export const dxEndpoints: ReadonlyArray<Endpoint> = [
   LookupDeploymentAdminUserEndpoint,
   ResetUsernameChangeEndpoint,
   SetMailSendingEndpoint,
+  GetDeploymentReleaseEndpoint,
   CancelDictationEndpoint,
   CreateDictationEndpoint,
   GetDictationEndpoint,

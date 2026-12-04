@@ -35,8 +35,6 @@ import {
   type FreestyleBindings,
   makeFreestyleExecutionProvider,
 } from "./freestyle/provider.js";
-import { makeLizardConnector } from "./lizard/connector.js";
-import { lizardExecutionProvider } from "./lizard/provider.js";
 import type { LocalRuntimeBindings } from "./local/adapter.js";
 import { makeLocalExecutionProvider } from "./local/provider.js";
 import {
@@ -64,6 +62,11 @@ export type ProviderBindings = FreestyleBindings &
   LocalRuntimeBindings &
   CloudflareBindings;
 
+/** What the platform hands the providers: how work outlives its call. */
+export interface ProviderPlatform {
+  readonly waitUntil: (work: Promise<unknown>) => void;
+}
+
 export interface OrbProviderModule {
   /**
    * The provider, or how to build it from the deployment's bindings for a
@@ -71,7 +74,10 @@ export interface OrbProviderModule {
    */
   readonly execution:
     | ExecutionProvider
-    | ((bindings: ProviderBindings) => ExecutionProvider);
+    | ((
+        bindings: ProviderBindings,
+        platform: ProviderPlatform,
+      ) => ExecutionProvider);
   /**
    * Its connector, or how to build it for the deployment's preview Orb image
    * (Docker, Cloudflare, and Agent37 boot a branch preview's own image).
@@ -133,8 +139,11 @@ export const ORB_PROVIDER_MODULES: Readonly<
   Record<OrbProviderId, OrbProviderModule>
 > = Object.freeze({
   e2b: {
-    execution: (bindings) =>
-      makeE2BExecutionProvider({ bindings }) as ExecutionProvider,
+    execution: (bindings, platform) =>
+      makeE2BExecutionProvider({
+        bindings,
+        waitUntil: platform.waitUntil,
+      }) as ExecutionProvider,
     connector: makeE2BConnector(),
   },
   cloudflare: {
@@ -156,12 +165,6 @@ export const ORB_PROVIDER_MODULES: Readonly<
     execution: (bindings) =>
       makeBoatExecutionProvider({ bindings }) as ExecutionProvider,
     connector: makeBoatConnector(),
-  },
-  // Deployment-only: its connector prepares the deployment's own account,
-  // and people can never connect one (`deploymentOnly`).
-  lizard: {
-    execution: lizardExecutionProvider as ExecutionProvider,
-    connector: makeLizardConnector(),
   },
   agent37: {
     execution: (bindings) =>
@@ -186,6 +189,7 @@ const providerIds = Object.keys(
 /** Every provider, built from the deployment's bindings where one needs them. */
 export const executionProvidersFor = (
   bindings: ProviderBindings,
+  platform: ProviderPlatform,
 ): Readonly<Record<ExecutionProviderId, ExecutionProvider>> =>
   Object.freeze(
     Object.fromEntries(
@@ -193,7 +197,9 @@ export const executionProvidersFor = (
         const execution = ORB_PROVIDER_MODULES[id].execution;
         return [
           id,
-          typeof execution === "function" ? execution(bindings) : execution,
+          typeof execution === "function"
+            ? execution(bindings, platform)
+            : execution,
         ];
       }),
     ) as Record<ExecutionProviderId, ExecutionProvider>,

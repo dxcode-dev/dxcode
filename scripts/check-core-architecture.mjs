@@ -6,6 +6,8 @@
 // - harness-by-model-id: files that pick the agent harness from a model or
 //   provider id.
 // - provider-names: providers named outside the module that owns them.
+// - channel-names: outside services a channel plugin provides (Slack,
+//   Telegram, Discord) named anywhere in Core.
 // - entry-bypass: imports that reach past a listed module's entry file.
 // - import-cycle: top-level folders that import each other in a cycle.
 // - table-writes-outside-owner: folders that write a table beyond its first
@@ -66,6 +68,8 @@ export const COUNTS = {
     'Files outside claude-code/ that pick the agent harness from a model or provider id: they use isClaudeCodeModel or CLAUDE_CODE_PROVIDER_ID, or compare a value with "claude-code" or "claude-code/…". Ask the owning module instead.',
   "provider-names":
     "Providers named in code (identifiers, strings, import paths; not comments) outside the module that owns them, one per provider per file. Call the owning module's interface instead.",
+  "channel-names":
+    "Outside services a channel plugin provides (Slack, Telegram, Discord) named in code (identifiers, strings, template text; not comments), one per service per file. Core owns no channel: a kind, its title, and its words come from the plugin's declaration, so a second channel needs no Core change (wiki/architecture-direction.md, 12-04). Read the kind and title from the declared channel instead, and name a margin of time something other than slack.",
   "entry-bypass":
     "Imports from outside a module with a listed entry file that target any other file of that module. Import the entry file, and export what you need from it.",
   "import-cycle":
@@ -143,6 +147,16 @@ export const PROVIDER_OWNERS = [
     },
   },
 ];
+
+/**
+ * Outside services that only a plugin provides, as a channel kind: no
+ * folder of Core owns them, so channel-names counts them everywhere.
+ */
+export const CHANNEL_NAMES = {
+  slack: /slack/i,
+  telegram: /telegram/i,
+  discord: /discord/i,
+};
 
 /**
  * Contracts a provider or plugin implements: each file under apps/core/src
@@ -2268,6 +2282,7 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
           !alsoAllowed.some((prefix) => sourcePath.startsWith(prefix)),
       ).reduce((sum, { providers }) => sum + namedProviders(ast, providers), 0),
     );
+    record("channel-names", namedProviders(ast, CHANNEL_NAMES));
     for (const [folder, count] of Object.entries(
       entryBypasses(importSpecifiers(ast), absolutePath, sourceRoot, modules),
     ))
@@ -2604,7 +2619,18 @@ const forbiddenNames = (ast) => {
  * tools"; #2905's review). Type-only and lazy imports count.
  */
 const FORBIDDEN_IMPORTS = [
-  { from: "source-control/", to: ["automations/", "threads/"] },
+  {
+    from: "source-control/",
+    to: ["automations/", "threads/"],
+    why: "source control hands its events to the features that follow them and never calls them or the Threads module",
+  },
+  {
+    // Activation and the providers are handed waitUntil by the entry that
+    // builds the Thread workspaces service (ExecutionWorkspaces.fromEnv).
+    from: "execution/",
+    to: ["runtime/wait-until.ts"],
+    why: "execution/ is handed waitUntil where its service is built and imports nothing from cloudflare:workers",
+  },
 ];
 
 /** Imports a file makes that FORBIDDEN_IMPORTS refuses, as `from → to`. */
@@ -2618,11 +2644,14 @@ const forbiddenImports = (specifiers, absolutePath, sourceRoot) => {
     const target = resolveImport(absolutePath, specifier);
     if (target === undefined) return [];
     const targetPath = normalized(relative(sourceRoot, target));
-    return rules.some(({ to }) =>
+    const rule = rules.find(({ to }) =>
       to.some((prefix) => targetPath.startsWith(prefix)),
-    )
-      ? [`${CORE_SOURCE}/${from} imports ${CORE_SOURCE}/${targetPath}`]
-      : [];
+    );
+    return rule === undefined
+      ? []
+      : [
+          `${CORE_SOURCE}/${from} imports ${CORE_SOURCE}/${targetPath}: ${rule.why}`,
+        ];
   });
 };
 
@@ -2775,7 +2804,7 @@ const main = () => {
   }
   if (forbiddenImportUses.length > 0) {
     console.error(
-      "These imports may never be, whatever the baseline: source control hands its events to the features that follow them and never calls them or the Threads module (FORBIDDEN_IMPORTS, wiki/code-ownership.md):",
+      "These imports may never be, whatever the baseline (FORBIDDEN_IMPORTS, wiki/code-ownership.md):",
     );
     for (const line of forbiddenImportUses) console.error(`- ${line}`);
     process.exit(1);

@@ -29,6 +29,16 @@ export { executionProvidersFor };
  * needs it, as `Threads` is. This module reads no `env` of its own, so
  * loading it builds nothing.
  */
+/**
+ * What the platform hands the service where it is built: how work outlives
+ * the call that started it. The Worker's entry hands `waitUntil`, a Durable
+ * Object its own `ctx.waitUntil`, so execution/ imports nothing from
+ * cloudflare:workers.
+ */
+export interface ExecutionPlatform {
+  readonly waitUntil: (work: Promise<unknown>) => void;
+}
+
 export class ExecutionWorkspaces extends Context.Service<
   ExecutionWorkspaces,
   ExecutionWorkspacesShape
@@ -41,9 +51,10 @@ export class ExecutionWorkspaces extends Context.Service<
    */
   static readonly fromEnv = (
     bindings: Bindings,
+    platform: ExecutionPlatform,
     providers: Readonly<
       Partial<Record<ExecutionProviderId, ExecutionProvider>>
-    > = executionProvidersFor(bindings),
+    > = executionProvidersFor(bindings, platform),
   ): Layer.Layer<ExecutionWorkspaces> => {
     let activationSourceControl: SourceControlShape | undefined;
     return Layer.succeed(
@@ -56,6 +67,7 @@ export class ExecutionWorkspaces extends Context.Service<
             { orbBilling: registeredOrbBilling },
             {
               bindings,
+              waitUntil: platform.waitUntil,
               // Built on first use, once per service, from the same
               // bindings: activation reads the deployment's source control.
               sourceControl: () => {
@@ -98,13 +110,30 @@ export const executionWorkspacesOf = (
  * as `ownerRequest`'s for agent tools, automations, and plugins, or a test's,
  * gets one built from its own bindings, as `requestSourceControl` does.
  */
+/**
+ * The request's own `waitUntil`: the Worker's execution context, or the one
+ * `ownerRequest` hands its inner request. Without one (a test's Hono app),
+ * the work runs on, detached.
+ */
+const requestWaitUntil =
+  (context: HonoContext<AppEnv>) =>
+  (work: Promise<unknown>): void => {
+    try {
+      context.executionCtx.waitUntil(work);
+    } catch {
+      void work.catch(() => undefined);
+    }
+  };
+
 export const requestExecutionWorkspaces = (
   context: HonoContext<AppEnv>,
 ): ExecutionWorkspacesShape => {
   const built = context.get("executionWorkspaces");
   if (built !== undefined) return built;
   const service = executionWorkspacesOf(
-    ExecutionWorkspaces.fromEnv(context.env),
+    ExecutionWorkspaces.fromEnv(context.env, {
+      waitUntil: requestWaitUntil(context),
+    }),
   );
   context.set("executionWorkspaces", service);
   return service;

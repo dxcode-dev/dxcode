@@ -67,6 +67,12 @@ import { runRepositories } from "./runtime.js";
  *   the Thread of a key another sender's message used;
  * - a plugin opens a Thread in a Project of another workspace the sender
  *   belongs to, or of someone else;
+ * - a Project the message names opens a Project of another workspace,
+ *   of another person, or a deleted one; a name that matches several picks
+ *   one, or one that matches none opens a Thread with no Project; the
+ *   channel's Project wins over the named one; a later message in the
+ *   conversation moves its Thread to another Project, or is refused for
+ *   naming one; a name's `%` or `_` matches any text;
  * - an @dx in a bound conversation, or an unlinked stranger, spends the
  *   rates of real starts and messages;
  * - messages the cron cannot deliver hold back the rest, or one that can
@@ -1007,6 +1013,215 @@ describe("conversations.receive", () => {
         .bind(opened.body.threadId)
         .first(),
     ).toEqual({ project_id: acmeProject });
+  });
+
+  it("opens a Thread in the Project the opening message names, among those the install reaches and the sender may open", async () => {
+    const { ada, ben, team, pluginId } = await acme();
+    const at = new Date().toISOString();
+    const named = async (
+      name: string,
+      workspaceId: string | null,
+      owner: Person = ada,
+    ) => {
+      const id = `prj_${crypto.randomUUID()}`;
+      await env.DB.prepare(
+        `INSERT INTO projects (id, owner_user_id, workspace_id, name, runner_profile_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'a1.medium', ?, ?)`,
+      )
+        .bind(id, owner.userId, workspaceId, name, at, at)
+        .run();
+      return id;
+    };
+    const apiServer = await named("api-server", team.id);
+    const web = await named("web", team.id, ben);
+    const webSite = await named("web-site", team.id);
+    await named("app_v2", team.id);
+    const gone = await named("old-docs", team.id);
+    await env.DB.prepare("UPDATE projects SET deleted_at = ? WHERE id = ?")
+      .bind(at, gone)
+      .run();
+    // dx's own placeholder that holds Threads with no Project.
+    await named("No Project", team.id);
+    for (let index = 1; index <= 12; index += 1)
+      await named(`svc-${String(index).padStart(2, "0")}`, team.id);
+    // Beta's Project and Ada's private one: Acme's install reaches neither.
+    const beta = await workspace([[await signUp("bea"), "owner"]]);
+    await named("beta-only", beta.id);
+    await named("mine", null);
+    const projectOf = async (threadId: unknown) =>
+      (
+        await env.DB.prepare("SELECT project_id FROM threads WHERE id = ?")
+          .bind(threadId)
+          .first<{ project_id: string }>()
+      )?.project_id;
+    const mention = (conversation: string, projectName: string) =>
+      deliver(pluginId, {
+        conversation,
+        from: "T1:U42",
+        key: `${conversation}:1`,
+        text: "@dx fix the flaky test",
+        start: true,
+        // The channel's Project, which the named one wins over.
+        projectId: apiServer,
+        projectName,
+      });
+
+    // An equal name, ignoring case, wins over names containing it, and
+    // over the channel's Project. Ben created web; Ada, a member, opens it.
+    const opened = await mention("T1:C9:950.1", "WEB");
+    expect(opened).toMatchObject({ status: 200, body: { created: true } });
+    expect(await projectOf(opened.body.threadId)).toBe(web);
+    // One name containing it.
+    const site = await mention("T1:C9:950.2", "site");
+    expect(site).toMatchObject({ status: 200, body: { created: true } });
+    expect(await projectOf(site.body.threadId)).toBe(webSite);
+    // Several: the names, in order, and at most ten of them.
+    expect(await mention("T1:C9:950.3", "we")).toEqual({
+      status: 200,
+      body: { declined: "project_ambiguous", matches: ["web", "web-site"] },
+    });
+    const many = await mention("T1:C9:950.4", "svc");
+    expect(many.body).toEqual({
+      declined: "project_ambiguous",
+      matches: [
+        "svc-01",
+        "svc-02",
+        "svc-03",
+        "svc-04",
+        "svc-05",
+        "svc-06",
+        "svc-07",
+        "svc-08",
+        "svc-09",
+        "svc-10",
+      ],
+    });
+    // None: another workspace's, Ada's private one, a deleted one, dx's
+    // "No Project" by its name or a part of it, and wildcards, which match
+    // only themselves.
+    for (const [index, name] of [
+      "No Project",
+      "proj",
+      "beta-only",
+      "mine",
+      "old-docs",
+      "docs",
+      "%",
+      "app%v2",
+      "ap_",
+    ].entries())
+      expect(await mention(`T1:C9:951.${index}`, name)).toEqual({
+        status: 200,
+        body: { declined: "project_not_found", matches: [] },
+      });
+    // `_` is literal: "ap_" matched neither api-server nor app_v2 above.
+    expect(
+      await deliver(pluginId, {
+        conversation: "T1:C9:952.1",
+        from: "T1:U42",
+        key: "T1:C9:952.1:1",
+        text: "@dx here",
+        start: true,
+        projectName: "app_",
+      }),
+    ).toMatchObject({ body: { created: true } });
+    // Nothing is kept for a declined message: the same key opens a Thread
+    // once the name is right.
+    const retried = await mention("T1:C9:950.3", "web-site");
+    expect(retried).toMatchObject({ body: { created: true } });
+    expect(await projectOf(retried.body.threadId)).toBe(webSite);
+    expect(
+      (await bindingsOf(pluginId))
+        .map(({ conversation }) => String(conversation))
+        .sort(),
+    ).toEqual(["T1:C9:950.1", "T1:C9:950.2", "T1:C9:950.3", "T1:C9:952.1"]);
+
+    // A later message in the conversation, naming another Project or none
+    // that exists, goes into the same Thread, whose Project stays.
+    for (const [index, projectName] of ["api-server", "nothing"].entries()) {
+      const later = await deliver(pluginId, {
+        conversation: "T1:C9:950.1",
+        from: "T1:U43",
+        key: `T1:C9:950.1:${index + 2}`,
+        text: "@dx and the other one",
+        start: true,
+        projectName,
+      });
+      expect(later).toMatchObject({
+        status: 200,
+        body: { threadId: opened.body.threadId, created: false },
+      });
+    }
+    expect(await projectOf(opened.body.threadId)).toBe(web);
+
+    // A personal install reaches only the sender's private Projects.
+    const own = await installAt(
+      ada,
+      "/v1/settings/personal/plugin-bundles",
+      await chatZip(`com.example.chat-${crypto.randomUUID().slice(0, 8)}`),
+    );
+    await link(ada, own, "T1:U42");
+    const personal = (conversation: string, projectName: string) =>
+      deliver(own, {
+        conversation,
+        from: "T1:U42",
+        key: conversation,
+        text: "@dx mine",
+        start: true,
+        projectName,
+      });
+    expect((await personal("T2:C1:1.1", "web")).body).toEqual({
+      declined: "project_not_found",
+      matches: [],
+    });
+    const mine = await personal("T2:C1:1.2", "MINE");
+    expect(mine).toMatchObject({ body: { created: true } });
+    expect(
+      (
+        await env.DB.prepare(
+          "SELECT p.name FROM threads t JOIN projects p ON p.id = t.project_id WHERE t.id = ?",
+        )
+          .bind(mine.body.threadId)
+          .first<{ name: string }>()
+      )?.name,
+    ).toBe("mine");
+    // Ben may not open Ada's private Project through his own install.
+    const bens = await installAt(
+      ben,
+      "/v1/settings/personal/plugin-bundles",
+      await chatZip(`com.example.chat-${crypto.randomUUID().slice(0, 8)}`),
+    );
+    await link(ben, bens, "T1:U43");
+    expect(
+      (
+        await deliver(bens, {
+          conversation: "T3:C1:1.1",
+          from: "T1:U43",
+          key: "T3:C1:1.1",
+          text: "@dx",
+          start: true,
+          projectName: "mine",
+        })
+      ).body,
+    ).toEqual({ declined: "project_not_found", matches: [] });
+  });
+
+  it("looks a Project name up through indexes, reading no whole table", async () => {
+    const { projectsNamed } = await import("../../src/projects/access.js");
+    const counter = countD1Calls(env.DB);
+    for (const workspaceId of ["org_1", null])
+      await projectsNamed(counter.db, {
+        userId: "usr_1",
+        workspaceId,
+        name: "web",
+        limit: 11,
+      });
+    expect(
+      await growingTableScans(
+        env.DB,
+        counter.calls.flatMap(({ source }) => source),
+      ),
+    ).toEqual([]);
   });
 
   it("puts off messages the cron cannot deliver, and fails one that can never open its Thread", async () => {

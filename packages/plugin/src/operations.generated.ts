@@ -1390,6 +1390,8 @@ export interface ConversationsReceiveInput {
   readonly place: "direct" | "channel";
   /** At most 128 characters. */
   readonly projectId?: string;
+  /** At most 64 characters. */
+  readonly projectName?: string;
 }
 /** What `conversations.receive` returns. */
 export type ConversationsReceiveOutput =
@@ -1447,6 +1449,24 @@ export type ConversationsReceiveOutput =
        * Nothing was opened.
        */
       readonly declined: "project_not_reachable";
+    }
+  | {
+      /**
+       * No Project the install reaches and the sender may open a Thread in is
+       * named `projectName`, or has a name containing it. Nothing was opened.
+       */
+      readonly declined: "project_not_found";
+      /** Always empty. */
+      readonly matches: ReadonlyArray<string>;
+    }
+  | {
+      /**
+       * No Project is named `projectName` exactly, and several have a name
+       * containing it. Nothing was opened; the sender names one of `matches`.
+       */
+      readonly declined: "project_ambiguous";
+      /** The names that contain `projectName`, in order, at most 10 of them. */
+      readonly matches: ReadonlyArray<string>;
     };
 
 /** What `identity.token` takes. */
@@ -2188,6 +2208,8 @@ export const PLUGIN_OPERATION_LIMITS = {
     conversationChars: 256,
     fromChars: 256,
     projectIdChars: 128,
+    projectNameChars: 64,
+    projectMatches: 10,
     threadsPerConversation: 64,
     keyDays: 7,
   },
@@ -2721,7 +2743,8 @@ export interface PluginConversations {
    *
    * Limits: startsPerHour 20, messagesPerMinute 30, installPerHour 600,
    * textChars 30,000, keyChars 200, conversationChars 256, fromChars 256,
-   * projectIdChars 128, threadsPerConversation 64, keyDays 7.
+   * projectIdChars 128, projectNameChars 64, projectMatches 10,
+   * threadsPerConversation 64, keyDays 7.
    * Every install may do this, so the install review does not list it: "Starts
    * Threads for people who linked their account when they ask for dx there,
    * and posts their messages into those Threads as them".
@@ -2768,6 +2791,8 @@ export interface PluginConversations {
     readonly place: "direct" | "channel";
     /** At most 128 characters. */
     readonly projectId?: string;
+    /** At most 64 characters. */
+    readonly projectName?: string;
   }): Promise<
     | {
         readonly threadId: string;
@@ -2823,6 +2848,24 @@ export interface PluginConversations {
          * Nothing was opened.
          */
         readonly declined: "project_not_reachable";
+      }
+    | {
+        /**
+         * No Project the install reaches and the sender may open a Thread in is
+         * named `projectName`, or has a name containing it. Nothing was opened.
+         */
+        readonly declined: "project_not_found";
+        /** Always empty. */
+        readonly matches: ReadonlyArray<string>;
+      }
+    | {
+        /**
+         * No Project is named `projectName` exactly, and several have a name
+         * containing it. Nothing was opened; the sender names one of `matches`.
+         */
+        readonly declined: "project_ambiguous";
+        /** The names that contain `projectName`, in order, at most 10 of them. */
+        readonly matches: ReadonlyArray<string>;
       }
   >;
 }

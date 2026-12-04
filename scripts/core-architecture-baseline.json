@@ -46,7 +46,7 @@
     "apps/core/src/plugins/services/plugin-orbs.ts": 1,
     "apps/core/src/plugins/worker-host/triggers.ts": 1,
     "apps/core/src/readiness/requirements.ts": 1,
-    "apps/core/src/scheduled.ts": 2,
+    "apps/core/src/scheduled.ts": 1,
     "apps/core/src/settings/audit.ts": 2,
     "apps/core/src/settings/environment-variables/activation.ts": 4,
     "apps/core/src/settings/environment-variables/masking.ts": 1,
@@ -84,6 +84,11 @@
     "apps/core/src/threads/start.ts": 1,
     "apps/core/src/workload-identity/broker.ts": 1
   },
+  "channel-names": {
+    "apps/core/src/agents/dx-agent-prompt.ts": 1,
+    "apps/core/src/settings/audit.ts": 1,
+    "apps/core/src/settings/plugins/bundles/dx-extension.ts": 1
+  },
   "entry-bypass": {
     "apps/core/src/agents/admission.ts > apps/core/src/threads": 1,
     "apps/core/src/agents/dx-agent.ts > apps/core/src/threads": 2,
@@ -101,7 +106,6 @@
     "apps/core/src/execution/guest/daemon-installer.ts > apps/core/src/source-control": 1,
     "apps/core/src/execution/guest/dxd-guest-client.ts > apps/core/src/threads": 1,
     "apps/core/src/execution/guest/source-command-admission.ts > apps/core/src/source-control": 1,
-    "apps/core/src/execution/guest/workspace-route.ts > apps/core/src/threads": 1,
     "apps/core/src/execution/local/provider.ts > apps/core/src/source-control": 2,
     "apps/core/src/execution/source-preparation.ts > apps/core/src/source-control": 3,
     "apps/core/src/feedback-widget/portal-feedback.ts > apps/core/src/threads": 1,
@@ -258,7 +262,6 @@
     "apps/core/src/execution/e2b/provider.ts": 1,
     "apps/core/src/execution/execution-workspaces.ts": 1,
     "apps/core/src/execution/idle-deadlines.ts": 2,
-    "apps/core/src/execution/lizard/provider.ts": 2,
     "apps/core/src/execution/runner-profiles/catalog.ts": 3,
     "apps/core/src/execution/runner-profiles/execution.ts": 2,
     "apps/core/src/feedback-widget/portal-feedback.ts": 1,
@@ -523,7 +526,6 @@
   "owned-table-writes": {},
   "inner-app-services": {},
   "worker-env-imports": {
-    "apps/core/src/execution/lizard/provider.ts": 1,
     "apps/core/src/observability/platform-tracing.ts": 1,
     "apps/core/src/plugins/agent-context.ts": 1,
     "apps/core/src/portals/prompt.ts": 1,
@@ -566,6 +568,7 @@
   "entry-modules": [
     "apps/core/src/asks",
     "apps/core/src/conversations",
+    "apps/core/src/deployment-release",
     "apps/core/src/email",
     "apps/core/src/execution/dxd",
     "apps/core/src/health",

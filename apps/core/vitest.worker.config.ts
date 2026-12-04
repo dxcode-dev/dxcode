@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 import { loadMigrationManifest } from "../../scripts/migration-manifest.mjs";
+import { readDeployedRelease } from "./scripts/deployed-release.mjs";
 import { prebundledPackageImports } from "./test/prebundled-packages.js";
 
 // Each test file starts a fresh Worker that imports all of Core. Loading every
@@ -118,6 +119,7 @@ const testMigrations = await (async () => {
 export default defineConfig({
   define: {
     __DX_CORE_DEV_FIXTURES__: "true",
+    __DX_RELEASE__: JSON.stringify(readDeployedRelease()),
     // DX_RECORD_SPAN_BASELINE=1 (with -u) rewrites artifacts/message-journey/baseline.json.
     __DX_RECORD_SPAN_BASELINE__: JSON.stringify(
       process.env.DX_RECORD_SPAN_BASELINE === "1",

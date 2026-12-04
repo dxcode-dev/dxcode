@@ -31,6 +31,7 @@ import { pruneRateAdmissions } from "./plugins/rates/rates.js";
 import { sweepPluginServices } from "./plugins/services/lifecycle.js";
 import { pluginServiceLogger } from "./plugins/services/log.js";
 import { sweepServiceSchedules } from "./plugins/services/schedules.js";
+import { waitUntil } from "./runtime/wait-until.js";
 import { refreshModelsDev } from "./settings/model-routing/live-catalog.js";
 import {
   scheduleUsageRetention,
@@ -71,7 +72,9 @@ export const scheduled = (
   // built once, at the first sweep that needs them.
   let executionWorkspacesLayer: ExecutionWorkspacesLayer | undefined;
   const executionWorkspaces = () => {
-    executionWorkspacesLayer ??= ExecutionWorkspaces.fromEnv(bindings);
+    executionWorkspacesLayer ??= ExecutionWorkspaces.fromEnv(bindings, {
+      waitUntil,
+    });
     return executionWorkspacesOf(executionWorkspacesLayer);
   };
   // Telling someone their snoozed Thread is back cannot wait for a daily
@@ -486,19 +489,14 @@ export const scheduled = (
       }),
     ),
   );
-  // An idle Orb whose provider cannot pause it by itself (Lizard, Agent37)
-  // pauses within a minute of its deadline.
+  // An idle Orb whose provider cannot pause it by itself (Agent37) pauses
+  // within a minute of its deadline.
   context.waitUntil(
-    Promise.all([
-      import("./execution/lizard/provider.js"),
-      import("./execution/agent37/provider.js"),
-    ])
-      .then(([{ pauseIdleLizardSandbox }, { pauseIdleAgent37Instance }]) =>
+    import("./execution/agent37/provider.js")
+      .then(({ pauseIdleAgent37Instance }) =>
         sweepIdleDeadlines(
           bindings,
           {
-            lizard: (sweepBindings, sandboxId, threadId) =>
-              pauseIdleLizardSandbox(sweepBindings, sandboxId, threadId),
             agent37: (sweepBindings, instanceId, threadId) =>
               pauseIdleAgent37Instance(sweepBindings, instanceId, threadId),
           },

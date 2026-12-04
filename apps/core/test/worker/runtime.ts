@@ -15,6 +15,7 @@ import {
 } from "../../src/execution/execution-workspaces.js";
 import type { AppEnv, Bindings } from "../../src/http/types.js";
 import { ProjectRepositoryD1 } from "../../src/projects/repository-d1.js";
+import { waitUntil } from "../../src/runtime/wait-until.js";
 import { PersonalAgentInstructionsRepositoryD1 } from "../../src/settings/agent-instructions/repository-d1.js";
 import { WorkspaceRepositoryD1 } from "../../src/settings/workspace/repository-d1.js";
 import {
@@ -53,7 +54,7 @@ export const provideExecutionWorkspaces: MiddlewareHandler<AppEnv> = async (
   next,
 ) => {
   testExecutionWorkspaces ??= executionWorkspacesOf(
-    ExecutionWorkspaces.fromEnv(env as unknown as Bindings),
+    ExecutionWorkspaces.fromEnv(env as unknown as Bindings, { waitUntil }),
   );
   context.set("executionWorkspaces", testExecutionWorkspaces);
   await next();
@@ -67,6 +68,7 @@ export const activationDeployment = () => {
   let built: SourceControlShape | undefined;
   return {
     bindings: env as unknown as Bindings,
+    waitUntil,
     sourceControl: () => {
       built ??= sourceControlOf(
         SourceControl.fromEnv(env as unknown as Bindings),

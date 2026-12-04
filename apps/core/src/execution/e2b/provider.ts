@@ -15,7 +15,6 @@ import type {
   ExecutionProvider,
   ExecutionWorkspaceHandle,
 } from "../../plugins/execution/provider.js";
-import { waitUntil } from "../../runtime/wait-until.js";
 import {
   recordRunnerUsage,
   runnerResourceAttribution,
@@ -246,6 +245,7 @@ const openE2BWorkspace = async (
   threadId: string,
   options: {
     readonly bindings: E2BBindings;
+    readonly waitUntil: (work: Promise<unknown>) => void;
     readonly existingOnly: boolean;
     readonly authorize: () => Promise<void>;
     readonly observeResidency?: Parameters<
@@ -312,7 +312,7 @@ const openE2BWorkspace = async (
                 ),
               );
               // A request's isolate may end once it answers: keep this alive.
-              waitUntil(released);
+              options.waitUntil(released);
             },
           };
         },
@@ -334,13 +334,13 @@ const openE2BWorkspace = async (
               },
             ),
         );
-        waitUntil(recorded);
+        options.waitUntil(recorded);
       },
       observePhase: (phase) => timing.set(`${phase}At`, Date.now() - startedAt),
       // A new sandbox loads its disk lazily: read the first commands'
       // binaries while the rest of the open runs.
       observeCreated: (created) =>
-        waitUntil(prefetchGuestBinaries(created, threadId)),
+        options.waitUntil(prefetchGuestBinaries(created, threadId)),
       authorizeResolution: () =>
         timing.step("authorize", () => options.authorize()),
       ...(options.observeResidency === undefined
@@ -415,7 +415,11 @@ const resolversFor = (api: E2BResolverApi | undefined): E2BResolvers =>
  * archiving pauses the sandbox without its memory, and destroying kills it. Tests pass a fake control-plane API.
  */
 export const makeE2BExecutionProvider = (
-  settings: { readonly bindings: E2BBindings },
+  settings: {
+    readonly bindings: E2BBindings;
+    /** How work outlives its call, handed in by the platform. */
+    readonly waitUntil: (work: Promise<unknown>) => void;
+  },
   api?: E2BResolverApi,
 ): ExecutionProvider<E2BWorkspaceHandle> => {
   let memoized: E2BResolvers | undefined;
@@ -428,6 +432,7 @@ export const makeE2BExecutionProvider = (
       create: (context, { threadId }, options) =>
         openE2BWorkspace(resolvers(), context, threadId, {
           bindings: settings.bindings,
+          waitUntil: settings.waitUntil,
           existingOnly: false,
           authorize: options.authorize,
           observeResidency: options.observeResidency,
@@ -437,6 +442,7 @@ export const makeE2BExecutionProvider = (
       connect: (context, { threadId }, options) =>
         openE2BWorkspace(resolvers(), context, threadId, {
           bindings: settings.bindings,
+          waitUntil: settings.waitUntil,
           existingOnly: true,
           authorize: options.authorize,
         }),

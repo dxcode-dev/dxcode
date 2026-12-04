@@ -80,12 +80,6 @@ export {
   withPinnedOrbTarget,
 } from "./orb-providers/index.js";
 export {
-  LIZARD_SIZE_CATALOG,
-  LizardRunnerProfileConfiguration,
-  LizardSize,
-  LizardSizeEntry,
-} from "./orb-providers/lizard.js";
-export {
   type CursorPosition,
   decodeProjectPageCursor,
   decodeThreadPageCursor,

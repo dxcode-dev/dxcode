@@ -14,6 +14,7 @@ export {
   type PluginEventName,
   type PluginEventSpec,
   type PluginEventsAreNotHooks,
+  RESERVED_PLUGIN_NAMES,
 } from "./events.js";
 export { PLUGIN_HOOK_NAMES, type PluginHookName } from "./hook-names.js";
 export {

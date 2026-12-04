@@ -8,6 +8,14 @@
 /** `dx` names dx's own events in `subscribes`: `dx:<name>`. */
 export const DX_EVENT_EMITTER = "dx";
 
+/**
+ * Plugin names no plugin may take, because dx speaks under them: a plugin
+ * named `dx` would emit as `dx:<name>`. The install refuses them, and so
+ * does `events.emit`; dx tells its own events apart by the outbox row's
+ * `origin`, which only Core writes, never by a name.
+ */
+export const RESERVED_PLUGIN_NAMES: ReadonlyArray<string> = [DX_EVENT_EMITTER];
+
 /** An event's name: lowercase words joined by dots, such as `alert.raised`. */
 export const PLUGIN_EVENT_NAME = /^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$/;
 

@@ -578,11 +578,15 @@ export const withHost = async <A>(
     executionWorkspaces:
       dependencies.executionWorkspaces ??
       (() => {
-        builtExecutionWorkspaces ??= import(
-          "../../execution/execution-workspaces.js"
-        ).then((module) =>
+        builtExecutionWorkspaces ??= Promise.all([
+          import("../../execution/execution-workspaces.js"),
+          // The platform's waitUntil, imported with the service it is for.
+          import("../../runtime/wait-until.js"),
+        ]).then(([module, platform]) =>
           module.executionWorkspacesOf(
-            module.ExecutionWorkspaces.fromEnv(dependencies.bindings),
+            module.ExecutionWorkspaces.fromEnv(dependencies.bindings, {
+              waitUntil: platform.waitUntil,
+            }),
           ),
         );
         return builtExecutionWorkspaces;

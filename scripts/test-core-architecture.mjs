@@ -63,6 +63,7 @@ export const harness = (model) => (isClaudeCodeModel(model) ? "claude" : "dx");`
     "automations/subscriptions.ts",
     `export const subscribe = (repository) => ({ provider: "github", repository });`,
   ],
+  "channel-names": ["notifications/kinds.ts", `export const kind = "slack";`],
   "entry-bypass": [
     "mail/send.ts",
     `import { template } from "../email/templates.js";
@@ -214,7 +215,7 @@ export const named = agentTool("create_thread");`,
     "threads/agent-tools.ts",
     `import { ownerRequest as requestAsOwner } from "./owner-request.js";
 import { send } from "../email/sender.js";
-// GitHub and E2B named in a comment do not count.
+// GitHub, E2B, and Slack named in a comment do not count.
 export const copilot = "github-copilot";
 export const logger = ["dx", "claude-code"];
 const ownerRequest = (context, path) => requestAsOwner(context, "GET", path);
@@ -279,6 +280,7 @@ export const read = (env: Pick<Bindings, "DB">) => env.DB;`,
       },
       "harness-by-model-id": {},
       "provider-names": {},
+      "channel-names": {},
       "entry-bypass": {},
       "import-cycle": {},
       "table-writes-outside-owner": {},
@@ -296,7 +298,7 @@ export const read = (env: Pick<Bindings, "DB">) => env.DB;`,
       "source-control-thread-reads": {},
       "worker-platform-imports": {},
     },
-    "A mounted Hono app's fetch and a wrapper's callers count; its forwarding call, comments, owners, tests, Copilot, logger names, type-only cycles, one folder's writes, SQL-like prose, and Bindings in types or a Pick do not",
+    "A mounted Hono app's fetch and a wrapper's callers count; its forwarding call, comments (Slack in one), owners, tests, Copilot, logger names, type-only cycles, one folder's writes, SQL-like prose, and Bindings in types or a Pick do not",
   );
   assert.equal(check().status, 0, "An unchanged tree passes");
 
@@ -335,6 +337,7 @@ export const read = (env: Pick<Bindings, "DB">) => env.DB;`,
       },
       "harness-by-model-id": { "apps/core/src/spaces/agent-model.ts": 1 },
       "provider-names": { "apps/core/src/automations/subscriptions.ts": 1 },
+      "channel-names": { "apps/core/src/notifications/kinds.ts": 1 },
       "entry-bypass": {
         "apps/core/src/mail/send.ts > apps/core/src/email": 1,
       },
@@ -1010,6 +1013,27 @@ export const target = workers.RpcTarget;`,
   );
   remove("mail/entry-classes.ts");
   remove("mail/rpc.ts");
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0, "The tree is clean again");
+
+  // execution/ is handed waitUntil; importing the platform's fails, lazily too.
+  write("runtime/wait-until.ts", `export const waitUntil = (work) => work;`);
+  write(
+    "execution/later.ts",
+    `export const later = () => import("../runtime/wait-until.js");`,
+  );
+  const handed = check("--update");
+  assert.equal(
+    handed.status,
+    1,
+    "execution/ may not import runtime/wait-until",
+  );
+  assert.match(
+    handed.output,
+    /apps\/core\/src\/execution\/later\.ts imports apps\/core\/src\/runtime\/wait-until\.ts: execution\/ is handed waitUntil/,
+  );
+  remove("execution/later.ts");
+  remove("runtime/wait-until.ts");
   rmSync(baseline);
   assert.equal(check("--update").status, 0, "The tree is clean again");
 

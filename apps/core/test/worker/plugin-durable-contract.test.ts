@@ -22,7 +22,7 @@ import { sweepPluginServices } from "../../src/plugins/services/lifecycle.js";
 
 /** The Thread workspaces a cron run builds where it starts. */
 const workspacesOf = (env: Parameters<typeof ExecutionWorkspaces.fromEnv>[0]) =>
-  executionWorkspacesOf(ExecutionWorkspaces.fromEnv(env));
+  executionWorkspacesOf(ExecutionWorkspaces.fromEnv(env, { waitUntil }));
 
 import { ensureInstallPluginOrb } from "../../src/plugins/services/plugin-orbs.js";
 import { handleServiceRequest } from "../../src/plugins/services/requests.js";
@@ -30,6 +30,7 @@ import { sweepServiceSchedules } from "../../src/plugins/services/schedules.js";
 import { resolveThreadCodePlugins } from "../../src/plugins/worker-host/resolve.js";
 import { postPluginThreadMessage } from "../../src/plugins/worker-host/thread-access.js";
 import { callPluginTool } from "../../src/plugins/worker-host/worker.js";
+import { waitUntil } from "../../src/runtime/wait-until.js";
 import { readPluginBundle } from "../../src/settings/plugins/bundles/read-bundle.js";
 import { PluginBundleRepositoryD1 } from "../../src/settings/plugins/bundles/repository-d1.js";
 import { readZipArchive } from "../../src/settings/plugins/bundles/zip.js";

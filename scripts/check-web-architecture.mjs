@@ -8,6 +8,8 @@ const repositoryRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const defaultSourceRoot = join(repositoryRoot, "apps/web/src");
 
 const messages = {
+  "channel-names":
+    "The web app names no outside channel service (Slack, Telegram, Discord) in code or UI text: a channel's kind, title, and words come from the plugin's declaration, so a second channel needs no web change (wiki/architecture-direction.md, 12-04). Draw the declared channel's title instead, and keep vendor names to comments, tests, fixtures, and stories.",
   "browser-persistence-ownership":
     "Only accepted validated browser external-store adapters may persist browser preferences or New Thread prompt drafts. Keep other drafts and server data mount-scoped or in their existing authority.",
   "feature-import-boundary":
@@ -178,6 +180,39 @@ const namespaces = (imports, specifier) =>
     .flatMap((entry) => entry.values)
     .filter((entry) => entry.imported === "*")
     .map((entry) => entry.local);
+
+/** Outside services only a channel plugin provides; see channel-names. */
+const CHANNEL_NAMES = /slack|telegram|discord/i;
+
+/** Identifiers, strings, template text, and JSX text naming a channel service. */
+const channelNames = (source, path) => {
+  const names = [];
+  const ast = parse(source, {
+    sourceType: "module",
+    sourceFilename: path,
+    plugins: ["typescript", ...(path.endsWith(".tsx") ? ["jsx"] : [])],
+  });
+  const check = (node, text) => {
+    const match = CHANNEL_NAMES.exec(text);
+    if (match !== null)
+      names.push({ index: node.start, evidence: `name ${match[0]}` });
+  };
+  traverse(ast, {
+    Identifier(node) {
+      check(node.node, node.node.name);
+    },
+    StringLiteral(node) {
+      check(node.node, node.node.value);
+    },
+    TemplateElement(node) {
+      check(node.node, node.node.value.raw);
+    },
+    JSXText(node) {
+      check(node.node, node.node.value);
+    },
+  });
+  return names;
+};
 
 const directFetchCalls = (source, path) => {
   const calls = [];
@@ -460,6 +495,10 @@ export const inspectWebArchitecture = ({
         )
         .flatMap((entry) => entry.values.map((value) => value.local)),
     );
+    // Stories are fixtures: they may play a real channel's install.
+    if (!path.includes(".stories."))
+      for (const name of channelNames(source, path))
+        add("channel-names", name.index, name.evidence);
     if (!directFetchOwners.has(displayPath))
       for (const call of directFetchCalls(source, path))
         add("no-component-fetch", call.index, call.evidence);

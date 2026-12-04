@@ -37,6 +37,7 @@ export * from "./deployment-admin/refusals.js";
 export * from "./deployment-admin/status-endpoints.js";
 export * from "./deployment-admin/users-endpoints.js";
 export * from "./deployment-endpoints.js";
+export * from "./deployment-release/deployment-release-endpoints.js";
 export * from "./dictation/dictation-endpoints.js";
 export * from "./dictation/dictation-stream-endpoints.js";
 export * from "./dictation/index.js";

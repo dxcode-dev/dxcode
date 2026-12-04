@@ -13,8 +13,9 @@ import { sweepPluginServices } from "../../src/plugins/services/lifecycle.js";
 
 /** The Thread workspaces a cron run builds where it starts. */
 const workspacesOf = (env: Parameters<typeof ExecutionWorkspaces.fromEnv>[0]) =>
-  executionWorkspacesOf(ExecutionWorkspaces.fromEnv(env));
+  executionWorkspacesOf(ExecutionWorkspaces.fromEnv(env, { waitUntil }));
 
+import { waitUntil } from "../../src/runtime/wait-until.js";
 import { createTestBindings } from "../../src/testing/bindings.js";
 
 /**
@@ -64,7 +65,7 @@ const seedOrb = async (
       `INSERT INTO plugin_orb
          (id, scope, target_id, plugin_id, payer_user_id, runner_profile_id,
           chosen_by, keep_running, state, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 'lz.small', 'personal', 0, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, 'a37.small', 'personal', 0, ?, ?, ?)`,
     ).bind(
       id,
       fields.scope ?? "personal",
@@ -77,11 +78,11 @@ const seedOrb = async (
     ),
     env.DB.prepare(
       `INSERT INTO execution_workspace (thread_id, provider, state, created_at, updated_at)
-       VALUES (?, 'lizard', 'uninitialized', ?, ?)`,
+       VALUES (?, 'agent37', 'uninitialized', ?, ?)`,
     ).bind(id, created, created),
     env.DB.prepare(
       `UPDATE execution_workspace
-          SET runner_profile_id = 'lz.small', account_scope = 'personal',
+          SET runner_profile_id = 'a37.small', account_scope = 'personal',
               account_owner_id = ?, provider_account = 'project-1',
               provider_template = 'snap-1'
         WHERE thread_id = ?`,
@@ -107,19 +108,19 @@ describe("Orb jobs over a plugin Orb", () => {
   it("the idle-deadline sweep pauses a plugin Orb past its deadline", async () => {
     const id = await seedOrb(1);
     await env.DB.prepare(
-      "INSERT INTO orb_idle_deadline (provider_id, sandbox_id, thread_id, deadline_at) VALUES ('lizard', 'sbx-1', ?, ?)",
+      "INSERT INTO orb_idle_deadline (provider_id, sandbox_id, thread_id, deadline_at) VALUES ('agent37', 'sbx-1', ?, ?)",
     )
       .bind(id, now - 1_000)
       .run();
     const pause = vi.fn(async () => undefined);
-    expect(await sweepIdleDeadlines(bindings, { lizard: pause }, now)).toBe(1);
+    expect(await sweepIdleDeadlines(bindings, { agent37: pause }, now)).toBe(1);
     expect(pause).toHaveBeenCalledWith(bindings, "sbx-1", id);
   });
 
   it("removing a provider key sleeps the plugin Orbs running on it", async () => {
     const id = await seedOrb(2);
     await env.DB.prepare(
-      "INSERT INTO orb_idle_deadline (provider_id, sandbox_id, thread_id, deadline_at) VALUES ('lizard', 'sbx-2', ?, ?)",
+      "INSERT INTO orb_idle_deadline (provider_id, sandbox_id, thread_id, deadline_at) VALUES ('agent37', 'sbx-2', ?, ?)",
     )
       .bind(id, now + 60_000)
       .run();
@@ -127,7 +128,7 @@ describe("Orb jobs over a plugin Orb", () => {
     expect(
       await pauseConnectionOrbs(
         env.DB,
-        { scope: "personal", targetId: payerOf(2), providerId: "lizard" },
+        { scope: "personal", targetId: payerOf(2), providerId: "agent37" },
         pause,
       ),
     ).toBe(1);

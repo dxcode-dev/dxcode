@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { cloudflare } from "@cloudflare/vite-plugin";
 import { flue, flueWorkerConfig } from "@flue/vite";
 import { defineConfig, type Plugin } from "vite";
+import { readDeployedRelease } from "./scripts/deployed-release.mjs";
 
 const alchemyLocal = process.env.DX_ALCHEMY_LOCAL === "1";
 const checkoutLocal = process.env.DX_RUNTIME_MODE === "local";
@@ -184,6 +185,9 @@ export default defineConfig(({ mode }) => ({
   envDir: mode === "dx-production" ? false : undefined,
   define: {
     __DX_CORE_DEV_FIXTURES__: JSON.stringify(mode !== "dx-production"),
+    // The release this build runs (deployment-release/), from
+    // deploy/RELEASE.json; the build fails when the file names none.
+    __DX_RELEASE__: JSON.stringify(readDeployedRelease()),
   },
   build: {
     rolldownOptions: {

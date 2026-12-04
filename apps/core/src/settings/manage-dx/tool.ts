@@ -544,8 +544,11 @@ const settings = async (
   path: string,
   options: { readonly json?: unknown; readonly zip?: Uint8Array } = {},
 ) => {
+  // The platform's waitUntil keeps a route's work alive past its response,
+  // as activation's own import of it did.
+  const { waitUntil } = await import("../../runtime/wait-until.js");
   const { response, payload } = await ownerRequest(
-    { bindings: run.bindings, ownerUserId: run.owner },
+    { bindings: run.bindings, ownerUserId: run.owner, waitUntil },
     method,
     `/v1/settings${path}`,
     options.json,
@@ -701,8 +704,9 @@ const applyNow = async (
     data?: unknown;
   }> = [];
   for (const request of plan.requests) {
+    const { waitUntil } = await import("../../runtime/wait-until.js");
     const { response, payload } = await ownerRequest(
-      { bindings: run.bindings, ownerUserId: run.owner },
+      { bindings: run.bindings, ownerUserId: run.owner, waitUntil },
       request.method,
       settingsPath(request.path),
       request.json,

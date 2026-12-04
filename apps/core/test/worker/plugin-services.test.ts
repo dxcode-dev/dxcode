@@ -19,12 +19,13 @@ import { sweepPluginServices } from "../../src/plugins/services/lifecycle.js";
 
 /** The Thread workspaces a cron run builds where it starts. */
 const workspacesOf = (env: Parameters<typeof ExecutionWorkspaces.fromEnv>[0]) =>
-  executionWorkspacesOf(ExecutionWorkspaces.fromEnv(env));
+  executionWorkspacesOf(ExecutionWorkspaces.fromEnv(env, { waitUntil }));
 
 import { resolveExecutionOwner } from "../../src/plugins/services/orb-owner.js";
 import { ensureInstallPluginOrb } from "../../src/plugins/services/plugin-orbs.js";
 import { handleServiceRequest } from "../../src/plugins/services/requests.js";
 import { evaluatePortalAccess } from "../../src/portals/access.js";
+import { waitUntil } from "../../src/runtime/wait-until.js";
 import {
   createTestBindings,
   TEST_CONFIG_ENCRYPTION_KEYS,

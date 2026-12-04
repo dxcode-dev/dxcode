@@ -31,6 +31,7 @@ import {
   stdioCommandLine,
   type UserId,
 } from "@dx/domain";
+import { RESERVED_PLUGIN_NAMES } from "@dxcode/plugin-api";
 import { getLogger } from "@logtape/logtape";
 import { Context, DateTime, Effect, Layer, Schema } from "effect";
 import { D1WriteBatch } from "../../../persistence/d1-deferred-writes.js";
@@ -439,6 +440,11 @@ export class PluginBundleService extends Context.Service<
           name: string,
           source: PluginBundleSource,
         ) {
+          // dx speaks under these names; a plugin named so would emit as dx.
+          if (RESERVED_PLUGIN_NAMES.includes(name))
+            return [
+              `The name ${name} is reserved for dx itself; choose another name.`,
+            ];
           const catalog = source.type === "github" ? source.catalog : undefined;
           if (catalog === undefined || source.type !== "github") {
             return isReservedPluginName(name)

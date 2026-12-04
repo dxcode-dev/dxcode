@@ -383,8 +383,12 @@ export class Threads extends Context.Service<Threads, ThreadsShape>()(
       async (): Promise<ExecutionWorkspacesShape> => {
         if (executionWorkspaces === undefined) {
           const module = await import("../execution/execution-workspaces.js");
+          // The platform's waitUntil, imported when an Orb first opens here.
+          const platform = await import("../runtime/wait-until.js");
           executionWorkspaces = module.executionWorkspacesOf(
-            module.ExecutionWorkspaces.fromEnv(bindings),
+            module.ExecutionWorkspaces.fromEnv(bindings, {
+              waitUntil: run.waitUntil ?? platform.waitUntil,
+            }),
           );
         }
         return executionWorkspaces;

@@ -25,7 +25,7 @@ export const sessionRevocationWindowMs = 5_000;
 
 const retainedMs = sessionCookieCacheMaxAgeSeconds * 1000;
 /** Re-read this far behind the newest record, in case D1's clock stepped back. */
-const clockSlackMs = 60_000;
+const clockSkewMs = 60_000;
 
 const ended = new Map<string, number>();
 /** The newest `ended_at` read, on D1's clock. */
@@ -39,15 +39,14 @@ const readEnded = async (db: D1Database) => {
       `SELECT session_id, ended_at FROM session_revocation
        WHERE ended_at >= max(?, CAST(unixepoch('subsec') * 1000 AS INTEGER) - ?)`,
     )
-    .bind(readThrough - clockSlackMs, retainedMs)
+    .bind(readThrough - clockSkewMs, retainedMs)
     .all<{ session_id: string; ended_at: number }>();
   for (const row of results) {
     ended.set(row.session_id, row.ended_at);
     readThrough = Math.max(readThrough, row.ended_at);
   }
   for (const [sessionId, endedAt] of ended) {
-    if (endedAt < startedAt - retainedMs - clockSlackMs)
-      ended.delete(sessionId);
+    if (endedAt < startedAt - retainedMs - clockSkewMs) ended.delete(sessionId);
   }
   readAt = startedAt;
 };

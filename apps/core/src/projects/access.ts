@@ -1,4 +1,5 @@
 import type { ProjectViewerAccess } from "@dx/api";
+import { PROJECTLESS_PROJECT_NAME } from "@dx/domain";
 import { activeMemberSql } from "../settings/members/membership-sql.js";
 import type {
   SourceControlShape,
@@ -152,4 +153,59 @@ export const projectViewerAccessWithCollaborators = async (
       missing: false,
     });
   return projectViewerAccess(sourceControl, db, userId, projectIds);
+};
+
+/**
+ * The live Projects a message's Project name picks among: those of one
+ * workspace (`workspaceId`) while the user is its active member, or the
+ * user's private ones (null): what a new Thread's owner reaches, as
+ * `threadProjectReachableSql` says. A
+ * name equal to `name`, ignoring case, is the only answer when there is
+ * one; otherwise every name containing it, in name order, at most `limit`.
+ * Names are unique ignoring case within each of those sets, so an equal
+ * name is one Project.
+ *
+ * Example: in a workspace with `web-app`, `web-site`, and `api`, `web`
+ * answers both `web-…` Projects, `API` answers `api`, and `docs` nothing.
+ */
+export const projectsNamed = async (
+  db: D1Database,
+  query: {
+    readonly userId: string;
+    readonly workspaceId: string | null;
+    readonly name: string;
+    readonly limit: number;
+  },
+): Promise<ReadonlyArray<{ readonly id: string; readonly name: string }>> => {
+  const among = (match: string) =>
+    `SELECT project.id, project.name FROM projects AS project
+      WHERE ${
+        query.workspaceId === null
+          ? "project.workspace_id IS NULL AND project.owner_user_id = ?1"
+          : `project.workspace_id = ?2 AND ${activeMemberSql("?2", "?1")}`
+      }
+        AND project.deleted_at IS NULL
+        AND project.name != ?3
+        AND ${match}
+      ORDER BY project.name COLLATE NOCASE, project.id
+      LIMIT ?5`;
+  const find = (match: string, text: string) =>
+    db
+      .prepare(among(match))
+      .bind(
+        query.userId,
+        query.workspaceId,
+        PROJECTLESS_PROJECT_NAME,
+        text,
+        query.limit,
+      )
+      .all<{ id: string; name: string }>()
+      .then(({ results }) => results);
+  const equal = await find("project.name = ?4 COLLATE NOCASE", query.name);
+  if (equal.length > 0) return equal;
+  // LIKE ignores ASCII case; its wildcards in the name are literal.
+  return find(
+    "project.name LIKE ?4 ESCAPE '\\'",
+    `%${query.name.replace(/[\\%_]/g, (character) => `\\${character}`)}%`,
+  );
 };

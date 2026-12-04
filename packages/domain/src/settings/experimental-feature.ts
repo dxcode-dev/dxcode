@@ -400,11 +400,11 @@ export const productionExperimentalFeatureRegistry =
         id: DXD_WORKSPACE_ROUTE_FEATURE_ID,
         title: "Agent workspace through dxd",
         description:
-          "Experimental: agents run commands and file access in the Orb through dx's daemon instead of the provider's API. Next turn on.",
+          "Agents run commands and file access in the Orb through dx's daemon instead of the provider's API. Turning it off applies from the next turn.",
         // Tracked in the private repository, so no public issue yet.
         owner: { team: "dx/execution" },
-        status: "experimental",
-        defaultEnabled: false,
+        status: "graduating",
+        defaultEnabled: true,
         allowedScope: "personal",
         kind: "capability",
         risk: "high",
@@ -414,7 +414,8 @@ export const productionExperimentalFeatureRegistry =
         reviewDate: "2027-02-15",
         lifecyclePlan: {
           migration: "Nothing stored; off reverts on the next turn.",
-          graduation: "Default once clean on every provider.",
+          graduation:
+            "On by default; retire the flag as graduated, so the provider route is only the fallback.",
           removal: "Drop the dxd sandbox route.",
         },
       },

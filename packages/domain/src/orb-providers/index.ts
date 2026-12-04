@@ -7,7 +7,6 @@ import type { OrbProviderPricing } from "./descriptor.js";
 import { dockerOrbProvider } from "./docker.js";
 import { e2bOrbProvider } from "./e2b.js";
 import { freestyleOrbProvider } from "./freestyle.js";
-import { lizardOrbProvider } from "./lizard.js";
 import { localOrbProvider } from "./local.js";
 import { runnerOrbProvider } from "./runner.js";
 
@@ -22,7 +21,6 @@ export const ORB_PROVIDERS = [
   freestyleOrbProvider,
   dockerOrbProvider,
   boatOrbProvider,
-  lizardOrbProvider,
   agent37OrbProvider,
   runnerOrbProvider,
   localOrbProvider,

@@ -26,6 +26,7 @@ import {
   reduceAccountProfileDraft,
 } from "./account-profile-draft.js";
 import { AccountUsageSummary } from "./account-usage-summary.js";
+import { DeploymentReleaseCard } from "./deployment-release-card.js";
 import {
   personalAccountMutationError,
   personalAccountQueryOptions,
@@ -495,6 +496,7 @@ export function PersonalAccountSettings({
         <Card key={id} />
       ))}
       <AccountUsageSummary userId={identity.id} />
+      <DeploymentReleaseCard />
     </div>
   );
 }

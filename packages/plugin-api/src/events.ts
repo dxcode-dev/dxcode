@@ -8,6 +8,7 @@ export {
   PLUGIN_EVENT_NAME,
   PLUGIN_EVENT_NAMES,
   type PluginEventName,
+  RESERVED_PLUGIN_NAMES,
 } from "./event-names.js";
 
 /**
