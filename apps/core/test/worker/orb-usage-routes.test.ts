@@ -187,13 +187,26 @@ const startOrb = async () => {
   const socket = response.webSocket;
   if (socket === null) throw new Error(`No socket (${response.status}).`);
   socket.accept();
-  let registered = false;
-  socket.addEventListener("message", (event) => {
-    if (
-      typeof event.data === "string" &&
-      JSON.parse(event.data).type === "registered"
-    )
-      registered = true;
+  // The daemon's answer to its register message: `registered`, or what
+  // ended the socket instead. A fixed number of polls once failed under a
+  // loaded runner before the Thread execution object answered at all.
+  const answer = new Promise<string>((resolve) => {
+    const timer = setTimeout(() => resolve("no answer in 20 s"), 20_000);
+    const settle = (outcome: string) => {
+      clearTimeout(timer);
+      resolve(outcome);
+    };
+    socket.addEventListener("message", (event) => {
+      if (
+        typeof event.data === "string" &&
+        JSON.parse(event.data).type === "registered"
+      )
+        settle("registered");
+    });
+    socket.addEventListener("close", (event) =>
+      settle(`closed ${event.code} ${event.reason}`),
+    );
+    socket.addEventListener("error", () => settle("socket error"));
   });
   socket.send(
     JSON.stringify({
@@ -206,9 +219,7 @@ const startOrb = async () => {
       },
     }),
   );
-  for (let attempt = 0; attempt < 100 && !registered; attempt += 1)
-    await new Promise((settle) => setTimeout(settle, 20));
-  expect(registered).toBe(true);
+  expect(await answer).toBe("registered");
   return socket;
 };
 

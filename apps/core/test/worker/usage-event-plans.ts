@@ -20,7 +20,8 @@ import { growingTableScans } from "./query-plans.js";
  * the input internal/d1-query-plans/index-usage.mjs reads.
  */
 
-declare const __DX_CAPTURE_USAGE_EVENT_SQL__: boolean;
+/** "usage-event-statements" while capturing, else "". */
+declare const __DX_CAPTURE_USAGE_EVENT_SQL__: string;
 
 const statements = new Set<string>();
 const namesUsageEvent = /\busage_event\b/i;
@@ -61,7 +62,7 @@ env.DB = noting(database);
 
 // The statements so far, after each test: a file snapshot needs a test.
 afterEach(async ({ expect, task }) => {
-  if (!__DX_CAPTURE_USAGE_EVENT_SQL__ || statements.size === 0) return;
+  if (__DX_CAPTURE_USAGE_EVENT_SQL__ === "" || statements.size === 0) return;
   const file = task.file.name
     .split("/")
     .at(-1)
@@ -69,7 +70,7 @@ afterEach(async ({ expect, task }) => {
   await expect(
     `${[...statements].map((sql) => JSON.stringify({ sql })).join("\n")}\n`,
   ).toMatchFileSnapshot(
-    `../../../../artifacts/usage-event-statements/${file}.jsonl`,
+    `../../../../artifacts/${__DX_CAPTURE_USAGE_EVENT_SQL__}/${file}.jsonl`,
   );
 });
 

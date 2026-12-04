@@ -16,7 +16,8 @@
 // reads its files fails there with no error naming the folder. Nor is a
 // toMatchFileSnapshot path that does not ship: CI=1 fails on a missing
 // snapshot. A snapshot named by a build flag (__DX_RECORD_D1_CALLS__) is a
-// recording, written only when a run asks for one. The public tree has no
+// recording, written only when a run asks for one; the flag exempts only the
+// snapshot whose path names it. The public tree has no
 // export config, and every file it reads ships, so there the check passes.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -175,7 +176,8 @@ const unexportedReads = ({ files, shipped, shippedFolders, read }) => {
       snapshotCall,
       "toMatchFileSnapshot",
     )) {
-      if (pattern.includes("${") && recordingFlag.test(text)) continue;
+      // Only the snapshot whose own path names the flag is a recording.
+      if (recordingFlag.test(pattern)) continue;
       const path =
         snapshotPath(file, pattern) ?? globFolder(file, pattern.split("${")[0]);
       if (path !== undefined && !shipped(path))

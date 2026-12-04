@@ -146,8 +146,13 @@ export default defineConfig({
     ),
     // DX_CAPTURE_USAGE_EVENT_SQL=1 (with -u) writes the usage_event statements
     // each file runs to artifacts/usage-event-statements/ (usage-event-plans.ts).
+    // The flag is that folder's name, or "" when not capturing, so the
+    // snapshot path names it: check-export-reads.mjs treats only such a
+    // snapshot as a recording.
     __DX_CAPTURE_USAGE_EVENT_SQL__: JSON.stringify(
-      process.env.DX_CAPTURE_USAGE_EVENT_SQL === "1",
+      process.env.DX_CAPTURE_USAGE_EVENT_SQL === "1"
+        ? "usage-event-statements"
+        : "",
     ),
     // DX_RECORD_D1_CALLS=<name> (with -u) writes artifacts/request-d1-calls/<name>.json.
     __DX_RECORD_D1_CALLS__: JSON.stringify(

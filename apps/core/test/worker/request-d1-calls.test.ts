@@ -328,6 +328,26 @@ const send = async (route: (typeof routes)[number], cookie: string) => {
   return { status: response.status, calls, all: [...counter.calls] };
 };
 
+/**
+ * A warm-up send, then the counted one, both at the warm-up's instant of
+ * Date. The isolate's time-based caches (its 30 s settings reads) then
+ * decide alike for both, so a cache that expires between the two on a slow
+ * run is not counted as the route's own statement: 'open Home' once
+ * counted 42 for its 41 when one did.
+ */
+const warmThenCount = async (
+  route: (typeof routes)[number],
+  cookie: string,
+) => {
+  vi.useFakeTimers({ now: Date.now(), toFake: ["Date"] });
+  try {
+    await send(route, cookie);
+    return await send(route, cookie);
+  } finally {
+    vi.useRealTimers();
+  }
+};
+
 const results: Record<string, unknown> = {};
 
 /**
@@ -373,17 +393,17 @@ const pinned = (
   kind: keyof Omit<typeof PINNED, "pluginCall">,
   name: string,
   statements: number,
+  sent = "",
 ) =>
   expect(
     statements,
-    `${name}: ${statements} statements; lower PINNED.${kind} when it falls`,
+    `${name}: ${statements} statements; lower PINNED.${kind} when it falls${sent === "" ? "" : `. Sent: ${sent}`}`,
   ).toBeLessThanOrEqual(PINNED[kind][name] ?? 0);
 
 describe("D1 round trips per authenticated request", () => {
   describe.each(Object.keys(jars) as Array<keyof typeof jars>)("%s", (jar) => {
     it.each(routes)("$name", async (route) => {
-      await send(route, jars[jar]);
-      const { status, calls } = await send(route, jars[jar]);
+      const { status, calls } = await warmThenCount(route, jars[jar]);
       const counts = purposes(calls);
       const summary = summarizeD1Calls(calls);
       results[`${route.name} (${jar})`] = {
@@ -640,8 +660,7 @@ describe("D1 calls per action of one active person", () => {
     const withBackground: Array<{ calls: ReadonlyArray<D1Call> }> = [];
     for (const route of action.requests) {
       // Warm, as in the per-route counts: the isolate has served the person.
-      await send(route, jars.cached);
-      const { status, calls, all } = await send(route, jars.cached);
+      const { status, calls, all } = await warmThenCount(route, jars.cached);
       expect(status, route.name).toBeLessThan(300);
       toResponse.push({ calls });
       withBackground.push({ calls: all });
@@ -664,6 +683,17 @@ describe("D1 calls per action of one active person", () => {
       withBackground.reduce(
         (sum, { calls }) => sum + pinnedStatements(calls),
         0,
+      ),
+      // Which statements each request sent, so a failure names the extra one.
+      JSON.stringify(
+        Object.fromEntries(
+          action.requests.map((route, index) => [
+            route.name,
+            (withBackground[index]?.calls ?? [])
+              .flatMap((call) => call.sql)
+              .map((sql) => sql.replace(/\s+/g, " ").slice(0, 60)),
+          ]),
+        ),
       ),
     );
   });
