@@ -1,6 +1,5 @@
 import {
   MAX_PLUGIN_INSTALL_SECRET_CHARS,
-  MAX_PLUGIN_SETTING_TEXT,
   McpServerEndpoint,
   McpServerId,
   PLUGIN_PERMISSIONS,
@@ -12,6 +11,7 @@ import {
   PluginBundleSource,
   PluginId,
   PluginIntegrity,
+  PluginSettingValueShape,
   SkillId,
   Timestamp,
 } from "@dx/domain";
@@ -358,17 +358,12 @@ export const UpdatePluginBundleResponseSchema = successResponse(
   PluginBundleDataSchema,
 );
 
-const PluginSettingCell = Schema.Union([
-  Schema.String.check(Schema.isMaxLength(MAX_PLUGIN_SETTING_TEXT)),
-  Schema.Finite,
-  Schema.Boolean,
-]);
-
-/** A setting's value; a `list` holds each place's cells by column key. */
-const PluginSettingValue = Schema.Union([
-  PluginSettingCell,
-  Schema.Record(Schema.String, Schema.Record(Schema.String, PluginSettingCell)),
-]);
+/**
+ * A setting's value: one shape, `PluginSettingValue` in @dxcode/plugin-api,
+ * which the plugin's code reads too. Each type's rules on top of it are
+ * `PLUGIN_SETTING_TYPES` in @dx/domain.
+ */
+const PluginSettingValue = PluginSettingValueShape;
 
 /** A value a setting may take, as Settings offers it: a Project and its name. */
 export const PluginSettingOptionSchema = Schema.Struct({

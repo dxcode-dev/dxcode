@@ -140,7 +140,21 @@ const LIMITS = {
    * a reply's id is kept, so a late retry repeats, is
    * `conversations.receive`'s `keyDays`.
    */
+  "settings.get": {
+    /** The longest text a `string` setting holds. */
+    textChars: 1_024,
+    /** The longest stored JSON of one setting that is not a list. */
+    valueJsonBytes: 2_048,
+    /** The longest stored JSON of a `list`: every place, every column. */
+    listJsonBytes: 128 * 1_024,
+    /** The most columns a `list` setting declares. */
+    listColumns: 6,
+    /** The most Projects Settings offers for a `project` setting or column. */
+    projectChoices: 500,
+  },
   "conversation.places": {
+    /** How long Settings waits for the answer before it shows saved rows. */
+    timeoutMs: 20_000,
     /** The most places one answer lists; Settings shows the first ones. */
     places: 500,
     /** The longest place id dx keeps, such as a channel id. */

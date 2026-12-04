@@ -867,6 +867,7 @@ export {
   PLUGIN_SETTING_TYPES,
   type PluginSettingShape,
   type PluginSettingType,
+  PluginSettingValueShape,
   pluginSettingAccepts,
   pluginSettingProjects,
   pluginSettingTypeList,

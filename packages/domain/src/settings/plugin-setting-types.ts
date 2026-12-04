@@ -1,3 +1,4 @@
+import { PluginSettingValue } from "@dxcode/plugin-api";
 import { PLUGIN_LIMITS } from "@dxcode/plugin-api/limits";
 import { Schema } from "effect";
 import { StoredProjectId } from "../projects/project-id.js";
@@ -207,3 +208,9 @@ export const withoutUnreachedProjects = (
     ]),
   );
 };
+
+/**
+ * A setting's value, as stored and as the plugin reads it: the one shape
+ * every layer uses (`PluginSettingValue` in @dxcode/plugin-api).
+ */
+export const PluginSettingValueShape = PluginSettingValue;

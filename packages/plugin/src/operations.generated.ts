@@ -2407,6 +2407,13 @@ export const PLUGIN_OPERATION_LIMITS = {
     lateSeconds: 60,
   },
   "timers.list": { timers: 512 },
+  "settings.get": {
+    textChars: 1024,
+    valueJsonBytes: 2048,
+    listJsonBytes: 131072,
+    listColumns: 6,
+    projectChoices: 500,
+  },
   fetch: { responseBytes: 1048576, timeoutMs: 15000 },
   "secrets.set": { valueChars: 8192 },
   "tools.call": { perCall: 32 },
@@ -2616,6 +2623,9 @@ export interface PluginSettings {
   /**
    * `settings.get`: The install's settings, with each declared default filled
    * in.
+   *
+   * Limits: textChars 1,024, valueJsonBytes 2,048, listJsonBytes 131,072,
+   * listColumns 6, projectChoices 500.
    * Every install may do this, so the install review does not list it: "Reads
    * the settings you give it".
    * Refusals: `bad_input`, `call_ended`, `not_found`.

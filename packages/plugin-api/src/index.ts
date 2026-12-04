@@ -69,3 +69,4 @@ export {
   PLUGIN_PERMISSION_REVIEW,
   type PluginReviewManifest,
 } from "./review.js";
+export { PluginSettingValue } from "./schemas.js";

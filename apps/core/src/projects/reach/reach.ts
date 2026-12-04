@@ -21,26 +21,24 @@ export interface ReachableProject {
   readonly name: string;
 }
 
-/** The longest list Settings offers; a workspace has fewer in practice. */
-const MAX_LISTED = 500;
-
 // dx's own "No Project" (PROJECTLESS_PROJECT_NAME), which holds Threads
 // with no Project, is no Project to pick.
 const reachSql = `deleted_at IS NULL AND name <> ?3 AND (
      (?1 = 'workspace' AND workspace_id = ?2)
   OR (?1 = 'personal' AND workspace_id IS NULL AND owner_user_id = ?2))`;
 
-/** The Projects the install reaches, by name. */
+/** The Projects the install reaches, by name, at most `most` of them. */
 export const installProjects = async (
   db: D1Database,
   reach: InstallReach,
+  most: number,
 ): Promise<ReadonlyArray<ReachableProject>> => {
   const rows = await db
     .prepare(
       `SELECT id, name FROM projects WHERE ${reachSql}
         ORDER BY name COLLATE NOCASE, id LIMIT ?4`,
     )
-    .bind(reach.scope, reach.id, PROJECTLESS_PROJECT_NAME, MAX_LISTED)
+    .bind(reach.scope, reach.id, PROJECTLESS_PROJECT_NAME, most)
     .all<ReachableProject>();
   return rows.results;
 };

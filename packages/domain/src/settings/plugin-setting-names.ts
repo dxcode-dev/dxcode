@@ -1,3 +1,5 @@
+import { PLUGIN_LIMITS } from "@dxcode/plugin-api/limits";
+
 /**
  * The names of the setting types and the sizes a schema needs, with nothing
  * else: cheap to import anywhere (the web app's first load reads it). Each
@@ -5,14 +7,16 @@
  * which fails to compile when the two disagree.
  */
 
+const SETTINGS = PLUGIN_LIMITS["settings.get"];
+
 /** The longest text a `string` setting holds. */
-export const MAX_PLUGIN_SETTING_TEXT = 1_024;
+export const MAX_PLUGIN_SETTING_TEXT: number = SETTINGS.textChars;
 /** The longest stored JSON of one setting that is not a list. */
-export const MAX_PLUGIN_SETTING_JSON = 2_048;
+export const MAX_PLUGIN_SETTING_JSON: number = SETTINGS.valueJsonBytes;
 /** The most columns a `list` setting declares. */
-export const MAX_PLUGIN_SETTING_COLUMNS = 6;
+export const MAX_PLUGIN_SETTING_COLUMNS: number = SETTINGS.listColumns;
 /** The longest stored JSON of a `list`: every place, every column. */
-export const MAX_PLUGIN_SETTING_LIST_JSON = 128 * 1_024;
+export const MAX_PLUGIN_SETTING_LIST_JSON: number = SETTINGS.listJsonBytes;
 
 /** The type names, in the order Settings and messages list them. */
 export const PLUGIN_SETTING_TYPE_NAMES = [

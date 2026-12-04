@@ -7,6 +7,7 @@ import {
   type StoredPluginBundle,
   withoutUnreachedProjects,
 } from "@dx/domain";
+import { PLUGIN_LIMITS } from "@dxcode/plugin-api";
 import {
   installProjects,
   installReachedProjects,
@@ -69,7 +70,11 @@ export const readPluginSettings = async (
   // saved one it no longer reaches (deleted, or moved out) reads as unset.
   const projects =
     viewer.manages && declared.some(namesProjects)
-      ? await installProjects(db, bundle.target)
+      ? await installProjects(
+          db,
+          bundle.target,
+          PLUGIN_LIMITS["settings.get"].projectChoices,
+        )
       : [];
   const options = projects.map(({ id, name }) => ({ value: id, label: name }));
   const reached = new Set(projects.map(({ id }) => id));

@@ -311,6 +311,7 @@ export const PLUGIN_OPERATIONS = {
     review: REVIEW.settings,
     refusals: ["bad_input", "call_ended"],
     storageOnly: true,
+    limits: PLUGIN_LIMITS["settings.get"],
   }),
 
   // ─── Network ───

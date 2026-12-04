@@ -18,7 +18,7 @@ export interface ListedPlace {
 const LIMITS = PLUGIN_LIMITS["conversation.places"];
 
 /** How long Settings waits for the plugin before it shows saved rows only. */
-export const PLACES_TIMEOUT_MS = 20_000;
+export const PLACES_TIMEOUT_MS: number = LIMITS.timeoutMs;
 
 /**
  * Runs the install's `conversation.places` handler, built where the request
