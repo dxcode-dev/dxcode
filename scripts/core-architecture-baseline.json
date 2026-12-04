@@ -293,7 +293,6 @@
     "apps/core/src/plugins/execution/orb-provider-routes.ts": 6,
     "apps/core/src/plugins/execution/preparation.ts": 2,
     "apps/core/src/plugins/execution/provider.ts": 3,
-    "apps/core/src/plugins/hosts/durable/client.ts": 2,
     "apps/core/src/plugins/hosts/durable/listeners.ts": 1,
     "apps/core/src/plugins/hosts/durable/object-host.ts": 1,
     "apps/core/src/plugins/registry.ts": 4,
@@ -539,6 +538,8 @@
   },
   "install-secret-reach": {},
   "source-control-thread-reads": {},
+  "plugin-guard-readers": {},
+  "install-timer-deletes": {},
   "tool-name-literals": {
     "apps/core/src/agents/dx-agent-prompt.ts": 25,
     "apps/core/src/plugins/drafts/plugin-tool.ts": 1,

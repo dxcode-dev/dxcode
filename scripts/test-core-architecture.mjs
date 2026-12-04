@@ -294,6 +294,8 @@ export const read = (env: Pick<Bindings, "DB">) => env.DB;`,
       "install-secret-reach": {},
       "source-control-thread-reads": {},
       "worker-platform-imports": {},
+      "plugin-guard-readers": {},
+      "install-timer-deletes": {},
     },
     "A mounted Hono app's fetch and a wrapper's callers count; its forwarding call, comments (Slack in one), owners, tests, Copilot, logger names, type-only cycles, one folder's writes, SQL-like prose, and Bindings in types or a Pick do not",
   );
@@ -1451,6 +1453,82 @@ export interface TokenRenewerHandles { readonly db: D1Database }`,
   remove("plugins/services/events.ts");
   remove("plugins/events/outbox.ts");
   assert.equal(check().status, 0, "Without the second writer it passes");
+
+  // plugin-guard-readers holds at zero: only plugins/guards.ts reads
+  // DX_PLUGIN_GUARDS or imports the guard table or its brand.
+  write(
+    "plugins/guards.ts",
+    `import { brandGuardOverride, PLUGIN_GUARDS } from "@dxcode/plugin-api/limits";
+export const guard = (bindings, name) => brandGuardOverride(name, JSON.parse(bindings.DX_PLUGIN_GUARDS ?? "{}")[name]);
+export const all = PLUGIN_GUARDS;`,
+  );
+  write(
+    "plugins/timers/client.ts",
+    `import { guard } from "../guards.js";
+export const most = (bindings) => guard(bindings, "timers.perInstall");`,
+  );
+  assert.equal(check().status, 0, "The one reader passes");
+  write(
+    "plugins/timers/client.ts",
+    `import { PLUGIN_GUARDS } from "@dxcode/plugin-api/limits";
+import * as limits from "@dxcode/plugin-api/limits";
+export const most = (bindings) => Number(bindings.DX_PLUGIN_GUARDS) || PLUGIN_GUARDS["timers.perInstall"].default;
+export const raw = (env) => env?.["DX_PLUGIN_GUARDS"];
+export const read = ({ DX_PLUGIN_GUARDS }) => DX_PLUGIN_GUARDS;
+export const all = limits.PLUGIN_GUARDS;`,
+  );
+  for (const flags of [[], ["--update"]]) {
+    const refused = check(...flags);
+    assert.equal(refused.status, 1, "plugin-guard-readers holds at zero");
+    assert.match(refused.output, /hold at zero[\s\S]*- plugin-guard-readers:/);
+    assert.match(refused.output, /plugins\/timers\/client\.ts: 5/);
+    assert.doesNotMatch(refused.output, /plugins\/guards\.ts: /);
+  }
+  remove("plugins/timers/client.ts");
+  remove("plugins/guards.ts");
+  assert.equal(check().status, 0, "Without the second reader it passes");
+
+  // install-timer-deletes holds at zero: install_timer rows are deleted
+  // only in object-timers.ts's cancel and #delivered, storage is emptied
+  // only in emptyIfNoTimers and object.ts's destroy, and a closure, a
+  // string built from pieces, or a DROP TABLE does not slip past.
+  write(
+    "plugins/timers/object-timers.ts",
+    `export class InstallTimers {
+  cancel(sql, timer) { sql.exec("DELETE FROM install_timer WHERE timer = ?", timer); }
+  #delivered(sql, row) { sql.exec(\`DELETE FROM install_timer WHERE timer = ? AND attempts = ?\`, row.timer, row.attempts); }
+  async emptyIfNoTimers(storage) { await storage.deleteAll(); }
+  list(sql) { return sql.exec("SELECT * FROM install_timer"); }
+}`,
+  );
+  assert.equal(check().status, 0, "Deleting in cancel and #delivered passes");
+  write(
+    "plugins/timers/object-timers.ts",
+    `export class InstallTimers {
+  cancel(sql, timer) { sql.exec("DELETE FROM install_timer WHERE timer = ?", timer); [1].forEach(() => sql.exec("DELETE FROM install_timer WHERE state = 'failed'")); }
+  #giveUp(sql, row) { sql.exec("delete from " + "install_timer where timer = ?", row.timer); }
+  reset(sql) { sql.exec("DROP TABLE IF EXISTS install_timer"); }
+}
+export const prune = (sql) => sql.exec(\`DELETE FROM install_timer WHERE state = 'failed'\`);`,
+  );
+  write(
+    "plugins/hosts/durable/object.ts",
+    `export class PluginDurableHostObject {
+  async destroy() { await this.ctx.storage.deleteAll(); }
+  async closeListeners() { await this.ctx.storage.deleteAll(); }
+}
+export const wipe = (sql) => sql.exec("DELETE FROM install_timer");`,
+  );
+  for (const flags of [[], ["--update"]]) {
+    const refused = check(...flags);
+    assert.equal(refused.status, 1, "install-timer-deletes holds at zero");
+    assert.match(refused.output, /hold at zero[\s\S]*- install-timer-deletes:/);
+    assert.match(refused.output, /plugins\/timers\/object-timers\.ts: 4/);
+    assert.match(refused.output, /plugins\/hosts\/durable\/object\.ts: 2/);
+  }
+  remove("plugins/hosts/durable/object.ts");
+  remove("plugins/timers/object-timers.ts");
+  assert.equal(check().status, 0, "Without the other deletes it passes");
 
   // install-secret-reach holds at zero: only plugins/secrets/ names the
   // table, and only the host and a service's environment read a value.

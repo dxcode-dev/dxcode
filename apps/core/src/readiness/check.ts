@@ -1,3 +1,4 @@
+import { getLogger } from "@logtape/logtape";
 import { Cause, Effect, Exit, Option } from "effect";
 import type { Bindings } from "../http/types.js";
 import {
@@ -7,6 +8,7 @@ import {
   type Protection,
   reportOffCloudflareSettingsOnce,
 } from "../off-cloudflare/settings.js";
+import { guardSettingsOf } from "../plugins/guards.js";
 import {
   loadReadinessRequirements,
   type ReadinessError,
@@ -78,6 +80,17 @@ export function checkReadiness(bindings: Bindings): Promise<ReadinessCheck> {
   return result;
 }
 
+const readinessLogger = getLogger(["dx", "readiness"]);
+let guardsReported = false;
+const reportGuardsOnce = (problem: string) => {
+  if (guardsReported) return;
+  guardsReported = true;
+  readinessLogger.error(problem, {
+    event: "plugin_guards_setting_invalid",
+    setting: "DX_PLUGIN_GUARDS",
+  });
+};
+
 async function runReadinessCheck(bindings: Bindings): Promise<ReadinessCheck> {
   const offCloudflare = loadOffCloudflareSettings(bindings);
   reportOffCloudflareSettingsOnce(offCloudflare);
@@ -87,6 +100,19 @@ async function runReadinessCheck(bindings: Bindings): Promise<ReadinessCheck> {
       category: "off_cloudflare_configuration",
       check: offCloudflare.setting,
     };
+
+  // An operator's DX_PLUGIN_GUARDS that names no guard, or a number that is
+  // not one, is a wrong setting: guards fall back to their defaults until
+  // it is fixed, and readiness says which setting.
+  const guards = guardSettingsOf(bindings);
+  if (!guards.valid) {
+    reportGuardsOnce(guards.problem);
+    return {
+      ready: false,
+      category: "plugin_guards_configuration",
+      check: "DX_PLUGIN_GUARDS",
+    };
+  }
 
   const exit = await Effect.runPromiseExit(loadReadinessRequirements(bindings));
 

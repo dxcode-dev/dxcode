@@ -116,6 +116,29 @@ for (const top of SCANNED)
       found.push(`${file}:${cast.line}: ${cast.text}`);
   }
 
+// An operator's override becomes a limit only through brandGuardOverride,
+// and only the one reader of DX_PLUGIN_GUARDS may call it
+// (wiki/plugin-objects-design.md, "Limits: ceilings and guards").
+const GUARD_READER = "apps/core/src/plugins/guards.ts";
+const BRANDS_GUARD = /\bbrandGuardOverride\b/;
+if (!BRANDS_GUARD.test("guard(brandGuardOverride(name, value))")) {
+  console.error("check-limit-casts does not match its own guard sample.");
+  process.exit(1);
+}
+for (const top of SCANNED)
+  for (const path of files(join(root, top))) {
+    const file = relative(root, path);
+    if (file === owner || file === GUARD_READER) continue;
+    readFileSync(path, "utf8")
+      .split("\n")
+      .forEach((text, index) => {
+        if (BRANDS_GUARD.test(text))
+          found.push(
+            `${file}:${index + 1}: ${text.trim()} (only ${GUARD_READER} brands an operator's guard)`,
+          );
+      });
+  }
+
 if (found.length > 0) {
   console.error(
     "Only packages/plugin-api/src/limits.ts brands a limit. Read the limit from PLUGIN_LIMITS, or build its refusal with limitRefusal, instead of casting:",

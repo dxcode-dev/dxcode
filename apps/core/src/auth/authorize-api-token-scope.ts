@@ -8,10 +8,21 @@ import type { MiddlewareHandler } from "hono";
 import type { AppEnv } from "../http/types.js";
 import { authorizationLogger } from "../logging.js";
 import { decodeD1Binding } from "../persistence/d1-binding.js";
+import { DESKTOP_CHANNELS } from "../thread-desktop/channels.js";
 import { auditExternalApiApplicationRequest } from "./authenticate-application.js";
 
-/** `/terminal` with its warm-up and close, and the Desktop's socket. */
-const orbControl = /^\/v1\/threads\/[^/]+\/(?:terminal(?:\/.*)?|desktop\/ws)$/;
+const escapeRegExp = (text: string) =>
+  text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * `/terminal` with its warm-up and close, and every Desktop socket channel
+ * the Desktop route serves. Upper case and a trailing slash match too, so a
+ * router that ever folds them still finds the rule first.
+ */
+const orbControl = new RegExp(
+  `^/v1/threads/[^/]+/(?:terminal(?:/.*)?|desktop/(?:${DESKTOP_CHANNELS.map(escapeRegExp).join("|")})/?)$`,
+  "i",
+);
 
 const requiredScope = (
   path: string,

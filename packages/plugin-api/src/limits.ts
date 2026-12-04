@@ -162,6 +162,28 @@ const LIMITS = {
     defaultTimeoutMs: 600_000,
     maxTimeoutMs: 1_800_000,
   },
+  /**
+   * An install's timers (wiki/plugin-objects-design.md, "Timers without an
+   * object"): ceilings a schema or the binding reads. The counts an
+   * operator may raise are guards, in `PLUGIN_GUARDS` below.
+   */
+  "timers.set": {
+    /** Timers one install sets in an hour, the `timer-sets` rate. */
+    perHour: 600,
+    /** A timer's name, its key within the install. */
+    timerChars: 64,
+    /** A timer's `data`, as JSON. */
+    dataBytes: 4_096,
+    /** The longest wait between two tries of a failing timer. */
+    maxBackoffMinutes: 15,
+    /** Due timers one alarm runs; the rest wait for the next alarm. */
+    perAlarm: 10,
+    /** While its install is off or waiting, how often it looks again. */
+    parkedCheckMinutes: 60,
+    /** A try this long after `dueAt` or later carries `late: true`. */
+    lateSeconds: 60,
+  },
+  "timers.list": { timers: 512 },
 } as const;
 
 /**
@@ -186,6 +208,67 @@ type Branded<T> = {
 export const PLUGIN_LIMITS = LIMITS as Branded<typeof LIMITS>;
 
 export type PluginLimits = typeof PLUGIN_LIMITS;
+
+/**
+ * Guards: dx's own numbers against a mistake, each a deployment setting the
+ * operator can raise in `DX_PLUGIN_GUARDS`, each saying what it protects
+ * (wiki/plugin-objects-design.md, "Limits: ceilings and guards"). A limit a
+ * schema reads cannot be one, since a schema is built once from this file:
+ * those are ceilings, in `PLUGIN_LIMITS` above. Core reads a guard only as
+ * `guard(name)` (`apps/core/src/plugins/guards.ts`), never this table.
+ */
+const GUARDS = {
+  "timers.perInstall": {
+    default: 256,
+    protects:
+      "The work one alarm of the install's Durable Object does, on one thread.",
+  },
+  "timers.failedKept": {
+    default: 64,
+    protects:
+      "The install's Durable Object storage, from a timer that fails on every try.",
+  },
+  "timers.maxAheadDays": {
+    default: 30,
+    protects:
+      "A timestamp in seconds read as milliseconds, which would set a timer decades out that no one sees fire.",
+  },
+  "timers.giveUpMinutes": {
+    default: 60,
+    protects: "A timer that fails forever, waking its host again and again.",
+  },
+} as const;
+
+/** A guard's name, as an operator writes it in `DX_PLUGIN_GUARDS`. */
+export type PluginGuardName = keyof typeof GUARDS;
+
+/**
+ * Every guard: its default and what it protects. A default is a plain
+ * number, not a `PluginLimit`, so no schema (`textOfAtMost`) or limit
+ * refusal can take it: only `guard(name)`'s answer, which applies the
+ * operator's number, is a limit.
+ */
+export const PLUGIN_GUARDS: {
+  readonly [Name in PluginGuardName]: {
+    readonly default: number;
+    readonly protects: string;
+  };
+} = GUARDS;
+
+export const PLUGIN_GUARD_NAMES = Object.keys(
+  GUARDS,
+) as ReadonlyArray<PluginGuardName>;
+
+/**
+ * The one way an operator's number becomes a limit: the guard's default,
+ * or the override `DX_PLUGIN_GUARDS` gives, which its one reader has
+ * checked is a positive whole number. Only that reader may call it
+ * (`scripts/check-limit-casts.mjs`).
+ */
+export const brandGuardOverride = (
+  name: PluginGuardName,
+  override: number | undefined,
+): PluginLimit => (override ?? GUARDS[name].default) as PluginLimit;
 
 /**
  * The brand a limit's refusal carries, so `limitRefusal` is its only

@@ -118,6 +118,7 @@ export class ReadinessError extends Schema.TaggedError<ReadinessError>()(
       "r2_binding",
       "thread_execution_binding",
       "off_cloudflare_configuration",
+      "plugin_guards_configuration",
       // Each provider's own, as its folder declares them.
       ...sourceControlReadinessCategories,
     ]),

@@ -117,6 +117,30 @@ export const PluginAiGenerateOptions = named(
 );
 
 // ─── Threads ───
+// ─── Timers ───
+/** One of the install's timers, as `timers.list` reads it. */
+export const PluginTimer = named(
+  "PluginTimer",
+  Schema.Struct({
+    timer: described(Schema.String, "The timer's name."),
+    state: described(
+      Schema.Literals(["pending", "failed"]),
+      "`failed` once dx gave up trying it; it stays until set again or cancelled.",
+    ),
+    dueAt: described(
+      Schema.Number,
+      "When it was due, in milliseconds since 1970.",
+    ),
+    data: Json,
+    attempts: described(Schema.Number, "Tries so far."),
+    lastError: optional(Schema.String, "Why the last try failed."),
+    failedAt: optional(
+      Schema.Number,
+      "When dx gave up, in milliseconds since 1970; only on a failed timer.",
+    ),
+  }),
+);
+
 export const ThreadInfo = named(
   "ThreadInfo",
   Schema.Struct({

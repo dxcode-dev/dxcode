@@ -27,9 +27,9 @@ import { RunnerOperationError } from "../runners/protocol.js";
 import { ownsMachine, threadRunner } from "../runners/repository.js";
 import { selectWorkspaceRuntime } from "../runtime/workspace-composition.js";
 import { mayReadOrbContents } from "../thread-sharing/access.js";
+import { DESKTOP_CHANNELS } from "./channels.js";
 
-/** voxl's one WebSocket carries video, input, cursor, and clipboard. */
-const DESKTOP_CHANNELS = new Set(["ws"]);
+const DESKTOP_CHANNEL_SET = new Set(DESKTOP_CHANNELS);
 const GATEWAY_HOST = `127.0.0.1:${String(DESKTOP_GATEWAY_PORT)}`;
 
 /** The Thread execution object, when this runtime relays to a resident. */
@@ -439,7 +439,7 @@ export const threadDesktopRoutes = new Hono<AppEnv>()
     const request = context.req.raw;
     const channel = context.req.param("channel");
     if (
-      !DESKTOP_CHANNELS.has(channel) ||
+      !DESKTOP_CHANNEL_SET.has(channel) ||
       request.headers.get("upgrade")?.toLowerCase() !== "websocket" ||
       request.headers.get("origin") !== new URL(request.url).origin
     )

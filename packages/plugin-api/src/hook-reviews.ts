@@ -23,6 +23,7 @@ export const PLUGIN_HOOK_REVIEWS = {
     review: "Can change the prompt Changes sends to the agent",
   },
   "job.run": { review: "Runs on its schedules" },
+  "timer.fired": { review: "Runs when its own timers are due" },
   "listener.event": { review: "Hears each message its listeners receive" },
   "trigger.request": { review: "Answers requests to its URLs on the internet" },
   "notification.deliver": {

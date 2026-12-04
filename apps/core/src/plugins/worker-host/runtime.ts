@@ -563,6 +563,8 @@ const context = (call, dx, time) => {
   if (derived.conversations !== undefined) ctx.conversations = Object.freeze(derived.conversations);
   // Events it emits to the other plugins of its workspace or person.
   if (derived.events !== undefined) ctx.events = Object.freeze(derived.events);
+  // Its own timers: a personal or workspace install's, outside a storage-only call.
+  if (derived.timers !== undefined) ctx.timers = Object.freeze(derived.timers);
   if (call.grants.plugins) {
     ctx.plugins = Object.freeze({
       // dx checks the grant and both installs, and audits it.

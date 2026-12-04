@@ -9,11 +9,12 @@ import {
   UserId,
 } from "@dx/domain";
 import { Effect, Schema } from "effect";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import app from "../../src/app.js";
 import { bugReportFileKey } from "../../src/bug-reports/repository.js";
 import type { Bindings } from "../../src/http/types.js";
 import { evaluatePortalAccess } from "../../src/portals/access.js";
+import { DESKTOP_CHANNELS } from "../../src/thread-desktop/channels.js";
 import { makeThreadChangesRepository } from "../../src/thread-changes/repository-d1.js";
 import { TEST_CONFIG_ENCRYPTION_KEYS } from "../../src/testing/bindings.js";
 import { publishThreadChangesResidentCandidate } from "../../src/thread-changes/resident-publisher.js";
@@ -43,8 +44,25 @@ import { runRepositories } from "./runtime.js";
  *   download;
  * - a viewer's bug report is matched against the owner's secret values, so
  *   where `[redacted]` lands confirms a guessed secret (#3087);
+ * - a viewer's bug report keeps an owner's secret that the server's own
+ *   text holds, such as a failed run's error (#3087);
  * - a Portal host admits a viewer.
  */
+
+/** The agent's history, when a test serves one; else the real agent's. */
+const agent = vi.hoisted(() => ({ history: undefined as unknown }));
+
+vi.mock("../../src/threads/agent-routes.js", async (importOriginal) => {
+  const real =
+    await importOriginal<typeof import("../../src/threads/agent-routes.js")>();
+  return {
+    ...real,
+    readThreadAgent: (...input: Parameters<typeof real.readThreadAgent>) =>
+      agent.history === undefined
+        ? real.readThreadAgent(...input)
+        : Promise.resolve(Response.json(agent.history)),
+  };
+});
 
 const appOrigin = "http://dx.test";
 const VERSION = `sha256:${"a".repeat(64)}`;
@@ -604,6 +622,121 @@ describe("View-only members and the Orb (#1659)", () => {
     expect(own).toContain("guess [redacted]");
   });
 
+  it("hides the owner's secret in the server's own text of a viewer's report (#3087)", async () => {
+    // The owner's secret: nothing pattern-based would catch it.
+    const owned = "heron-731905";
+    const saved = await app.request(
+      `${appOrigin}/v1/settings/personal/environment-variables`,
+      {
+        method: "POST",
+        headers: {
+          cookie: owner.cookie,
+          origin: appOrigin,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          scope: "personal",
+          name: "SERVICE_KEY",
+          kind: "secret",
+          value: owned,
+        }),
+      },
+      bindings,
+      createExecutionContext(),
+    );
+    expect(saved.status).toBe(201);
+    // A run on the owner's Thread failed with the secret in its error.
+    agent.history = {
+      messages: [
+        {
+          id: "m1",
+          role: "user",
+          submissionId: "sub-1",
+          timestamp: "2026-12-04T00:00:00.000Z",
+          parts: [{ type: "text", text: "Deploy it" }],
+        },
+      ],
+      settlements: [
+        {
+          submissionId: "sub-1",
+          outcome: "failed",
+          error: {
+            type: "ProviderError",
+            message: `401 for key ${owned}`,
+            details: `curl -H "X-Key: ${owned}" https://api.example.com`,
+          },
+        },
+      ],
+    };
+    try {
+      await shareAs("view");
+      const form = new FormData();
+      form.set(
+        "report",
+        JSON.stringify({
+          message: "The run failed",
+          diagnostics: {
+            threadAndApp: {
+              app: {
+                path: `/threads/${threadId}`,
+                // What the viewer's browser sent: their guess stays as typed.
+                userAgent: `guess ${owned}`,
+                viewport: "1440x900",
+                online: true,
+                visibility: "visible",
+              },
+              logs: [],
+              failedRequests: [],
+              connection: [],
+            },
+          },
+        }),
+      );
+      const response = await app.request(
+        `${base}/bug-reports`,
+        {
+          method: "POST",
+          headers: { cookie: member.cookie, origin: appOrigin },
+          body: form,
+        },
+        bindings,
+      );
+      expect(response.status).toBe(201);
+      const { id } = (await response.json<{ data: { id: string } }>()).data;
+      const kept = JSON.parse(
+        (await (
+          await env.DX_STORAGE.get(
+            bugReportFileKey(id as BugReportId, "diagnostics.json"),
+          )
+        )?.text()) ?? "{}",
+      ) as {
+        threadAndApp: { app: { userAgent: string } };
+        thread: { agent: unknown };
+      };
+      // The server's own text: the failed run's error, secret hidden.
+      expect(kept.thread.agent).toMatchObject({
+        ok: true,
+        value: {
+          submissions: [
+            {
+              submissionId: "sub-1",
+              outcome: "failed",
+              error: {
+                message: "401 for key [redacted]",
+                details: 'curl -H "X-Key: [redacted]" https://api.example.com',
+              },
+            },
+          ],
+        },
+      });
+      expect(JSON.stringify(kept.thread)).not.toContain(owned);
+      // What the viewer sent is still never matched against the secret.
+      expect(kept.threadAndApp.app.userAgent).toBe(`guess ${owned}`);
+    } finally {
+      agent.history = undefined;
+    }
+  });
+
   it("refuses a viewer's own dxd the rescued work the browser refuses (#2423)", async () => {
     // The member's own Thread, whose dxd asks for the owner's files.
     const memberProject = projectId.replace("-8000-", "-9000-") as ProjectId;
@@ -661,7 +794,10 @@ describe("View-only members and the Orb (#1659)", () => {
  * - a token with every Thread scope still does;
  * - a token ends the owner's Terminal session or wakes the Orb through the
  *   Terminal's close or warm-up;
- * - the refusal also turns the owner's browser away.
+ * - the Desktop route opens a channel the token rule does not name, so a
+ *   second channel opens to a `threads:read` token;
+ * - an upper-case or trailing-slash spelling of a path slips past the rule;
+ * - the refusal also turns the owner's browser away from any channel.
  */
 describe("API tokens and the Orb's sockets (#3085)", () => {
   const SOCKETS = [
@@ -744,6 +880,77 @@ describe("API tokens and the Orb's sockets (#3085)", () => {
       }
       expect(orbCalls).toEqual([]);
     }
+  });
+
+  it("refuses a token every channel the Desktop route serves, before the Orb is reached", async () => {
+    expect(DESKTOP_CHANNELS.length).toBeGreaterThan(0);
+    for (const scopes of [
+      ["threads:read"],
+      ["threads:read", "threads:write"],
+    ]) {
+      const token = await mint(scopes);
+      orbCalls = [];
+      for (const channel of DESKTOP_CHANNELS) {
+        const response = await withToken(token, `/desktop/${channel}`, {
+          headers: socket(),
+        });
+        const label = `/desktop/${channel} with ${scopes.join(" ")}`;
+        expect(response.status, label).toBe(403);
+        await expect(response.json(), label).resolves.toMatchObject({
+          data: { code: "FORBIDDEN" },
+        });
+      }
+      expect(orbCalls).toEqual([]);
+    }
+  });
+
+  it("refuses a token the upper-case and trailing-slash spellings of the four paths", async () => {
+    const token = await mint(["threads:read", "threads:write"]);
+    const variants = [
+      { path: "/terminal/", headers: socket(THREAD_TERMINAL_SUBPROTOCOL) },
+      { path: "/TERMINAL", headers: socket(THREAD_TERMINAL_SUBPROTOCOL) },
+      { path: "/Terminal/", headers: socket(THREAD_TERMINAL_SUBPROTOCOL) },
+      { path: "/terminal/warm/", method: "POST" },
+      { path: "/TERMINAL/WARM", method: "POST" },
+      { path: "/terminal/close/", method: "POST" },
+      { path: "/TERMINAL/CLOSE", method: "POST" },
+      ...DESKTOP_CHANNELS.flatMap((channel) => [
+        { path: `/desktop/${channel}/`, headers: socket() },
+        { path: `/DESKTOP/${channel.toUpperCase()}`, headers: socket() },
+        { path: `/Desktop/${channel.toUpperCase()}/`, headers: socket() },
+      ]),
+    ];
+    orbCalls = [];
+    for (const variant of variants) {
+      const response = await withToken(token, variant.path, {
+        ...variant,
+        ...(variant.method === "POST"
+          ? {
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ terminal: "default" }),
+            }
+          : {}),
+      });
+      expect(response.status, variant.path).toBe(403);
+      await expect(response.json(), variant.path).resolves.toMatchObject({
+        data: { code: "FORBIDDEN" },
+      });
+    }
+    expect(orbCalls).toEqual([]);
+  });
+
+  it("still opens every Desktop channel for the owner's browser session", async () => {
+    orbCalls = [];
+    for (const channel of DESKTOP_CHANNELS) {
+      const response = await request(owner, `/desktop/${channel}`, {
+        headers: socket(),
+      });
+      expect(response.status, channel).toBeGreaterThanOrEqual(200);
+      expect(response.status, channel).toBeLessThan(300);
+    }
+    expect(orbCalls.map(({ path }) => path)).toEqual(
+      DESKTOP_CHANNELS.map(() => "/proxy/websocket"),
+    );
   });
 
   it("still opens both sockets for the owner's browser session", async () => {

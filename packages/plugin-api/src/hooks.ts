@@ -492,6 +492,21 @@ export const JobRunEvent = named(
   }),
   "`job.run`: one occurrence of a manifest schedule.",
 );
+export const TimerFiredEvent = named(
+  "TimerFiredEvent",
+  Struct({
+    timer: described(Str, "The timer's name, as `timers.set` gave it."),
+    data: described(Json, "The `data` `timers.set` gave it."),
+    dueAt: described(Num, "When it was due, in milliseconds since 1970."),
+    late: described(
+      Bool,
+      `It runs more than ${PLUGIN_LIMITS["timers.set"].lateSeconds} seconds after it was due: the install was off or waiting, or earlier tries failed.`,
+    ),
+    attempt: described(Num, "This try's number, from 1."),
+  }),
+  "`timer.fired`: one of the install's own timers is due.",
+);
+
 export const ListenerEvent = named(
   "ListenerEvent",
   Struct({
@@ -581,6 +596,17 @@ export const PLUGIN_HOOKS = {
     context: "background",
     timeout: "call",
     ...PLUGIN_HOOK_REVIEWS["job.run"],
+  }),
+  "timer.fired": defineHook({
+    since: 2,
+    stability: "experimental",
+    summary:
+      "One of the install's own timers is due (`timers.set`), for a plugin with no `service` (with one, the service gets `POST /timers/<timer>`). At least once: a throw or a timeout tries it again later, and after the deployment's give-up time it is kept as `failed`. Runs as the install's person, with an install's call time; no Thread, no Orb.",
+    payload: TimerFiredEvent,
+    result: Nothing,
+    context: "background",
+    timeout: "call",
+    ...PLUGIN_HOOK_REVIEWS["timer.fired"],
   }),
   "listener.event": defineHook({
     ...experimental,

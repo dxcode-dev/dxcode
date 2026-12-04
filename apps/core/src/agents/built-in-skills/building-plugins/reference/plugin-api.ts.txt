@@ -117,6 +117,7 @@ import type {
   PluginStorage,
   PluginsCallInput,
   PluginThreadOperations,
+  PluginTimers,
   PluginTools,
   PluginTriggers,
   PluginViewOperations,
@@ -198,6 +199,7 @@ export type {
   PluginSettingValue,
   PluginStorage,
   PluginThreadOperations,
+  PluginTimers,
   PluginTools,
   PluginTriggers,
   PluginViewOperations,
@@ -552,6 +554,14 @@ export interface PluginContext {
    * code between the function and a service.
    */
   readonly storage: PluginStorage;
+  /**
+   * The install's own timers (wiki/plugin-objects-design.md): when one is
+   * due, dx sends `timer.fired` to this code, or `POST /timers/<timer>` to a
+   * program. They survive turning the install off and on. Present for a
+   * personal or workspace install; absent for a repository's or a draft's
+   * plugin, and in a call that may reach only its storage (`changes.prompt`).
+   */
+  readonly timers?: PluginTimers;
   readonly settings: PluginSettings;
   readonly log: PluginLog;
   /** HTTPS requests to the hosts `permissions.network` lists. */

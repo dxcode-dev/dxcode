@@ -320,6 +320,22 @@ export type PluginSettingValue =
       Record<string, Readonly<Record<string, string | number | boolean>>>
     >;
 
+export interface PluginTimer {
+  /** The timer's name. */
+  readonly timer: string;
+  /** `failed` once dx gave up trying it; it stays until set again or cancelled. */
+  readonly state: "pending" | "failed";
+  /** When it was due, in milliseconds since 1970. */
+  readonly dueAt: number;
+  readonly data: unknown;
+  /** Tries so far. */
+  readonly attempts: number;
+  /** Why the last try failed. */
+  readonly lastError?: string;
+  /** When dx gave up, in milliseconds since 1970; only on a failed timer. */
+  readonly failedAt?: number;
+}
+
 /** A finished command. It resolves also when the command exits non-zero. */
 export interface ShellResult {
   readonly exitCode: number;
@@ -789,6 +805,23 @@ export interface ThreadArchiveEvent {
   readonly threadId: string;
 }
 
+/** `timer.fired`: one of the install's own timers is due. */
+export interface TimerFiredEvent {
+  /** The timer's name, as `timers.set` gave it. */
+  readonly timer: string;
+  /** The `data` `timers.set` gave it. */
+  readonly data: unknown;
+  /** When it was due, in milliseconds since 1970. */
+  readonly dueAt: number;
+  /**
+   * It runs more than 60 seconds after it was due: the install was off or
+   * waiting, or earlier tries failed.
+   */
+  readonly late: boolean;
+  /** This try's number, from 1. */
+  readonly attempt: number;
+}
+
 /** A tool call the agent is about to make, before it runs. */
 export interface ToolCallEvent {
   readonly threadId: string;
@@ -969,6 +1002,51 @@ export interface StorageListInput {
 }
 /** What `storage.list` returns. */
 export type StorageListOutput = ReadonlyArray<string>;
+
+/** What `timers.set` takes. */
+export interface TimersSetInput {
+  /**
+   * The timer's name, its key within the install, such as `escalate.inc_9`. At
+   * most 64 characters.
+   */
+  readonly timer: string;
+  /**
+   * When it is due, in milliseconds since 1970 (`Date.now()` plus a delay). A
+   * time already past fires at once.
+   */
+  readonly at: number;
+  /** Handed back in `timer.fired`, as JSON; at most 4,096 bytes. */
+  readonly data: unknown;
+}
+/** What `timers.set` returns. */
+export type TimersSetOutput = {
+  /** A timer of this name was pending and is replaced. */
+  readonly replaced: boolean;
+};
+
+/** What `timers.cancel` takes. */
+export interface TimersCancelInput {
+  /** The timer's name. At most 64 characters. */
+  readonly timer: string;
+}
+/** What `timers.cancel` returns. */
+export type TimersCancelOutput = {
+  /** A timer of this name existed and is gone. */
+  readonly cancelled: boolean;
+};
+
+/** What `timers.list` takes. */
+export interface TimersListInput {
+  /** Only timers in this state; both when left out. */
+  readonly state?: "pending" | "failed";
+}
+/** What `timers.list` returns. */
+export type TimersListOutput = {
+  /** Earliest due first; at most 512. */
+  readonly timers: ReadonlyArray<PluginTimer>;
+  /** How many timers match, though only the first are listed. */
+  readonly total: number;
+};
 
 /** What `settings.get` takes. */
 export type SettingsGetInput = Record<string, never>;
@@ -1630,6 +1708,42 @@ export interface PluginOperationTypes {
       | "call_ended"
       | "not_found";
   };
+  readonly "timers.set": {
+    readonly input: TimersSetInput;
+    readonly output: TimersSetOutput;
+    readonly refusals:
+      | "not_granted"
+      | "wrong_context"
+      | "bad_input"
+      | "too_large"
+      | "limit_reached"
+      | "rate_limited"
+      | "unavailable"
+      | "call_ended"
+      | "not_found";
+  };
+  readonly "timers.cancel": {
+    readonly input: TimersCancelInput;
+    readonly output: TimersCancelOutput;
+    readonly refusals:
+      | "not_granted"
+      | "wrong_context"
+      | "bad_input"
+      | "unavailable"
+      | "call_ended"
+      | "not_found";
+  };
+  readonly "timers.list": {
+    readonly input: TimersListInput;
+    readonly output: TimersListOutput;
+    readonly refusals:
+      | "not_granted"
+      | "wrong_context"
+      | "bad_input"
+      | "unavailable"
+      | "call_ended"
+      | "not_found";
+  };
   readonly "settings.get": {
     readonly input: SettingsGetInput;
     readonly output: SettingsGetOutput;
@@ -2090,6 +2204,9 @@ export type PluginProgramOperation =
   | "storage.set"
   | "storage.delete"
   | "storage.list"
+  | "timers.set"
+  | "timers.cancel"
+  | "timers.list"
   | "settings.get"
   | "views.set"
   | "threads.open"
@@ -2152,6 +2269,18 @@ export interface PluginHookTypes {
    */
   readonly "job.run": {
     readonly event: JobRunEvent;
+    readonly result: undefined;
+    readonly context: "background";
+  };
+  /**
+   * One of the install's own timers is due (`timers.set`), for a plugin with
+   * no `service` (with one, the service gets `POST /timers/<timer>`). At least
+   * once: a throw or a timeout tries it again later, and after the
+   * deployment's give-up time it is kept as `failed`. Runs as the install's
+   * person, with an install's call time; no Thread, no Orb.
+   */
+  readonly "timer.fired": {
+    readonly event: TimerFiredEvent;
     readonly result: undefined;
     readonly context: "background";
   };
@@ -2268,6 +2397,16 @@ export interface PluginHookTypes {
 export const PLUGIN_OPERATION_LIMITS = {
   "storage.set": { keys: 1000, keyChars: 256, valueBytes: 65536 },
   "storage.list": { keys: 1000 },
+  "timers.set": {
+    perHour: 600,
+    timerChars: 64,
+    dataBytes: 4096,
+    maxBackoffMinutes: 15,
+    perAlarm: 10,
+    parkedCheckMinutes: 60,
+    lateSeconds: 60,
+  },
+  "timers.list": { timers: 512 },
   fetch: { responseBytes: 1048576, timeoutMs: 15000 },
   "secrets.set": { valueChars: 8192 },
   "tools.call": { perCall: 32 },
@@ -2399,6 +2538,77 @@ export interface PluginStorage {
    * @param prefix Every key when empty.
    */
   list(prefix?: string): Promise<ReadonlyArray<string>>;
+}
+
+/** `ctx.timers`. */
+export interface PluginTimers {
+  /**
+   * `timers.set`: Sets a timer of the install: when `at` passes, dx sends
+   * `timer.fired` to the function code, or `POST /timers/<timer>` to its
+   * program, at least once. Setting a timer again replaces it. A timer that
+   * fails keeps being tried, then is kept as `failed` for `timers.list`, never
+   * dropped. Timers survive turning the install off and on; removing it
+   * deletes them. How many it may hold, how far ahead, and when a failing one
+   * is given up are the deployment's guards (`DX_PLUGIN_GUARDS`).
+   *
+   * Limits: perHour 600, timerChars 64, dataBytes 4,096, maxBackoffMinutes 15,
+   * perAlarm 10, parkedCheckMinutes 60, lateSeconds 60.
+   * Every install may do this, so the install review does not list it: "Sets
+   * its own timers".
+   * Refusals: `not_granted`, `wrong_context`, `bad_input`, `too_large`,
+   * `limit_reached`, `rate_limited`, `unavailable`, `call_ended`, `not_found`.
+   */
+  set(options: {
+    /**
+     * The timer's name, its key within the install, such as `escalate.inc_9`.
+     * At most 64 characters.
+     */
+    readonly timer: string;
+    /**
+     * When it is due, in milliseconds since 1970 (`Date.now()` plus a delay).
+     * A time already past fires at once.
+     */
+    readonly at: number;
+    /** Handed back in `timer.fired`, as JSON; at most 4,096 bytes. */
+    readonly data: unknown;
+  }): Promise<{
+    /** A timer of this name was pending and is replaced. */
+    readonly replaced: boolean;
+  }>;
+  /**
+   * `timers.cancel`: Cancels a timer of the install, pending or failed.
+   * Cancelling one that does not exist does nothing.
+   * Every install may do this, so the install review does not list it: "Sets
+   * its own timers".
+   * Refusals: `not_granted`, `wrong_context`, `bad_input`, `unavailable`,
+   * `call_ended`, `not_found`.
+   */
+  cancel(options: {
+    /** The timer's name. At most 64 characters. */
+    readonly timer: string;
+  }): Promise<{
+    /** A timer of this name existed and is gone. */
+    readonly cancelled: boolean;
+  }>;
+  /**
+   * `timers.list`: The install's timers, earliest due first: pending ones, and
+   * failed ones with their last error, with how many match.
+   *
+   * Limits: timers 512.
+   * Every install may do this, so the install review does not list it: "Sets
+   * its own timers".
+   * Refusals: `not_granted`, `wrong_context`, `bad_input`, `unavailable`,
+   * `call_ended`, `not_found`.
+   */
+  list(options?: {
+    /** Only timers in this state; both when left out. */
+    readonly state?: "pending" | "failed";
+  }): Promise<{
+    /** Earliest due first; at most 512. */
+    readonly timers: ReadonlyArray<PluginTimer>;
+    /** How many timers match, though only the first are listed. */
+    readonly total: number;
+  }>;
 }
 
 /** `ctx.settings`. */

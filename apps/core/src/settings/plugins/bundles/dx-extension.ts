@@ -46,6 +46,7 @@ import {
   type PluginExport,
   type PluginHostKind,
   PluginMcpPreset,
+  type PluginSecretSource,
   PluginService,
   PluginServiceListener,
   type PluginServiceMcp,
@@ -55,7 +56,6 @@ import {
   pluginSettingTypeList,
   RESERVED_CHANNEL_KINDS,
   RETIRED_PLUGIN_UI_GRANT,
-  type PluginSecretSource,
 } from "@dx/domain";
 import { DX_EVENT_EMITTER, PLUGIN_EVENT_NAMES } from "@dxcode/plugin-api";
 import { Effect, Option, Schema } from "effect";
@@ -681,10 +681,15 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
     );
 
   // Events, `tool.call` gates among them, run in function code or the
-  // Thread's Orb; a service may sleep, so it never answers one.
-  if (serviceOnly && permissions.value.hooks.length > 0)
+  // Thread's Orb; a service may sleep, so it never answers one. A due timer
+  // waits in the install's Durable Object while the Orb wakes, so a program
+  // may list `timer.fired` (`POST /timers/<timer>`).
+  const programHooks = permissions.value.hooks.filter(
+    (hook) => hook !== "timer.fired",
+  );
+  if (serviceOnly && programHooks.length > 0)
     return off(
-      `A program on a plugin Orb does not handle hooks (${permissions.value.hooks.join(", ")}): its Orb may be asleep when one fires. Handle them in function code (entry) and call the program from there.`,
+      `A program on a plugin Orb does not handle hooks (${programHooks.join(", ")}): its Orb may be asleep when one fires. Handle them in function code (entry) and call the program from there.`,
     );
 
   const rawSettings = block.settings ?? [];

@@ -232,6 +232,11 @@ export interface Bindings extends SourceControlBindings {
    * no `LOADER` (plugins/worker-host/quickjs-host.ts); an operator's choice.
    */
   readonly DX_PLUGIN_HOST?: string;
+  /**
+   * The operator's plugin guards: a JSON object of guard name to number,
+   * read only by plugins/guards.ts (wiki/plugin-objects-design.md).
+   */
+  readonly DX_PLUGIN_GUARDS?: string;
   readonly DB?: D1Database;
   readonly EMAIL?: SendEmail;
   /**

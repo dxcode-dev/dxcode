@@ -1,0 +1,451 @@
+import { PLUGIN_LIMITS } from "@dxcode/plugin-api/limits";
+import { getLogger } from "@logtape/logtape";
+import type { Bindings } from "../../http/types.js";
+import { insertPluginAudit } from "../audit/audit.js";
+import { guard } from "../guards.js";
+import {
+  actingUserOf,
+  loadInstallState,
+  loadRunningInstall,
+  type ServiceInstall,
+} from "../services/installs.js";
+import {
+  afterFailure,
+  claimed,
+  dueTimers,
+  isLate,
+  nextAlarmAt,
+  setAdmission,
+  type TimerRow,
+} from "./rules.js";
+
+/**
+ * An install's own timers (wiki/plugin-objects-design.md, "Timers without
+ * an object"), kept in its `PluginDurableHostObject`'s SQLite. The object
+ * holds the one alarm; when a timer is due it sends `timer.fired` to the
+ * install's function code, or `POST /timers/<timer>` to its program, as a
+ * schedule's run goes; the object supplies how (`TimerDependencies.run`).
+ * No plugin code runs in the object.
+ *
+ * A timer is deleted in three places only: when its handler returned
+ * (`#delivered`), by `cancel`, and with the whole object when its install
+ * is removed (`destroy` in object.ts). The architecture check
+ * `install-timer-deletes` holds that. The object (hosts/durable/object.ts)
+ * loads this module on its first timer call.
+ */
+
+const logger = getLogger(["dx", "plugins", "hosts", "durable", "timers"]);
+/** How long after an unexpected failure the alarm tries again. */
+const RETRY_ALARM_MS = 60_000;
+const ERROR_CHARS = 500;
+const INSTALL_KEY = "timers:install";
+
+/** What `timers.set` answers, or which guard refused it. */
+export type TimerSetResult =
+  | { readonly ok: true; readonly replaced: boolean }
+  | {
+      readonly ok: false;
+      readonly guard: "timers.perInstall" | "timers.failedKept";
+    };
+
+/** What `timers.list` answers: the first timers, earliest due first, and how many match. */
+export interface TimerList {
+  readonly timers: ReadonlyArray<ListedTimer>;
+  readonly total: number;
+}
+
+/** A timer as `timers.list` returns it. */
+export interface ListedTimer {
+  readonly timer: string;
+  readonly state: "pending" | "failed";
+  readonly dueAt: number;
+  readonly data: unknown;
+  readonly attempts: number;
+  readonly lastError?: string;
+  readonly failedAt?: number;
+}
+
+interface SqlRow {
+  readonly timer: string;
+  readonly due_at: number;
+  readonly data_json: string;
+  readonly state: "pending" | "failed";
+  readonly attempts: number;
+  readonly first_attempt_at: number | null;
+  readonly next_try_at: number;
+  readonly last_error: string | null;
+  readonly failed_at: number | null;
+  [key: string]: SqlStorageValue;
+}
+
+const rowOf = (row: SqlRow): TimerRow => ({
+  timer: row.timer,
+  dueAt: row.due_at,
+  dataJson: row.data_json,
+  state: row.state,
+  attempts: row.attempts,
+  firstAttemptAt: row.first_attempt_at,
+  nextTryAt: row.next_try_at,
+  lastError: row.last_error,
+  failedAt: row.failed_at,
+});
+
+const messageOf = (cause: unknown) =>
+  (cause instanceof Error ? cause.message : String(cause)).slice(
+    0,
+    ERROR_CHARS,
+  );
+
+/** One try of a due timer, as `timer.fired` or `POST /timers/<timer>`. */
+export interface TimerFired {
+  readonly timer: string;
+  readonly data: unknown;
+  readonly dueAt: number;
+  readonly late: boolean;
+  readonly attempt: number;
+}
+
+/**
+ * What the timers need from their object: D1, for the install's state and
+ * the audit row; the operator's guards; and the one way to run a try, which
+ * the object (hosts/durable/object.ts) supplies. A try answers why it
+ * failed, or undefined when it worked.
+ */
+export interface TimerDependencies {
+  readonly db: D1Database | undefined;
+  readonly guards: Pick<Bindings, "DX_PLUGIN_GUARDS">;
+  readonly run: (
+    install: ServiceInstall,
+    fired: TimerFired,
+  ) => Promise<string | undefined>;
+}
+
+export class InstallTimers {
+  readonly #state: DurableObjectState;
+  readonly #dependencies: TimerDependencies;
+  #ready = false;
+
+  constructor(state: DurableObjectState, dependencies: TimerDependencies) {
+    this.#state = state;
+    this.#dependencies = dependencies;
+  }
+
+  get #sql() {
+    const sql = this.#state.storage.sql;
+    if (!this.#ready) {
+      sql.exec(`CREATE TABLE IF NOT EXISTS install_timer (
+        timer TEXT PRIMARY KEY,
+        due_at INTEGER NOT NULL,
+        data_json TEXT NOT NULL,
+        state TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        first_attempt_at INTEGER,
+        next_try_at INTEGER NOT NULL,
+        last_error TEXT,
+        failed_at INTEGER
+      )`);
+      this.#ready = true;
+    }
+    return sql;
+  }
+
+  #rows(): ReadonlyArray<TimerRow> {
+    return this.#sql
+      .exec<SqlRow>("SELECT * FROM install_timer ORDER BY next_try_at")
+      .toArray()
+      .map(rowOf);
+  }
+
+  #write(row: TimerRow) {
+    this.#sql.exec(
+      `INSERT INTO install_timer (timer, due_at, data_json, state, attempts,
+         first_attempt_at, next_try_at, last_error, failed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (timer) DO UPDATE SET due_at = excluded.due_at,
+         data_json = excluded.data_json, state = excluded.state,
+         attempts = excluded.attempts,
+         first_attempt_at = excluded.first_attempt_at,
+         next_try_at = excluded.next_try_at,
+         last_error = excluded.last_error, failed_at = excluded.failed_at`,
+      row.timer,
+      row.dueAt,
+      row.dataJson,
+      row.state,
+      row.attempts,
+      row.firstAttemptAt,
+      row.nextTryAt,
+      row.lastError,
+      row.failedAt,
+    );
+  }
+
+  /**
+   * Empties the whole object when it holds no timer, as an object with no
+   * listener and no timer was emptied before timers (which also clears what
+   * objects from before listeners kept); answers whether it did. With a
+   * timer, nothing is deleted: only a removed install's `destroy` empties
+   * it (object.ts). The architecture check `install-timer-deletes` holds
+   * `deleteAll` to these two.
+   */
+  async emptyIfNoTimers(): Promise<boolean> {
+    if (this.hasTimers()) return false;
+    await this.#state.storage.deleteAll();
+    this.#ready = false;
+    return true;
+  }
+
+  /** Whether the object holds any timer, pending or failed. */
+  hasTimers(): boolean {
+    return (
+      this.#sql
+        .exec<{ n: number }>("SELECT count(*) AS n FROM install_timer")
+        .one().n > 0
+    );
+  }
+
+  /**
+   * Sets the alarm for the next try, or clears it. Every entry calls it, so
+   * an alarm lost to a crash comes back with the next call.
+   */
+  async #arm(now: number, installRuns: boolean) {
+    const at = nextAlarmAt(this.#rows(), now, installRuns);
+    if (at === undefined) await this.#state.storage.deleteAlarm();
+    else await this.#state.storage.setAlarm(Math.max(at, now));
+  }
+
+  async set(
+    installId: string,
+    input: {
+      readonly timer: string;
+      readonly at: number;
+      readonly dataJson: string;
+    },
+    guards: { readonly perInstall: number; readonly failedKept: number },
+  ): Promise<TimerSetResult> {
+    await this.#state.storage.put(INSTALL_KEY, installId);
+    const rows = this.#rows();
+    const admission = setAdmission(rows, input.timer, guards);
+    if (admission !== "ok")
+      return {
+        ok: false,
+        guard:
+          admission === "perInstall"
+            ? "timers.perInstall"
+            : "timers.failedKept",
+      };
+    const existing = rows.find((row) => row.timer === input.timer);
+    this.#write({
+      timer: input.timer,
+      dueAt: input.at,
+      dataJson: input.dataJson,
+      state: "pending",
+      attempts: 0,
+      firstAttemptAt: null,
+      nextTryAt: input.at,
+      lastError: null,
+      failedAt: null,
+    });
+    await this.#arm(Date.now(), true);
+    return { ok: true, replaced: existing?.state === "pending" };
+  }
+
+  async cancel(timer: string): Promise<{ readonly cancelled: boolean }> {
+    const { rowsWritten } = this.#sql.exec(
+      "DELETE FROM install_timer WHERE timer = ?",
+      timer,
+    );
+    await this.#arm(Date.now(), true);
+    return { cancelled: rowsWritten > 0 };
+  }
+
+  async list(state: "pending" | "failed" | undefined): Promise<TimerList> {
+    await this.#arm(Date.now(), true);
+    const matching = this.#rows()
+      .filter((row) => state === undefined || row.state === state)
+      .sort((a, b) => a.dueAt - b.dueAt);
+    return {
+      total: matching.length,
+      timers: matching
+        .slice(0, PLUGIN_LIMITS["timers.list"].timers)
+        .map((row) => ({
+          timer: row.timer,
+          state: row.state,
+          dueAt: row.dueAt,
+          data: JSON.parse(row.dataJson) as unknown,
+          attempts: row.attempts,
+          ...(row.lastError === null ? {} : { lastError: row.lastError }),
+          ...(row.failedAt === null ? {} : { failedAt: row.failedAt }),
+        })),
+    };
+  }
+
+  /**
+   * Notes that due timers wait because the install does not run, so the
+   * minute sweep wakes the object once it runs again, and leaves one audit
+   * row for that park, not one an hour: why the timers did not run. Not
+   * noted when D1 fails: the alarm's own look within the hour still finds
+   * them.
+   */
+  async #park(
+    db: D1Database,
+    installId: string,
+    due: ReadonlyArray<TimerRow>,
+    now: number,
+  ) {
+    try {
+      const parked = await db
+        .prepare(
+          `UPDATE plugin_durable_object SET parked_at = ?1
+            WHERE name = ?2 AND parked_at IS NULL`,
+        )
+        .bind(new Date(now).toISOString(), installId)
+        .run();
+      if (parked.meta.changes === 0) return;
+      const state = await loadInstallState(db, installId);
+      if (state === undefined) return;
+      const owner = actingUserOf(state.install);
+      if (owner === undefined) return;
+      await insertPluginAudit(db, {
+        pluginId: state.install.pluginId,
+        pluginName: state.install.name,
+        pluginVersion: state.install.version,
+        scope: state.install.scope,
+        ownerUserId: owner,
+        action: "timer.fire",
+        target: due[0]?.timer ?? "",
+        // The audit's outcomes are success, rejected, and failed (0177's
+        // CHECK); a timer dx holds back because its install does not run
+        // is a rejection, marked skipped in its detail.
+        outcome: "rejected",
+        detail: {
+          skipped: true,
+          reason: state.reason,
+          due: due.map(({ timer }) => timer).slice(0, 20),
+        },
+      });
+    } catch (cause) {
+      logger.warn("A plugin's parked timers were not noted.", {
+        event: "plugin_timers_park_failed",
+        installId,
+        error: messageOf(cause),
+      });
+    }
+  }
+
+  /** Deletes a timer whose handler returned, unless it was set again since. */
+  #delivered(row: TimerRow) {
+    this.#sql.exec(
+      "DELETE FROM install_timer WHERE timer = ? AND attempts = ? AND due_at = ?",
+      row.timer,
+      row.attempts,
+      row.dueAt,
+    );
+  }
+
+  /**
+   * The alarm. It never throws: a failure it did not expect sets the alarm
+   * again a minute later. Due timers are claimed (one more try, the next
+   * try set) and the alarm set for the next one before any handler runs.
+   */
+  async alarm(): Promise<void> {
+    const now = Date.now();
+    try {
+      const installId = await this.#state.storage.get<string>(INSTALL_KEY);
+      const db = this.#dependencies.db;
+      if (installId === undefined || db === undefined) {
+        await this.#arm(now, false);
+        return;
+      }
+      const install = await loadRunningInstall(db, installId);
+      if (install === undefined) {
+        // Off, waiting, or removed: overdue timers wait, the alarm looks
+        // again later, and the object is marked parked so the minute sweep
+        // wakes it as soon as the install runs again. Removal deletes this
+        // whole object.
+        await this.#arm(now, false);
+        const due = dueTimers(this.#rows(), now);
+        if (due.length > 0) await this.#park(db, installId, due, now);
+        return;
+      }
+      const due = dueTimers(this.#rows(), now).map((row) => claimed(row, now));
+      for (const row of due) this.#write(row);
+      await this.#arm(now, true);
+      await Promise.all(due.map((row) => this.#fire(db, install, row)));
+      await this.#arm(Date.now(), true);
+    } catch (cause) {
+      logger.error("A plugin's timer alarm failed; it runs again shortly.", {
+        event: "plugin_timer_alarm_failed",
+        error: messageOf(cause),
+      });
+      await this.#state.storage
+        .setAlarm(Date.now() + RETRY_ALARM_MS)
+        .catch(() => undefined);
+    }
+  }
+
+  async #fire(db: D1Database, install: ServiceInstall, row: TimerRow) {
+    const started = Date.now();
+    const payload: TimerFired = {
+      timer: row.timer,
+      data: JSON.parse(row.dataJson) as unknown,
+      dueAt: row.dueAt,
+      late: isLate(row.dueAt, started),
+      attempt: row.attempts,
+    };
+    let failure: string | undefined;
+    try {
+      failure = await this.#dependencies.run(install, payload);
+    } catch (cause) {
+      failure = messageOf(cause);
+    }
+    if (failure === undefined) {
+      this.#delivered(row);
+      logger.info("A plugin timer fired.", {
+        event: "plugin_timer_fired",
+        installId: install.pluginId,
+        plugin: install.name,
+        timer: row.timer,
+        attempt: row.attempts,
+        ms: Date.now() - started,
+      });
+      return;
+    }
+    // Set again while it ran: the new timer stands.
+    const current = this.#rows().find((stored) => stored.timer === row.timer);
+    if (current === undefined || current.attempts !== row.attempts) return;
+    const next = afterFailure(
+      current,
+      Date.now(),
+      failure,
+      guard(this.#dependencies.guards, "timers.giveUpMinutes"),
+    );
+    this.#write(next);
+    logger.warn(
+      `Plugin ${install.name}'s timer ${row.timer} failed${next.state === "failed" ? "; dx gave up and kept it as failed" : ""}.`,
+      {
+        event:
+          next.state === "failed"
+            ? "plugin_timer_given_up"
+            : "plugin_timer_retry",
+        installId: install.pluginId,
+        plugin: install.name,
+        timer: row.timer,
+        attempt: row.attempts,
+        error: failure,
+      },
+    );
+    const owner = actingUserOf(install);
+    if (next.state === "failed" && owner !== undefined)
+      await insertPluginAudit(db, {
+        pluginId: install.pluginId,
+        pluginName: install.name,
+        pluginVersion: install.version,
+        scope: install.scope,
+        ownerUserId: owner,
+        action: "timer.fire",
+        target: row.timer,
+        outcome: "failed",
+        detail: { attempts: row.attempts, reason: failure.slice(0, 300) },
+      }).catch(() => undefined);
+  }
+}

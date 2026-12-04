@@ -209,6 +209,17 @@ export const SELFHOST_SETTINGS = Object.freeze([
     ...field("notificationLimits"),
   },
   {
+    id: "pluginGuards",
+    group: "Plugins",
+    kind: "text",
+    label: "Plugin guards",
+    description:
+      "JSON numbers that guard against a plugin's mistake, such as how many timers one install may hold. Empty keeps dx's defaults.",
+    example: '{"timers.perInstall":1024}',
+    binding: "DX_PLUGIN_GUARDS",
+    ...field("pluginGuards"),
+  },
+  {
     id: "e2b",
     group: "Orb providers",
     kind: "boolean",

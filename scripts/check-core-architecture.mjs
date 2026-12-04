@@ -107,6 +107,10 @@ export const COUNTS = {
     "Reaches into the secrets plugin installs hold themselves outside plugins/secrets/install-secrets.ts: text naming plugin_install_secret (reads included), or an import or use of readInstallSecret (under any alias) outside the plugin host's secrets.get (plugins/worker-host/host.ts) and a plugin service's environment (plugins/services/secrets.ts). Such a secret never reaches a Thread's commands or any other reader (wiki/hosted-slack-one-click.md, question 3). Call plugins/secrets/install-secrets.ts, and add a reader to INSTALL_SECRET_READERS only with review.",
   "source-control-thread-reads":
     "Reads of the threads table (FROM or JOIN threads, in a string or template) in source-control/. Source control answers questions about repositories and connections and is handed the Thread's ids and owner; dx picks the Thread (#2947 moved openingThread to automations/). Take the value as a parameter instead of reading threads.",
+  "plugin-guard-readers":
+    'Reads of DX_PLUGIN_GUARDS (a member named so, or a destructured key), and imports or member reads of PLUGIN_GUARDS or brandGuardOverride, outside plugins/guards.ts. A guard is an operator setting with one reader, guard(bindings, name), so the operator\'s number always applies (wiki/plugin-objects-design.md, "Limits: ceilings and guards"). Call guard() instead of reading the setting or the defaults.',
+  "install-timer-deletes":
+    "Statements deleting from or dropping install_timer (an install's timers, in its Durable Object), also built from string pieces, anywhere but the cancel, #delivered, and emptyIfNoTimers methods of plugins/timers/object-timers.ts, and storage deleteAll calls in plugins/timers/ and plugins/hosts/durable/ anywhere but emptyIfNoTimers and object.ts's destroy (only for a removed install). Each must be the method's own code, not a closure in it. A timer never vanishes: it fires and is deleted, is cancelled, is destroyed with its removed install, or stays as failed (wiki/plugin-objects-design.md, \"Timers\"). Mark it failed instead of deleting it.",
   "tool-name-literals":
     'Strings equal to a dx agent tool\'s name (one with an underscore, from packages/domain/src/agent-tools/catalog.ts) in Core, the transcript package, or the web app, other than a tool\'s own `name:` and agentTool("…") arguments. Derive the list from the catalog (agentToolsWhere, agentToolEntry) or write the name as agentTool("…").',
 };
@@ -182,6 +186,10 @@ const ZERO_COUNTS = [
   "owned-table-writes",
   // 0 since #3042: source control is handed a branded SourceThreadRead.
   "source-control-thread-reads",
+  // 0 from the start: one reader of the operator's guards, and timers
+  // deleted only when handled or cancelled (wiki/plugin-objects-design.md).
+  "plugin-guard-readers",
+  "install-timer-deletes",
 ];
 /** The one module that holds install secrets. */
 const INSTALL_SECRETS_MODULE = "plugins/secrets/install-secrets.ts";
@@ -2370,6 +2378,9 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
     );
     if (sourcePath.startsWith("source-control/"))
       record("source-control-thread-reads", threadsReads(ast));
+    if (sourcePath !== GUARD_READER)
+      record("plugin-guard-readers", guardReads(ast));
+    record("install-timer-deletes", timerDeletes(ast, sourcePath));
     brandForgeryUses.push(...brandForgeries(ast, sourcePath, path));
     for (const name of forbiddenNames(ast))
       forbiddenNameUses.push(
@@ -2661,6 +2672,109 @@ const threadsReads = (ast) => {
     },
     TemplateElement(node) {
       scan(node.node.value.raw);
+    },
+  });
+  return count;
+};
+
+/** The one reader of the operator's plugin guards. */
+const GUARD_READER = "plugins/guards.ts";
+const GUARD_NAMES = new Set(["PLUGIN_GUARDS", "brandGuardOverride"]);
+
+/**
+ * Reads of DX_PLUGIN_GUARDS (a member, or a destructured key), and imports
+ * or namespace reads of the guard table or its brand.
+ */
+const guardReads = (ast) => {
+  let count = 0;
+  const member = (node) => {
+    const property = node.node.property;
+    const name = node.node.computed
+      ? property.type === "StringLiteral"
+        ? property.value
+        : undefined
+      : property.name;
+    if (name === "DX_PLUGIN_GUARDS" || GUARD_NAMES.has(name)) count += 1;
+  };
+  traverse(ast, {
+    MemberExpression: member,
+    OptionalMemberExpression: member,
+    ObjectPattern(node) {
+      for (const property of node.node.properties)
+        if (
+          property.type === "ObjectProperty" &&
+          (property.key.name ?? property.key.value) === "DX_PLUGIN_GUARDS"
+        )
+          count += 1;
+    },
+    ImportSpecifier(node) {
+      const imported = node.node.imported;
+      if (GUARD_NAMES.has(imported.name ?? imported.value)) count += 1;
+    },
+  });
+  return count;
+};
+
+/**
+ * Where an install's timers may be deleted: each file and the methods
+ * allowed there, a whole-storage deleteAll included.
+ */
+const TIMER_OWNER = "plugins/timers/object-timers.ts";
+const TIMER_DELETERS = new Map([
+  [TIMER_OWNER, new Set(["cancel", "delivered", "emptyIfNoTimers"])],
+  ["plugins/hosts/durable/object.ts", new Set(["destroy"])],
+]);
+const TIMER_DELETE =
+  /\b(?:delete\s+from|drop\s+table(?:\s+if\s+exists)?)\s+install_timer\b/i;
+
+/** A string the code builds from literals: "a" + `b` + "c". */
+const literalText = (node) => {
+  if (node.type === "StringLiteral") return node.value;
+  if (node.type === "TemplateLiteral")
+    return node.quasis.map((quasi) => quasi.value.raw).join(" ");
+  if (node.type === "BinaryExpression" && node.operator === "+")
+    return `${literalText(node.left)}${literalText(node.right)}`;
+  return "";
+};
+
+/**
+ * Statements deleting from or dropping install_timer, and storage deleteAll
+ * calls in the folders that hold timers, outside the methods allowed to:
+ * each must be the method's own code, not a closure in it.
+ */
+const timerDeletes = (ast, sourcePath) => {
+  let count = 0;
+  const allowed = (path) => {
+    const methods = TIMER_DELETERS.get(sourcePath);
+    if (methods === undefined) return false;
+    const fn = path.getFunctionParent();
+    if (fn === null || !(fn.isClassMethod() || fn.isClassPrivateMethod()))
+      return false;
+    const key = fn.node.key;
+    return methods.has(key?.name ?? key?.id?.name);
+  };
+  const scan = (path) => {
+    if (path.parentPath?.isBinaryExpression({ operator: "+" })) return;
+    if (TIMER_DELETE.test(literalText(path.node)) && !allowed(path)) count += 1;
+  };
+  traverse(ast, {
+    StringLiteral: scan,
+    TemplateLiteral: scan,
+    BinaryExpression(path) {
+      if (path.node.operator === "+") scan(path);
+    },
+    CallExpression(path) {
+      const callee = path.node.callee;
+      if (
+        (sourcePath.startsWith("plugins/timers/") ||
+          sourcePath.startsWith("plugins/hosts/durable/")) &&
+        (callee.type === "MemberExpression" ||
+          callee.type === "OptionalMemberExpression") &&
+        !callee.computed &&
+        callee.property.name === "deleteAll" &&
+        !allowed(path)
+      )
+        count += 1;
     },
   });
   return count;

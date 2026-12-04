@@ -1,16 +1,20 @@
 import { getLogger } from "@logtape/logtape";
 import type { Bindings } from "../../../http/types.js";
 import { pluginRunsForOwnerSql } from "../../../settings/plugins/bundles/overlap.js";
+import { sweepAction } from "../../timers/rules.js";
 import { durableNamespace } from "./client.js";
 
 /**
- * The minute sweep for URL listeners (object-host.ts): every install that
- * runs and declares one gets its Durable Object's `ensure`, which opens
- * what is missing and closes what changed; every object whose install no
- * longer runs or listens is emptied and marked purged. The object's name is
- * the install's ID, and `plugin_durable_object` records each one in use.
- * Rows from before listeners (per Thread, or with SQL tables and job alarms)
- * are purged the same way.
+ * The minute sweep for an install's Durable Object (object.ts): every
+ * install that runs and declares a URL listener gets `ensure`, which opens
+ * what is missing and closes what changed. An object whose install is off,
+ * waiting, or no longer listens has its listeners closed and keeps its
+ * timers (`closeListeners`, marked `purged_at`); an object whose install is
+ * removed is emptied (`destroy`, marked `destroyed_at`), as are rows from
+ * before listeners kept per Thread. An object whose timers came due while
+ * its install did not run (`parked_at`) is woken once it runs again
+ * (wiki/plugin-objects-design.md, "Timers
+ * without an object"; the decision is `sweepAction` in plugins/timers/rules.ts).
  */
 
 const logger = getLogger(["dx", "plugins", "hosts", "durable"]);
@@ -22,6 +26,16 @@ const runsSql = pluginRunsForOwnerSql(
   "plugin",
   "CASE WHEN plugin.scope = 'personal' THEN plugin.target_id ELSE version.trusted_by_user_id END",
 );
+
+/** Installs that run now. */
+const runningSql = `
+  SELECT plugin.id FROM trusted_plugin AS plugin
+    JOIN trusted_plugin_version AS version
+      ON version.plugin_id = plugin.id
+     AND version.version = plugin.active_version
+   WHERE plugin.kind = 'bundle'
+     AND json_type(version.manifest_json, '$.code') = 'object'
+     AND ${runsSql}`;
 
 /** Installs that run now and declare a listener with a URL. */
 const listeningSql = `
@@ -44,17 +58,62 @@ export const sweepPluginListeners = async (
   const namespace = durableNamespace(bindings);
   if (db === undefined || namespace === undefined) return;
   const nowIso = now.toISOString();
-  const [listening, stale] = await db.batch([
+  const [listening, stale, parked] = await db.batch([
     db.prepare(`${listeningSql} LIMIT ?`).bind(ENSURE_PER_TICK),
     db
       .prepare(
-        `SELECT name FROM plugin_durable_object
-          WHERE purged_at IS NULL
-            AND (thread_id IS NOT NULL OR name NOT IN (${listeningSql}))
+        `SELECT object.name,
+                object.thread_id IS NOT NULL AS per_thread,
+                NOT EXISTS (
+                  SELECT 1 FROM trusted_plugin AS plugin
+                   WHERE plugin.id = object.install_id
+                     AND plugin.removed_at IS NULL) AS install_removed
+           FROM plugin_durable_object AS object
+          WHERE object.destroyed_at IS NULL
+            AND (object.thread_id IS NOT NULL
+              OR NOT EXISTS (
+                   SELECT 1 FROM trusted_plugin AS plugin
+                    WHERE plugin.id = object.install_id
+                      AND plugin.removed_at IS NULL)
+              OR (object.purged_at IS NULL
+                  AND object.name NOT IN (${listeningSql})))
+          LIMIT ?`,
+      )
+      .bind(PURGE_PER_TICK),
+    // Objects whose timers came due while the install was off or waiting,
+    // and whose install runs now.
+    db
+      .prepare(
+        `SELECT object.name FROM plugin_durable_object AS object
+          WHERE object.parked_at IS NOT NULL
+            AND object.destroyed_at IS NULL
+            AND object.install_id IN (${runningSql})
           LIMIT ?`,
       )
       .bind(PURGE_PER_TICK),
   ]);
+  for (const { name } of (parked?.results ?? []) as ReadonlyArray<{
+    name: string;
+  }>)
+    waitUntil(
+      (async () => {
+        // Cleared only once the object took the wake-up, so a failed call
+        // is tried again by the next sweep.
+        await namespace.get(namespace.idFromName(name)).resumeTimers();
+        await db
+          .prepare(
+            "UPDATE plugin_durable_object SET parked_at = NULL WHERE name = ?",
+          )
+          .bind(name)
+          .run();
+      })().catch((cause: unknown) =>
+        logger.warn("A plugin's parked timers did not resume.", {
+          event: "plugin_timers_resume_failed",
+          object: name,
+          error: cause instanceof Error ? cause.message : String(cause),
+        }),
+      ),
+    );
   for (const { id } of (listening?.results ?? []) as ReadonlyArray<{
     id: string;
   }>)
@@ -64,7 +123,7 @@ export const sweepPluginListeners = async (
           .prepare(
             `INSERT INTO plugin_durable_object (name, install_id, thread_id, created_at)
              VALUES (?1, ?1, NULL, ?2)
-             ON CONFLICT (name) DO UPDATE SET purged_at = NULL`,
+             ON CONFLICT (name) DO UPDATE SET purged_at = NULL, destroyed_at = NULL`,
           )
           .bind(id, nowIso)
           .run();
@@ -80,31 +139,59 @@ export const sweepPluginListeners = async (
         ),
       ),
     );
-  for (const { name } of (stale?.results ?? []) as ReadonlyArray<{
+  for (const row of (stale?.results ?? []) as ReadonlyArray<{
     name: string;
-  }>)
+    per_thread: number;
+    install_removed: number;
+  }>) {
+    const action = sweepAction({
+      installRemoved: row.install_removed === 1,
+      perThread: row.per_thread === 1,
+    });
     waitUntil(
       (async () => {
-        await namespace.get(namespace.idFromName(name)).purge();
-        await db
-          .prepare(
-            "UPDATE plugin_durable_object SET purged_at = ? WHERE name = ?",
-          )
-          .bind(nowIso, name)
-          .run();
-        logger.info("A plugin Durable Object was emptied.", {
-          event: "plugin_durable_object_purged",
-          object: name,
-        });
+        const object = namespace.get(namespace.idFromName(row.name));
+        if (action === "destroy") {
+          await object.destroy();
+          await db
+            .prepare(
+              `UPDATE plugin_durable_object
+                  SET destroyed_at = ?1, purged_at = COALESCE(purged_at, ?1)
+                WHERE name = ?2`,
+            )
+            .bind(nowIso, row.name)
+            .run();
+        } else {
+          await object.closeListeners();
+          await db
+            .prepare(
+              "UPDATE plugin_durable_object SET purged_at = ? WHERE name = ?",
+            )
+            .bind(nowIso, row.name)
+            .run();
+        }
+        logger.info(
+          action === "destroy"
+            ? "A plugin Durable Object was emptied."
+            : "A plugin Durable Object's listeners were closed; its timers stay.",
+          {
+            event:
+              action === "destroy"
+                ? "plugin_durable_object_purged"
+                : "plugin_durable_object_closed",
+            object: row.name,
+          },
+        );
       })().catch((cause: unknown) =>
         logger.warn(
-          "A plugin Durable Object was not emptied; the next minute retries.",
+          "A plugin Durable Object was not swept; the next minute retries.",
           {
             event: "plugin_durable_purge_failed",
-            object: name,
+            object: row.name,
             error: cause instanceof Error ? cause.message : String(cause),
           },
         ),
       ),
     );
+  }
 };

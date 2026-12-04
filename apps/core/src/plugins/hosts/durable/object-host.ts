@@ -143,11 +143,13 @@ export class PluginListenerHost {
     };
   }
 
-  async purge() {
+  /**
+   * Closes every listener. Storage is the object's (object.ts): its timers
+   * stay unless the install is removed.
+   */
+  async closeAll() {
     for (const name of [...this.#open.keys()]) this.#close(name, "purged");
     this.#waiting.clear();
-    // Objects from before listeners kept SQL tables and job alarms here.
-    await this.#state.storage.deleteAll();
   }
 
   #close(name: string, reason: string) {

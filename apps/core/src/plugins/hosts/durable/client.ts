@@ -7,12 +7,17 @@ import type { PluginDurableHostObject } from "./object.js";
  * the scheduler, state, and install actions live in D1 and need no object.
  */
 
-export const durableNamespace = (bindings: Bindings) =>
+export const durableNamespace = (
+  bindings: Pick<Bindings, "PLUGIN_DURABLE_HOST">,
+) =>
   bindings.PLUGIN_DURABLE_HOST as
     | DurableObjectNamespace<PluginDurableHostObject>
     | undefined;
 
-export const durableStub = (bindings: Bindings, installId: string) => {
+export const durableStub = (
+  bindings: Pick<Bindings, "PLUGIN_DURABLE_HOST">,
+  installId: string,
+) => {
   const namespace = durableNamespace(bindings);
   if (namespace === undefined)
     throw new Error(

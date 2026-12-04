@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { validateSelfhostConfig } from "../deploy/selfhost/config.mjs";
+import {
+  PLUGIN_GUARD_KEYS,
+  validateSelfhostConfig,
+} from "../deploy/selfhost/config.mjs";
 import {
   configureSettings,
   INSTALLER_SETTING_IDS,
@@ -342,6 +345,39 @@ describe("common deployment installer", () => {
         values: { notificationLimits: '{"urgentPerHour":"five"}' },
       }),
     ).rejects.toThrow("notificationLimits must be a JSON object");
+  });
+
+  it("takes the operator's plugin guards, refuses a wrong one, and names Core's guards", async () => {
+    const before = validateSelfhostConfig({
+      name: "selfhost",
+      adminEmail: "owner@example.com",
+    });
+    // Unset: no binding, so every guard keeps its default in Core.
+    expect(before).not.toHaveProperty("pluginGuards");
+    expect(
+      validateSelfhostConfig({
+        name: "selfhost",
+        adminEmail: "owner@example.com",
+        pluginGuards: '{"timers.perInstall":1024}',
+      }).pluginGuards,
+    ).toBe('{"timers.perInstall":1024}');
+    for (const wrong of [
+      '{"timers.dataBytes":1}',
+      '{"timers.perInstall":0}',
+      '{"timers.perInstall":"many"}',
+      "[]",
+    ])
+      expect(() =>
+        validateSelfhostConfig({
+          name: "selfhost",
+          adminEmail: "owner@example.com",
+          pluginGuards: wrong,
+        }),
+      ).toThrow("pluginGuards must be a JSON object");
+    const { PLUGIN_GUARD_NAMES } = await import(
+      "../packages/plugin-api/src/limits.ts"
+    );
+    expect([...PLUGIN_GUARD_KEYS]).toEqual([...PLUGIN_GUARD_NAMES]);
   });
 
   it("rejects unknown plugins and a provider key without its plugin", () => {

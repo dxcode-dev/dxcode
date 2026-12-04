@@ -44,6 +44,12 @@ export interface PluginCallGrants {
   readonly plugins?: boolean;
   /** `ctx.events.emit`, when the manifest declares any `events`. */
   readonly events?: boolean;
+  /**
+   * `ctx.timers`: a personal or workspace install, outside a call that may
+   * reach only its storage (wiki/plugin-objects-design.md, "Timers without
+   * an object").
+   */
+  readonly timers?: boolean;
   /** `ctx.views.set`: the install declares views described as data. */
   readonly viewState?: boolean;
   // ─── Install actions (one contract with a program's DX_API) ───

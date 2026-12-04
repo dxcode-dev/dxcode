@@ -1026,6 +1026,12 @@ const environment = {
     : process.env.DX_NOTIFICATION_LIMITS?.trim()
       ? { DX_NOTIFICATION_LIMITS: process.env.DX_NOTIFICATION_LIMITS.trim() }
       : {}),
+  // The operator's plugin guards, JSON, the same way.
+  ...(selfhostConfig?.pluginGuards !== undefined
+    ? { DX_PLUGIN_GUARDS: selfhostConfig.pluginGuards }
+    : process.env.DX_PLUGIN_GUARDS?.trim()
+      ? { DX_PLUGIN_GUARDS: process.env.DX_PLUGIN_GUARDS.trim() }
+      : {}),
   // Workers AI is billed, so branch previews and staging turn it off and
   // Core's test model stub answers their Threads instead; an operator who
   // needs a real-model run there sets DX_MODEL_WORKERS_AI_ENABLED=true.

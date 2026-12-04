@@ -1148,6 +1148,9 @@ export const loadSelfhostConfig = ({ environment, workspaceRoot }) => {
     ...(environment.DX_NOTIFICATION_LIMITS?.trim()
       ? { notificationLimits: environment.DX_NOTIFICATION_LIMITS.trim() }
       : {}),
+    ...(environment.DX_PLUGIN_GUARDS?.trim()
+      ? { pluginGuards: environment.DX_PLUGIN_GUARDS.trim() }
+      : {}),
     ...(environment.DX_MODEL_WORKERS_AI_ENABLED !== undefined
       ? {
           workersAi: environment.DX_MODEL_WORKERS_AI_ENABLED !== "false",

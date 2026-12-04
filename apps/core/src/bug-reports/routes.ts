@@ -416,10 +416,20 @@ export const threadBugReportRoutes = new Hono<AppEnv>().post(
     const diagnostics: Array<BugReportDiagnosticKind> = [];
     const bundle: Record<string, unknown> = {};
     const { threadAndApp, changes, dictation } = form.report.diagnostics;
-    // The reporter reads the report back: a View-only member's report never
-    // reads the Orb, and is never matched against the owner's secret values,
-    // where `[redacted]` would confirm a guessed secret (#3087).
     const readOrb = mayReadOrbContents(context.get("threadAccess"));
+    // The Thread's secrets come out of the text Core adds, whoever reports:
+    // a failed run's error can hold the owner's key. What the reporter's
+    // browser sent is matched against them only when the reporter may read
+    // the Orb: a View-only member reads their report back, where
+    // `[redacted]` would confirm a guessed secret (#3087).
+    const secrets =
+      threadAndApp === undefined &&
+      (!readOrb || (changes === undefined && dictation === undefined))
+        ? []
+        : await threadSecretValues(context.env, threadId as ThreadId).catch(
+            () => [],
+          );
+    const sentSecrets = readOrb ? secrets : [];
     if (threadAndApp !== undefined) {
       diagnostics.push("thread-and-app");
       const server = await collectThreadServerDiagnostics(
@@ -429,22 +439,16 @@ export const threadBugReportRoutes = new Hono<AppEnv>().post(
         threadId as ThreadId,
         readOrb,
       );
-      bundle.threadAndApp = redactBugReportValue(threadAndApp, server.secrets);
-      bundle.thread = redactBugReportValue(server.value, server.secrets);
+      bundle.threadAndApp = redactBugReportValue(threadAndApp, sentSecrets);
+      bundle.thread = redactBugReportValue(server.value, secrets);
     }
-    const secrets =
-      !readOrb || (changes === undefined && dictation === undefined)
-        ? []
-        : await threadSecretValues(context.env, threadId as ThreadId).catch(
-            () => [],
-          );
     if (changes !== undefined) {
       diagnostics.push("changes");
-      bundle.changes = redactBugReportValue(changes, secrets);
+      bundle.changes = redactBugReportValue(changes, sentSecrets);
     }
     if (dictation !== undefined) {
       diagnostics.push("dictation");
-      bundle.dictation = redactBugReportValue(dictation, secrets);
+      bundle.dictation = redactBugReportValue(dictation, sentSecrets);
     }
     return keepReport(context, db, {
       threadId,

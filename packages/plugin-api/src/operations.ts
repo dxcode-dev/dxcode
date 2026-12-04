@@ -25,6 +25,7 @@ import {
   PluginQuickActionSpec,
   PluginSelectOptions,
   PluginSettingValue,
+  PluginTimer,
   ShellResult,
   ThreadInfo,
   ThreadMessage,
@@ -181,6 +182,121 @@ export const PLUGIN_OPERATIONS = {
     refusals: ["bad_input", "wrong_context", "call_ended"],
     storageOnly: true,
     limits: PLUGIN_LIMITS["storage.list"],
+  }),
+
+  // ─── Timers ───
+  "timers.set": defineOperation({
+    since: 2,
+    stability: "experimental",
+    summary:
+      "Sets a timer of the install: when `at` passes, dx sends `timer.fired` to the function code, or `POST /timers/<timer>` to its program, at least once. Setting a timer again replaces it. A timer that fails keeps being tried, then is kept as `failed` for `timers.list`, never dropped. Timers survive turning the install off and on; removing it deletes them. How many it may hold, how far ahead, and when a failing one is given up are the deployment's guards (`DX_PLUGIN_GUARDS`).",
+    form: "derived",
+    input: Struct({
+      timer: textOfAtMost(
+        PLUGIN_LIMITS["timers.set"].timerChars,
+        "The timer's name, its key within the install, such as `escalate.inc_9`.",
+      ).check(Schema.isMinLength(1)),
+      at: described(
+        Num,
+        "When it is due, in milliseconds since 1970 (`Date.now()` plus a delay). A time already past fires at once.",
+      ),
+      data: described(
+        Json,
+        `Handed back in \`timer.fired\`, as JSON; at most ${PLUGIN_LIMITS["timers.set"].dataBytes.toLocaleString("en-US")} bytes.`,
+      ),
+    }),
+    output: Struct({
+      replaced: described(
+        Bool,
+        "A timer of this name was pending and is replaced.",
+      ),
+    }),
+    args: [{ name: "options", as: "fields" }],
+    runtimes: [...IN_DX, "program"],
+    grant: "timers",
+    review: REVIEW.timers,
+    refusals: [
+      "not_granted",
+      "wrong_context",
+      "bad_input",
+      "too_large",
+      "limit_reached",
+      "rate_limited",
+      "unavailable",
+      "call_ended",
+    ],
+    limits: PLUGIN_LIMITS["timers.set"],
+    rates: [
+      {
+        rate: "timer-sets",
+        max: PLUGIN_LIMITS["timers.set"].perHour,
+        windowMs: HOUR,
+        by: "install",
+        refusal: (most) => `A plugin sets at most ${most} timers an hour.`,
+      },
+    ],
+  }),
+  "timers.cancel": defineOperation({
+    since: 2,
+    stability: "experimental",
+    summary:
+      "Cancels a timer of the install, pending or failed. Cancelling one that does not exist does nothing.",
+    form: "derived",
+    input: Struct({
+      timer: textOfAtMost(
+        PLUGIN_LIMITS["timers.set"].timerChars,
+        "The timer's name.",
+      ),
+    }),
+    output: Struct({
+      cancelled: described(Bool, "A timer of this name existed and is gone."),
+    }),
+    args: [{ name: "options", as: "fields" }],
+    runtimes: [...IN_DX, "program"],
+    grant: "timers",
+    review: REVIEW.timers,
+    refusals: [
+      "not_granted",
+      "wrong_context",
+      "bad_input",
+      "unavailable",
+      "call_ended",
+    ],
+  }),
+  "timers.list": defineOperation({
+    since: 2,
+    stability: "experimental",
+    summary:
+      "The install's timers, earliest due first: pending ones, and failed ones with their last error, with how many match.",
+    form: "derived",
+    input: Struct({
+      state: optional(
+        Schema.Literals(["pending", "failed"]),
+        "Only timers in this state; both when left out.",
+      ),
+    }),
+    output: Struct({
+      timers: described(
+        Schema.Array(PluginTimer),
+        `Earliest due first; at most ${PLUGIN_LIMITS["timers.list"].timers.toLocaleString("en-US")}.`,
+      ),
+      total: described(
+        Num,
+        "How many timers match, though only the first are listed.",
+      ),
+    }),
+    args: [{ name: "options", as: "fields", default: {} }],
+    runtimes: [...IN_DX, "program"],
+    grant: "timers",
+    review: REVIEW.timers,
+    refusals: [
+      "not_granted",
+      "wrong_context",
+      "bad_input",
+      "unavailable",
+      "call_ended",
+    ],
+    limits: PLUGIN_LIMITS["timers.list"],
   }),
 
   // ─── Settings ───

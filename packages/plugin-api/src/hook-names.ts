@@ -14,6 +14,7 @@ export const PLUGIN_HOOK_NAMES = [
   "changes.prompt",
   "job.run",
   "listener.event",
+  "timer.fired",
   "trigger.request",
   "notification.deliver",
   "notification.withdraw",

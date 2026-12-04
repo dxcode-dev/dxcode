@@ -21,6 +21,7 @@ const CONFIG_KEYS = new Set([
   "modelDeploymentProviders",
   "modelEndpointAllowlist",
   "notificationLimits",
+  "pluginGuards",
   "bugReportReaders",
   "deploymentAdminEmails",
   "bugReportDestination",
@@ -139,6 +140,44 @@ const notificationLimits = (value) => {
   )
     throw new Error(
       `notificationLimits must be a JSON object of whole numbers for ${NOTIFICATION_LIMIT_KEYS.join(", ")}.`,
+    );
+  return text;
+};
+
+/**
+ * The operator's plugin guards: a JSON object of whole numbers by guard
+ * (wiki/plugin-objects-design.md, "Limits: ceilings and guards"). The names
+ * are packages/plugin-api/src/limits.ts's PLUGIN_GUARDS, which a test keeps
+ * equal; Core checks the setting again and reports it at readiness.
+ */
+export const PLUGIN_GUARD_KEYS = Object.freeze([
+  "timers.perInstall",
+  "timers.failedKept",
+  "timers.maxAheadDays",
+  "timers.giveUpMinutes",
+]);
+const pluginGuards = (value) => {
+  const text = optionalString(value, "pluginGuards");
+  if (text === undefined) return undefined;
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    parsed = undefined;
+  }
+  if (
+    parsed === null ||
+    typeof parsed !== "object" ||
+    Array.isArray(parsed) ||
+    Object.entries(parsed).some(
+      ([key, limit]) =>
+        !PLUGIN_GUARD_KEYS.includes(key) ||
+        !Number.isSafeInteger(limit) ||
+        limit < 1,
+    )
+  )
+    throw new Error(
+      `pluginGuards must be a JSON object of whole numbers for ${PLUGIN_GUARD_KEYS.join(", ")}.`,
     );
   return text;
 };
@@ -527,12 +566,15 @@ export const validateSelfhostConfig = (input) => {
         "modelDeploymentProviders",
         "modelEndpointAllowlist",
         "notificationLimits",
+        "pluginGuards",
         "dxdBinary",
       ].flatMap((key) => {
         const value =
           key === "notificationLimits"
             ? notificationLimits(input[key])
-            : optionalString(input[key], key);
+            : key === "pluginGuards"
+              ? pluginGuards(input[key])
+              : optionalString(input[key], key);
         return value === undefined ? [] : [[key, value]];
       }),
     ),

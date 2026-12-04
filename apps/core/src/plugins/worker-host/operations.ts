@@ -299,6 +299,25 @@ const BINDINGS: { readonly [Name in PluginOperationName]: Binding<Name> } = {
     storage(call, (plugins, owner) => plugins.delete(owner, text(key))),
   "storage.list": (call, { prefix }) =>
     storage(call, (plugins, owner) => plugins.list(owner, text(prefix, ""))),
+  "timers.set": async (call, { timer, at, data }) =>
+    (await import("../timers/client.js")).setInstallTimer(
+      call.bindings,
+      call.db,
+      call.install,
+      { timer: text(timer), at: Number(at), data },
+    ),
+  "timers.cancel": async (call, { timer }) =>
+    (await import("../timers/client.js")).cancelInstallTimer(
+      call.bindings,
+      call.install,
+      text(timer),
+    ),
+  "timers.list": async (call, { state }) =>
+    (await import("../timers/client.js")).listInstallTimers(
+      call.bindings,
+      call.install,
+      state === "pending" || state === "failed" ? state : undefined,
+    ),
   "settings.get": (call) =>
     store(call, (plugins) =>
       plugins.settings({
@@ -611,6 +630,9 @@ export const programGrants = (
     threadPostOwn: installed && (threads.has("create") || threads.has("post")),
     identity: installed,
     events: (install.code.events ?? []).length > 0,
+    // `POST /timers/<timer>` reaches it only when its manifest lists
+    // `timer.fired`, as for function code.
+    timers: installed && install.code.permissions.hooks.includes("timer.fired"),
   };
 };
 

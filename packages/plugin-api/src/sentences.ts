@@ -102,6 +102,7 @@ export const REVIEW = {
   // What every install may do, which the install review does not list.
   log: sentence("Writes to dx's log"),
   storage: sentence("Keeps its own data in dx"),
+  timers: sentence("Sets its own timers"),
   settings: sentence("Reads the settings you give it"),
   views: sentence("Updates the views it declares"),
   triggers: sentence("Reads the URLs dx made for its triggers"),
