@@ -1,7 +1,6 @@
 import { MAX_SHIP_PROMPT_LENGTH } from "@dx/domain";
 import { getLogger } from "@logtape/logtape";
 import type { Bindings } from "../../http/types.js";
-import type { PluginInstallRecord } from "./host.js";
 import {
   describeCodePlugins,
   listThreadCodePluginInstalls,
@@ -16,8 +15,9 @@ import { dispatchPluginEvent, logPluginFailure } from "./worker.js";
  * plugins that changed it, before the person sends it as their own message.
  *
  * Asking for the plan has no side effects to speak of: a handler reaches
- * its own storage and settings and nothing else, whatever its manifest
- * grants (#2392); it runs as the person who asked (`ctx.caller`); one
+ * its own storage, settings, and log and nothing else, whatever its
+ * manifest grants, since the hook is `storageOnly` in the hook table
+ * (#2392); it runs as the person who asked (`ctx.caller`); one
  * deadline bounds every plugin together; and a plugin that fails or runs out
  * of time is skipped (fail open), as is the whole step when it cannot run.
  * Repository plugins are not asked: reading them needs the Orb, and showing
@@ -30,30 +30,6 @@ const logger = getLogger(["dx", "plugins", "changes-prompt"]);
 export const MAX_CHANGES_PROMPT_CHARACTERS = MAX_SHIP_PROMPT_LENGTH;
 /** Every plugin together, so asking for the plan stays quick. */
 export const CHANGES_PROMPT_DEADLINE_MS = 8_000;
-
-/**
- * The install as this event sees it: its code and settings, and only the
- * `changes.prompt` hook. Built from an allowlist, so a grant the manifest
- * gains later stays off here too. The hook is also `storageOnly` in
- * `PLUGIN_HOOKS`, so its calls reach only operations the table marks so.
- */
-const pure = (install: PluginInstallRecord): PluginInstallRecord => ({
-  ...install,
-  code: {
-    apiVersion: install.code.apiVersion,
-    host: install.code.host,
-    ...(install.code.entry === undefined ? {} : { entry: install.code.entry }),
-    modules: install.code.modules,
-    settings: install.code.settings,
-    permissions: {
-      hooks: ["changes.prompt"],
-      network: [],
-      secrets: [],
-      tools: [],
-      ai: false,
-    },
-  },
-});
 
 /** Cuts at a character, never inside a surrogate pair. */
 const bounded = (text: string) =>
@@ -103,7 +79,7 @@ export const applyChangesPromptPlugins = async (
           {
             db,
             bindings,
-            install: pure(plugin),
+            install: plugin,
             threadId: input.threadId,
             ownerUserId: input.ownerUserId,
             ...(input.actorUserId === undefined

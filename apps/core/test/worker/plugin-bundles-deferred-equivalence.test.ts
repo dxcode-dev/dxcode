@@ -8,7 +8,9 @@
  * - a signature, a removed and an added skill, a changed skill, or a moved
  *   MCP server differs afterwards;
  * - a guarded write whose row vanished between the reads and the commit
- *   leaves part of the update behind.
+ *   leaves part of the update behind;
+ * - an update that changes an MCP server and moves a marked secret reads
+ *   mcp_server after the change was held back, and fails every time.
  */
 import { env } from "cloudflare:test";
 import {
@@ -20,6 +22,8 @@ import {
 import { Effect, Exit } from "effect";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
+import { loadConfigEncryptionKeyring } from "../../src/settings/config-encryption.js";
+import { encryptEnvironmentVariable } from "../../src/settings/environment-variables/encryption.js";
 import { pluginBundleLayers } from "../../src/settings/plugins/bundles/layers.js";
 import {
   type PluginBundleInput,
@@ -29,6 +33,7 @@ import {
   buildZip,
   type FixtureEntry,
 } from "../../src/settings/plugins/bundles/zip-fixture.js";
+import { TEST_CONFIG_ENCRYPTION_KEYS } from "../../src/testing/bindings.js";
 import { network } from "./network-boundary.js";
 
 // The signed fixture from plugin-signing.test.ts: ssh-keygen over these
@@ -50,6 +55,7 @@ const skill = (name: string, body: string) =>
 const kit = (
   skills: Record<string, string>,
   mcpUrl: string,
+  secrets: ReadonlyArray<unknown> = [],
 ): Array<FixtureEntry> => [
   {
     name: "kit/plugin.json",
@@ -63,7 +69,7 @@ const kit = (
         "dev.dxcode": {
           apiVersion: 1,
           entry: "dev.dxcode/index.js",
-          permissions: { events: ["agent.end"] },
+          permissions: { events: ["agent.end"], secrets },
         },
       },
     }),
@@ -121,6 +127,7 @@ const run = <A>(
   db: D1Database,
   deferWrites: boolean,
   effect: Effect.Effect<A, unknown, PluginBundleService>,
+  configKeys?: string,
 ) =>
   Effect.runPromiseExit(
     effect.pipe(
@@ -128,7 +135,8 @@ const run = <A>(
         pluginBundleLayers(db, env.DX_STORAGE, {
           deferWrites,
           triggerSecret: undefined,
-          configKeys: undefined,
+          configKeys,
+          browserSession: true,
         }),
       ),
     ),
@@ -141,6 +149,7 @@ const install = (
   deferWrites: boolean,
   target: PluginTarget,
   entries: ReadonlyArray<FixtureEntry>,
+  configKeys?: string,
 ) =>
   Effect.gen(function* () {
     const input = yield* Effect.promise(() => zipInput(entries));
@@ -152,7 +161,7 @@ const install = (
       preview.bundle.integrity,
       audit(target.id as UserId),
     );
-  }).pipe((effect) => run(db, deferWrites, effect));
+  }).pipe((effect) => run(db, deferWrites, effect, configKeys));
 
 const update = (
   db: D1Database,
@@ -160,6 +169,7 @@ const update = (
   target: PluginTarget,
   id: PluginId,
   entries: ReadonlyArray<FixtureEntry>,
+  configKeys?: string,
 ) =>
   Effect.gen(function* () {
     const input = yield* Effect.promise(() => zipInput(entries));
@@ -173,7 +183,7 @@ const update = (
       audit(target.id as UserId),
       true,
     );
-  }).pipe((effect) => run(db, deferWrites, effect));
+  }).pipe((effect) => run(db, deferWrites, effect, configKeys));
 
 /**
  * Everything a target's plugins, skills, and servers wrote, without IDs,
@@ -359,5 +369,91 @@ describe("held-back plugin writes", () => {
     // Nothing of the update landed: only the removal made outside it.
     expect({ ...after, plugins: [] }).toEqual({ ...before, plugins: [] });
     expect(after.plugins.join()).toContain('"removed_at":true');
+  });
+});
+
+describe("held-back plugin writes and secrets", () => {
+  it("move a marked secret in an update that also changes an MCP server", async () => {
+    const userId = await person();
+    const target = { scope: "personal", id: userId } as PluginTarget;
+    // KIT_TOKEN is the person's secret, as the plugin read it before.
+    const keyring = await Effect.runPromise(
+      loadConfigEncryptionKeyring({
+        DX_CONFIG_ENCRYPTION_KEYS: TEST_CONFIG_ENCRYPTION_KEYS,
+      }),
+    );
+    const variableId = `env_${crypto.randomUUID()}`;
+    const variableTarget = { scope: "personal", id: userId } as const;
+    const envelope = await Effect.runPromise(
+      encryptEnvironmentVariable(
+        keyring,
+        {
+          id: variableId,
+          target: variableTarget,
+          name: "KIT_TOKEN",
+          kind: "secret",
+        } as never,
+        "kit-token-value" as never,
+      ),
+    );
+    const at = new Date().toISOString();
+    await env.DB.prepare(
+      `INSERT INTO environment_variable (id, scope, target_id, name, kind, enabled,
+         policy_locked, envelope_version, key_version, value_nonce, ciphertext,
+         wrapped_key_nonce, wrapped_key, created_at, updated_at, rotated_at)
+       VALUES (?, 'personal', ?, 'KIT_TOKEN', 'secret', 1, 0, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+      .bind(
+        variableId,
+        userId,
+        envelope.keyVersion,
+        envelope.valueNonce,
+        envelope.ciphertext,
+        envelope.wrappedKeyNonce,
+        envelope.wrappedKey,
+        at,
+        at,
+        at,
+      )
+      .run();
+    const keys = TEST_CONFIG_ENCRYPTION_KEYS;
+    const installed = await install(
+      env.DB,
+      true,
+      target,
+      kit({ notes: "One." }, "https://mcp.one.example/mcp", ["KIT_TOKEN"]),
+      keys,
+    );
+    expect(Exit.isSuccess(installed)).toBe(true);
+    if (!Exit.isSuccess(installed)) return;
+    const updated = await update(
+      env.DB,
+      true,
+      target,
+      installed.value.id,
+      kit({ notes: "One." }, "https://mcp.two.example/mcp", [
+        { name: "KIT_TOKEN", from: "install" },
+      ]),
+      keys,
+    );
+    expect(Exit.isSuccess(updated), String(updated)).toBe(true);
+    const held = await env.DB.prepare(
+      "SELECT name FROM plugin_install_secret WHERE plugin_id = ?",
+    )
+      .bind(installed.value.id)
+      .all<{ name: string }>();
+    expect(held.results).toEqual([{ name: "KIT_TOKEN" }]);
+    const left = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM environment_variable WHERE id = ?",
+    )
+      .bind(variableId)
+      .first<{ n: number }>();
+    expect(left?.n).toBe(0);
+    const server = await env.DB.prepare(
+      "SELECT endpoint FROM mcp_server WHERE scope = 'personal' AND target_id = ?",
+    )
+      .bind(userId)
+      .first<{ endpoint: string }>();
+    expect(server?.endpoint).toBe("https://mcp.two.example/mcp");
   });
 });

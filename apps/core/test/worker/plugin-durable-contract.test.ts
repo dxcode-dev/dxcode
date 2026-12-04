@@ -240,6 +240,7 @@ const install = async (
         PluginBundleRepositoryD1(env.DB, {
           triggerSecret: undefined,
           configKeys: undefined,
+          browserSession: true,
         }),
       ),
     ),

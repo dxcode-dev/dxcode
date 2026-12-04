@@ -2,8 +2,14 @@ import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import type { PluginBundleCode, StoredPluginBundle, UserId } from "@dx/domain";
-import { Effect } from "effect";
+import {
+  type PluginBundleCode,
+  PluginBundleRepository,
+  type StoredPluginBundle,
+  Timestamp,
+  type UserId,
+} from "@dx/domain";
+import { Effect, Schema } from "effect";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import manifest from "../../../../migration-manifest.json" with {
   type: "json",
@@ -17,6 +23,7 @@ import { TEST_CONFIG_ENCRYPTION_KEYS } from "../../../testing/bindings.js";
 import { loadConfigEncryptionKeyring } from "../../config-encryption.js";
 import { encryptEnvironmentVariable } from "../../environment-variables/encryption.js";
 import { readPluginBundle } from "./read-bundle.js";
+import { PluginBundleRepositoryD1 } from "./repository-d1.js";
 import {
   pendingSecretMoves,
   secretMoveReview,
@@ -66,6 +73,7 @@ import { buildZip } from "./zip-fixture.js";
  * 12. The move overwrites a value the code wrote meanwhile, or skips a value
  *    stored under the other source, which nothing reads.
  * 13. A person entering or deleting a secret leaves no audit row.
+ * 14. Deleting a person leaves their personal installs' secrets behind.
  */
 
 const databases: DatabaseSync[] = [];
@@ -381,7 +389,7 @@ describe("moving marked secrets into the install", () => {
         { actorUserId: ADA, at: AT },
       ),
     );
-    await db.batch(statements as never);
+    await db.batch(statements.statements as never);
 
     const read = (name: string, source: "install" | "admin") =>
       readInstallSecret(db, keys, { pluginId: "plg_acme", name, source });
@@ -432,7 +440,7 @@ describe("moving marked secrets into the install", () => {
         { actorUserId: ADA, at: AT },
       ),
     );
-    expect(statements).toEqual([]);
+    expect(statements.statements).toEqual([]);
   });
 });
 
@@ -623,14 +631,14 @@ describe("what the security review found", () => {
         "UPDATE workspace_policy SET allow_personal_secret_overrides = 0 WHERE workspace_id = 'org_acme'",
       )
       .run();
-    expect(await moves()).toEqual([]);
+    expect((await moves()).statements).toEqual([]);
     // With the policy on, the same install takes it.
     sqlite
       .prepare(
         "UPDATE workspace_policy SET allow_personal_secret_overrides = 1",
       )
       .run();
-    expect((await moves()).length).toBeGreaterThan(0);
+    expect((await moves()).statements.length).toBeGreaterThan(0);
   });
 
   it("names a projectless Project only to its owner (7)", async () => {
@@ -731,7 +739,7 @@ describe("what the security review found", () => {
     sqlite
       .prepare("UPDATE environment_variable SET updated_at = ? WHERE id = ?")
       .run("2026-12-04T10:05:00.000Z", id);
-    await expect(db.batch(statements as never)).rejects.toThrow();
+    await expect(db.batch(statements.statements as never)).rejects.toThrow();
     expect(
       sqlite.prepare("SELECT COUNT(*) AS n FROM plugin_install_secret").get(),
     ).toEqual({ n: 0 });
@@ -800,7 +808,7 @@ describe("the architecture Thread's read", () => {
         at: AT,
       }),
     );
-    await db.batch(statements as never);
+    await db.batch(statements.statements as never);
     expect(
       await readInstallSecret(db, await keyring(), {
         pluginId: "plg_acme",
@@ -847,7 +855,7 @@ describe("the architecture Thread's read", () => {
     sqlite
       .prepare("UPDATE trusted_plugin SET removed_at = ? WHERE id = 'plg_acme'")
       .run("2026-12-04T10:01:00.000Z");
-    await expect(db.batch(statements as never)).rejects.toThrow();
+    await expect(db.batch(statements.statements as never)).rejects.toThrow();
     expect(
       sqlite.prepare("SELECT COUNT(*) AS n FROM plugin_install_secret").get(),
     ).toEqual({ n: 0 });
@@ -941,7 +949,7 @@ describe("what points at a secret by id", () => {
         at: AT,
       }),
     );
-    await db.batch(statements as never);
+    await db.batch(statements.statements as never);
     expect(
       sqlite
         .prepare("SELECT name FROM environment_variable ORDER BY name")
@@ -982,7 +990,7 @@ describe("the security re-review", () => {
          VALUES ('mcp_late', 'workspace', 'org_acme', 'late', 'https://mcp.example.test/mcp', ?, ?, ?)`,
       )
       .run(token, AT, AT);
-    await expect(db.batch(statements as never)).rejects.toThrow();
+    await expect(db.batch(statements.statements as never)).rejects.toThrow();
     expect(
       sqlite.prepare("SELECT name FROM environment_variable").all(),
     ).toEqual([{ name: "SLACK_BOT_TOKEN" }]);
@@ -1022,7 +1030,7 @@ describe("the security re-review", () => {
       "xoxb-fresh",
       { now: AT },
     );
-    await db.batch(statements as never);
+    await db.batch(statements.statements as never);
     const read = (name: string, source: "install" | "admin") =>
       readInstallSecret(db, keys, { pluginId: "plg_acme", name, source });
     expect(await read("SLACK_BOT_TOKEN", "install")).toBe("xoxb-fresh");
@@ -1057,5 +1065,75 @@ describe("the security re-review", () => {
       ["secrets.delete", "SLACK_SIGNING_SECRET"],
     ]);
     expect(JSON.stringify(rows)).not.toContain("sign-typed");
+  });
+});
+
+describe("deleting a person", () => {
+  it("cannot leave a personal install's secrets behind (14)", async () => {
+    const sqlite = migrated();
+    seed(sqlite);
+    const db = d1(sqlite);
+    // Ada's personal install, the version she installed, and its secret.
+    sqlite
+      .prepare(
+        `INSERT INTO trusted_plugin (id, scope, target_id, name, enabled, active_version,
+           health_status, created_at, updated_at, kind)
+         VALUES ('plg_ada', 'personal', ?, 'slack', 1, '0.2.2', 'unchecked', ?, ?, 'bundle')`,
+      )
+      .run(ADA, AT, AT);
+    sqlite
+      .prepare(
+        `INSERT INTO trusted_plugin_version (plugin_id, version, manifest_json, grants_json,
+           source_json, integrity, trusted, trusted_at, trusted_by_user_id)
+         VALUES ('plg_ada', '0.2.2', '{}', '{}', '{}', ?, 1, ?, ?)`,
+      )
+      .run("c".repeat(64), AT, ADA);
+    await putInstallSecret(
+      db,
+      await keyring(),
+      { pluginId: "plg_ada", name: "SLACK_BOT_TOKEN", source: "install" },
+      "xoxb-ada",
+      { now: AT },
+    );
+    const held = () =>
+      sqlite
+        .prepare(
+          "SELECT COUNT(*) AS n FROM plugin_install_secret WHERE plugin_id = 'plg_ada'",
+        )
+        .get();
+    // Core has no account deletion. Deleting the person's row outright is
+    // refused while a version she installed names her, so the secret cannot
+    // outlive her install unnoticed.
+    expect(() =>
+      sqlite.prepare('DELETE FROM "user" WHERE id = ?').run(ADA),
+    ).toThrow(/FOREIGN KEY/);
+    expect(held()).toEqual({ n: 1 });
+    // A version is never deleted either, so an install is only ever marked
+    // removed. Removing her personal install, as an account deletion would
+    // have to first, deletes its secrets in the same batch.
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const bundles = yield* PluginBundleRepository;
+        yield* bundles.remove(
+          { scope: "personal", id: ADA } as never,
+          "plg_ada" as never,
+          Schema.decodeSync(Timestamp)("2026-12-04T12:00:00.000Z"),
+        );
+      }).pipe(
+        Effect.provide(
+          PluginBundleRepositoryD1(db, {
+            triggerSecret: undefined,
+            configKeys: undefined,
+            browserSession: true,
+          }),
+        ),
+      ),
+    );
+    expect(held()).toEqual({ n: 0 });
+    expect(
+      sqlite
+        .prepare("SELECT removed_at FROM trusted_plugin WHERE id = 'plg_ada'")
+        .get(),
+    ).toEqual({ removed_at: "2026-12-04T12:00:00.000Z" });
   });
 });

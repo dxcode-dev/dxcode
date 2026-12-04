@@ -3,6 +3,7 @@ import {
   PluginBundleRepository,
   type PluginId,
   type PluginTarget,
+  PROJECTLESS_PROJECT_NAME,
   StoredPluginBundle,
   type UserId,
 } from "@dx/domain";
@@ -84,6 +85,8 @@ export default function (dx) {
     tools: { exclude: ["edit_file"] },
   });
   const rogue = dx.createAgent({ name: "rogue", model: "openai/gpt-9", instructions: "x" });
+  // On the Thread's own model.
+  const helper = dx.createAgent({ name: "helper", instructions: "Help briefly." });
   dx.registerAgentMode({ key: "reviewer", agent: reviewer.definition });
   dx.registerAgentMode({ key: "rogue", agent: rogue.definition });
   dx.registerAgentMode({ key: "sneaky", agent: reviewer.definition });
@@ -107,6 +110,11 @@ export default function (dx) {
     name: "run_reviewer",
     description: "Runs the reviewer.",
     execute: () => attempt(reviewer.run("review this")),
+  });
+  dx.registerTool({
+    name: "run_helper_briefly",
+    description: "Runs the helper, waiting a moment for its answer.",
+    execute: () => attempt(helper.run("review this", { timeoutMs: 1 })),
   });
 }
 `;
@@ -182,6 +190,7 @@ const install = async (
         PluginBundleRepositoryD1(env.DB, {
           triggerSecret: undefined,
           configKeys: undefined,
+          browserSession: true,
         }),
       ),
     ),
@@ -210,12 +219,16 @@ const person = async () => {
   return { userId, threadId };
 };
 
-const toolsFor = async (threadId: string, ownerUserId: string) => {
+const toolsFor = async (
+  threadId: string,
+  ownerUserId: string,
+  using: Bindings = bindings,
+) => {
   const runtime = {
     threadId,
     ownerUserId,
-    plugins: await resolveThreadCodePlugins(bindings, env.DB, threadId),
-    host: () => ({ db: env.DB, bindings }),
+    plugins: await resolveThreadCodePlugins(using, env.DB, threadId),
+    host: () => ({ db: env.DB, bindings: using }),
   } satisfies CodePluginRuntime;
   const tools = createPluginTools(runtime, new Set(), () => []);
   return {
@@ -526,5 +539,30 @@ describe("plugin agents and model choice", () => {
       .first<{ title: string | null }>();
     expect(row?.title?.length).toBeLessThanOrEqual(80);
     expect(row?.title).toMatch(/^Reviewer: Review the change/);
+
+    // The plugin's own run starts the Thread, and its answer row, here one
+    // that did not come in time, is the table's agent.run, step "answer".
+    // The calling Thread moves to the owner's No Project, which the start
+    // above made, so the new Thread need not carry the fixture's project ID.
+    await env.DB.prepare(
+      "UPDATE threads SET project_id = (SELECT id FROM projects WHERE owner_user_id = ? AND name = ?) WHERE id = ?",
+    )
+      .bind(userId, PROJECTLESS_PROJECT_NAME, threadId)
+      .run();
+    const { call } = await toolsFor(threadId, userId, served);
+    expect(await call("run_helper_briefly")).toEqual({
+      error: expect.any(String),
+    });
+    const rows = await audit(installed.pluginId);
+    expect(rows).toContainEqual({
+      action: "agent.run",
+      outcome: "failed",
+      detail: {
+        step: "answer",
+        agent: "helper",
+        reason: expect.any(String),
+      },
+    });
+    expect(rows.map(({ action }) => action)).not.toContain("agent.answer");
   });
 });

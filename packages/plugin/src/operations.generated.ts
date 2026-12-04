@@ -1666,6 +1666,7 @@ export interface PluginOperationTypes {
     readonly refusals:
       | "not_granted"
       | "wrong_context"
+      | "denied"
       | "bad_input"
       | "too_large"
       | "call_ended"
@@ -1677,6 +1678,7 @@ export interface PluginOperationTypes {
     readonly refusals:
       | "not_granted"
       | "wrong_context"
+      | "denied"
       | "call_ended"
       | "not_found";
   };
@@ -2433,8 +2435,8 @@ export interface PluginSecrets {
    * Limits: valueChars 8,192.
    * Install review, when the manifest grants `secrets`: "Uses your secret
    * API_TOKEN".
-   * Refusals: `not_granted`, `wrong_context`, `bad_input`, `too_large`,
-   * `call_ended`, `not_found`.
+   * Refusals: `not_granted`, `wrong_context`, `denied`, `bad_input`,
+   * `too_large`, `call_ended`, `not_found`.
    *
    * @param value At most 8,192 characters.
    */
@@ -2444,7 +2446,8 @@ export interface PluginSecrets {
    * from: "install" }; nothing when none is stored.
    * Install review, when the manifest grants `secrets`: "Uses your secret
    * API_TOKEN".
-   * Refusals: `not_granted`, `wrong_context`, `call_ended`, `not_found`.
+   * Refusals: `not_granted`, `wrong_context`, `denied`, `call_ended`,
+   * `not_found`.
    */
   delete(name: string): Promise<void>;
 }

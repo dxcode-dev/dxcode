@@ -452,6 +452,11 @@
       "filename": "0087_release_v0.2.236.sql",
       "sha256": "45cde337e3dd98f88a679f4cbc7d4eebdbdbbc2d81243a0a28ab00b883b80752",
       "classification": "non-destructive"
+    },
+    {
+      "filename": "0088_release_v0.2.239.sql",
+      "sha256": "9f0bf7174bfb42848cc970ede5a670ff95560b6ec19c88d6a711a6d7c1388741",
+      "classification": "non-destructive"
     }
   ],
   "durableObjects": [

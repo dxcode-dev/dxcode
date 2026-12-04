@@ -48,7 +48,13 @@ const layers = (
   triggerSecret: string | undefined,
   configKeys: string | undefined,
 ) => {
-  const base = pluginBundleLayers(db, storage, { triggerSecret, configKeys });
+  // Catalog routes read and preview; installing goes through the bundle
+  // routes, which check the browser session.
+  const base = pluginBundleLayers(db, storage, {
+    triggerSecret,
+    configKeys,
+    browserSession: false,
+  });
   return Layer.mergeAll(
     base,
     PluginCatalogService.layer.pipe(Layer.provide(base)),

@@ -43,6 +43,11 @@ export const pluginBundleLayers = (
      * its version marks out of Secrets & Env Vars with it (secret-move.ts).
      */
     readonly configKeys: string | undefined;
+    /**
+     * The request came with a browser session: an install or update may
+     * then delete the Secrets & Env Vars originals it moves into the plugin.
+     */
+    readonly browserSession: boolean;
   },
 ) => {
   const writes =
@@ -64,6 +69,7 @@ export const pluginBundleLayers = (
   const bundles = PluginBundleRepositoryD1(db, {
     triggerSecret: options.triggerSecret,
     configKeys: options.configKeys,
+    browserSession: options.browserSession,
   });
   const catalogs = PluginCatalogRepositoryD1(db);
   const shares = PluginShareLinksD1(db);

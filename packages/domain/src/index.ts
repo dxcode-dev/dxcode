@@ -822,6 +822,7 @@ export {
   PluginInvocationForbidden,
   PluginLimitExceeded,
   PluginNotFound,
+  PluginSecretMoveNeedsBrowserSession,
   PluginPermissionInvalid,
   PluginRepository,
   type PluginRepositoryShape,

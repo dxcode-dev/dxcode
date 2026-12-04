@@ -648,3 +648,114 @@ describe("View-only members and the Orb (#1659)", () => {
     });
   });
 });
+
+/*
+ * A personal API token never opens the Terminal or the Desktop socket, which
+ * give a shell and keyboard and mouse control in the Orb, or on the owner's
+ * Mac for a runner Thread (#3085). No token scope grants a shell: the owner
+ * opens them from a signed-in browser.
+ *
+ * Ways it could fail, each covered below:
+ * - a `threads:read` token, sent with the matching Origin and subprotocol
+ *   as any non-browser client can, reaches the Orb through either socket;
+ * - a token with every Thread scope still does;
+ * - a token ends the owner's Terminal session or wakes the Orb through the
+ *   Terminal's close or warm-up;
+ * - the refusal also turns the owner's browser away.
+ */
+describe("API tokens and the Orb's sockets (#3085)", () => {
+  const SOCKETS = [
+    {
+      name: "Terminal attach",
+      path: "/terminal",
+      headers: socket(THREAD_TERMINAL_SUBPROTOCOL),
+    },
+    { name: "Desktop socket", path: "/desktop/ws", headers: socket() },
+  ] as const;
+
+  const mint = async (scopes: ReadonlyArray<string>) => {
+    const response = await app.request(
+      `${appOrigin}/v1/settings/personal/security/tokens`,
+      {
+        method: "POST",
+        headers: {
+          cookie: owner.cookie,
+          origin: appOrigin,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ name: `Orb ${scopes.join(" ")}`, scopes }),
+      },
+      bindings,
+    );
+    expect(response.status).toBe(201);
+    return (await response.json<{ data: { plaintext: string } }>()).data
+      .plaintext;
+  };
+
+  const withToken = (
+    token: string,
+    path: string,
+    init: { method?: string; headers?: Record<string, string>; body?: string },
+  ) =>
+    app.request(
+      `${base}${path}`,
+      {
+        method: init.method ?? "GET",
+        headers: {
+          authorization: `Bearer ${token}`,
+          origin: appOrigin,
+          ...init.headers,
+        },
+        ...(init.body === undefined ? {} : { body: init.body }),
+      },
+      bindings,
+    );
+
+  it("refuses a threads:read or threads:write token both sockets, before the Orb is reached", async () => {
+    for (const scopes of [
+      ["threads:read"],
+      ["threads:read", "threads:write"],
+    ]) {
+      const token = await mint(scopes);
+      // The token still reads the Thread it is scoped to.
+      expect(
+        (
+          await withToken(token, "", {
+            headers: { accept: "application/json" },
+          })
+        ).status,
+      ).toBe(200);
+      orbCalls = [];
+      for (const route of SOCKETS) {
+        const response = await withToken(token, route.path, route);
+        const label = `${route.name} with ${scopes.join(" ")}`;
+        expect(response.status, label).toBe(403);
+        await expect(response.json(), label).resolves.toMatchObject({
+          data: { code: "FORBIDDEN" },
+        });
+      }
+      for (const path of ["/terminal/warm", "/terminal/close"]) {
+        const response = await withToken(token, path, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ terminal: "default" }),
+        });
+        expect(response.status, `${path} with ${scopes.join(" ")}`).toBe(403);
+      }
+      expect(orbCalls).toEqual([]);
+    }
+  });
+
+  it("still opens both sockets for the owner's browser session", async () => {
+    orbCalls = [];
+    for (const route of SOCKETS) {
+      const response = await request(owner, route.path, route);
+      expect(response.status, route.name).toBeGreaterThanOrEqual(200);
+      expect(response.status, route.name).toBeLessThan(300);
+    }
+    expect(orbCalls.map(({ path }) => path)).toEqual([
+      `/v1/threads/${threadId}/terminal`,
+      "/proxy/websocket",
+    ]);
+  });
+});

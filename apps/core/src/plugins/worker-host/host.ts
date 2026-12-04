@@ -126,6 +126,11 @@ const limits = {
   create: PLUGIN_OPERATIONS["threads.create"].limits,
   agents: PLUGIN_OPERATIONS["agents.run"].limits,
 };
+/**
+ * `agent.run`'s audit action, from the table: the run's refusals and its
+ * answer (`step: "answer"`) write their rows under it.
+ */
+const AGENT_RUN_AUDIT = PLUGIN_OPERATIONS["agents.run"].audit.action;
 export const FETCH_RESPONSE_BYTES = limits.fetch.responseBytes;
 export const FETCH_TIMEOUT_MS = limits.fetch.timeoutMs;
 export const AI_MAX_TOKENS = limits.ai.maxTokens;
@@ -827,7 +832,7 @@ export class PluginHost extends RpcTarget {
    * Env Vars, so no Thread's commands receive it.
    */
   async setSecret(name: string, value: string) {
-    const { install, db, bindings } = this.#writableSecret(name);
+    const { install, db, bindings } = await this.#writableSecret(name);
     const keyring = await Effect.runPromise(
       loadConfigEncryptionKeyring(bindings),
     );
@@ -842,12 +847,12 @@ export class PluginHost extends RpcTarget {
 
   /** Deletes the install's own secret `name`; nothing when none is stored. */
   async deleteSecret(name: string) {
-    const { install, db } = this.#writableSecret(name);
+    const { install, db } = await this.#writableSecret(name);
     await deleteInstallSecret(db, { pluginId: install.pluginId, name });
   }
 
   /** The call's dependencies when its code may write the secret `name`. */
-  #writableSecret(name: string) {
+  async #writableSecret(name: string) {
     const dependencies = this.#check();
     const { install } = dependencies;
     if (
@@ -863,6 +868,12 @@ export class PluginHost extends RpcTarget {
       throw refused(
         "wrong_context",
         "Only an installed plugin holds secrets of its own.",
+      );
+    // A secret it may not read, it may not write either.
+    if (!(await pluginSecretsAllowed(dependencies.db, install)))
+      throw refused(
+        "denied",
+        "Your workspace does not allow personal secrets for plugins, so dx did not store it.",
       );
     return dependencies;
   }
@@ -1229,7 +1240,7 @@ export class PluginHost extends RpcTarget {
       install.code.permissions.agents !== true ||
       install.scope === "repository"
     ) {
-      await this.#audit("agent.run", "rejected", {
+      await this.#audit(AGENT_RUN_AUDIT, "rejected", {
         reason:
           install.scope === "repository"
             ? "repository plugin"
@@ -1267,7 +1278,7 @@ export class PluginHost extends RpcTarget {
     try {
       agent = pluginAgentDefinitionOf(install.code, definition);
     } catch (error) {
-      await this.#audit("agent.run", "rejected", {
+      await this.#audit(AGENT_RUN_AUDIT, "rejected", {
         reason: error instanceof Error ? error.message.slice(0, 300) : "",
       });
       throw error;
@@ -1324,17 +1335,18 @@ export class PluginHost extends RpcTarget {
         signal: this.#ended.signal,
       });
       await this.#audit(
-        "agent.answer",
+        AGENT_RUN_AUDIT,
         "success",
-        { agent: agent.name, characters: text.length },
+        { step: "answer", agent: agent.name, characters: text.length },
         started.threadId,
       );
       return { threadId: started.threadId, text };
     } catch (error) {
       await this.#audit(
-        "agent.answer",
+        AGENT_RUN_AUDIT,
         "failed",
         {
+          step: "answer",
           agent: agent.name,
           reason: error instanceof Error ? error.message.slice(0, 300) : "",
         },

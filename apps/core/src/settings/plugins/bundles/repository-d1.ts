@@ -5,6 +5,7 @@ import {
   type PluginCodeModuleContent,
   PluginIntegrityConflict,
   PluginNotFound,
+  PluginSecretMoveNeedsBrowserSession,
   pluginRebuildMessage,
   StoredPluginBundle,
   Timestamp,
@@ -116,11 +117,41 @@ export const PluginBundleRepositoryD1 = (
      * Required for the same reason: undefined moves none.
      */
     readonly configKeys: string | undefined;
+    /**
+     * The request came with a browser session. Without one, an install or
+     * update whose move would delete a Secrets & Env Vars original is
+     * refused (PluginSecretMoveNeedsBrowserSession), as deleting the
+     * variable directly is. Required, so no caller leaves it out by mistake.
+     */
+    readonly browserSession: boolean;
   },
 ) =>
-  Layer.succeed(
-    PluginBundleRepository,
-    PluginBundleRepository.of({
+  Layer.sync(PluginBundleRepository, () => {
+    // Moves an update read before its writes, by install and version.
+    const prepared = new Map<string, ReadonlyArray<D1PreparedStatement>>();
+    const movesFor = (bundle: StoredPluginBundle) =>
+      Effect.gen(function* () {
+        const moves = yield* secretMoveStatements(
+          db,
+          options.configKeys,
+          { id: bundle.id, target: bundle.target, code: bundle.manifest.code },
+          {
+            actorUserId: bundle.installedByUserId,
+            at: encodedTimestamp(bundle.updatedAt),
+          },
+        );
+        if (moves.deletes.length > 0 && !options.browserSession)
+          return yield* new PluginSecretMoveNeedsBrowserSession({
+            names: moves.deletes,
+          });
+        return moves.statements;
+      });
+    return PluginBundleRepository.of({
+      prepareSecretMoves: Effect.fn(
+        "PluginBundleRepository.prepareSecretMoves",
+      )(function* (bundle) {
+        prepared.set(`${bundle.id}@${bundle.version}`, yield* movesFor(bundle));
+      }),
       list: Effect.fn("PluginBundleRepository.list")(function* (target) {
         return yield* query(
           db,
@@ -190,15 +221,7 @@ export const PluginBundleRepositoryD1 = (
           bundle,
           bundle.installedAt,
         );
-        const moves = yield* secretMoveStatements(
-          db,
-          options.configKeys,
-          { id: bundle.id, target: bundle.target, code: bundle.manifest.code },
-          {
-            actorUserId: bundle.installedByUserId,
-            at: encodedTimestamp(bundle.installedAt),
-          },
-        );
+        const moves = yield* movesFor(bundle);
         yield* Effect.tryPromise({
           try: () =>
             db.batch([
@@ -267,19 +290,10 @@ export const PluginBundleRepositoryD1 = (
             bundle,
             bundle.updatedAt,
           );
-          const moves = yield* secretMoveStatements(
-            db,
-            options.configKeys,
-            {
-              id: bundle.id,
-              target: bundle.target,
-              code: bundle.manifest.code,
-            },
-            {
-              actorUserId: bundle.installedByUserId,
-              at: encodedTimestamp(bundle.updatedAt),
-            },
-          );
+          // Read before the update's first held-back write when it asked.
+          const key = `${bundle.id}@${bundle.version}`;
+          const moves = prepared.get(key) ?? (yield* movesFor(bundle));
+          prepared.delete(key);
           const results = yield* Effect.tryPromise({
             try: () =>
               db.batch([
@@ -394,8 +408,8 @@ export const PluginBundleRepositoryD1 = (
             return yield* new PluginNotFound();
         },
       ),
-    }),
-  );
+    });
+  });
 
 const sha256 = async (value: string) =>
   Array.from(

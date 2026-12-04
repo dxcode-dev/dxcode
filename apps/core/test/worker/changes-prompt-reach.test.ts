@@ -50,16 +50,15 @@ const bindings = {
   BETTER_AUTH_SECRET: "changes-prompt-reach-secret-00000000000",
 } as unknown as Bindings;
 
-let installs = 0;
-const install = async (
-  target: PluginTarget,
-  userId: UserId,
+/** The bundle dx reads from a plugin's files, as an upload is read. */
+const readBundle = async (
   name: string,
   dxcode: Record<string, unknown>,
   code: string,
-) => {
-  installs += 1;
-  const bundle = await Effect.runPromise(
+  /** Other modules, by path. */
+  more: Readonly<Record<string, string>> = {},
+) =>
+  Effect.runPromise(
     readZipArchive(
       await buildZip([
         {
@@ -81,6 +80,10 @@ const install = async (
           }),
         },
         { name: "dev.dxcode/index.js", content: code },
+        ...Object.entries(more).map(([path, content]) => ({
+          name: path,
+          content,
+        })),
       ]),
       { maxArchiveBytes: 16 * 1024 * 1024, maxEntries: 1_000 },
     ).pipe(
@@ -89,6 +92,18 @@ const install = async (
       ),
     ),
   );
+
+let installs = 0;
+const install = async (
+  target: PluginTarget,
+  userId: UserId,
+  name: string,
+  dxcode: Record<string, unknown>,
+  code: string,
+  more: Readonly<Record<string, string>> = {},
+) => {
+  installs += 1;
+  const bundle = await readBundle(name, dxcode, code, more);
   const id =
     `plg_00000000-0000-4000-8000-${String(2_392_00 + installs).padStart(12, "0")}` as PluginId;
   const now = "2026-12-04T12:00:00.000Z";
@@ -112,7 +127,11 @@ const install = async (
       );
     }).pipe(
       Effect.provide(
-        PluginBundleRepositoryD1(env.DB, { triggerSecret: undefined }),
+        PluginBundleRepositoryD1(env.DB, {
+          triggerSecret: undefined,
+          configKeys: undefined,
+          browserSession: true,
+        }),
       ),
     ),
   );
@@ -335,5 +354,67 @@ describe("a changes.prompt handler (#2392)", () => {
     const viewed = await shared.member.shipPlan();
     expect(viewed.status).toBe(403);
     expect(await audited()).toHaveLength(2);
+  });
+  it("runs the module the manifest names for the Worker, which entry and host.worker cannot split", {
+    timeout: 60_000,
+  }, async () => {
+    const shared = await sharedThread();
+    const says = (module: string) =>
+      `export default (dx) => dx.on("changes.prompt", (event) => ({ prompt: event.prompt + "\\nran ${module}" }));`;
+    const modules = {
+      "dev.dxcode/worker.js": says("dev.dxcode/worker.js"),
+      "dev.dxcode/orb.js": says("dev.dxcode/orb.js"),
+    };
+    const permissions = { hooks: ["changes.prompt"], shell: true };
+    // entry and host.worker naming different modules: dx refuses the code.
+    await expect(
+      readBundle(
+        "com.acme.split",
+        {
+          entry: "dev.dxcode/index.js",
+          host: { worker: "dev.dxcode/worker.js", orb: "dev.dxcode/orb.js" },
+          permissions,
+        },
+        says("dev.dxcode/index.js"),
+        modules,
+      ),
+    ).rejects.toMatchObject({
+      reason: expect.stringContaining(
+        "entry and host.worker name different modules",
+      ),
+    });
+    // host.worker alone: entry becomes it, and that module runs, never
+    // index.js beside it or the Orb's module.
+    const named = await readBundle(
+      "com.acme.hosts",
+      {
+        entry: undefined,
+        host: { worker: "dev.dxcode/worker.js", orb: "dev.dxcode/orb.js" },
+        permissions,
+      },
+      says("dev.dxcode/index.js"),
+      modules,
+    );
+    expect(named.manifest.code?.entry).toBe("dev.dxcode/worker.js");
+    expect(named.manifest.code?.hosts?.worker).toBe("dev.dxcode/worker.js");
+    await install(
+      { scope: "personal", id: shared.owner.userId } as PluginTarget,
+      shared.owner.userId,
+      "com.acme.hosts",
+      {
+        entry: undefined,
+        host: { worker: "dev.dxcode/worker.js", orb: "dev.dxcode/orb.js" },
+        permissions,
+      },
+      says("dev.dxcode/index.js"),
+      modules,
+    );
+    const response = await shared.owner.shipPlan();
+    expect(response.status).toBe(200);
+    const { data } = (await response.json()) as {
+      data: { prompt: string; shapedBy?: ReadonlyArray<string> };
+    };
+    expect(data.shapedBy).toEqual(["com.acme.hosts"]);
+    expect(data.prompt.split("\n").at(-1)).toBe("ran dev.dxcode/worker.js");
   });
 });

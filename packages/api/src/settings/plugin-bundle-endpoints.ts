@@ -13,6 +13,7 @@ import {
   PluginBundleParamsSchema,
   PluginBundleRejectedResponseSchema,
   PluginBundleSecretParamsSchema,
+  PluginSecretBrowserSessionRequiredResponseSchema,
   PluginBundleSecretsResponseSchema,
   PluginBundleSettingsResponseSchema,
   PluginBundleSourceUnavailableResponseSchema,
@@ -47,6 +48,12 @@ export const pluginBundleRefusals = [
   { status: 409, schema: PluginProposalDecidedResponseSchema },
   { status: 409, schema: PluginBundleIntegrityConflictResponseSchema },
   { status: 503, schema: PluginBundlesUnavailableResponseSchema },
+];
+
+/** A secret's write also needs a browser session, as a workspace variable's does. */
+const pluginSecretWriteRefusals = [
+  ...pluginBundleRefusals,
+  { status: 403, schema: PluginSecretBrowserSessionRequiredResponseSchema },
 ];
 
 const PluginBundlesPersonalPath = "/v1/settings/personal/plugin-bundles";
@@ -192,7 +199,7 @@ export const SetPersonalPluginBundleSecretEndpoint = defineEndpoint({
   params: PluginBundleSecretParamsSchema,
   body: SetPluginBundleSecretRequestSchema,
   success: PluginBundleSecretsResponseSchema,
-  refusals: pluginBundleRefusals,
+  refusals: pluginSecretWriteRefusals,
 });
 
 export const SetWorkspacePluginBundleSecretEndpoint = defineEndpoint({
@@ -202,7 +209,7 @@ export const SetWorkspacePluginBundleSecretEndpoint = defineEndpoint({
   params: WorkspacePluginBundleSecretParamsSchema,
   body: SetPluginBundleSecretRequestSchema,
   success: PluginBundleSecretsResponseSchema,
-  refusals: pluginBundleRefusals,
+  refusals: pluginSecretWriteRefusals,
 });
 
 /** Deletes a secret the install holds, whoever wrote it. */
@@ -212,7 +219,7 @@ export const DeletePersonalPluginBundleSecretEndpoint = defineEndpoint({
   path: `${PluginBundlesPersonalPath}/:pluginId/secrets/:name`,
   params: PluginBundleSecretParamsSchema,
   success: PluginBundleSecretsResponseSchema,
-  refusals: pluginBundleRefusals,
+  refusals: pluginSecretWriteRefusals,
 });
 
 export const DeleteWorkspacePluginBundleSecretEndpoint = defineEndpoint({
@@ -221,7 +228,7 @@ export const DeleteWorkspacePluginBundleSecretEndpoint = defineEndpoint({
   path: `${PluginBundlesWorkspacePath}/:pluginId/secrets/:name`,
   params: WorkspacePluginBundleSecretParamsSchema,
   success: PluginBundleSecretsResponseSchema,
-  refusals: pluginBundleRefusals,
+  refusals: pluginSecretWriteRefusals,
 });
 
 export const SetPersonalPluginBundleEnabledEndpoint = defineEndpoint({

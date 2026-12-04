@@ -34,9 +34,15 @@ import { runRepositories } from "./runtime.js";
  * 5. A Thread's commands receive an install secret.
  * 6. An update to a version that marks a workspace secret leaves it in the
  *    workspace, or loses it, so the plugin breaks.
- * 7. A personal install reads its own secret, in the host or in its
- *    service's environment, though the person's workspace turns personal
- *    secrets off for plugins.
+ * 7. A personal install reads or writes its own secret, in the host or in
+ *    its service's environment, though the person's workspace turns
+ *    personal secrets off for plugins.
+ * 8. A personal access token with settings:write enters or deletes a
+ *    plugin's secret, which a workspace variable's write refuses without a
+ *    browser session.
+ * 9. The same token updates or installs a plugin whose version marks a
+ *    name, and the move deletes the person's variable without a session; or
+ *    the check refuses a token's update that moves nothing.
  */
 
 const origin = "http://dx.test";
@@ -159,13 +165,17 @@ const secretsOf = (marked: boolean) => [
 ];
 
 /** A plugin whose `secrets` trigger runs ctx.secrets as the body says. */
-const pluginZip = (version: string, marked: boolean) =>
+const pluginZip = (
+  version: string,
+  marked: boolean,
+  name = "com.example.keeper",
+) =>
   buildZip([
     {
       name: "plugin.json",
       content: JSON.stringify({
         $schema: "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
-        name: "com.example.keeper",
+        name,
         displayName: "Keeper",
         version,
         extensions: {
@@ -478,5 +488,226 @@ describe("secrets a plugin install holds itself", () => {
       /does not allow personal secrets/,
     );
     expect(await service()).toEqual({});
+    // What it may not read, it may not write or delete either.
+    await expect(host().setSecret("BOT_TOKEN", "xoxb-new")).rejects.toThrow(
+      /does not allow personal secrets/,
+    );
+    await expect(host().deleteSecret("BOT_TOKEN")).rejects.toThrow(
+      /does not allow personal secrets/,
+    );
+  });
+
+  it("takes a browser session to enter or delete a secret, not a personal access token (8)", async () => {
+    const [ada, ben] = await Promise.all([signUp("ada"), signUp("ben")]);
+    await workspace(ada, ben);
+    const base = "/v1/settings/personal/plugin-bundles";
+    const id = await install(ada, base, await pluginZip("1.0.0", true));
+    const minted = await request(ada, "/v1/settings/personal/security/tokens", {
+      method: "POST",
+      body: { name: "Settings writer", scopes: ["settings:write"] },
+    });
+    expect(minted.status).toBe(201);
+    const token = JSON.parse(minted.text).data.plaintext as string;
+    const withToken = (method: "PUT" | "DELETE") =>
+      app.request(
+        `${base}/${id}/secrets/SIGNING_SECRET`,
+        {
+          method,
+          headers: {
+            authorization: `Bearer ${token}`,
+            "content-type": "application/json",
+          },
+          ...(method === "PUT"
+            ? { body: JSON.stringify({ value: "from-a-token" }) }
+            : {}),
+        },
+        bindings,
+      );
+    for (const method of ["PUT", "DELETE"] as const) {
+      const refused = await withToken(method);
+      expect(refused.status).toBe(403);
+      expect(await refused.text()).toContain("BROWSER_SESSION_REQUIRED");
+    }
+    const stored = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM plugin_install_secret WHERE plugin_id = ?",
+    )
+      .bind(id)
+      .first<{ n: number }>();
+    expect(stored?.n).toBe(0);
+    // The same person in a browser may.
+    expect(
+      (
+        await request(ada, `${base}/${id}/secrets/SIGNING_SECRET`, {
+          method: "PUT",
+          body: { value: "from-a-browser" },
+        })
+      ).status,
+    ).toBe(200);
+  });
+
+  it("takes a browser session to update a plugin when the move would delete a variable (9)", async () => {
+    const [ada, ben] = await Promise.all([signUp("ada"), signUp("ben")]);
+    await workspace(ada, ben);
+    const base = "/v1/settings/personal/plugin-bundles";
+    const saved = await request(
+      ada,
+      "/v1/settings/personal/environment-variables",
+      {
+        method: "POST",
+        body: {
+          scope: "personal",
+          name: "BOT_TOKEN",
+          kind: "secret",
+          value: "xoxb-ada",
+        },
+      },
+    );
+    expect(saved.status).toBe(201);
+    const id = await install(ada, base, await pluginZip("1.0.0", false));
+    const minted = await request(ada, "/v1/settings/personal/security/tokens", {
+      method: "POST",
+      body: {
+        name: "Settings writer",
+        scopes: ["settings:write", "settings:read"],
+      },
+    });
+    const token = JSON.parse(minted.text).data.plaintext as string;
+    const zip = await pluginZip("2.0.0", true);
+    const asToken = (path: string, body: Uint8Array = zip) =>
+      app.request(
+        path,
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${token}`,
+            "content-type": "application/zip",
+          },
+          body: body.slice(),
+        },
+        bindings,
+      );
+    /** Previews with the token, then sends what the preview reviewed. */
+    const tokenChange = async (
+      previewPath: string,
+      applyPath: (integrity: string) => string,
+      body: Uint8Array,
+    ) => {
+      const reviewed = await asToken(previewPath, body);
+      expect(reviewed.status).toBe(200);
+      const { integrity } = (
+        (await reviewed.json()) as { data: { integrity: string } }
+      ).data;
+      return asToken(applyPath(integrity), body);
+    };
+    const preview = await asToken(`${base}/${id}/update/preview?name=k.zip`);
+    expect(preview.status).toBe(200);
+    const { integrity, movingSecrets } = (
+      (await preview.json()) as {
+        data: { integrity: string; movingSecrets: ReadonlyArray<string> };
+      }
+    ).data;
+    expect(movingSecrets).toEqual(["BOT_TOKEN"]);
+    const refused = await asToken(
+      `${base}/${id}/update?name=k.zip&integrity=${integrity}&acceptPermissions=1`,
+    );
+    expect(refused.status).toBe(403);
+    expect(await refused.text()).toContain("BROWSER_SESSION_REQUIRED");
+    const names = async () =>
+      (
+        await env.DB.prepare(
+          "SELECT name FROM environment_variable WHERE scope = 'personal' AND target_id = ?",
+        )
+          .bind(ada.userId)
+          .all<{ name: string }>()
+      ).results.map(({ name }) => name);
+    expect(await names()).toEqual(["BOT_TOKEN"]);
+    // An update that moves nothing still goes through with the token.
+    const unmoved = await tokenChange(
+      `${base}/${id}/update/preview?name=k.zip`,
+      (integrity) =>
+        `${base}/${id}/update?name=k.zip&integrity=${integrity}&acceptPermissions=1`,
+      await pluginZip("1.0.1", false),
+    );
+    expect(unmoved.status).toBe(200);
+    expect(await names()).toEqual(["BOT_TOKEN"]);
+    // Installing a plugin whose move would delete a variable no other
+    // plugin reads is refused too: Cat's BOT_TOKEN, with nothing installed.
+    const [cat, dan] = await Promise.all([signUp("cat"), signUp("dan")]);
+    await workspace(cat, dan);
+    expect(
+      (
+        await request(cat, "/v1/settings/personal/environment-variables", {
+          method: "POST",
+          body: {
+            scope: "personal",
+            name: "BOT_TOKEN",
+            kind: "secret",
+            value: "xoxb-cat",
+          },
+        })
+      ).status,
+    ).toBe(201);
+    const catToken = JSON.parse(
+      (
+        await request(cat, "/v1/settings/personal/security/tokens", {
+          method: "POST",
+          body: {
+            name: "Settings writer",
+            scopes: ["settings:write", "settings:read"],
+          },
+        })
+      ).text,
+    ).data.plaintext as string;
+    const asCat = (path: string, body: Uint8Array) =>
+      app.request(
+        path,
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${catToken}`,
+            "content-type": "application/zip",
+          },
+          body: body.slice(),
+        },
+        bindings,
+      );
+    const catZip = await pluginZip("1.0.0", true);
+    const catPreview = await asCat(`${base}/preview?name=k.zip`, catZip);
+    expect(catPreview.status).toBe(200);
+    const catReview = (
+      (await catPreview.json()) as {
+        data: { integrity: string; movingSecrets: ReadonlyArray<string> };
+      }
+    ).data;
+    expect(catReview.movingSecrets).toEqual(["BOT_TOKEN"]);
+    const installRefused = await asCat(
+      `${base}?name=k.zip&integrity=${catReview.integrity}`,
+      catZip,
+    );
+    expect(installRefused.status).toBe(403);
+    expect(await installRefused.text()).toContain("BROWSER_SESSION_REQUIRED");
+    const catNames = (
+      await env.DB.prepare(
+        "SELECT name FROM environment_variable WHERE scope = 'personal' AND target_id = ?",
+      )
+        .bind(cat.userId)
+        .all<{ name: string }>()
+    ).results.map(({ name }) => name);
+    expect(catNames).toEqual(["BOT_TOKEN"]);
+    // The same update from a browser session moves it.
+    const sessionPreview = await request(
+      ada,
+      `${base}/${id}/update/preview?name=k.zip`,
+      { method: "POST", zip },
+    );
+    const reviewedIntegrity = JSON.parse(sessionPreview.text).data
+      .integrity as string;
+    const updated = await request(
+      ada,
+      `${base}/${id}/update?name=k.zip&integrity=${reviewedIntegrity}&acceptPermissions=1`,
+      { method: "POST", zip },
+    );
+    expect(updated.status).toBe(200);
+    expect(await names()).toEqual([]);
   });
 });

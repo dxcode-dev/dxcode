@@ -14,6 +14,7 @@ import {
   PluginBundleParamsSchema,
   PluginBundleRejectedResponseSchema,
   PluginBundleSecretsResponseSchema,
+  PluginSecretBrowserSessionRequiredResponseSchema,
   PluginBundleSettingsResponseSchema,
   PluginBundleSourceUnavailableResponseSchema,
   PluginBundlesForbiddenResponseSchema,
@@ -48,6 +49,7 @@ import {
   type PluginId,
   PluginIntegrity,
   PluginIntegrityConflict,
+  PluginSecretMoveNeedsBrowserSession,
   PluginNotFound,
   type PluginTarget,
   SettingsMembershipInvariantViolation,
@@ -67,6 +69,12 @@ import {
   decodeRequestInput,
 } from "../../../http/request-decoding.js";
 import type { AppEnv } from "../../../http/types.js";
+import {
+  BrowserSessionRequired,
+  requireBrowserSession,
+} from "../../../auth/browser-session.js";
+import { requestAuth } from "../../../auth/request-auth.js";
+import { loadAuthenticationRequirements } from "../../../auth/requirements.js";
 import { authorizationLogger } from "../../../logging.js";
 import { decodeD1Binding } from "../../../persistence/d1-binding.js";
 import { coalescingD1 } from "../../../persistence/d1-coalesce.js";
@@ -557,6 +565,23 @@ export const pluginBundleFailureResponse = (
       "This proposal was already decided.",
     );
   }
+  if (failure instanceof PluginSecretMoveNeedsBrowserSession) {
+    return fixed(
+      PluginSecretBrowserSessionRequiredResponseSchema,
+      403,
+      "BROWSER_SESSION_REQUIRED",
+      // The response names no secret: its message is fixed.
+      "A browser session is required to change a plugin's secrets.",
+    );
+  }
+  if (failure instanceof BrowserSessionRequired) {
+    return fixed(
+      PluginSecretBrowserSessionRequiredResponseSchema,
+      403,
+      "BROWSER_SESSION_REQUIRED",
+      "A browser session is required to change a plugin's secrets.",
+    );
+  }
   if (failure instanceof PluginIntegrityConflict) {
     return fixed(
       PluginBundleIntegrityConflictResponseSchema,
@@ -633,6 +658,23 @@ const registerRoutes = (
       // batch, in the order issued; install and update also hold their
       // writes back for one atomic batch (layers.ts).
       const db = options.deferWrites === true ? binding : coalescingD1(binding);
+      // A change that moves secrets out of Secrets & Env Vars deletes the
+      // originals, which takes a browser session, as deleting them does.
+      const browserSession = options.mutate
+        ? Option.isSome(
+            yield* Effect.option(
+              Effect.gen(function* () {
+                const requirements = yield* loadAuthenticationRequirements(
+                  context.env,
+                );
+                return yield* requireBrowserSession(
+                  context,
+                  requestAuth(context, requirements),
+                );
+              }),
+            ),
+          )
+        : false;
       return yield* Effect.gen(function* () {
         const access = yield* authorizePluginBundles(
           routeFor(context),
@@ -648,6 +690,7 @@ const registerRoutes = (
             deferWrites: options.deferWrites === true,
             triggerSecret: directTriggerSecret(context.env),
             configKeys: context.env.DX_CONFIG_ENCRYPTION_KEYS,
+            browserSession,
           }),
         ),
       );
@@ -1673,6 +1716,15 @@ const registerRoutes = (
       return name;
     });
 
+  // Entering or deleting one takes a person in a browser, as a workspace
+  // variable's write does: a personal access token with settings:write
+  // reaches these routes otherwise.
+  const secretWriteSession = (context: Context<AppEnv>) =>
+    Effect.gen(function* () {
+      const requirements = yield* loadAuthenticationRequirements(context.env);
+      yield* requireBrowserSession(context, requestAuth(context, requirements));
+    });
+
   router.get("/:pluginId/secrets", (context) =>
     run(
       context,
@@ -1702,6 +1754,7 @@ const registerRoutes = (
           Effect.gen(function* () {
             const id = yield* parseId(context);
             const name = yield* secretName(context);
+            yield* secretWriteSession(context);
             const body = yield* decodeJsonBody(
               context.req,
               SetPluginBundleSecretRequestSchema,
@@ -1750,6 +1803,7 @@ const registerRoutes = (
           Effect.gen(function* () {
             const id = yield* parseId(context);
             const name = yield* secretName(context);
+            yield* secretWriteSession(context);
             const bundle = yield* (yield* PluginBundleRepository).find(
               access.target,
               id,

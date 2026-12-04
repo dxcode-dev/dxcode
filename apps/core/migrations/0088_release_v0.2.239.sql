@@ -1,0 +1,12 @@
+-- 0259's thread_activity_submission_working_idx (observed_at, thread_id)
+-- WHERE state = 'working' served the stale-turn sweep (#2833). Since 0277
+-- added thread_activity_submission_thread_working_idx (thread_id,
+-- observed_at) with the same WHERE, the sweep plans on that one, both its
+-- scan of working turns and its search by Thread, and no statement plans on
+-- 0259's. Checked with EXPLAIN QUERY PLAN on staging's D1, which had both,
+-- for every statement on this table that staging ran from 2026-12-03 07:00
+-- to 12-04 07:00 UTC and every form production ran in November and
+-- December (wiki/research/d1-query-cost-2026-12.md). Every turn state
+-- change wrote both; now it writes one. Dropping an index removes no rows.
+-- It ships one release after 0277, so no deployment runs without both.
+DROP INDEX IF EXISTS thread_activity_submission_working_idx;

@@ -1063,6 +1063,22 @@ export class PluginBundleService extends Context.Service<
           const { bundle } = reviewed;
           const allScope = yield* installedItems(target, id);
           const { installedSkills, installedServers } = allScope;
+          const now = yield* DateTime.now;
+          const stored = yield* Schema.decodeUnknownEffect(
+            Schema.toType(StoredPluginBundle),
+          )({
+            ...current,
+            version: bundle.version,
+            manifest: bundle.manifest,
+            source: reviewed.source,
+            integrity: bundle.integrity,
+            installedAt: now,
+            installedByUserId: auditContext.userId,
+            updatedAt: now,
+          });
+          // Moving its marked secrets reads tables the steps below write
+          // (mcp_server), so it reads before the first held-back write.
+          yield* bundles.prepareSecretMoves(stored);
           // The plugin's files are stored before anything changes, so a
           // storage failure leaves the installed version as it was.
           yield* storePackage(bundle);
@@ -1205,19 +1221,6 @@ export class PluginBundleService extends Context.Service<
               );
             }
           }
-          const now = yield* DateTime.now;
-          const stored = yield* Schema.decodeUnknownEffect(
-            Schema.toType(StoredPluginBundle),
-          )({
-            ...current,
-            version: bundle.version,
-            manifest: bundle.manifest,
-            source: reviewed.source,
-            integrity: bundle.integrity,
-            installedAt: now,
-            installedByUserId: auditContext.userId,
-            updatedAt: now,
-          });
           yield* bundles.insertVersion(
             stored,
             bundle.codeModules,

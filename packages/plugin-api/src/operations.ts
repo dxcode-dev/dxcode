@@ -274,6 +274,7 @@ export const PLUGIN_OPERATIONS = {
     refusals: [
       "not_granted",
       "wrong_context",
+      "denied",
       "bad_input",
       "too_large",
       "call_ended",
@@ -293,7 +294,7 @@ export const PLUGIN_OPERATIONS = {
     permission: "secrets",
     runtimes: WORKER,
     review: REVIEW.secrets,
-    refusals: ["not_granted", "wrong_context", "call_ended"],
+    refusals: ["not_granted", "wrong_context", "denied", "call_ended"],
     audit: { action: "secrets.delete", target: "name" },
   }),
 

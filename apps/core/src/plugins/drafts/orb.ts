@@ -186,6 +186,7 @@ export const invokeDraft = async (
           throw new Error("The Orb answered something dx cannot read.");
       }
     },
+    call.kind === "event" ? call.event : undefined,
   );
 };
 

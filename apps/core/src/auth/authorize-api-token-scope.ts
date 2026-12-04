@@ -10,11 +10,18 @@ import { authorizationLogger } from "../logging.js";
 import { decodeD1Binding } from "../persistence/d1-binding.js";
 import { auditExternalApiApplicationRequest } from "./authenticate-application.js";
 
+/** `/terminal` with its warm-up and close, and the Desktop's socket. */
+const orbControl = /^\/v1\/threads\/[^/]+\/(?:terminal(?:\/.*)?|desktop\/ws)$/;
+
 const requiredScope = (
   path: string,
   method: string,
 ): PersonalApiTokenScope | undefined => {
   const read = method === "GET" || method === "HEAD";
+  // The Terminal and the Desktop socket are a shell and keyboard and mouse
+  // control in the Orb, or on the owner's Mac for a runner Thread. No token
+  // scope grants them: only a signed-in browser opens them (#3085).
+  if (orbControl.test(path)) return undefined;
   if (path === "/v1/projects" || path.startsWith("/v1/projects/")) {
     return read ? "projects:read" : "projects:write";
   }

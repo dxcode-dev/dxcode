@@ -268,15 +268,21 @@ export const secretMoveStatements = (
       ),
   });
 
+/** The statements a move writes, and the originals they would delete. */
+export interface SecretMoveBatch {
+  readonly statements: ReadonlyArray<D1PreparedStatement>;
+  readonly deletes: ReadonlyArray<string>;
+}
+
 const moveStatements = async (
   db: D1Database,
   configKeys: string | undefined,
   install: SecretMoveInstall & { readonly id: string },
   move: { readonly actorUserId: UserId; readonly at: string },
-): Promise<ReadonlyArray<D1PreparedStatement>> => {
-  if (configKeys === undefined) return [];
+): Promise<SecretMoveBatch> => {
+  if (configKeys === undefined) return { statements: [], deletes: [] };
   const moves = await pendingSecretMoves(db, install);
-  if (moves.length === 0) return [];
+  if (moves.length === 0) return { statements: [], deletes: [] };
   const keyring: ConfigEncryptionKeyring = await Effect.runPromise(
     loadConfigEncryptionKeyring({ DX_CONFIG_ENCRYPTION_KEYS: configKeys }),
   );
@@ -339,5 +345,10 @@ const moveStatements = async (
       ),
     );
   }
-  return statements;
+  return {
+    statements,
+    deletes: moves
+      .filter(({ readBy }) => readBy.length === 0)
+      .map(({ name }) => name),
+  };
 };

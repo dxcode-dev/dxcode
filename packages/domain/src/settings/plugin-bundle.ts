@@ -34,6 +34,7 @@ import { PluginCodeHosts } from "./plugin-host-kind.js";
 import type {
   PluginIntegrityConflict,
   PluginNotFound,
+  PluginSecretMoveNeedsBrowserSession,
 } from "./plugin-repository.js";
 import {
   MAX_PLUGIN_SERVICE_LISTENERS,
@@ -1117,7 +1118,25 @@ export interface PluginBundleRepositoryShape {
     codeModules?: ReadonlyArray<PluginCodeModuleContent>,
     /** Icon files, stored by hash with the version. */
     iconFiles?: ReadonlyArray<PluginIconFileContent>,
-  ) => Effect.Effect<void, BundleRepositoryFailure | PluginIntegrityConflict>;
+  ) => Effect.Effect<
+    void,
+    | BundleRepositoryFailure
+    | PluginIntegrityConflict
+    | PluginSecretMoveNeedsBrowserSession
+  >;
+  /**
+   * Reads what moving the version's marked secrets out of Secrets & Env
+   * Vars needs, before the update's first held-back write, so the read
+   * cannot follow a write it would have to see (an MCP server the update
+   * changes). `insertVersion` then writes those moves in its batch; without
+   * this call it reads them itself.
+   */
+  readonly prepareSecretMoves: (
+    bundle: StoredPluginBundle,
+  ) => Effect.Effect<
+    void,
+    BundleRepositoryFailure | PluginSecretMoveNeedsBrowserSession
+  >;
   /**
    * Records a new version of an installed bundle and makes it active. A
    * version with the active one's integrity is an integrity conflict.
@@ -1129,7 +1148,10 @@ export interface PluginBundleRepositoryShape {
     iconFiles?: ReadonlyArray<PluginIconFileContent>,
   ) => Effect.Effect<
     void,
-    BundleRepositoryFailure | PluginNotFound | PluginIntegrityConflict
+    | BundleRepositoryFailure
+    | PluginNotFound
+    | PluginIntegrityConflict
+    | PluginSecretMoveNeedsBrowserSession
   >;
   readonly setEnabled: (
     target: PluginTarget,

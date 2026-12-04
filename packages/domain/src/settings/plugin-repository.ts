@@ -28,6 +28,16 @@ export class PluginIntegrityConflict extends Schema.TaggedError<PluginIntegrityC
   {},
 ) {}
 
+/**
+ * An install or update would delete these Secrets & Env Vars originals,
+ * moving them into the plugin, and the request came without a browser
+ * session: deleting a variable directly needs one, so moving it does too.
+ */
+export class PluginSecretMoveNeedsBrowserSession extends Schema.TaggedError<PluginSecretMoveNeedsBrowserSession>()(
+  "PluginSecretMoveNeedsBrowserSession",
+  { names: Schema.Array(Schema.String) },
+) {}
+
 export class PluginPermissionInvalid extends Schema.TaggedError<PluginPermissionInvalid>()(
   "PluginPermissionInvalid",
   { permission: Schema.String },

@@ -480,6 +480,7 @@ const invokeOrb = async (
           throw refused("failed", "The Orb answered something dx cannot read.");
       }
     },
+    call.kind === "event" ? call.event : undefined,
   );
 };
 

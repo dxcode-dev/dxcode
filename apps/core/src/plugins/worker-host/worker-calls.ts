@@ -8,6 +8,7 @@ import {
   type PluginIconRef,
   pluginHostEntry,
 } from "@dx/domain";
+import { pluginHook } from "@dxcode/plugin-api";
 import { getLogger } from "@logtape/logtape";
 import { Option, Schema } from "effect";
 import type { ExecutionWorkspacesShape } from "../../execution/execution-workspaces.js";
@@ -550,10 +551,11 @@ const agentModesOf = (
  * Runs one call into the install's worker within `ms`, a limit that stops
  * while one of its prompts waits on a person (the prompt has its own). A
  * call asks one prompt at a time, and however it asks, it never runs past
- * `ms` plus the longest prompt.
+ * `ms` plus the longest prompt. A call that serves a hook the table marks
+ * `storageOnly` runs storage-only, whichever host runs it.
  */
 export const withHost = async <A>(
-  dependencies: PluginHostDependencies,
+  given: PluginHostDependencies,
   ms: number,
   what: string,
   run: (
@@ -561,7 +563,16 @@ export const withHost = async <A>(
     host: PluginHost,
     hostDependencies: PluginHostDependencies,
   ) => Promise<A>,
+  /**
+   * The hook the call serves, or `undefined` for a call that serves none
+   * (a tool, a command, a function). Required, so a new caller states it.
+   */
+  hook: string | undefined,
 ) => {
+  const dependencies: PluginHostDependencies =
+    pluginHook(hook)?.storageOnly === true
+      ? { ...given, storageOnly: true }
+      : given;
   let remaining = ms;
   let started = 0;
   let waiting = 0;
@@ -676,6 +687,7 @@ export const dispatchPluginEvent = (
         dependencies.install,
         dependencies.currentHost,
       ).dispatch(event, payload, call, new PluginCalls(host)),
+    event,
   );
 
 /**
@@ -721,6 +733,7 @@ const callWorkerTool = (
         dependencies.install,
         dependencies.currentHost,
       ).callTool(name, input, call, new PluginCalls(host)),
+    undefined,
   );
 
 /** Runs one of the install's palette commands. */
@@ -739,6 +752,7 @@ export const runPluginCommand = (
         dependencies.install,
         dependencies.currentHost,
       ).runCommand(id, call, new PluginCalls(host)),
+    undefined,
   );
 
 // ─── Hosts ───
@@ -760,6 +774,7 @@ export const callPluginWorkerHost = (
         dependencies.install,
         dependencies.currentHost,
       ).hostCall(fn, args, from, call, new PluginCalls(host)),
+    undefined,
   );
 
 /**
@@ -782,4 +797,5 @@ export const callPluginExport = (
         dependencies.db,
         dependencies.install,
       ).callExport(fn, args, call, new PluginCalls(host), ms),
+    undefined,
   );

@@ -520,6 +520,7 @@ describe("a workspace plugin update", () => {
           PluginBundleRepositoryD1(env.DB, {
             triggerSecret: undefined,
             configKeys: undefined,
+            browserSession: true,
           }),
         ),
       ),
@@ -543,6 +544,7 @@ describe("a workspace plugin update", () => {
           PluginBundleRepositoryD1(env.DB, {
             triggerSecret: undefined,
             configKeys: undefined,
+            browserSession: true,
           }),
         ),
       ),

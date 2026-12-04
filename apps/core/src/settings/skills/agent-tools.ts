@@ -244,6 +244,8 @@ export const createSkillTools = (
               pluginBundleLayers(db, context.bindings.DX_STORAGE, {
                 triggerSecret: directTriggerSecret(context.bindings),
                 configKeys: context.bindings.DX_CONFIG_ENCRYPTION_KEYS,
+                // An agent's proposal installs nothing; a person approves it.
+                browserSession: false,
               }),
             ),
           ),
@@ -357,6 +359,8 @@ export const createSkillTools = (
               pluginBundleLayers(db, context.bindings.DX_STORAGE, {
                 triggerSecret: directTriggerSecret(context.bindings),
                 configKeys: context.bindings.DX_CONFIG_ENCRYPTION_KEYS,
+                // An agent's proposal installs nothing; a person approves it.
+                browserSession: false,
               }),
             ),
           ),

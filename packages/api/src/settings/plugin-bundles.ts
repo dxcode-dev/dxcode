@@ -524,6 +524,12 @@ export const PluginBundlesForbiddenResponseSchema = errorResponse(
   "The settings scope is unavailable for this user.",
 );
 
+/** Entering or deleting an install secret takes a person in a browser. */
+export const PluginSecretBrowserSessionRequiredResponseSchema = errorResponse(
+  "BROWSER_SESSION_REQUIRED",
+  "A browser session is required to change a plugin's secrets.",
+);
+
 export const PluginBundleNotFoundResponseSchema = errorResponse(
   "PLUGIN_NOT_FOUND",
   "Plugin not found.",
