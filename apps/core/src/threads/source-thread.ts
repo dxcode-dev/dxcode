@@ -93,3 +93,25 @@ export const forActiveThread = async <A>(
   ]);
   return active ? value : undefined;
 };
+
+/**
+ * The Thread's owner and Project when it is active now, read in one
+ * statement and never kept; undefined for an archived, deleted, or unknown
+ * Thread. For a caller with no read of its own that already holds them.
+ * Example: a run start whose activation context did not come from the
+ * target read.
+ */
+export const activeSourceThread = async (
+  db: D1Database,
+  threadId: string,
+): Promise<SourceThread | undefined> => {
+  const row = await db
+    .prepare(
+      "SELECT owner_user_id, project_id FROM threads WHERE id = ? AND lifecycle_state = 'active'",
+    )
+    .bind(threadId)
+    .first<{ owner_user_id: string; project_id: string }>();
+  return row === null
+    ? undefined
+    : { threadId, ownerUserId: row.owner_user_id, projectId: row.project_id };
+};

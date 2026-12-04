@@ -155,15 +155,6 @@ export interface SourceControlProvider extends SourceControlProviderFacts {
     read: (reader: RepositoryReader) => Promise<A>,
   ) => Promise<A>;
   /**
-   * Rechecks a Thread's captured source with a provider call: still reachable,
-   * at the captured epochs. Without it, admission re-authorizes the Thread's
-   * Project source and compares it with the captured authority.
-   */
-  readonly recheckThreadSource?: (input: {
-    readonly threadId: string;
-    readonly ownerUserId: string;
-  }) => Promise<void>;
-  /**
    * Admits a run at Orb start from D1 alone: the grant the Thread captured is
    * live, reaches the repository, and is at the captured epochs.
    */

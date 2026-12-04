@@ -5,7 +5,6 @@ import {
   authorizeBitbucketSource,
   bitbucketLiveGrant,
   readBitbucketThreadAuthority,
-  recheckBitbucketThreadSource,
 } from "./control-plane.js";
 import { bitbucketFacts } from "./facts.js";
 import { readBitbucketRepository } from "./repository-reader.js";
@@ -82,13 +81,6 @@ export const bitbucketSourceControlProvider = ({
         read,
       );
     },
-    recheckThreadSource: (input) =>
-      recheckBitbucketThreadSource({
-        ...input,
-        ...withFetch,
-        db,
-        bindings: env,
-      }),
     checkRunStart: async (run) => {
       await readBitbucketThreadAuthority(db, run.threadId, run.ownerUserId);
     },

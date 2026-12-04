@@ -23,6 +23,7 @@ import {
   IntegrationCredentialVault,
   IntegrationCredentialVaultD1,
 } from "../../settings/integrations/credential-vault.js";
+import { activeSourceThread } from "../../threads/source-thread.js";
 import { authorizeProjectSource, authorizeRunStart } from "../admission.js";
 import { createSourceControlRegistry } from "../provider-registry.js";
 import { SourceControl, sourceControlOf } from "../source-control.js";
@@ -133,6 +134,7 @@ const database = () => {
       new Date().toISOString(),
     );
   const statement = (sql: string, values: SQLInputValue[] = []) => ({
+    sql,
     bind: (...parameters: SQLInputValue[]) => statement(sql, parameters),
     first: async (column?: string) => {
       const value = sqlite.prepare(sql).get(...values);
@@ -161,7 +163,13 @@ const database = () => {
       sqlite.exec("BEGIN");
       try {
         const results = [];
-        for (const item of statements) results.push(await item.run());
+        // As D1: a batched read answers its rows.
+        for (const item of statements)
+          results.push(
+            /^\s*select\b/i.test(item.sql)
+              ? await item.all()
+              : await item.run(),
+          );
         sqlite.exec("COMMIT");
         return results;
       } catch (cause) {
@@ -262,6 +270,13 @@ const seedThread = (sqlite: DatabaseSync, connectionId: string) => {
     )
     .run(threadId, connectionId, workspaceId, repositoryId);
 };
+
+/**
+ * A run start as activation makes it: the Thread's owner and Project when it
+ * is active, read beside source control's own read.
+ */
+const runStart = (db: D1Database) =>
+  authorizeRunStart(db, threadId, activeSourceThread(db, threadId));
 
 describe("Bitbucket OAuth and source lifecycle with migrated SQLite", () => {
   it.each([false, true])(
@@ -956,7 +971,7 @@ describe("Bitbucket OAuth and source lifecycle with migrated SQLite", () => {
 
     // Disconnected with nothing to fall back on: still refused.
     await disconnectBitbucket(f.db, userId);
-    await expect(authorizeRunStart(f.db, threadId)).rejects.toMatchObject({
+    await expect(runStart(f.db)).rejects.toMatchObject({
       reason: "stale-snapshot",
     });
     await expect(createThread()).rejects.toBeDefined();
@@ -964,7 +979,7 @@ describe("Bitbucket OAuth and source lifecycle with migrated SQLite", () => {
     // The same account again: a new connection row, and everything follows it.
     const same = await f.connect();
     expect(same.id).not.toBe(original.id);
-    await expect(authorizeRunStart(f.db, threadId)).resolves.toBeUndefined();
+    await expect(runStart(f.db)).resolves.toBeUndefined();
     expect(grants()).toEqual({ thread: same.id, project: same.id });
     await expect(createThread()).resolves.toMatchObject({ grantId: same.id });
     await expect(runCommand()).resolves.toBeUndefined();
@@ -994,7 +1009,7 @@ describe("Bitbucket OAuth and source lifecycle with migrated SQLite", () => {
     expect(other.provider_account_id).not.toBe(same.provider_account_id);
     await expect(runCommand()).resolves.toBeUndefined();
     expect(grants()).toEqual({ thread: other.id, project: other.id });
-    await expect(authorizeRunStart(f.db, threadId)).resolves.toBeUndefined();
+    await expect(runStart(f.db)).resolves.toBeUndefined();
     await expect(createThread()).resolves.toMatchObject({ grantId: other.id });
 
     // The repository itself never changes.
@@ -1006,6 +1021,82 @@ describe("Bitbucket OAuth and source lifecycle with migrated SQLite", () => {
         .run(),
     ).toThrow("immutable");
   });
+
+  // Ways moving the active check to the callers could go wrong: a refused
+  // run start or source command on an archived or deleted Thread still heals
+  // its captured authority (and its Project's) onto the owner's new
+  // connection, or a command still gets a lease.
+  it.each(["archived", "deleted"])(
+    "never heals a %s Thread's source at run start or on a source command",
+    async (state) => {
+      const f = await fixture();
+      const original = await f.connect();
+      seedThread(f.sqlite, original.id);
+      vi.stubGlobal("fetch", f.fetcher);
+      const grants = () => ({
+        thread: f.sqlite
+          .prepare("SELECT owner_grant_id FROM thread_source_authority")
+          .get()?.owner_grant_id,
+        project: f.sqlite
+          .prepare("SELECT owner_grant_id FROM project_source_authority")
+          .get()?.owner_grant_id,
+      });
+      const runCommand = () =>
+        Effect.runPromise(
+          bitbucketRuntimeBroker(f.db, { ...bindings }).withCommandEnvironment(
+            threadId,
+            userId,
+            { operation: "fetch", invocationSource: "checkout" },
+            () => Effect.void,
+          ),
+        );
+      const leases = () =>
+        f.sqlite
+          .prepare("SELECT count(*) AS count FROM bitbucket_git_lease")
+          .get()?.count;
+      // With its source still healthy, an inactive Thread's command gets no
+      // lease: the Thread's own read refuses it, not a stale source.
+      f.sqlite
+        .prepare("UPDATE threads SET lifecycle_state = 'archived' WHERE id = ?")
+        .run(threadId);
+      await expect(runCommand()).rejects.toMatchObject({
+        reason: "stale-snapshot",
+      });
+      expect(leases()).toBe(0);
+      f.sqlite
+        .prepare("UPDATE threads SET lifecycle_state = 'active' WHERE id = ?")
+        .run(threadId);
+      // Control: active, the same healthy source admits the command.
+      await expect(runCommand()).resolves.toBeUndefined();
+      // The owner reconnects: an active Thread's refused check would heal
+      // onto the new connection.
+      await disconnectBitbucket(f.db, userId);
+      const reconnected = await f.connect();
+      expect(reconnected.id).not.toBe(original.id);
+      f.sqlite
+        .prepare("UPDATE threads SET lifecycle_state = ? WHERE id = ?")
+        .run(state, threadId);
+
+      await expect(runStart(f.db)).rejects.toThrow("Thread is not active.");
+      await expect(runCommand()).rejects.toMatchObject({
+        reason: "stale-snapshot",
+      });
+      expect(grants()).toEqual({ thread: original.id, project: original.id });
+      expect(leases()).toBe(0);
+
+      // Control: an archived Thread, restored, heals on its next command (a
+      // deleted Thread stays deleted).
+      if (state === "deleted") return;
+      f.sqlite
+        .prepare("UPDATE threads SET lifecycle_state = 'active' WHERE id = ?")
+        .run(threadId);
+      await expect(runCommand()).resolves.toBeUndefined();
+      expect(grants()).toEqual({
+        thread: reconnected.id,
+        project: reconnected.id,
+      });
+    },
+  );
   it.each([
     [
       {

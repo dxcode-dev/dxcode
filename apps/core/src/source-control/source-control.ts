@@ -140,8 +140,15 @@ export interface SourceControlShape {
     readonly userId: string;
     readonly missing: boolean;
   }) => Promise<void>;
-  /** Admits a run at Orb start from D1 alone. */
-  readonly authorizeRunStart: (threadId: string) => Promise<void>;
+  /**
+   * Admits a run at Orb start from D1 alone. `thread` is the caller's read
+   * of the Thread, in flight beside source control's own: its owner and
+   * Project when it is active, else undefined, which refuses the run.
+   */
+  readonly authorizeRunStart: (
+    threadId: string,
+    thread: Promise<SourceThread | undefined>,
+  ) => Promise<void>;
   /** Reads a Project's connected repository through the viewer's own grant. */
   readonly readProjectRepository: <A>(
     input: ProjectSourceInput & {
@@ -284,7 +291,8 @@ const shape = (
         .adapterFor(provider)
         ?.refreshMemberGrants?.({ userId, missing });
     },
-    authorizeRunStart: (threadId) => authorizeRunStart(db, threadId, registry),
+    authorizeRunStart: (threadId, thread) =>
+      authorizeRunStart(db, threadId, thread, registry),
     readProjectRepository: (input) =>
       readProjectRepository(handles, { ...waitUntil, ...input }),
     runtimeBroker: () =>

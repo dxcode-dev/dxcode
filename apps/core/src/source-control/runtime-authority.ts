@@ -15,6 +15,7 @@ import {
   healThreadSourceAuthority,
   withHealedSource,
 } from "./heal.js";
+import type { SourceThread } from "./provider.js";
 
 export interface RuntimeSourceAuthority {
   readonly threadId: string;
@@ -81,13 +82,23 @@ export const SourceAuthorityRepositoryD1 = (
     SourceAuthorityRepository.of({
       resolve: (threadId, actorUserId, _request, targetProviderRepositoryId) =>
         Effect.tryPromise({
-          try: () =>
-            withHealedSource(
-              () => healThreadSourceAuthority(db, adapterFor, threadId),
+          try: () => {
+            // The Thread as the check's own row read found it: the actor is
+            // its owner (the row requires it), and whether it is active
+            // decides whether a refused check may heal.
+            let seen:
+              | { readonly thread: SourceThread; readonly active: boolean }
+              | undefined;
+            return withHealedSource(
+              async () =>
+                seen !== undefined &&
+                healThreadSourceAuthority(db, adapterFor, seen),
               async (): Promise<RuntimeSourceAuthority> => {
+                seen = undefined;
                 const row = await db
                   .prepare(`
                 SELECT thread.project_id, project.owner_user_id,
+                       thread.lifecycle_state = 'active' AS thread_active,
                        project.workspace_id,
                        snapshot.provider AS snapshot_provider,
                        snapshot.binding_revision AS snapshot_binding_revision,
@@ -148,6 +159,11 @@ export const SourceAuthorityRepositoryD1 = (
                 if (row === null)
                   throw sourceAccessDenied("source-not-found", "retry");
                 const projectId = string(row.project_id);
+                if (projectId !== undefined)
+                  seen = {
+                    thread: { threadId, ownerUserId: actorUserId, projectId },
+                    active: row.thread_active === 1,
+                  };
                 const provider = string(row.snapshot_provider);
                 // Another member of a workspace Project's workspace works through
                 // the personal grant captured for their own Thread, not the
@@ -359,7 +375,8 @@ export const SourceAuthorityRepositoryD1 = (
                   fingerprint,
                 };
               },
-            ),
+            );
+          },
           catch: (cause) =>
             cause instanceof SourceControlAccessDenied
               ? cause

@@ -15,6 +15,7 @@ import { Hono } from "hono";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useAgentAdmission } from "../../src/agents/admission.js";
 import { makeExecutionActivation } from "../../src/execution/activation.js";
+import { authorizeActiveThread } from "../../src/execution/command-preflight.js";
 import { errorHandler } from "../../src/http/http-errors.js";
 import { requestId } from "../../src/http/request-id.js";
 import type { AppEnv, Bindings } from "../../src/http/types.js";
@@ -22,12 +23,20 @@ import {
   composeExecutionWorkspaces,
   type ExecutionActivation,
 } from "../../src/plugins/execution/provider.js";
+import { authorizeRunStart } from "../../src/source-control/admission.js";
 import {
   SourceAuthorityRepository,
   SourceAuthorityRepositoryD1,
 } from "../../src/source-control/runtime-authority.js";
+import { githubToken } from "../../src/source-control/source-control.js";
 import { TEST_RUNNER_PROFILE_CATALOG } from "../../src/testing/bindings.js";
 import { markThreadRewound } from "../../src/threads/message-rewind-flag.js";
+import {
+  activeSourceThread,
+  forActiveThread,
+  nativeGitCredentialFor,
+} from "../../src/threads/source-thread.js";
+import { countD1Calls, summarizeD1Calls } from "./d1-call-counter.js";
 import { project, thread } from "./fixtures.js";
 import { activationDeployment, runRepositories } from "./runtime.js";
 
@@ -170,7 +179,7 @@ const orbActivation = () => {
  * provider that, like every provider, runs Core's admission first; its
  * `create` call stands for the Orb waking.
  */
-const orbStart = () => {
+const orbStart = (runBindings: Bindings = bindings) => {
   const create = vi.fn(async () => {
     throw new Error("Orb started.");
   });
@@ -183,7 +192,7 @@ const orbStart = () => {
     return create();
   };
   const workspaces = composeExecutionWorkspaces(
-    bindings,
+    runBindings,
     {
       e2b: {
         workspace: { create: provider, connect: vi.fn(), release: vi.fn() },
@@ -410,6 +419,195 @@ describe("Agent admission, in workerd with real D1", () => {
     expect((await request("")).status).toBe(200);
     expect((await request("/stream")).status).toBe(200);
     expect(forwarded).toEqual(["GET history", "GET stream"]);
+  });
+
+  // The run start's D1 reads up to the Orb start, through the real
+  // activation pipeline: the target read, the run's source admission, its
+  // first-preparation read, and the Thread check. Source control reads no
+  // `threads` row; the admission takes the Thread from the target read, so
+  // the chain stays as long.
+  it("admits a run start in the same serial D1 round trips", async () => {
+    const counter = countD1Calls(env.DB);
+    const real = env.DB;
+    (env as { DB: D1Database }).DB = counter.db;
+    try {
+      const start = orbStart({ ...bindings, DB: counter.db });
+      await expect(start.run()).rejects.toThrow("Orb started.");
+    } finally {
+      (env as { DB: D1Database }).DB = real;
+    }
+    const summary = summarizeD1Calls(counter.calls);
+    // Measured on main before this change: 2 serial round trips, 9 calls,
+    // 12 statements. Lower these when they fall.
+    expect(summary.sequential).toBeLessThanOrEqual(2);
+    expect(summary.statements).toBeLessThanOrEqual(12);
+    // The admission's own read is source control's, by thread_id.
+    expect(
+      counter.calls
+        .flatMap((call) => call.sql)
+        .some((sql) => sql.includes("FROM thread_source_snapshot AS snapshot")),
+    ).toBe(true);
+  });
+
+  // Ways moving the active check to the callers could go wrong: an archived
+  // or deleted Thread's refused run start, or its refused credentialed
+  // command, still heals its captured authority (and its Project's binding)
+  // onto the owner's live grant.
+  it.each(["archived", "deleted"])(
+    "never heals a %s Thread's source at run start or for a credentialed command",
+    async (state) => {
+      const captured = async () => ({
+        thread: await env.DB.prepare(
+          "SELECT owner_grant_id, authorization_epoch, installation_epoch FROM thread_source_authority WHERE thread_id = ?",
+        )
+          .bind(sourceThread.id)
+          .first(),
+        project: await env.DB.prepare(
+          "SELECT owner_grant_id, authorization_epoch, installation_epoch FROM project_source_authority WHERE project_id = ?",
+        )
+          .bind(workspaceProject.id)
+          .first(),
+      });
+      const before = await captured();
+      // The grant's epochs moved without revoking anything: an active
+      // Thread's refused check heals onto them.
+      await env.DB.prepare(`
+        INSERT INTO github_authorization_epoch (subject_kind, subject_id, epoch, updated_at)
+        VALUES ('installation', '9401', 4, ?1), ('owner-grant', 'grant-admission', 3, ?1)
+        ON CONFLICT(subject_kind, subject_id) DO UPDATE SET epoch = excluded.epoch
+      `)
+        .bind(now)
+        .run();
+      await env.DB.prepare(
+        "UPDATE threads SET lifecycle_state = ? WHERE id = ?",
+      )
+        .bind(state, sourceThread.id)
+        .run();
+
+      const start = orbStart();
+      await expect(start.run()).rejects.toThrow("Thread is not active.");
+      expect(start.create).not.toHaveBeenCalled();
+      await expect(sourceAuthority()).rejects.toMatchObject({
+        _tag: "SourceControlAccessDenied",
+      });
+      expect(await captured()).toEqual(before);
+
+      // Control: an archived Thread, restored, heals at its next run start
+      // (a deleted Thread stays deleted).
+      if (state === "deleted") return;
+      await env.DB.prepare(
+        "UPDATE threads SET lifecycle_state = 'active' WHERE id = ?",
+      )
+        .bind(sourceThread.id)
+        .run();
+      const restored = orbStart();
+      await expect(restored.run()).rejects.toThrow("Orb started.");
+      expect(await captured()).toEqual({
+        thread: {
+          owner_grant_id: "grant-admission",
+          authorization_epoch: 3,
+          installation_epoch: 4,
+        },
+        project: {
+          owner_grant_id: "grant-admission",
+          authorization_epoch: 3,
+          installation_epoch: 4,
+        },
+      });
+    },
+  );
+
+  // The window heal accepts (source-control/heal.ts): the caller read the
+  // Thread active, then it was archived before heal's write, so the heal
+  // moves its captured authority once. Ways that could go wrong: the moved
+  // authority then issues a credential. Each credential path refuses an
+  // archived Thread at the call: the agent command's preflight, the
+  // terminal's native Git credential, the agent's GitHub token, and the Orb
+  // start.
+  it("issues no credential to a Thread archived after its run start read it active, though heal moved its authority", async () => {
+    await env.DB.prepare(`
+      INSERT INTO github_authorization_epoch (subject_kind, subject_id, epoch, updated_at)
+      VALUES ('installation', '9401', 4, ?1), ('owner-grant', 'grant-admission', 3, ?1)
+      ON CONFLICT(subject_kind, subject_id) DO UPDATE SET epoch = excluded.epoch
+    `)
+      .bind(now)
+      .run();
+    // The run start's read, made while the Thread was active.
+    const read = await activeSourceThread(env.DB, sourceThread.id);
+    expect(read).toBeDefined();
+    await env.DB.prepare(
+      "UPDATE threads SET lifecycle_state = 'archived' WHERE id = ?",
+    )
+      .bind(sourceThread.id)
+      .run();
+    // The heal writes on that read: the accepted window.
+    await authorizeRunStart(env.DB, sourceThread.id, Promise.resolve(read));
+    expect(
+      await env.DB.prepare(
+        "SELECT authorization_epoch, installation_epoch FROM thread_source_authority WHERE thread_id = ?",
+      )
+        .bind(sourceThread.id)
+        .first(),
+    ).toEqual({ authorization_epoch: 3, installation_epoch: 4 });
+
+    // Every credential path refuses the archived Thread, asking GitHub
+    // nothing.
+    const sourceControl = activationDeployment().sourceControl();
+    const thread = {
+      threadId: sourceThread.id,
+      ownerUserId: owner,
+      projectId: workspaceProject.id,
+    };
+    expect(
+      await githubRequests(async () => {
+        await expect(
+          authorizeActiveThread(env.DB, sourceThread.id),
+        ).rejects.toThrow("Thread is not active.");
+        await expect(
+          nativeGitCredentialFor(env.DB, sourceControl, thread, {
+            host: "github.com",
+          }),
+        ).resolves.toBeUndefined();
+        await expect(
+          forActiveThread(env.DB, sourceThread.id, (active) =>
+            githubToken(env as unknown as Bindings, env.DB, active),
+          ),
+        ).resolves.toBeUndefined();
+        const start = orbStart();
+        await expect(start.run()).rejects.toThrow("Thread is not active.");
+        expect(start.create).not.toHaveBeenCalled();
+      }),
+    ).toEqual([]);
+  });
+
+  // The same for a credentialed command alone: its check's own row read
+  // decides whether it may heal.
+  it("heals an active Thread's credentialed command, and only while it is active", async () => {
+    await env.DB.prepare(`
+      INSERT INTO github_authorization_epoch (subject_kind, subject_id, epoch, updated_at)
+      VALUES ('installation', '9401', 4, ?1), ('owner-grant', 'grant-admission', 3, ?1)
+      ON CONFLICT(subject_kind, subject_id) DO UPDATE SET epoch = excluded.epoch
+    `)
+      .bind(now)
+      .run();
+    await env.DB.prepare(
+      "UPDATE threads SET lifecycle_state = 'archived' WHERE id = ?",
+    )
+      .bind(sourceThread.id)
+      .run();
+    await expect(sourceAuthority()).rejects.toMatchObject({
+      _tag: "SourceControlAccessDenied",
+    });
+    await env.DB.prepare(
+      "UPDATE threads SET lifecycle_state = 'active' WHERE id = ?",
+    )
+      .bind(sourceThread.id)
+      .run();
+    await expect(sourceAuthority()).resolves.toMatchObject({
+      grantId: "grant-admission",
+      authorizationEpoch: 3,
+      installationEpoch: 4,
+    });
   });
 
   it("admits a follow-up after dx revokes or rebinds the source, then fails its run at Orb start without asking GitHub", async () => {

@@ -31,6 +31,9 @@ const ExecutionRunnerRow = Schema.Struct({
   thread_runner_profile_id: Schema.NullOr(RunnerProfileId),
   project_runner_profile_id: RunnerProfileId,
   owner_user_id: UserId,
+  // The Thread's Project and whether it is active; null for a plugin Orb.
+  thread_project_id: Schema.optional(NullableString),
+  thread_active: Schema.optional(NullableNumber),
   project_workspace_id: NullableString,
   pin_provider: NullableString,
   pin_runner_profile_id: Schema.NullOr(RunnerProfileId),
@@ -196,6 +199,8 @@ export const pinnedCredential = (
 const targetQuery = `SELECT threads.runner_profile_id AS thread_runner_profile_id,
         projects.runner_profile_id AS project_runner_profile_id,
         threads.owner_user_id,
+        threads.project_id AS thread_project_id,
+        threads.lifecycle_state = 'active' AS thread_active,
         projects.workspace_id AS project_workspace_id,
         pin.provider AS pin_provider,
         pin.runner_profile_id AS pin_runner_profile_id,
@@ -245,6 +250,8 @@ const targetQuery = `SELECT threads.runner_profile_id AS thread_runner_profile_i
 const pluginOrbTargetQuery = `SELECT orb.runner_profile_id AS thread_runner_profile_id,
         orb.runner_profile_id AS project_runner_profile_id,
         orb.payer_user_id AS owner_user_id,
+        NULL AS thread_project_id,
+        NULL AS thread_active,
         CASE WHEN orb.scope = 'workspace' THEN orb.target_id
              ELSE (SELECT member.organizationId FROM member
                      JOIN organization ON organization.id = member.organizationId
@@ -428,15 +435,38 @@ export const resolveExecutionTarget = Effect.fn("resolveExecutionTarget")(
         : selected;
     // What activation reads of a Thread's owner, handed on so it reads
     // nothing more: who they are and their experimental features.
-    const owner =
-      row.is_thread === 1
-        ? {
-            owner: {
-              userId: row.owner_user_id,
-              experimentalFeatures: row.owner_preferences,
-            },
-          }
-        : {};
+    // Its Project and whether it is active now, as a run start's source
+    // admission takes them (execution/activation.ts), so it reads no
+    // `threads` row of its own.
+    const owner: {
+      readonly owner?: {
+        readonly userId: string;
+        readonly experimentalFeatures: string | null;
+      };
+      readonly thread?: {
+        readonly projectId: string;
+        readonly active: boolean;
+      };
+    } =
+      row.is_thread !== 1
+        ? {}
+        : typeof row.thread_project_id === "string"
+          ? {
+              owner: {
+                userId: row.owner_user_id,
+                experimentalFeatures: row.owner_preferences,
+              },
+              thread: {
+                projectId: row.thread_project_id,
+                active: row.thread_active === 1,
+              },
+            }
+          : {
+              owner: {
+                userId: row.owner_user_id,
+                experimentalFeatures: row.owner_preferences,
+              },
+            };
     if (!options.admission) return { profile, credential, ...owner };
     const [membership, policyRow] = ownerPolicy;
     // As `WorkspacePolicyService.evaluateForUser`: no workspace admits, two

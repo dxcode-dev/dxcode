@@ -539,9 +539,7 @@
     "apps/core/src/runtime/wait-until.ts": 1
   },
   "source-control-thread-reads": {
-    "apps/core/src/source-control/admission.ts": 2,
     "apps/core/src/source-control/bitbucket/control-plane.ts": 1,
-    "apps/core/src/source-control/heal.ts": 1,
     "apps/core/src/source-control/runtime-authority.ts": 1,
     "apps/core/src/source-control/source-workspace-repository-d1.ts": 1
   },

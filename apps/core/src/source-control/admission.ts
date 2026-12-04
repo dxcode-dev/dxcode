@@ -10,6 +10,7 @@ import type {
   AuthorizedSource,
   ReadFilesRequest,
   SourceControlProvider,
+  SourceThread,
 } from "./provider.js";
 import {
   createSourceControlRegistry,
@@ -216,103 +217,50 @@ const checkProjectSource = async (
   };
 };
 
-export const authorizeThreadSource = async (
-  handles: AdmissionHandles,
-  input: {
-    readonly threadId: string;
-    readonly ownerUserId: string;
-    readonly waitUntil?: (promise: Promise<unknown>) => void;
-  },
-) => {
-  const { db, registry } = handles;
-  const row = await db
-    .prepare(`
-      SELECT thread.project_id, snapshot.binding_revision,
-             authority.owner_grant_id, authority.installation_id,
-             authority.provider_repository_id, authority.authorization_epoch,
-             authority.installation_epoch, authority.policy_revision,
-             repository.project_id AS repository_project_id,
-             intent.thread_id AS intent_thread_id
-        FROM threads AS thread
-        LEFT JOIN thread_source_snapshot AS snapshot ON snapshot.thread_id = thread.id
-        LEFT JOIN thread_source_authority AS authority ON authority.thread_id = thread.id
-        LEFT JOIN thread_source_intent AS intent ON intent.thread_id = thread.id
-        LEFT JOIN project_repository AS repository ON repository.project_id = thread.project_id
-       WHERE thread.id = ? AND thread.owner_user_id = ?
-    `)
-    .bind(input.threadId, input.ownerUserId)
-    .first<Record<string, string | number | null>>();
-  if (row === null || row.repository_project_id === null) return;
-  if (row.owner_grant_id === null) return;
-  const provider = await db
-    .prepare("SELECT provider FROM thread_source_snapshot WHERE thread_id = ?")
-    .bind(input.threadId)
-    .first<{ provider: string }>();
-  const recheck = adapterOf(registry, provider?.provider).recheckThreadSource;
-  if (recheck !== undefined) {
-    await recheck({
-      threadId: input.threadId,
-      ownerUserId: input.ownerUserId,
-    });
-    return;
-  }
-  const source = await authorizeProjectSource(handles, {
-    projectId: String(row.project_id),
-    ownerUserId: input.ownerUserId,
-    preferredGrantId: String(row.owner_grant_id),
-    waitUntil: input.waitUntil,
-  });
-  if (
-    source === undefined ||
-    source.kind !== "authorized" ||
-    source.bindingRevision !== Number(row.binding_revision) ||
-    source.grantId !== row.owner_grant_id ||
-    source.installationId !== row.installation_id ||
-    source.providerRepositoryId !== row.provider_repository_id ||
-    source.authorizationEpoch !== Number(row.authorization_epoch) ||
-    source.installationEpoch !== Number(row.installation_epoch) ||
-    source.policyRevision !== Number(row.policy_revision)
-  )
-    throw deny("stale-snapshot", "rebind");
-};
-
 /**
  * Admits a run at Orb start, from D1 alone: the Thread is active and, when it
  * has a connected source, the grant it captured is still live, entitled, and
  * at the captured epochs, and its Project still binds the snapshot's
- * revision. It makes no provider calls, and a Thread without a connected
- * source costs the lifecycle read it already made. Credentialed commands
- * still re-check through `SourceRuntimeBroker`.
+ * revision. It makes no provider calls. Source control reads only its own
+ * rows, by thread_id; `thread` is the caller's read of the Thread (its owner
+ * and Project when active, else undefined), made beside this one, so the
+ * run start's round trips do not grow. Credentialed commands still re-check
+ * through `SourceRuntimeBroker`.
  */
 const checkRunStart = async (
   { db, registry }: AdmissionHandles,
   threadId: string,
+  thread: Promise<SourceThread | undefined>,
 ) => {
-  const row = await db
-    .prepare(`
-      SELECT thread.lifecycle_state, thread.owner_user_id,
-             snapshot.provider, snapshot.binding_revision,
+  const [row, active] = await Promise.all([
+    db
+      .prepare(`
+      SELECT snapshot.project_id, snapshot.provider, snapshot.binding_revision,
              repository.binding_revision AS project_binding_revision,
              authority.owner_grant_id, authority.installation_id,
              authority.provider_repository_id, authority.authorization_epoch,
              authority.installation_epoch, authority.policy_revision
-        FROM threads AS thread
-        LEFT JOIN thread_source_snapshot AS snapshot ON snapshot.thread_id = thread.id
-        LEFT JOIN thread_source_authority AS authority ON authority.thread_id = thread.id
-        LEFT JOIN project_repository AS repository ON repository.project_id = thread.project_id
-       WHERE thread.id = ?
+        FROM thread_source_snapshot AS snapshot
+        LEFT JOIN thread_source_authority AS authority ON authority.thread_id = snapshot.thread_id
+        LEFT JOIN project_repository AS repository ON repository.project_id = snapshot.project_id
+       WHERE snapshot.thread_id = ?
        LIMIT 1
     `)
-    .bind(threadId)
-    .first<Record<string, string | number | null>>();
-  if (row?.lifecycle_state !== "active")
-    throw new Error("Thread is not active.");
-  if (row.provider == null || row.owner_grant_id == null) return;
+      .bind(threadId)
+      .first<Record<string, string | number | null>>(),
+    thread,
+  ]);
+  if (active === undefined) throw new Error("Thread is not active.");
+  if (row === null || row.provider == null || row.owner_grant_id == null)
+    return;
+  // A Thread's Project never changes; a snapshot of another is not its own.
+  if (row.project_id !== active.projectId)
+    throw deny("stale-snapshot", "rebind");
   if (row.project_binding_revision !== row.binding_revision)
     throw deny("stale-snapshot", "rebind");
   await adapterOf(registry, row.provider).checkRunStart({
     threadId,
-    ownerUserId: String(row.owner_user_id),
+    ownerUserId: active.ownerUserId,
     grantId: String(row.owner_grant_id),
     installationId:
       row.installation_id === null ? null : String(row.installation_id),
@@ -339,18 +287,31 @@ export const authorizeProjectSource = (
   );
 
 /**
- * Admits a run at Orb start (`checkRunStart`). A Thread whose captured
- * connection was replaced moves to its owner's live connection to the same
- * repository first (`healThreadSourceAuthority`).
+ * Admits a run at Orb start (`checkRunStart`). A refused Thread whose
+ * captured connection was replaced moves to its owner's live connection to
+ * the same repository (`healThreadSourceAuthority`), then is checked again.
+ * Only an active Thread heals: the check refuses any other before it can be
+ * refused for its source. Example: `authorizeRunStart(db, "thr_1",
+ * Promise.resolve({ threadId: "thr_1", ownerUserId: "usr_1", projectId:
+ * "prj_1" }))`; an archived Thread's caller passes `undefined`.
  */
 export const authorizeRunStart = (
   db: D1Database,
   threadId: string,
+  thread: Promise<SourceThread | undefined>,
   registry: SourceControlRegistry = d1Registry(db),
 ) =>
   withHealedSource(
-    () => healThreadSourceAuthority(db, registry.adapterFor, threadId),
-    () => checkRunStart({ db, registry }, threadId),
+    async () => {
+      const active = await thread;
+      return active === undefined
+        ? false
+        : healThreadSourceAuthority(db, registry.adapterFor, {
+            thread: active,
+            active: true,
+          });
+    },
+    () => checkRunStart({ db, registry }, threadId, thread),
   );
 
 /**

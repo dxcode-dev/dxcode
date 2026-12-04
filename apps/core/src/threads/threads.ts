@@ -517,6 +517,7 @@ export const openRefusalText = (failure: ThreadOpenRefusal) => {
 };
 
 export {
+  activeSourceThread,
   forActiveThread,
   nativeGitCredentialFor,
   sourceThreadOf,

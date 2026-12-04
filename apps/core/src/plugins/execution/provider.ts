@@ -117,6 +117,11 @@ export interface ExecutionContext {
    */
   readonly owner?: ExecutionOwner;
   /**
+   * The Thread's Project and whether it was active, as the target read found
+   * them, for the run start's source admission; absent for a plugin Orb.
+   */
+  readonly thread?: ExecutionThread;
+  /**
    * How long an idle Orb waits to stop, when the deployment set it for its
    * own account (`DeploymentOrbSettings`); else the provider's default.
    */
@@ -444,8 +449,16 @@ export interface ExecutionRunAdmission {
 export type ExecutionActivationFactory = ((
   provider: ExecutionProvider,
 ) => ExecutionActivation) & {
-  /** Starts a run's checks beside its target resolution. */
-  readonly admit?: (threadId: string) => ExecutionRunAdmission;
+  /**
+   * Starts a run's checks beside its target resolution. `target` is that
+   * resolution in flight: the source admission takes the Thread's owner,
+   * Project, and whether it is active from it, and reads no `threads` row
+   * of its own.
+   */
+  readonly admit?: (
+    threadId: string,
+    target: Promise<ExecutionRunThread>,
+  ) => ExecutionRunAdmission;
   /** Starts a daemon activation's Thread check beside its target. */
   readonly admitDaemon?: (threadId: string) => Promise<void>;
   /**
@@ -664,12 +677,26 @@ export interface ExecutionOwner {
   readonly experimentalFeatures: string | null;
 }
 
+/**
+ * A Thread's Project and whether it is active, as the target read found
+ * them. Whether it is active is never kept past the activation that read it.
+ */
+export interface ExecutionThread {
+  readonly projectId: string;
+  readonly active: boolean;
+}
+
+/** What a run start's source admission reads from the target. */
+export type ExecutionRunThread = Pick<ExecutionTarget, "owner" | "thread">;
+
 /** What one D1 read per operation resolves for a Thread. */
 export interface ExecutionTarget {
   readonly profile: ExecutionProfile;
   readonly credential: ExecutionTargetCredential;
   /** The Thread's owner; absent for a plugin Orb. */
   readonly owner?: ExecutionOwner;
+  /** The Thread's Project and whether it is active; absent for a plugin Orb. */
+  readonly thread?: ExecutionThread;
   /** The workspace policy check, in flight when the caller deferred it. */
   readonly policy?: Promise<void>;
 }
@@ -693,7 +720,10 @@ const executionTarget: ExecutionTargetResolver = async (
     resolveExecutionTarget(bindings, threadId, options),
   );
   const deferred = "policy" in target ? target.policy : undefined;
-  const owner = target.owner === undefined ? {} : { owner: target.owner };
+  const owner = {
+    ...(target.owner === undefined ? {} : { owner: target.owner }),
+    ...(target.thread === undefined ? {} : { thread: target.thread }),
+  };
   if (deferred === undefined)
     return { profile: target.profile, credential: target.credential, ...owner };
   const policy = Effect.runPromise(deferred);
@@ -899,9 +929,11 @@ export const composeExecutionWorkspaces = (
     target: ExecutionTarget,
   ): ExecutionContext => {
     const context = contextOf(entry, target);
-    return target.owner === undefined
-      ? context
-      : { ...context, owner: target.owner };
+    return {
+      ...context,
+      ...(target.owner === undefined ? {} : { owner: target.owner }),
+      ...(target.thread === undefined ? {} : { thread: target.thread }),
+    };
   };
   const contextOf = (
     entry: Entry,
@@ -1064,10 +1096,14 @@ export const composeExecutionWorkspaces = (
         // The run's own checks need no target: they read beside it, and the
         // workspace policy check reads beside the provider's own reads. All
         // of them gate the Orb start.
-        const early = activation.admit?.(request.id);
-        const { entry, target } = await timing.step("target", () =>
+        const resolving = timing.step("target", () =>
           resolve(request.id, true, true),
         );
+        const early = activation.admit?.(
+          request.id,
+          resolving.then(({ target }) => target),
+        );
+        const { entry, target } = await resolving;
         timing.log("resolved");
         const resolvedContext = contextFor(entry, target);
         // Context discovery needs the environment once the Orb opens; its

@@ -3,6 +3,7 @@ import type {
   GrantLookup,
   LiveSourceGrant,
   SourceControlProvider,
+  SourceThread,
 } from "./provider.js";
 
 /** The adapter a stored provider id names, as far as healing asks it. */
@@ -98,29 +99,41 @@ export const healProjectSourceAuthority = async (
  * authority, and its Project's binding when the Thread's owner owns it and it
  * used the same connection, move together to the owner's live connection to
  * the same repository.
+ *
+ * The caller holds the Thread and passes its values and whether it read it
+ * active in this request: source control reads no `threads` row, and a heal
+ * writes nothing for a Thread its caller read inactive (see the accepted
+ * window at the write below). Example: run start passes
+ * `{ thread, active: true }` from activation's target read; a command whose
+ * row read found the Thread archived passes `active: false` and nothing
+ * moves.
  */
 export const healThreadSourceAuthority = async (
   db: D1Database,
   adapterFor: HealingAdapterFor,
-  threadId: string,
+  {
+    thread,
+    active,
+  }: { readonly thread: SourceThread; readonly active: boolean },
 ) => {
+  if (!active) return false;
+  const { threadId } = thread;
   const row = await db
     .prepare(`
-      SELECT thread.owner_user_id, thread.project_id, snapshot.provider,
+      SELECT snapshot.provider,
              authority.owner_grant_id, authority.installation_id,
              authority.provider_repository_id, authority.authorization_epoch,
              authority.installation_epoch
-        FROM threads AS thread
-        JOIN thread_source_snapshot AS snapshot ON snapshot.thread_id = thread.id
-        JOIN thread_source_authority AS authority ON authority.thread_id = thread.id
-       WHERE thread.id = ? AND thread.lifecycle_state = 'active'
+        FROM thread_source_snapshot AS snapshot
+        JOIN thread_source_authority AS authority ON authority.thread_id = snapshot.thread_id
+       WHERE snapshot.thread_id = ?
     `)
     .bind(threadId)
     .first<Record<string, string | number | null>>();
   if (row === null) return false;
   const provider = adapterFor(String(row.provider));
   if (provider === undefined) return false;
-  const userId = String(row.owner_user_id);
+  const userId = thread.ownerUserId;
   const from = String(row.owner_grant_id);
   // A workspace grant follows its workspace binding, never a person.
   if (await provider.isWorkspaceGrant(from)) return false;
@@ -132,6 +145,15 @@ export const healThreadSourceAuthority = async (
   if (live === undefined || sameGrant(live, row)) return false;
   // Best effort: a refused or failed move leaves the authority as it was, and
   // the caller's own check then reports why.
+  //
+  // Accepted window: `active` is the caller's read, made before this write,
+  // which checks no lifecycle. A Thread archived or deleted between that
+  // read and this batch still moves once, onto its own owner's live grant
+  // for the same repository. The move issues nothing: every credential path
+  // refuses an inactive Thread at the call (the agent command's preflight,
+  // the native Git credential, the agent's GitHub token, and the Orb start),
+  // so the rule is that no credential is issued for one, not that no heal
+  // writes. test/worker/agent-admission.test.ts shows it.
   return db
     .batch([
       db
@@ -164,7 +186,7 @@ export const healThreadSourceAuthority = async (
           live.authorizationEpoch,
           live.installationEpoch,
           new Date().toISOString(),
-          row.project_id,
+          thread.projectId,
           from,
           userId,
           row.provider_repository_id,

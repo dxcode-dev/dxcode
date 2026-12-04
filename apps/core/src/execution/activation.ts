@@ -30,6 +30,7 @@ import type {
   ExecutionProvider,
   ExecutionProviderId,
   ExecutionRunAdmission,
+  ExecutionRunThread,
   ExecutionWorkspaceCreateOptions,
   ExecutionWorkspaceHandle,
   ExecutionWorkspaceRecovery,
@@ -42,7 +43,10 @@ import {
 } from "../realtime/publication.js";
 import { resolveExecutionEnvironment } from "../settings/environment-variables/execution.js";
 import { withExecutionEnvironment } from "../settings/environment-variables/sandbox.js";
-import type { SourceControlShape } from "../source-control/source-control.js";
+import type {
+  SourceControlShape,
+  SourceThread,
+} from "../source-control/source-control.js";
 import {
   SOURCE_WORKSPACE_CWD,
   type SourceWorkspacePreparationPhase,
@@ -60,6 +64,7 @@ import {
   startThreadDaemonActivation,
   threadSandboxReadiness,
 } from "../threads/daemon-client.js";
+import { activeSourceThread } from "../threads/threads.js";
 import { createWorkspaceActivity, type WorkspaceActivity } from "./activity.js";
 import type {
   CloudflareOpenPhase,
@@ -460,9 +465,10 @@ const admitRunStart = async (
   sourceControl: () => SourceControlShape,
   db: D1Database,
   threadId: string,
+  thread: Promise<SourceThread | undefined>,
 ) => {
   try {
-    await sourceControl().authorizeRunStart(threadId);
+    await sourceControl().authorizeRunStart(threadId, thread);
   } catch (cause) {
     // A plugin Orb has no source to admit.
     if (
@@ -495,8 +501,10 @@ const startRunAdmission = (
   sourceControl: () => SourceControlShape,
   db: D1Database,
   threadId: string,
+  thread: Promise<SourceThread | undefined>,
 ): ExecutionRunAdmission => {
-  const admitted = admitRunStart(sourceControl, db, threadId);
+  thread.catch(() => undefined);
+  const admitted = admitRunStart(sourceControl, db, threadId, thread);
   admitted.catch(() => undefined);
   const firstPreparation = readExecutionWorkspaceReadiness(
     db,
@@ -507,15 +515,48 @@ const startRunAdmission = (
   return { admitted, firstPreparation };
 };
 
-/** Starts a run's checks from the deployment's D1. */
+/**
+ * The Thread as a run start's source admission takes it: its owner and
+ * Project when the target read found it active, else undefined (archived,
+ * deleted, or a plugin Orb's). Source control reads no `threads` row, and
+ * heals a refused source only for a Thread this says is active.
+ * Example: `{ owner: { userId: "usr_1" }, thread: { projectId: "prj_1",
+ * active: true } }` → `{ threadId, ownerUserId: "usr_1", projectId:
+ * "prj_1" }`.
+ */
+const runStartThread = (
+  threadId: string,
+  { owner, thread }: ExecutionRunThread,
+): SourceThread | undefined =>
+  owner === undefined || thread === undefined || !thread.active
+    ? undefined
+    : { threadId, ownerUserId: owner.userId, projectId: thread.projectId };
+
+/**
+ * The same from an activation's context, which the target read made. A
+ * context made without it (no Thread values) reads them in one statement,
+ * beside source control's own read.
+ */
+const contextRunStartThread = (
+  db: D1Database,
+  threadId: string,
+  context: ExecutionContext,
+) =>
+  context.owner !== undefined && context.thread !== undefined
+    ? Promise.resolve(runStartThread(threadId, context))
+    : activeSourceThread(db, threadId);
+
+/** Starts a run's checks from the deployment's D1, beside its target read. */
 export const admitExecutionRun = (
   deployment: ExecutionActivationDeployment,
   threadId: string,
+  target: Promise<ExecutionRunThread>,
 ): ExecutionRunAdmission =>
   startRunAdmission(
     deployment.sourceControl,
     Effect.runSync(decodeD1Binding(deployment.bindings.DB)),
     threadId,
+    target.then((found) => runStartThread(threadId, found)),
   );
 
 /** Failures of the person's own setup or account, not of dx. */
@@ -873,7 +914,8 @@ export const makeExecutionActivation = (
   deployment: ExecutionActivationDeployment,
 ): ExecutionActivationFactory =>
   Object.assign(activationFor(hooks, deployment), {
-    admit: (threadId: string) => admitExecutionRun(deployment, threadId),
+    admit: (threadId: string, target: Promise<ExecutionRunThread>) =>
+      admitExecutionRun(deployment, threadId, target),
     admitDaemon: (threadId: string) =>
       admitDaemonActivation(deployment, threadId),
     released: async (threadId: ThreadId) => {
@@ -914,7 +956,13 @@ const activationFor =
       // before it starts or resumes an Orb.
       const admission = existingOnly
         ? undefined
-        : (started ?? startRunAdmission(deployment.sourceControl, db, id));
+        : (started ??
+          startRunAdmission(
+            deployment.sourceControl,
+            db,
+            id,
+            contextRunStartThread(db, id, context),
+          ));
       const authorize = async () => {
         await Promise.all([assertThreadActive(db, id), admission?.admitted]);
       };
@@ -1694,6 +1742,7 @@ const activationFor =
           deployment.sourceControl,
           db,
           threadId,
+          contextRunStartThread(db, threadId, context),
         );
         const timing = stepTiming(
           executionWorkspaceLogger,
