@@ -1,12 +1,7 @@
 "use agent";
 
 import { MAX_IMAGES_PER_MESSAGE } from "@dx/api";
-import {
-  agentTool,
-  isClaudeCodeModel,
-  type PluginToolSet,
-  type UserId,
-} from "@dx/domain";
+import { agentTool, isClaudeCodeModel, type PluginToolSet } from "@dx/domain";
 import {
   type AgentProps,
   type DeliveredMessage,
@@ -153,10 +148,13 @@ import {
   spaceAgentProfile,
   spaceProfileTools,
 } from "../spaces/agent/profile.js";
+import {
+  NO_RESPONSE_AUTHORS,
+  type ResponseAuthors,
+} from "../spaces/agent/response-authors.js";
 import { useResponseRequesters } from "../spaces/agent/response-requesters.js";
 import type { SpaceSystemPromptInput } from "../spaces/agent/system-prompt.js";
 import { createSpaceTools } from "../spaces/agent/tools.js";
-import { deliveryRequester } from "../spaces/agent-prompt.js";
 import {
   ARTIFACTS_EDITED_SIGNAL,
   artifactsEditedByPeopleNote,
@@ -282,7 +280,11 @@ const repositoryPluginSkills = (
 const codePluginRuntime = (
   threadId: string,
   promptData: DxAgentPromptData | undefined,
-  requesterUserId: UserId | undefined,
+  /**
+   * Everyone whose message this response has read
+   * (`useResponseRequesters`); `pluginRuntimeForTurn` picks the caller.
+   */
+  responseRequesters: ResponseAuthors,
 ): CodePluginRuntime | undefined => {
   const resolved = promptData?.codePlugins;
   const drafts = threadDrafts(threadId);
@@ -302,7 +304,7 @@ const codePluginRuntime = (
   if (plugins.length === 0 || ownerUserId === undefined) return undefined;
   return pluginRuntimeForTurn(
     { threadId, ownerUserId, plugins, host: agentPluginHostContext },
-    requesterUserId,
+    responseRequesters,
   );
 };
 
@@ -535,20 +537,19 @@ const workspaceNotes = (
 const dxTools = (
   threadId: string,
   promptData: DxAgentPromptData | undefined,
-  withoutPlugins: ReadonlyArray<string> = [],
-  /** The person whose message this turn answers; see `deliveryRequester`. */
-  requesterUserId?: UserId,
+  withoutPlugins: ReadonlyArray<string>,
+  /**
+   * Everyone whose words this response has read
+   * (`useResponseRequesters`). Every tool that acts for someone gets this
+   * list and asks `responseActor`, never the newest author alone.
+   */
+  responseRequesters: ResponseAuthors,
   /**
    * The tools the caller will mount of this list: a plugin agent's own
    * filter. A named tool is sent as one line only when the agent is sent
    * both it and tool_search.
    */
   agentKeeps: (name: string) => boolean = () => true,
-  /**
-   * Everyone whose message this response has read
-   * (`useResponseRequesters`): the owner's authority needs all of them.
-   */
-  responseRequesters: ReadonlyArray<UserId | undefined> = [requesterUserId],
 ): ToolDefinition[] => {
   const tools: ToolDefinition[] = [];
   const space = promptData?.space !== undefined;
@@ -563,7 +564,7 @@ const dxTools = (
     promptData?.plugins?.submissionId,
     promptData?.route !== undefined &&
       isClaudeCodeModel(promptData.route.model),
-    requesterUserId,
+    responseRequesters,
   ] as const;
   for (const tool of space
     ? createThreadTools(...threadToolArguments, { space: true })
@@ -645,7 +646,7 @@ const dxTools = (
           withPluginToolHint(tool, () =>
             (space
               ? undefined
-              : codePluginRuntime(threadId, promptData, requesterUserId)
+              : codePluginRuntime(threadId, promptData, responseRequesters)
             )?.plugins.flatMap((plugin) =>
               plugin.tools.map(({ name }) => name),
             ),
@@ -656,7 +657,7 @@ const dxTools = (
   // goes through the same gate as the model's own calls.
   const codePlugins = space
     ? undefined
-    : codePluginRuntime(threadId, promptData, requesterUserId);
+    : codePluginRuntime(threadId, promptData, responseRequesters);
   let gated: ToolDefinition[] = [];
   for (const tool of createPluginTools(
     codePlugins,
@@ -671,7 +672,7 @@ const dxTools = (
       ? createPluginToolTool({
           refresh: () => refreshDrafts(threadId),
           runtime: () =>
-            codePluginRuntime(threadId, promptData, requesterUserId),
+            codePluginRuntime(threadId, promptData, responseRequesters),
           threadTools: () => gated,
         })
       : undefined;
@@ -683,7 +684,6 @@ const dxTools = (
           threadId,
           agentThreadToolsContext,
           promptData?.plugins?.submissionId,
-          requesterUserId,
           responseRequesters,
         ).map(withToolFailureMessage),
         tools,
@@ -1150,18 +1150,6 @@ const useWorkspaceStart = (threadId: string) => {
   });
 };
 
-/**
- * The person whose message the response answers, read from the delivered
- * message's author tag. A render outside a delivery (tooling) has none.
- */
-const currentRequester = (): UserId | undefined => {
-  try {
-    return deliveryRequester(useDelivery());
-  } catch {
-    return undefined;
-  }
-};
-
 /** Claude Code's own tools a plugin agent's tool list may keep. */
 const CLAUDE_CODE_AGENT_BUILT_IN_TOOLS = [
   "Bash",
@@ -1214,17 +1202,14 @@ export function DxAgent(props: AgentProps) {
   useResponseStart(() => ({
     dxResponseStartedAt: new Date().toISOString(),
   }));
-  const requesterUserId = currentRequester();
-  // Every author this response read: manage_dx, the automation tools, and
-  // the Space tools act as the owner only when all of them are the owner.
+  // Everyone whose words this response read. Each tool that acts for
+  // someone asks `responseActor` of the whole list: the owner only when all
+  // of them are the owner, else the first member, else nobody.
   // The local model preview mounts no tools, so it records none.
   const responseRequesters =
     agentRuntimeComposition.capabilities === "workspace"
-      ? useResponseRequesters(
-          promptData?.plugins?.submissionId,
-          requesterUserId,
-        )
-      : [requesterUserId];
+      ? useResponseRequesters(promptData?.plugins?.submissionId)
+      : NO_RESPONSE_AUTHORS;
   const skills = initialData?.skills ?? [];
   const space = promptData?.space;
   if (
@@ -1246,14 +1231,7 @@ export function DxAgent(props: AgentProps) {
         promptData?.workspaceInstructions ?? "",
         initialData?.personalInstructions ?? "",
       ),
-      tools: dxTools(
-        props.id,
-        promptData,
-        [],
-        requesterUserId,
-        undefined,
-        responseRequesters,
-      ),
+      tools: dxTools(props.id, promptData, [], responseRequesters),
     });
     // Skill files have no disk in a Space; this reads them for both modes.
     const skillFileTool = withToolFailureMessage(
@@ -1338,11 +1316,11 @@ export function DxAgent(props: AgentProps) {
     const codePlugins = codePluginRuntime(
       props.id,
       promptData,
-      requesterUserId,
+      responseRequesters,
     );
     // The latest render's plugins, with the drafts as of each call.
     renderedRuntimes.set(props.id, () =>
-      codePluginRuntime(props.id, promptData, requesterUserId),
+      codePluginRuntime(props.id, promptData, responseRequesters),
     );
     const agent = promptData?.codePlugins?.agent;
     const keep = agentToolFilter(agent);
@@ -1376,14 +1354,7 @@ export function DxAgent(props: AgentProps) {
       for (const tool of claudeCodeDxTools(
         props.id,
         keep([
-          ...dxTools(
-            props.id,
-            promptData,
-            ["search"],
-            requesterUserId,
-            undefined,
-            responseRequesters,
-          ),
+          ...dxTools(props.id, promptData, ["search"], responseRequesters),
           claudeViewMedia,
         ]),
       ))
@@ -1440,9 +1411,8 @@ export function DxAgent(props: AgentProps) {
         props.id,
         promptData,
         [],
-        requesterUserId,
-        (name) => keep([{ name }]).length > 0,
         responseRequesters,
+        (name) => keep([{ name }]).length > 0,
       ),
     ))
       useTool(tool);

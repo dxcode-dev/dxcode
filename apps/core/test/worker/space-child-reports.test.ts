@@ -16,6 +16,7 @@ import { errorHandler } from "../../src/http/http-errors.js";
 import { requestId } from "../../src/http/request-id.js";
 import type { AppEnv, Bindings } from "../../src/http/types.js";
 import { observeFlueEvent } from "../../src/observability/flue.js";
+import { responseAuthorsOf } from "../../src/spaces/agent/response-authors.js";
 import { spaceRoutes } from "../../src/spaces/routes.js";
 import { TEST_RUNNER_PROFILE_CATALOG } from "../../src/testing/bindings.js";
 import { shareThreadReads } from "../../src/thread-sharing/middleware.js";
@@ -212,7 +213,7 @@ const startChild = async (spaceId: ThreadId, title: string) => {
     () => ({ db: env.DB, bindings, threads: toolThreadsService }),
     `sub_start_${started}`,
     false,
-    owner,
+    responseAuthorsOf([owner]),
   );
   const tool = tools.find(({ name }) => name === "create_thread");
   if (tool === undefined) throw new Error("No create_thread tool.");

@@ -119,7 +119,7 @@ export interface ScheduleInput {
 
 /**
  * Replaces the Thread's schedule and enables it. `createdBy` is who set it
- * up (`automationCreator`); undefined keeps who is recorded.
+ * up (`responseActor`); undefined keeps who is recorded.
  */
 export const writeSchedule = async (
   db: D1Database,
@@ -173,7 +173,7 @@ export const writeSchedule = async (
  * Changes some fields of the Thread's schedule. A new rule starts counting
  * firings again; resuming looks for the next occurrence from now, so a
  * paused schedule never replays what it missed. `createdBy` is who made
- * the change (`automationCreator`); undefined keeps who is recorded.
+ * the change (`responseActor`); undefined keeps who is recorded.
  */
 export const patchSchedule = async (
   db: D1Database,

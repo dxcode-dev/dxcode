@@ -294,6 +294,7 @@ export const read = (env: Pick<Bindings, "DB">) => env.DB;`,
       "install-secret-reach": {},
       "audit-action-literals": {},
       "source-control-thread-reads": {},
+      "agent-newest-requester": {},
       "worker-platform-imports": {},
       "plugin-guard-readers": {},
       "install-timer-deletes": {},
@@ -361,6 +362,7 @@ export const read = (env: Pick<Bindings, "DB">) => env.DB;`,
       "install-secret-reach": {},
       "audit-action-literals": {},
       "source-control-thread-reads": {},
+      "agent-newest-requester": {},
       "worker-platform-imports": { "apps/core/src/mail/later.ts": 1 },
     }),
   );
@@ -1164,6 +1166,53 @@ export const target = workers.RpcTarget;`,
     );
   }
   remove("source-control/owner.ts");
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0, "The tree is clean again");
+
+  // agent-newest-requester holds at zero: DxAgent hands no tool the newest
+  // author alone, whatever the baseline.
+  write(
+    "agents/dx-agent.ts",
+    `import { deliveryRequester } from "../spaces/agent-prompt.js";
+export const tools = (delivery) => createThreadTools("thr", deliveryRequester(delivery));`,
+  );
+  const allowingNewest = JSON.parse(readFileSync(baseline, "utf8"));
+  allowingNewest["agent-newest-requester"] = {
+    "apps/core/src/agents/dx-agent.ts": 3,
+  };
+  writeFileSync(baseline, JSON.stringify(allowingNewest));
+  for (const flags of [[], ["--update"]]) {
+    const refused = check(...flags);
+    assert.equal(refused.status, 1, "agent-newest-requester holds at zero");
+    assert.match(
+      refused.output,
+      /hold at zero[\s\S]*- agent-newest-requester:[\s\S]*agents\/dx-agent\.ts: 3/,
+    );
+  }
+  remove("agents/dx-agent.ts");
+  rmSync(baseline);
+  assert.equal(check("--update").status, 0, "The tree is clean again");
+
+  // Nothing else in Core hand-builds a response's authors either: only the
+  // hook's module and the type's own module name responseAuthorsOf.
+  write(
+    "automations/hand-built.ts",
+    `import { responseAuthorsOf } from "../spaces/agent/response-authors.js";
+export const authors = () => responseAuthorsOf([]);`,
+  );
+  for (const flags of [[], ["--update"]]) {
+    const refused = check(...flags);
+    assert.equal(
+      refused.status,
+      1,
+      "a hand-built author list outside the hook fails",
+    );
+    assert.match(
+      refused.output,
+      /hold at zero[\s\S]*- agent-newest-requester:[\s\S]*automations\/hand-built\.ts: 3/,
+    );
+  }
+  remove("automations/hand-built.ts");
   rmSync(baseline);
   assert.equal(check("--update").status, 0, "The tree is clean again");
 

@@ -21,6 +21,7 @@ import {
   runProviderEvent,
 } from "../../src/notifications/notifications.js";
 import { buildZip } from "../../src/settings/plugins/bundles/zip-fixture.js";
+import { deliveryAuthors } from "../../src/spaces/agent-prompt.js";
 import {
   TEST_CONFIG_ENCRYPTION_KEYS,
   TEST_RUNNER_PROFILE_CATALOG,
@@ -1530,6 +1531,45 @@ describe("channel Threads", () => {
         .bind(threadId)
         .first(),
     ).toEqual({ owner_user_id: ada.userId });
+  });
+
+  it("names a channel message's linked person as its author: the owner's and a teammate's Slack messages (decided 12-04: keep it for now)", async () => {
+    const { ada, ben, pluginId } = await acme();
+    const conversation = "T1:C9:1025.1";
+    const threadId = await openIn(pluginId, conversation);
+    await vi.waitFor(() => expect(admittedIn(threadId)).toHaveLength(1));
+    // Each message as Flue admits it, through the real receive and admission.
+    const said = async (from: string, key: number, text: string) => {
+      await deliver(pluginId, {
+        conversation,
+        from,
+        key: `${conversation}:${key}`,
+        text,
+      });
+      await vi.waitFor(() => expect(admittedIn(threadId)).toHaveLength(key));
+      return {
+        kind: "user" as const,
+        body: (admittedIn(threadId)[key - 1] ?? "").replace(
+          /^\S+ (first|user): /,
+          "",
+        ),
+      };
+    };
+    const opened = {
+      kind: "user" as const,
+      body: (admittedIn(threadId)[0] ?? "").replace(/^\S+ first: /, ""),
+    };
+    expect(opened.body).toContain(' channel="chat"');
+    // Each Slack message, as the real receive admits it, names its linked
+    // person, so a response acts for them (responseActor). The join itself
+    // runs through real Flue in the lifecycle test response-actor.test.ts.
+    expect(deliveryAuthors(opened).people).toEqual([ada.userId]);
+    const asked = await said("T1:U43", 2, "set the setup script to make ci");
+    const thanks = await said("T1:U42", 3, "thanks");
+    expect(asked.body).toContain(' channel="chat"');
+    expect(thanks.body).toContain(' channel="chat"');
+    expect(deliveryAuthors(asked).people).toEqual([ben.userId]);
+    expect(deliveryAuthors(thanks).people).toEqual([ada.userId]);
   });
 
   it("leave a member's message from the conversation as written there: neither edit route changes it", async () => {

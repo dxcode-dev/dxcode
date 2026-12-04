@@ -23,6 +23,7 @@ import {
   SourceControl,
   sourceControlOf,
 } from "../../src/source-control/source-control.js";
+import { responseAuthorsOf } from "../../src/spaces/agent/response-authors.js";
 import { createTestBindings } from "../../src/testing/bindings.js";
 import {
   forActiveThread,
@@ -219,19 +220,34 @@ const setVariable = async (cookie: string, body: Record<string, unknown>) => {
 /** As the agent's Durable Object builds it where it starts. */
 const sourceControl = sourceControlOf(SourceControl.fromEnv(bindings));
 
-/** One turn's tools: the same instance answers every call in the turn. */
+/**
+ * One turn's tools: the same instance answers every call in the turn. The
+ * Thread's owner asked, so no change waits on a card.
+ */
 const turn = (threadId: string) => {
-  const tools = Object.fromEntries(
-    createAutomationTools(
-      threadId,
-      () => ({ db: counter.db, bindings, sourceControl }),
-      `sub_${threadId}`,
-    ).map((tool) => [tool.name, tool]),
-  );
+  let tools: Record<string, unknown> | undefined;
+  const toolsOf = async () => {
+    const owner = await env.DB.prepare(
+      "SELECT owner_user_id FROM threads WHERE id = ?",
+    )
+      .bind(threadId)
+      .first<UserId>("owner_user_id");
+    tools ??= Object.fromEntries(
+      createAutomationTools(
+        threadId,
+        () => ({ db: counter.db, bindings, sourceControl }),
+        `sub_${threadId}`,
+        responseAuthorsOf([owner ?? undefined]),
+      ).map((tool) => [tool.name, tool]),
+    );
+    return tools;
+  };
   return async (name: string, data: Record<string, unknown>) =>
     (
       (await (
-        tools[name] as {
+        (
+          await toolsOf()
+        )[name] as {
           run: (input: unknown) => Promise<{ output: unknown }>;
         }
       ).run({ data, toolCallId: crypto.randomUUID(), signal: undefined })) as {

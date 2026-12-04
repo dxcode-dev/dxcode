@@ -269,6 +269,8 @@ export interface ThreadOpenInput {
     readonly sourceThreadId?: string;
     /** The schedule, subscription, or outside source starting it. */
     readonly automation?: MessageAutomation;
+    /** Who set up that schedule or subscription (`created_by`). */
+    readonly createdBy?: string;
     /** The outside conversation it came from (`conversations.receive`). */
     readonly channel?: { readonly kind: string };
   };
@@ -1213,6 +1215,10 @@ const startThread = async (
                   ...(start.attribution?.automation === undefined
                     ? {}
                     : { automation: start.attribution?.automation }),
+                  ...(start.attribution?.automation === undefined ||
+                  start.attribution.createdBy === undefined
+                    ? {}
+                    : { createdBy: start.attribution.createdBy }),
                   // Set only by conversations/: the reply goes back there.
                   ...(start.attribution?.channel === undefined
                     ? {}

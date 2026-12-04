@@ -262,6 +262,8 @@ const deliverTo = async (
     threads: delivery.threads,
     ownerUserId: row.owner_user_id,
     automation: provider.facts.automation,
+    // Who set it up, the owner's own included: the response acts for them.
+    createdBy: row.created_by_user_id ?? row.owner_user_id,
   };
   try {
     await send(delivery, row, target, thread.projectId, event, finished);

@@ -423,6 +423,12 @@ describe("artifact Markdown edits", () => {
   // and a line of `@[` 227 s at 512 KB. Each froze every reader's tab on
   // load and on every pushed revision. `@[` is read smaller: markdown-it
   // alone takes about 2.5 s for 2 MiB of `[`.
+  //
+  // The ratio is the check; the time a test takes is not. A shared CI
+  // runner under load ran the `@[` test past Vitest's 5 s default and
+  // failed a release (Release 47379083461), so each test has a minute:
+  // slow parses only make both sides slower. Quadratic code still fails
+  // on the ratio long before that (about 4 at these sizes).
   it.each([
     [
       "a table row of unclosed chips",
@@ -433,7 +439,7 @@ describe("artifact Markdown edits", () => {
     ],
     ["a line of {{", "", "{{", "", 64_000],
     ["a line of {{x closed at its end", "", "{{x", "}}", 64_000],
-    ["a line of @[", "", "@[", "", 16_000],
+    ["a line of @[", "", "@[", "", 8_000],
   ])(
     "reads %s in linear time: four times the source takes under 2.5 times four parses",
     (_, head, unit, tail, size) => {
@@ -454,6 +460,7 @@ describe("artifact Markdown edits", () => {
       }
       expect(fastLarge / fastSmall).toBeLessThan(2.5);
     },
+    60_000,
   );
 
   // Reads differently since #3118: a mention's name stops at `[`, so a

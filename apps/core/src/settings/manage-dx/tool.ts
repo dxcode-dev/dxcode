@@ -43,6 +43,11 @@ import {
   writeProjectOrbScript,
 } from "../../projects/orb-script-store.js";
 import type { SourceControlShape } from "../../source-control/source-control.js";
+import {
+  actsAsOwner,
+  responseActor,
+} from "../../spaces/agent/response-actor.js";
+import type { ResponseAuthors } from "../../spaces/agent/response-authors.js";
 import type { ThreadToolsContext } from "../../threads/agent-tools.js";
 import { ownerRequest } from "../../threads/owner-request.js";
 import { readZipArchive } from "../plugins/bundles/zip.js";
@@ -3100,7 +3105,7 @@ export const createManageDxTool = (
    * that joined it (`useResponseRequesters`); undefined for a message no
    * person wrote.
    */
-  responseRequesters: ReadonlyArray<UserId | undefined>,
+  responseRequesters: ResponseAuthors,
   submissionId?: string,
 ): ToolDefinition =>
   defineTool({
@@ -3111,17 +3116,16 @@ export const createManageDxTool = (
       const { db, bindings } = getContext();
       const loaded = await loadRunContext(db, threadId);
       // Any turn reads; a turn the owner did not start changes nothing
-      // without their card (`confirm`). Every message the response read
-      // must be the owner's: a member's request stays theirs when the
-      // owner's message joins the same response.
-      const ownerTurn =
-        responseRequesters.length > 0 &&
-        responseRequesters.every((id) => id === loaded.owner);
-      // The card names a teammate who asked before an automation.
-      const requesterUserId =
-        responseRequesters.find(
-          (id) => id !== undefined && id !== loaded.owner,
-        ) ?? responseRequesters.find((id) => id !== loaded.owner);
+      // without their card (`confirm`). The response acts for the owner
+      // only when every author it read is the owner: a member's request
+      // stays theirs when the owner's message joins the same response.
+      // A schedule or subscription firing acts for whoever set it up, the
+      // owner too, yet a settings change it asks for still waits on the
+      // owner's card, as it always has (`actsAsOwner`).
+      const actor = responseActor(loaded.owner, responseRequesters);
+      const ownerTurn = actsAsOwner(loaded.owner, responseRequesters);
+      // The card names the teammate the response acts for.
+      const requesterUserId = actor === loaded.owner ? undefined : actor;
       if (!ownerTurn)
         logger.info("manage_dx ran in a turn the owner did not start.", {
           event: "manage_dx_other_turn",

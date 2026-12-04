@@ -38,7 +38,19 @@ export interface WakeTarget {
    * provider's events, which carry the tag its issue tools declare.
    */
   readonly automation: MessageAutomation;
+  /**
+   * Who set up the schedule or subscription that fired (its
+   * `created_by_user_id`, else the owner), carried in the message's tag so
+   * the response acts for them; absent for any other automation.
+   */
+  readonly createdBy?: string;
 }
+
+/** What the wake's message carries in its author tag. */
+const attributionOf = (target: WakeTarget) => ({
+  automation: target.automation,
+  ...(target.createdBy === undefined ? {} : { createdBy: target.createdBy }),
+});
 
 /** A refused delivery as the sweep logs it: what failed, then why. */
 const failure = (operation: string, refusal: string, message: string) =>
@@ -76,7 +88,7 @@ export const deliverMessage = async (
         threadId,
         text: body,
         key: idempotencyKey,
-        attribution: { automation: target.automation },
+        attribution: attributionOf(target),
       }),
   );
   return submissionId;
@@ -168,7 +180,7 @@ export const startThread = async (
           ? {}
           : { selection: input.selection }),
         message: { text: input.prompt },
-        attribution: { automation: target.automation },
+        attribution: attributionOf(target),
       })
       .pipe(Effect.result),
   );

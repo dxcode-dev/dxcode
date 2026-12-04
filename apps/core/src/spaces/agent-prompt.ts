@@ -41,23 +41,52 @@ export const readStartingSpace = async (
 
 /**
  * The person whose message a turn answers: the author of a person's own
- * message. A message from another Thread's agent or an automation, one a
- * plugin's code posted (its tag names the owner, but the text is the
- * plugin's, which can relay anything), a chat message, or a signal names
- * no one.
+ * message, or for a schedule or subscription firing the person who set it
+ * up (`created_by`, the owner's own included). A message from another
+ * Thread's agent, any other automation (an artifact ask, an email, a
+ * plugin's webhook), one a plugin's code posted (its tag names the owner,
+ * but the text is the plugin's, which can relay anything), a chat message,
+ * or a signal names no one.
  */
 export const deliveryRequester = (
   delivery: DeliveredMessage | undefined,
 ): UserId | undefined => {
   if (delivery?.kind !== "user") return undefined;
   const tag = parseMessageAuthor(delivery.body);
-  if (
-    tag.author === undefined ||
-    tag.sourceThreadId !== undefined ||
-    tag.automation !== undefined ||
-    tag.plugin !== undefined ||
-    tag.chat === true
-  )
-    return undefined;
+  if (tag.author === undefined || tag.plugin !== undefined) return undefined;
+  if (tag.automation !== undefined)
+    return tag.createdBy === undefined ? undefined : (tag.createdBy as UserId);
+  if (tag.sourceThreadId !== undefined || tag.chat === true) return undefined;
   return tag.author.userId as UserId;
+};
+
+/** Whose words reach the model with one delivered message. */
+export interface DeliveredAuthors {
+  /** Undefined stands for words no person wrote. */
+  readonly people: ReadonlyArray<UserId | undefined>;
+  /** A schedule or subscription firing delivered it (`created_by`). */
+  readonly byAutomation: boolean;
+}
+
+/**
+ * Everyone whose words reach the model with a delivered message: the
+ * people whose chat Flue copies ahead of it (`chat_authors`), oldest first,
+ * then its requester (`deliveryRequester`). A plugin's note is never among
+ * them: it is the plugin's words, treated like a tool's output.
+ */
+export const deliveryAuthors = (
+  delivery: DeliveredMessage | undefined,
+): DeliveredAuthors => {
+  const tag =
+    delivery?.kind === "user" ? parseMessageAuthor(delivery.body) : undefined;
+  return {
+    people: [
+      ...(tag?.chatAuthors ?? []).map((id) => id as UserId),
+      deliveryRequester(delivery),
+    ],
+    byAutomation:
+      tag?.automation !== undefined &&
+      tag.plugin === undefined &&
+      tag.createdBy !== undefined,
+  };
 };

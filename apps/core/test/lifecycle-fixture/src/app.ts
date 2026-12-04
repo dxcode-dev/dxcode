@@ -26,10 +26,12 @@ import type { AppEnv } from "../../../src/http/types.js";
 import { installFlueObservation } from "../../../src/observability/flue.js";
 import { projectRoutes } from "../../../src/projects/routes.js";
 import { settingsRoutes } from "../../../src/settings/routes.js";
+import { admitThreadMessage } from "../../../src/thread-sharing/admission.js";
 import { attributeSubmission } from "../../../src/thread-sharing/middleware.js";
 import { createThreadMessageEditRoutes } from "../../../src/threads/message-edit-route.js";
 import { createThreadMessageQueueRoutes } from "../../../src/threads/message-queue-routes.js";
 import { createThreadRoutes } from "../../../src/threads/routes.js";
+import { FixtureActorAgent } from "./agents/fixture-actor-agent.js";
 import { FixtureClaudeCodeAgent } from "./agents/fixture-claude-code-agent.js";
 import { FixtureDxHistoryAgent } from "./agents/fixture-dx-history-agent.js";
 import { FixtureLifecycleAgent } from "./agents/fixture-lifecycle-agent.js";
@@ -40,6 +42,8 @@ import { dxHistoryCalls } from "./dx-history.js";
 import { heavyTurnResponses } from "./heavy-history.js";
 import { planLimitRoutes } from "./plan-limit.js";
 import { recoveryWakes } from "./recovery-probe.js";
+// Registers the response-actor case's model.
+import "./response-actor.js";
 import {
   commandRuns,
   failNextActivation,
@@ -715,6 +719,123 @@ app.get("/__fixture/recovery/wakes/:threadId", (context) =>
   ),
 );
 app.route("/__fixture/plan", planLimitRoutes);
+// The response-actor case: a Contribute teammate in the owner's workspace,
+// with an API key, and the Thread shared with that workspace.
+const ACTOR_TEAMMATE = "00000000-0000-4000-8000-0000000000a2";
+const ACTOR_TEAMMATE_TOKEN = "dxu_actor-teammate-token-000000000000";
+const ACTOR_WORKSPACE = "org_actor_fixture";
+app.post("/__fixture/actor/share/:threadId", async (context) => {
+  const db = fixtureDb(context.env);
+  const threadId = context.req.param("threadId");
+  const owner = await db
+    .prepare("SELECT owner_user_id FROM threads WHERE id = ?")
+    .bind(threadId)
+    .first<string>("owner_user_id");
+  if (owner === null) return context.notFound();
+  const keyHash = btoa(
+    String.fromCharCode(
+      ...new Uint8Array(
+        await crypto.subtle.digest(
+          "SHA-256",
+          new TextEncoder().encode(ACTOR_TEAMMATE_TOKEN),
+        ),
+      ),
+    ),
+  )
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/, "");
+  const at = "2026-08-20T00:00:00.000Z";
+  await db.batch([
+    db
+      .prepare(
+        `INSERT OR IGNORE INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, 'Tess Teammate', 'teammate@dx.local', 1, 0, 0)`,
+      )
+      .bind(ACTOR_TEAMMATE),
+    db
+      .prepare(
+        `INSERT OR IGNORE INTO apikey (id, configId, name, start, referenceId, prefix, key, enabled, rateLimitEnabled, requestCount, remaining, createdAt, updatedAt, permissions) VALUES ('actor-teammate-key', 'user-keys', 'Teammate', 'dxu_actor', ?, 'dxu_', ?, 1, 0, 0, NULL, 0, 0, '{"dx":["projects:read","projects:write","threads:read","threads:write","agents:access","settings:read","settings:write"]}')`,
+      )
+      .bind(ACTOR_TEAMMATE, keyHash),
+    db
+      .prepare(
+        "INSERT OR IGNORE INTO personal_account (user_id, display_name, username, created_at, updated_at) VALUES (?, 'Fixture Owner', 'fixture-owner', ?, ?)",
+      )
+      .bind(owner, at, at),
+    db
+      .prepare(
+        "INSERT OR IGNORE INTO personal_account (user_id, display_name, username, created_at, updated_at) VALUES (?, 'Tess Teammate', 'tess-teammate', ?, ?)",
+      )
+      .bind(ACTOR_TEAMMATE, at, at),
+    db
+      .prepare(
+        "INSERT OR IGNORE INTO organization (id, name, slug, createdAt) VALUES (?, 'Actor Team', 'actor-team', 1)",
+      )
+      .bind(ACTOR_WORKSPACE),
+    db
+      .prepare(
+        "INSERT OR IGNORE INTO member (id, organizationId, userId, role, createdAt) VALUES ('actor-member-owner', ?, ?, 'owner', 1)",
+      )
+      .bind(ACTOR_WORKSPACE, owner),
+    db
+      .prepare(
+        "INSERT OR IGNORE INTO member (id, organizationId, userId, role, createdAt) VALUES ('actor-member-teammate', ?, ?, 'member', 1)",
+      )
+      .bind(ACTOR_WORKSPACE, ACTOR_TEAMMATE),
+    db
+      .prepare(
+        "UPDATE threads SET workspace_access = 'contribute', contribute_until = '2099-06-01T00:00:00.000Z', shared_workspace_id = ? WHERE id = ?",
+      )
+      .bind(ACTOR_WORKSPACE, threadId),
+  ]);
+  const ownerHandle = await db
+    .prepare("SELECT username FROM personal_account WHERE user_id = ?")
+    .bind(owner)
+    .first<string>("username");
+  const teammateHandle = await db
+    .prepare("SELECT username FROM personal_account WHERE user_id = ?")
+    .bind(ACTOR_TEAMMATE)
+    .first<string>("username");
+  const lifecycle = await db
+    .prepare("SELECT lifecycleState FROM organization WHERE id = ?")
+    .bind(ACTOR_WORKSPACE)
+    .first<string>("lifecycleState");
+  return context.json({
+    owner,
+    teammate: ACTOR_TEAMMATE,
+    teammateToken: ACTOR_TEAMMATE_TOKEN,
+    ownerHandle,
+    teammateHandle,
+    workspaceLifecycle: lifecycle,
+  });
+});
+// manage_dx's cards on a Thread, as the Thread page reads them.
+app.get("/__fixture/actor/cards/:threadId", async (context) =>
+  context.json(
+    (
+      await fixtureDb(context.env)
+        .prepare(
+          "SELECT id, status, spec_json FROM plugin_ui_prompt WHERE thread_id = ? AND plugin_name = 'dx' ORDER BY created_at",
+        )
+        .bind(context.req.param("threadId"))
+        .all<{ id: string; status: string; spec_json: string }>()
+    ).results.map(({ id, status, spec_json }) => ({
+      id,
+      status,
+      spec: JSON.parse(spec_json) as unknown,
+    })),
+  ),
+);
+// Ends every pending card, as its deadline would, so the call returns.
+app.post("/__fixture/actor/expire-cards/:threadId", async (context) => {
+  await fixtureDb(context.env)
+    .prepare(
+      "UPDATE plugin_ui_prompt SET status = 'expired' WHERE thread_id = ? AND status = 'pending'",
+    )
+    .bind(context.req.param("threadId"))
+    .run();
+  return context.body(null, 204);
+});
 app.use("/v1/*", authenticate);
 app.route("/v1/projects", projectRoutes);
 app.route("/v1/settings", settingsRoutes);
@@ -729,7 +850,11 @@ attributedAgentRoutes.use("/:threadId", attributeSubmission);
 attributedAgentRoutes.route("/", fixtureAgentRouter);
 app.route("/v1/agents/dx-attributed", attributedAgentRoutes);
 app.use("/v1/threads/:threadId/messages/*", authorizeThread);
-const fixtureMessageAgent = {
+/** An agent's stop, rewind, and queue, as the message routes call them. */
+const messageAgentFor = (
+  fixtureAgentRouter: ReturnType<typeof createAgentRouter>,
+  attributedAgentRoutes: Hono<AppEnv>,
+) => ({
   stop: async (threadId: string, env: AppEnv["Bindings"]) => {
     const response = await fixtureAgentRouter.request(
       `/${threadId}/abort`,
@@ -806,12 +931,92 @@ const fixtureMessageAgent = {
     if (!response.ok) return [];
     return ((await response.json()) as { submissions: never[] }).submissions;
   },
-};
+});
+const fixtureMessageAgent = messageAgentFor(
+  fixtureAgentRouter,
+  attributedAgentRoutes,
+);
+
 app.route("/v1/threads", createThreadMessageEditRoutes(fixtureMessageAgent));
 app.route("/v1/threads", createThreadMessageQueueRoutes(fixtureMessageAgent));
 app.use("/v1/agents/dx/:threadId", authorizeThread);
 app.use("/v1/agents/dx/:threadId/:subpath{.+}", authorizeThread);
 app.route("/v1/agents/dx", createAgentRouter(FixtureLifecycleAgent));
+// The response-actor case's agent, through dx's real admission.
+const actorRouter = createAgentRouter(FixtureActorAgent);
+const actorAgentRoutes = new Hono<AppEnv>();
+actorAgentRoutes.use("/:threadId", authorizeThread);
+actorAgentRoutes.use("/:threadId/:subpath{.+}", authorizeThread);
+actorAgentRoutes.use("/:threadId", attributeSubmission);
+actorAgentRoutes.route("/", actorRouter);
+app.route("/v1/agents/actor", actorAgentRoutes);
+// A plugin's note into the actor's Thread, as a plugin's in-process thread
+// access posts one: the owner's tag, marked as the plugin's, recorded as
+// chat through dx's real admission.
+const actorNoteRoutes = new Hono<AppEnv>();
+actorNoteRoutes.use("/:threadId", authorizeThread);
+actorNoteRoutes.use("/:threadId", async (context, next) => {
+  context.set("messagePlugin", {
+    plugin: { id: "plg_fixture_notes", name: "Notes", scope: "personal" },
+    note: true,
+  });
+  await next();
+});
+actorNoteRoutes.use("/:threadId", attributeSubmission);
+actorNoteRoutes.route("/", actorRouter);
+app.route("/v1/agents/actor-note", actorNoteRoutes);
+// A linked channel account's message (Slack) into the actor's Thread,
+// admitted as conversations/receive posts one: dx's real admission with the
+// channel attribution, then the actor agent's Flue router.
+app.post("/__fixture/actor/channel/:threadId", async (context) => {
+  const threadId = context.req.param("threadId");
+  const input = await context.req.json<{
+    userId: string;
+    text: string;
+    key: string;
+  }>();
+  const db = fixtureDb(context.env);
+  const owner = await db
+    .prepare("SELECT owner_user_id FROM threads WHERE id = ?")
+    .bind(threadId)
+    .first<string>("owner_user_id");
+  if (owner === null) return context.json({ error: "no thread" }, 404);
+  const admission = await admitThreadMessage({
+    env: context.env,
+    threadId,
+    actor: {
+      userId: input.userId,
+      credentialScopes: ["personal", "workspace"],
+    } as never,
+    access: input.userId === owner ? "owner" : "contribute",
+    ownerUserId: owner,
+    threadKind: "thread",
+    attribution: { channel: { kind: "slack" } },
+    delivered: { kind: "user", body: input.text, idempotencyKey: input.key },
+    requestUrl: context.req.url,
+  });
+  if (admission.kind !== "admitted" || admission.body === undefined)
+    return context.json({ error: admission.kind }, 409);
+  const response = await actorRouter.request(
+    `/${encodeURIComponent(threadId)}`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(admission.body),
+    },
+    context.env,
+  );
+  await admission.after(response.clone());
+  return new Response(response.body, response);
+});
+// The actor's queued messages, through the real queue routes.
+app.use("/v1/actor-threads/:threadId/messages/*", authorizeThread);
+app.route(
+  "/v1/actor-threads",
+  createThreadMessageQueueRoutes(
+    messageAgentFor(actorRouter, actorAgentRoutes),
+  ),
+);
 app.use("/v1/agents/plan/:threadId", authorizeThread);
 app.use("/v1/agents/plan/:threadId/:subpath{.+}", authorizeThread);
 app.route("/v1/agents/plan", createAgentRouter(FixturePlanAgent));

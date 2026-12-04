@@ -31,6 +31,10 @@
 //   bound.
 // - install-secret-reach: reads or writes of the secrets plugin installs
 //   hold themselves outside plugins/secrets/ and its two readers.
+// - agent-newest-requester: names that bypass the response's authors in
+//   agents/dx-agent.ts (requesterUserId, deliveryRequester, deliveryAuthors,
+//   responseAuthorsOf), where tools get every author the response read, and
+//   responseAuthorsOf anywhere in apps/core/src but the hook's module.
 // - audit-action-literals: plugin audit actions written as a string instead
 //   of read from the operation table or CORE_AUDIT_ACTIONS (holds at zero).
 //
@@ -41,8 +45,9 @@
 // table above its own baseline entry, even when the total holds. A count
 // below its baseline, or the same total spread over other entries, fails
 // until the baseline is rewritten with --update, so the baseline only goes
-// down. contract-handles, inner-app-services, owned-table-writes, and
-// source-control-thread-reads fail above zero whatever the baseline, as do
+// down. agent-newest-requester, contract-handles, inner-app-services,
+// owned-table-writes, and source-control-thread-reads fail above zero
+// whatever the baseline, as do
 // three rules: a route call from a plugin binding or a Threads function, a
 // Flue client (its type or constructor) outside threads/, and a plugin rate
 // counted outside plugins/rates/.
@@ -109,6 +114,8 @@ export const COUNTS = {
     'Plugin audit actions written as a string in Core: a string (or a branch of a conditional) as the action of a row passed to insertPluginAudit or pluginAuditStatement, or passed to a function in the same file that forwards its parameter as that action. Every action a row can carry is an operation\'s, in its audit entry in PLUGIN_OPERATIONS, or one in CORE_AUDIT_ACTIONS (packages/plugin-api/src/audit-actions.ts), so an audit reader finds them all in one place. Read it from there: operationAuditAction("exec") or CORE_AUDIT_ACTIONS.draftLoad.action; a new action goes into CORE_AUDIT_ACTIONS with a line on what it records.',
   "install-secret-reach":
     "Reaches into the secrets plugin installs hold themselves outside plugins/secrets/install-secrets.ts: text naming plugin_install_secret (reads included), or an import or use of readInstallSecret (under any alias) outside the plugin host's secrets.get (plugins/worker-host/host.ts) and a plugin service's environment (plugins/services/secrets.ts). Such a secret never reaches a Thread's commands or any other reader (wiki/hosted-slack-one-click.md, question 3). Call plugins/secrets/install-secrets.ts, and add a reader to INSTALL_SECRET_READERS only with review.",
+  "agent-newest-requester":
+    "Names that bypass the response's authors in agents/dx-agent.ts: the newest message's author alone (requesterUserId, deliveryRequester), one delivery's authors (deliveryAuthors), or a hand-built list (responseAuthorsOf, which nothing in apps/core/src names but spaces/agent/response-requesters.ts and the type's own module). The tool factories take ResponseAuthors, which only useResponseRequesters builds. When several people's messages join one response, the newest author is not who the response acts for: a teammate's request the owner's \"thanks\" joined would run as the owner's. Hand tools the response's authors (useResponseRequesters over deliveryAuthors) and let each ask responseActor (spaces/agent/response-actor.ts).",
   "source-control-thread-reads":
     "Reads of the threads table (FROM or JOIN threads, in a string or template) in source-control/. Source control answers questions about repositories and connections and is handed the Thread's ids and owner; dx picks the Thread (#2947 moved openingThread to automations/). Take the value as a parameter instead of reading threads.",
   "plugin-guard-readers":
@@ -184,6 +191,8 @@ export const CONTRACTS = {
 };
 /** Counts at zero that may never rise again: --update cannot record them. */
 const ZERO_COUNTS = [
+  // 0 since it was added: tools get every author (responseActor).
+  "agent-newest-requester",
   // 0 since every action is read from the operation table or CORE_AUDIT_ACTIONS.
   "audit-action-literals",
   "contract-handles",
@@ -197,6 +206,42 @@ const ZERO_COUNTS = [
   "plugin-guard-readers",
   "install-timer-deletes",
 ];
+/** The agent whose tools act for the response's authors. */
+const AGENT_MODULE = "agents/dx-agent.ts";
+/** Names of the newest message's author alone, in the agent's module. */
+const NEWEST_REQUESTER_NAMES = new Set([
+  "requesterUserId",
+  "deliveryRequester",
+  "deliveryAuthors",
+  "responseAuthorsOf",
+]);
+const newestRequester = (ast) => {
+  let count = 0;
+  traverse(ast, {
+    Identifier(node) {
+      if (NEWEST_REQUESTER_NAMES.has(node.node.name)) count += 1;
+    },
+  });
+  return count;
+};
+/**
+ * The modules that may build a response's authors: the hook, and the type's
+ * own module.
+ */
+const RESPONSE_AUTHORS_BUILDERS = [
+  "spaces/agent/response-requesters.ts",
+  "spaces/agent/response-authors.ts",
+];
+/** Names of the hand-built author list anywhere else in Core. */
+const handBuiltAuthors = (ast) => {
+  let count = 0;
+  traverse(ast, {
+    Identifier(node) {
+      if (node.node.name === "responseAuthorsOf") count += 1;
+    },
+  });
+  return count;
+};
 /** The one module that holds install secrets. */
 const INSTALL_SECRETS_MODULE = "plugins/secrets/install-secrets.ts";
 /** The only files that read an install secret's value, besides its module. */
@@ -2483,6 +2528,10 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
     );
     if (sourcePath.startsWith("source-control/"))
       record("source-control-thread-reads", threadsReads(ast));
+    if (sourcePath === AGENT_MODULE)
+      record("agent-newest-requester", newestRequester(ast));
+    else if (!RESPONSE_AUTHORS_BUILDERS.includes(sourcePath))
+      record("agent-newest-requester", handBuiltAuthors(ast));
     if (sourcePath !== GUARD_READER)
       record("plugin-guard-readers", guardReads(ast));
     record("install-timer-deletes", timerDeletes(ast, sourcePath));

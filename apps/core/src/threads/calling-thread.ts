@@ -3,6 +3,7 @@ import {
   type ThreadModelSelection,
   type UserId,
 } from "@dx/domain";
+import { membersContributeNow } from "../thread-sharing/access.js";
 
 /** The Thread whose agent calls a Thread tool, and whom the call acts as. */
 export interface CallingThread {
@@ -16,6 +17,12 @@ export interface CallingThread {
    * owner's other private Threads.
    */
   readonly sharedFamilyRoot?: string;
+  /**
+   * Someone besides the owner can write in the Thread now: it is shared
+   * with the workspace for Contribute and the grant has not ended (a Space
+   * with members is shared so). Read through `othersCanWrite`.
+   */
+  readonly othersWrite: boolean;
   /**
    * The Thread's Project is the owner's repository-less one (No Project),
    * so a child it starts is projectless too.
@@ -44,6 +51,7 @@ export const readCallingThread = async (
     .prepare(
       `SELECT t.owner_user_id, t.project_id, t.model_selection,
          t.parent_thread_id, t.workspace_access, t.kind, t.lifecycle_state,
+         t.contribute_until,
          p.name = ? AND p.owner_user_id = t.owner_user_id AS projectless,
          s.thread_model, s.thread_thinking
        FROM threads t LEFT JOIN projects p ON p.id = t.project_id
@@ -57,6 +65,7 @@ export const readCallingThread = async (
       model_selection: string;
       parent_thread_id: string | null;
       workspace_access: string | null;
+      contribute_until: string | null;
       kind: string | null;
       lifecycle_state: string;
       projectless: number | null;
@@ -78,6 +87,10 @@ export const readCallingThread = async (
     projectId: row.project_id,
     selection,
     ...(shared ? { sharedFamilyRoot: row.parent_thread_id ?? threadId } : {}),
+    othersWrite: membersContributeNow(
+      row.workspace_access,
+      row.contribute_until,
+    ),
     projectless: row.projectless === 1,
     space: row.kind === "space",
     active: row.lifecycle_state === "active",
@@ -93,3 +106,14 @@ export const readCallingThread = async (
         : selection,
   };
 };
+
+/**
+ * Whether anyone but the owner can write in the calling Thread: the one
+ * answer to "is this Thread's family shared with someone who can add
+ * words". A response no person wrote acts as the owner where only the
+ * owner writes; where others can, what it would do as the owner waits on
+ * the owner's card. Example: in a private Space, a child Thread the
+ * coordinator messaged subscribes to CI with no card; in a Space with
+ * members, the same subscription waits on the owner's card.
+ */
+export const othersCanWrite = (thread: CallingThread) => thread.othersWrite;

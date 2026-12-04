@@ -15,6 +15,7 @@ import { createSubscription } from "../../src/automations/subscriptions.js";
 import { errorHandler } from "../../src/http/http-errors.js";
 import { requestId } from "../../src/http/request-id.js";
 import type { AppEnv, Bindings } from "../../src/http/types.js";
+import { responseAuthorsOf } from "../../src/spaces/agent/response-authors.js";
 import { spaceRoutes } from "../../src/spaces/routes.js";
 import { TEST_RUNNER_PROFILE_CATALOG } from "../../src/testing/bindings.js";
 import { makeThreadChangesRepository } from "../../src/thread-changes/repository-d1.js";
@@ -171,7 +172,7 @@ const startChild = async (spaceId: ThreadId, title: string) => {
     () => ({ db: env.DB, bindings, threads: toolThreadsService }),
     `sub_progress_${children}`,
     false,
-    owner,
+    responseAuthorsOf([owner]),
   );
   const tool = tools.find(({ name }) => name === "create_thread");
   if (tool === undefined) throw new Error("No create_thread tool.");

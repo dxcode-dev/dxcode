@@ -539,6 +539,7 @@
   "audit-action-literals": {},
   "install-secret-reach": {},
   "source-control-thread-reads": {},
+  "agent-newest-requester": {},
   "plugin-guard-readers": {},
   "install-timer-deletes": {},
   "tool-name-literals": {

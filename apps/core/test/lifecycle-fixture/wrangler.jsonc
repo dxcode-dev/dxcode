@@ -35,6 +35,10 @@
     {
       "tag": "v4-flue-fixture-dx-history-agent",
       "new_sqlite_classes": ["FlueFixtureDxHistoryAgentAgent"]
+    },
+    {
+      "tag": "v5-flue-fixture-actor-agent",
+      "new_sqlite_classes": ["FlueFixtureActorAgentAgent"]
     }
   ]
 }

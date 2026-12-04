@@ -13,6 +13,7 @@ import { authorizeThread } from "../../src/auth/authorize-thread.js";
 import { errorHandler } from "../../src/http/http-errors.js";
 import { requestId } from "../../src/http/request-id.js";
 import type { AppEnv, Bindings } from "../../src/http/types.js";
+import { responseAuthorsOf } from "../../src/spaces/agent/response-authors.js";
 import { spaceRoutes } from "../../src/spaces/routes.js";
 import { TEST_RUNNER_PROFILE_CATALOG } from "../../src/testing/bindings.js";
 import { followThread } from "../../src/thread-sharing/members.js";
@@ -420,7 +421,7 @@ describe("Spaces in workerd with real D1", () => {
       () => ({ db: env.DB, bindings }),
       "sub_space_turn",
       false,
-      member,
+      responseAuthorsOf([member]),
     );
     const createThread = tools.find(({ name }) => name === "create_thread");
     if (createThread === undefined) throw new Error("No create_thread tool.");

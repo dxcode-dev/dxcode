@@ -12,6 +12,8 @@ import {
 import * as v from "valibot";
 import type { Bindings } from "../../http/types.js";
 import { redactTriggerCapabilities } from "../../settings/triggers/direct.js";
+import { responseActor } from "../../spaces/agent/response-actor.js";
+import type { ResponseAuthors } from "../../spaces/agent/response-authors.js";
 import type { PluginHostDependencies, PluginInstallRecord } from "./host.js";
 import { refused } from "./refusal.js";
 import type { ResolvedCodePlugin } from "./resolve.js";
@@ -62,7 +64,7 @@ export interface CodePluginRuntime {
   readonly plugins: ReadonlyArray<ResolvedCodePlugin>;
   readonly host: () => { readonly db: D1Database; readonly bindings: Bindings };
   /**
-   * The person whose message started the turn, when it was not the owner:
+   * The first person other than the owner whose message the response read:
    * a contributor in a shared Thread. It is `ctx.caller`, and the audit
    * records it as `actorUserId`.
    */
@@ -77,11 +79,19 @@ export interface CodePluginRuntime {
  */
 export const pluginRuntimeForTurn = (
   runtime: CodePluginRuntime,
-  requesterUserId: string | undefined,
-): CodePluginRuntime =>
-  requesterUserId === undefined || requesterUserId === runtime.ownerUserId
+  /**
+   * Everyone whose words the response read (`useResponseRequesters`). The
+   * caller is the member the response acts for (`responseActor`), so the
+   * owner's message joining a member's request does not make the member's
+   * calls the owner's; otherwise the owner.
+   */
+  responseRequesters: ResponseAuthors,
+): CodePluginRuntime => {
+  const actorUserId = responseActor(runtime.ownerUserId, responseRequesters);
+  return actorUserId === undefined || actorUserId === runtime.ownerUserId
     ? runtime
-    : { ...runtime, actorUserId: requesterUserId };
+    : { ...runtime, actorUserId };
+};
 
 const handles = (plugin: ResolvedCodePlugin, event: PluginCodeEvent) =>
   plugin.events.includes(event);

@@ -18,6 +18,7 @@ import { type Context, Hono } from "hono";
 import { readBoundedJson } from "../http/bounded-body.js";
 import type { AppEnv, Bindings } from "../http/types.js";
 import { threadPersistenceLogger } from "../logging.js";
+import { restoreChatAuthors } from "../thread-sharing/pending-chat-authors.js";
 import type {
   QueuedThreadMessage,
   ReplaceThreadMessageResult,
@@ -330,7 +331,14 @@ export const createThreadMessageQueueRoutes = (agent: MessageQueueAgent) =>
           own?.body ?? NEVER_THE_TEXT,
           context.env,
         );
-        if (withdrawn.withdrawn)
+        if (withdrawn.withdrawn) {
+          // The chat it carried was never copied: it waits again.
+          if (own !== undefined && context.env.DB !== undefined)
+            await restoreChatAuthors(
+              context.env.DB,
+              threadId,
+              parseMessageAuthor(own.body).chatAuthors ?? [],
+            );
           return context.json(
             Schema.encodeUnknownSync(DeleteThreadMessageResponseSchema)({
               status: "success",
@@ -338,6 +346,7 @@ export const createThreadMessageQueueRoutes = (agent: MessageQueueAgent) =>
             }),
             200,
           );
+        }
         if (withdrawn.status === "absent")
           return refuse(context, "MESSAGE_GONE", 409);
         if (withdrawn.status === "queued")

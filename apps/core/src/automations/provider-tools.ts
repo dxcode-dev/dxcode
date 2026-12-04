@@ -495,12 +495,17 @@ export const createProviderTools = (
             data,
             readerFor,
           );
+          const by = await creator(
+            context,
+            owner,
+            `Create a ${displayName} subscription "${input.title}" (${input.kind}) on ${input.repository}.`,
+          );
           const { row, existed } = await createSubscription(
             context.db,
             owner.ownerUserId,
             input,
             new Date(),
-            creator(owner),
+            by,
           );
           if (
             !existed &&
@@ -594,6 +599,11 @@ export const createProviderTools = (
             owner,
             data.subscription_id,
           );
+          const by = await creator(
+            context,
+            owner,
+            `Change the ${displayName} subscription "${current.title}": ${JSON.stringify(data).slice(0, 400)}`,
+          );
           if (data.filter_kind === undefined) {
             const configured = Object.keys(subscriptionFields).filter(
               (key) =>
@@ -614,7 +624,7 @@ export const createProviderTools = (
                     current.id,
                     data.enabled,
                     new Date(),
-                    creator(owner),
+                    by,
                   );
             return { output: view(row as SubscriptionRow) };
           }
@@ -644,7 +654,7 @@ export const createProviderTools = (
             input,
             data.enabled ?? current.enabled === 1,
             new Date(),
-            creator(owner),
+            by,
           );
           await catchUpCi(deliveryFor(context), row as SubscriptionRow);
           return { output: view(row as SubscriptionRow) };
@@ -660,6 +670,11 @@ export const createProviderTools = (
             context,
             owner,
             data.subscription_id,
+          );
+          await creator(
+            context,
+            owner,
+            `Delete the ${displayName} subscription "${row.title}".`,
           );
           return {
             output: { deleted: await deleteSubscription(context.db, row.id) },

@@ -13,6 +13,7 @@ import { createShellTools } from "../plugins/execution/shell/tools.js";
 import { createWebTools } from "../plugins/web/web.js";
 import { createManageDxTool } from "../settings/manage-dx/tool.js";
 import { createSkillFileTool } from "../settings/skills/skill-file-tool.js";
+import { NO_RESPONSE_AUTHORS } from "../spaces/agent/response-authors.js";
 import { createSpaceTools } from "../spaces/agent/tools.js";
 import { createArtifactTools } from "../thread-artifacts/agent-tools.js";
 import { createThreadStorageTools } from "../thread-storage/agent-tools.js";
@@ -44,7 +45,7 @@ const factoryToolNames = (): string[] =>
     ...createAutomationTools("thr_catalog", unused),
     ...createBugReportTools("thr_catalog", unused),
     ...createMailTools("thr_catalog", unused),
-    createManageDxTool("thr_catalog", unused, []),
+    createManageDxTool("thr_catalog", unused, NO_RESPONSE_AUTHORS),
     createSkillFileTool("thr_catalog", unused, []),
     ...createWebTools(["web.search", "web.read"], unused),
     // tool_search is built only beside an MCP connection.

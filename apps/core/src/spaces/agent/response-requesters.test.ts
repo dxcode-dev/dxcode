@@ -1,3 +1,4 @@
+import { withMessageAuthor } from "@dx/api";
 import type { UserId } from "@dx/domain";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -15,6 +16,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const flue = vi.hoisted(() => ({
   stream: new Map<string, unknown>(),
   starts: [] as Array<() => void>,
+  delivery: undefined as unknown,
 }));
 
 vi.mock("@flue/runtime", () => ({
@@ -33,6 +35,7 @@ vi.mock("@flue/runtime", () => ({
   useAgentStart: (run: () => void) => {
     flue.starts.push(run);
   },
+  useDelivery: () => flue.delivery,
 }));
 
 const { useResponseRequesters } = await import("./response-requesters.js");
@@ -40,18 +43,40 @@ const { useResponseRequesters } = await import("./response-requesters.js");
 const owner = "usr_owner" as UserId;
 const member = "usr_member" as UserId;
 
+/** A person's message as admission tags it; a signal for no person. */
+const delivering = (requester: UserId | undefined) => {
+  flue.delivery =
+    requester === undefined
+      ? { kind: "signal", type: "event", body: "" }
+      : {
+          kind: "user",
+          body: withMessageAuthor(
+            {
+              author: {
+                role: requester === owner ? "owner" : "contributor",
+                userId: requester,
+                name: requester,
+              },
+            },
+            "hi",
+          ),
+        };
+};
+
 /** Renders for one delivered message and runs its start hook, as Flue does. */
 const deliver = (submissionId: string, requester: UserId | undefined) => {
   flue.starts.length = 0;
-  const before = useResponseRequesters(submissionId, requester);
+  delivering(requester);
+  const before = useResponseRequesters(submissionId);
   for (const start of flue.starts) start();
-  return before;
+  return [...before];
 };
 
 /** The render before the next model call. */
 const render = (submissionId: string, requester: UserId | undefined) => {
   flue.starts.length = 0;
-  return useResponseRequesters(submissionId, requester);
+  delivering(requester);
+  return [...useResponseRequesters(submissionId)];
 };
 
 beforeEach(() => flue.stream.clear());

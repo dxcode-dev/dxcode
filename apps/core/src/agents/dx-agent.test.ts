@@ -295,20 +295,30 @@ describe("DxAgent", () => {
       "thr_existing",
       pluginHost.agentThreadToolsContext,
     );
-    // No delivered message names a person here, so no requester.
+    // No delivered message names a person here: the list holds no one.
     expect(threadTools.createThreadTools).toHaveBeenCalledWith(
       "thr_existing",
       pluginHost.agentThreadToolsContext,
       "sub_1",
       false,
-      undefined,
+      expect.anything(),
     );
+    expect([
+      ...((
+        threadTools.createThreadTools.mock.calls.at(-1) as unknown[]
+      )[4] as ReadonlyArray<unknown>),
+    ]).toEqual([undefined]);
     expect(automationTools.createAutomationTools).toHaveBeenCalledWith(
       "thr_existing",
       pluginHost.agentThreadToolsContext,
       "sub_1",
-      [undefined],
+      expect.anything(),
     );
+    expect([
+      ...((
+        automationTools.createAutomationTools.mock.calls.at(-1) as unknown[]
+      )[3] as ReadonlyArray<unknown>),
+    ]).toEqual([undefined]);
     expect(
       hooks.useTool.mock.calls.map(([tool]) => (tool as { name: string }).name),
     ).toEqual([
@@ -564,12 +574,16 @@ describe("DxAgent", () => {
 
     DxAgent({ id: "thr_joined" });
 
-    expect(
-      (manageDxTool.createManageDxTool.mock.calls.at(-1) as unknown[])[2],
-    ).toEqual([member, owner]);
-    expect(
-      (automationTools.createAutomationTools.mock.calls.at(-1) as unknown[])[3],
-    ).toEqual([member, owner]);
+    expect([
+      ...((
+        manageDxTool.createManageDxTool.mock.calls.at(-1) as unknown[]
+      )[2] as ReadonlyArray<unknown>),
+    ]).toEqual([member, owner]);
+    expect([
+      ...((
+        automationTools.createAutomationTools.mock.calls.at(-1) as unknown[]
+      )[3] as ReadonlyArray<unknown>),
+    ]).toEqual([member, owner]);
   });
 
   it("pins the durable identity", () => {

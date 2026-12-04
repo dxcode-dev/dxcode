@@ -37,6 +37,11 @@ import { publishRealtimeInvalidation } from "../realtime/publication.js";
 import { listenForThreadHints } from "../realtime/thread-hints.js";
 import { threadProjectReachableSql } from "../settings/members/membership-sql.js";
 import type { SourceControlShape } from "../source-control/source-control.js";
+import { responseActor } from "../spaces/agent/response-actor.js";
+import {
+  NO_RESPONSE_AUTHORS,
+  type ResponseAuthors,
+} from "../spaces/agent/response-authors.js";
 import {
   SPACE_CREATE_THREAD_DESCRIPTION,
   SPACE_TOOL_PARAMETER_DESCRIPTIONS,
@@ -351,11 +356,11 @@ export const createThreadTools = (
   /** Claude Code mode: read_thread returns material instead of an answer. */
   claudeCode = false,
   /**
-   * The person whose message this turn answers, from its author tag; absent
-   * when another Thread, an automation, or no one wrote it. A Space's child
-   * records them as its requester, else the Space's owner.
+   * Everyone whose words this response read (`useResponseRequesters`). A
+   * Thread started here records the person the response acts for
+   * (`responseActor`) as its requester; nobody when it acts for no one.
    */
-  requesterUserId?: UserId,
+  responseRequesters: ResponseAuthors = NO_RESPONSE_AUTHORS,
   /**
    * A Space's main thread: create_thread takes the post that asked for the
    * work (`request_post_id`) and a Project by name, in the Space's words.
@@ -956,7 +961,7 @@ export const createThreadTools = (
             requestPost?.author_kind === "user" &&
             requestPost.author_user_id !== null
               ? (requestPost.author_user_id as UserId)
-              : requesterUserId;
+              : responseActor(owner.ownerUserId, responseRequesters);
           // A retried tool call reuses its Thread.
           const threadId = await idempotentThreadId(callSeed(toolCallId));
           if (data.bug_report !== undefined) {

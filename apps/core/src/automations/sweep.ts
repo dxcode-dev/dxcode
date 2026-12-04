@@ -125,6 +125,8 @@ const fireSchedule = async (
     threads,
     ownerUserId: row.owner_user_id,
     automation: "schedule",
+    // Who set it up, the owner's own included: the response acts for them.
+    createdBy: row.created_by_user_id ?? row.owner_user_id,
   };
   // Names this firing: the same occurrence of the same schedule.
   const key = `schedule:${row.thread_id}:${row.created_at}:${occurrence}`;

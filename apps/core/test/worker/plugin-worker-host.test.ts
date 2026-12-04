@@ -42,6 +42,7 @@ import {
   buildZip,
   type FixtureEntry,
 } from "../../src/settings/plugins/bundles/zip-fixture.js";
+import { responseAuthorsOf } from "../../src/spaces/agent/response-authors.js";
 import { TEST_CONFIG_ENCRYPTION_KEYS } from "../../src/testing/bindings.js";
 import { network } from "./network-boundary.js";
 
@@ -1109,7 +1110,7 @@ describe("a contributor's turn", () => {
     // The turn the contributor's message started, as dx's agent builds it.
     const turn = pluginRuntimeForTurn(
       await runtimeFor(owner.threadId, owner.userId),
-      contributor.userId,
+      responseAuthorsOf([contributor.userId]),
     );
     const tools = createPluginTools(turn, new Set(["echo_tool"]), () => []);
     expect(tools.map(({ name }) => name)).toEqual(
@@ -1127,6 +1128,80 @@ describe("a contributor's turn", () => {
       }),
     ).rejects.toThrow("Force pushes are blocked by policy.");
     expect(shell.runs).toEqual([]);
+  });
+  it("keeps the contributor as the caller when the owner's message joins the same response (#3040)", async () => {
+    const owner = await person();
+    const contributor = await person();
+    await install(
+      { scope: "personal", id: owner.userId } as PluginTarget,
+      owner.userId,
+      [
+        {
+          name: "plugin.json",
+          content: manifest("com.acme.joined", {
+            apiVersion: 1,
+            entry: "dev.dxcode/index.js",
+            permissions: { threads: ["read"] },
+          }),
+        },
+        {
+          name: "dev.dxcode/index.js",
+          content:
+            "export default (dx) => dx.registerTool({ name: 'who_read', description: 'Reads the Thread; says who called.', execute: async (_input, ctx) => { await ctx.thread.info(); return ctx.caller.userId; } });",
+        },
+      ],
+    );
+    const runtime = await runtimeFor(owner.threadId, owner.userId);
+    const whoRead = async (
+      requesters: ReadonlyArray<UserId | undefined>,
+      id: string,
+    ) => {
+      const tool = createPluginTools(
+        pluginRuntimeForTurn(runtime, responseAuthorsOf(requesters)),
+        new Set(),
+        () => [],
+      ).find(({ name }) => name === "who_read");
+      if (tool === undefined) throw new Error("Expected who_read.");
+      const reads = async () =>
+        (
+          await env.DB.prepare(
+            `SELECT detail_json FROM plugin_audit
+              WHERE thread_id = ? AND plugin_name = 'com.acme.joined'
+                AND action = 'thread.read'
+              ORDER BY created_at, rowid`,
+          )
+            .bind(owner.threadId)
+            .all<{ detail_json: string }>()
+        ).results;
+      const before = (await reads()).length;
+      const caller = String(await call(tool, {}, id));
+      // This call's own read, audited once.
+      const after = await reads();
+      expect(after).toHaveLength(before + 1);
+      return {
+        caller,
+        actorUserId:
+          (
+            JSON.parse(after.at(-1)?.detail_json ?? "{}") as {
+              actorUserId?: string;
+            }
+          ).actorUserId ?? null,
+      };
+    };
+    // The contributor asks; the owner's "thanks" joins the same response,
+    // so the owner wrote the newest message.
+    expect(await whoRead([contributor.userId, owner.userId], "joined")).toEqual(
+      { caller: contributor.userId, actorUserId: contributor.userId },
+    );
+    // Controls: the owner alone, and a response no person wrote.
+    expect(await whoRead([owner.userId], "owner")).toEqual({
+      caller: owner.userId,
+      actorUserId: null,
+    });
+    expect(await whoRead([undefined], "automation")).toEqual({
+      caller: owner.userId,
+      actorUserId: null,
+    });
   });
 });
 

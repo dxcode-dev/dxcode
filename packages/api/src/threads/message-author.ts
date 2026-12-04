@@ -50,6 +50,19 @@ export interface MessageAuthorTag {
    */
   readonly automation?: MessageAutomation;
   /**
+   * Who set up the schedule or subscription that delivered this message,
+   * the owner's own included. The response acts for them, so what it sets
+   * up stays theirs. Only the server sets it.
+   */
+  readonly createdBy?: string;
+  /**
+   * The people whose chat Flue copies into the conversation ahead of this
+   * message, oldest first. The response read their words too, so it acts
+   * for the owner only when all of them are the owner. Only the server
+   * sets it.
+   */
+  readonly chatAuthors?: ReadonlyArray<string>;
+  /**
    * The outside conversation's kind the message came from, such as
    * `slack`, when a plugin brought it in (`conversations.receive`): the
    * agent's reply goes back there. Only the server sets it.
@@ -188,6 +201,8 @@ export const formatMessageAuthor = ({
   sourceThreadId,
   messageId,
   automation,
+  createdBy,
+  chatAuthors,
   channel,
   commentOn,
   edited,
@@ -209,8 +224,12 @@ export const formatMessageAuthor = ({
   }${
     messageId === undefined ? "" : ` message_id="${escapeAttribute(messageId)}"`
   }${automation === undefined ? "" : ` automation="${automation}"`}${
-    channel === undefined ? "" : ` channel="${escapeAttribute(channel)}"`
+    createdBy === undefined ? "" : ` created_by="${escapeAttribute(createdBy)}"`
   }${
+    chatAuthors === undefined || chatAuthors.length === 0
+      ? ""
+      : ` chat_authors="${escapeAttribute(chatAuthors.join(" "))}"`
+  }${channel === undefined ? "" : ` channel="${escapeAttribute(channel)}"`}${
     commentOn === undefined ? "" : ` comment_on="${escapeAttribute(commentOn)}"`
   }${edited === true ? ' edited="true"' : ""}${
     rewound === true ? ' rewound="true"' : ""
@@ -294,6 +313,8 @@ export const parseMessageAuthor = (
   readonly sourceThreadId?: string;
   readonly messageId?: string;
   readonly automation?: MessageAutomation;
+  readonly createdBy?: string;
+  readonly chatAuthors?: ReadonlyArray<string>;
   readonly channel?: string;
   readonly commentOn?: string;
   readonly edited?: true;
@@ -344,6 +365,16 @@ export const parseMessageAuthor = (
     fields.get("automation") === "external" ||
     fields.get("automation") === "email"
       ? { automation: fields.get("automation") as MessageAutomation }
+      : {}),
+    ...(fields.get("created_by")
+      ? { createdBy: fields.get("created_by") }
+      : {}),
+    ...(fields.get("chat_authors")
+      ? {
+          chatAuthors: (fields.get("chat_authors") ?? "")
+            .split(" ")
+            .filter((id) => id !== ""),
+        }
       : {}),
     ...(fields.get("channel") ? { channel: fields.get("channel") } : {}),
     ...(fields.get("comment_on")

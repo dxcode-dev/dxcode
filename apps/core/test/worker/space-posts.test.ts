@@ -25,6 +25,7 @@ import { authorizeThread } from "../../src/auth/authorize-thread.js";
 import { errorHandler } from "../../src/http/http-errors.js";
 import { requestId } from "../../src/http/request-id.js";
 import type { AppEnv, Bindings } from "../../src/http/types.js";
+import { responseAuthorsOf } from "../../src/spaces/agent/response-authors.js";
 import { buildSpaceSetupMessage } from "../../src/spaces/agent/setup-message.js";
 import { messageCommentRoutes } from "../../src/spaces/message-comments/routes.js";
 import { clearSpaceEyesOnSettle } from "../../src/spaces/posts/eyes.js";
@@ -723,7 +724,7 @@ describe("Messages the Space's agent receives", () => {
       () => ({ db: env.DB, bindings }),
       "sub_space_turn",
       false,
-      member,
+      responseAuthorsOf([member]),
     );
     const createThread = tools.find(({ name }) => name === "create_thread");
     if (createThread === undefined) throw new Error("No create_thread tool.");
@@ -783,7 +784,7 @@ describe("Messages the Space's agent receives", () => {
         () => ({ db: env.DB, bindings }),
         `sub_${title}`,
         false,
-        member,
+        responseAuthorsOf([member]),
       ).find(({ name }) => name === "create_thread");
       if (createThread === undefined) throw new Error("No create_thread tool.");
       return (

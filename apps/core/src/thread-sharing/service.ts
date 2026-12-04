@@ -129,6 +129,8 @@ export const senderIdentityAndRewind = async (
               account.username AS handle,
               (SELECT history_rewound_at FROM threads WHERE id = ?2)
                 AS rewound_at,
+              (SELECT pending_chat_authors FROM threads WHERE id = ?2)
+                AS pending_chat_authors,
               (SELECT plan.connection_id FROM claude_code_plan AS plan
                  JOIN threads ON threads.claude_connection_id = plan.connection_id
                 WHERE threads.id = ?2) AS claude_connection_id,
@@ -144,12 +146,15 @@ export const senderIdentityAndRewind = async (
       name: string | null;
       handle?: string | null;
       rewound_at: number | null;
+      pending_chat_authors: string | null;
       claude_connection_id: string | null;
       claude_usage: string | null;
     }>();
   return {
     identity: identityOf(row),
     rewoundAt: row?.rewound_at ?? undefined,
+    // Who wrote the chat the agent has not read yet (`pendingChatAuthors`).
+    pendingChatAuthors: row?.pending_chat_authors ?? undefined,
     // The Claude plan the Thread runs on and its last reading, read here so
     // a person's message checks for a stale block without another query.
     ...(row?.claude_connection_id == null

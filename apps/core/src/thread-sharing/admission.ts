@@ -47,6 +47,11 @@ import {
   sharedThreadConversation,
   switchConversationMode,
 } from "./members.js";
+import {
+  clearChatAuthors,
+  parsePendingChatAuthors,
+  recordChatAuthor,
+} from "./pending-chat-authors.js";
 import { recordParticipant, senderIdentityAndRewind } from "./service.js";
 
 /**
@@ -69,6 +74,11 @@ export interface MessageAttribution {
   readonly sourceThreadId?: string;
   /** The schedule, GitHub subscription, or outside source delivering it. */
   readonly automation?: MessageAutomation;
+  /**
+   * Who set up the schedule or subscription delivering it (`created_by`),
+   * the owner's own included, so the response acts for them.
+   */
+  readonly createdBy?: string;
   /** The plugin posting it; `note` records it without a model call. */
   readonly plugin?: { readonly plugin: MessagePlugin; readonly note: boolean };
   /** The Flue message a Space comment that mentions dx is about. */
@@ -241,24 +251,35 @@ export const admitThreadMessage = async (
   let afterSpaceMessage: ((response: Response) => Promise<void>) | undefined;
   /** A delete rewound the Thread since the agent's last message. */
   let rewoundAt: number | undefined;
+  /**
+   * Chat the agent has not read: the stored list this message carries
+   * (`chat_authors`), or, for a person's chat, its author to record.
+   */
+  let chatAuthors:
+    | { readonly carried: string }
+    | { readonly record: string }
+    | undefined;
   /** The message as Flue receives it, and whether it is chat. */
   let admittedMessage:
     | { readonly body: Record<string, unknown>; readonly chat: boolean }
     | undefined;
   if (userMessage !== undefined) {
-    const [{ identity, rewoundAt: rewind, claudePlan }, initialData, shared] =
-      await Promise.all([
-        senderIdentityAndRewind(db, actor.userId as UserId, threadId.value),
-        access !== "owner" && "initialData" in userMessage
-          ? ownerAgentInitialization(
-              input.env,
-              db,
-              threadId.value,
-              input.ownerUserId as UserId,
-            ).then((owner) => ({ initialData: owner }))
-          : Promise.resolve({}),
-        sharedThreadConversation(db, threadId.value),
-      ]);
+    const [
+      { identity, rewoundAt: rewind, pendingChatAuthors, claudePlan },
+      initialData,
+      shared,
+    ] = await Promise.all([
+      senderIdentityAndRewind(db, actor.userId as UserId, threadId.value),
+      access !== "owner" && "initialData" in userMessage
+        ? ownerAgentInitialization(
+            input.env,
+            db,
+            threadId.value,
+            input.ownerUserId as UserId,
+          ).then((owner) => ({ initialData: owner }))
+        : Promise.resolve({}),
+      sharedThreadConversation(db, threadId.value),
+    ]);
     const { members } = shared;
     // Members are listed only while the Thread is shared; a private Thread
     // is always in agent mode. Tags count only in the text the message
@@ -307,6 +328,19 @@ export const admitThreadMessage = async (
     // Chat runs nothing, so the next message the agent answers carries it.
     // An edit's own mark already says the conversation went back.
     if (!chat) rewoundAt = rewind;
+    // Flue copies chat ahead of the next message the agent receives, so
+    // that message names the people who wrote it. A plugin's note is chat
+    // too, but the plugin's words, not a person's (treated like a tool's
+    // output): it neither records an author nor spends the ones waiting.
+    // A person already waiting costs no write.
+    if (chat) {
+      if (
+        posted === undefined &&
+        !parsePendingChatAuthors(pendingChatAuthors).includes(actor.userId)
+      )
+        chatAuthors = { record: actor.userId };
+    } else if (pendingChatAuthors !== undefined && pendingChatAuthors !== "")
+      chatAuthors = { carried: pendingChatAuthors };
     // A person's message runs Claude Code again on a plan blocked by an old
     // reading: the owner may have reset the limit on claude.ai. Schedules,
     // GitHub events, plugins, and other Threads wait for the reset.
@@ -407,6 +441,13 @@ export const admitThreadMessage = async (
         // Set only by the in-process Thread tools, never from a request.
         ...(sourceThreadId === undefined ? {} : { sourceThreadId }),
         ...(automation === undefined ? {} : { automation }),
+        ...(automation === undefined ||
+        input.attribution.createdBy === undefined
+          ? {}
+          : { createdBy: input.attribution.createdBy }),
+        ...(chatAuthors !== undefined && "carried" in chatAuthors
+          ? { chatAuthors: parsePendingChatAuthors(chatAuthors.carried) }
+          : {}),
         // Set only by conversations/: the reply goes back to that channel.
         ...(channel === undefined ? {} : { channel: channel.kind }),
         ...(messageId === undefined ? {} : { messageId }),
@@ -445,7 +486,11 @@ export const admitThreadMessage = async (
         cause,
       }),
     );
+    if (response.ok && chatAuthors !== undefined && "record" in chatAuthors)
+      await recordChatAuthor(db, threadId.value, chatAuthors.record);
     if (response.status !== 202) return;
+    if (chatAuthors !== undefined && "carried" in chatAuthors)
+      await clearChatAuthors(db, threadId.value, chatAuthors.carried);
     if (rewoundAt !== undefined)
       await clearThreadRewind(db, threadId.value, rewoundAt);
     // Awaited, so the 202 means every reader of the Thread can open the files

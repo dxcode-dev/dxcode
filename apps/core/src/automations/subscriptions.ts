@@ -231,7 +231,7 @@ const linkFollowed = (
  * its paused state and instructions kept. An automatic CI follow-up on the
  * same branch moves to the new commit and starts watching again. Two round
  * trips: the lookup, then the write, the link, and the read back together.
- * A new one records `createdBy` (`automationCreator`) as who set it up; a
+ * A new one records `createdBy` (`responseActor`) as who set it up; a
  * saved one keeps who it records.
  */
 export const createSubscription = async (
@@ -325,7 +325,7 @@ export const createSubscription = async (
 
 /**
  * Replaces a subscription's configuration and watches from now. `createdBy`
- * is who made the change (`automationCreator`); undefined keeps who is
+ * is who made the change (`responseActor`); undefined keeps who is
  * recorded.
  */
 export const replaceSubscription = async (
@@ -381,7 +381,7 @@ export const replaceSubscription = async (
 /**
  * Pauses or resumes. Webhooks that arrive while it is paused match nothing,
  * so resuming watches from now. `createdBy` is who made the change
- * (`automationCreator`); undefined keeps who is recorded.
+ * (`responseActor`); undefined keeps who is recorded.
  */
 export const setSubscriptionEnabled = async (
   db: D1Database,

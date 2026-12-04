@@ -47,6 +47,11 @@ import {
 import { updateSpaceRow } from "../repository-d1.js";
 import { spaceThreadItems } from "../service.js";
 import { searchDxDocumentation } from "./docs-search.js";
+import { actsAsOwner, responseActor } from "./response-actor.js";
+import {
+  NO_RESPONSE_AUTHORS,
+  type ResponseAuthors,
+} from "./response-authors.js";
 import {
   SPACE_REACTIONS,
   SPACE_THREAD_STATES,
@@ -90,20 +95,17 @@ export const createSpaceTools = (
   getContext: () => ThreadToolsContext,
   /** The submission this turn runs, which a retried tool call shares. */
   submissionId?: string,
-  /** The person whose message this turn answers. */
-  requesterUserId?: UserId,
   /**
-   * Everyone whose message this response has read, the waking one and each
-   * that joined it (`useResponseRequesters`).
+   * Everyone whose words this response read (`useResponseRequesters`); the
+   * tools act for `responseActor`'s answer.
    */
-  responseRequesters: ReadonlyArray<UserId | undefined> = [requesterUserId],
+  responseRequesters: ResponseAuthors = NO_RESPONSE_AUTHORS,
 ): ToolDefinition[] => {
-  // The owner's authority: every message this response read is theirs, so
-  // a member's request never runs as the owner because the owner's message
-  // joined the same response.
-  const ownerAsked = (ownerUserId: string) =>
-    responseRequesters.length > 0 &&
-    responseRequesters.every((id) => id === ownerUserId);
+  // Who the response acts for: the owner only when every author it read is
+  // the owner, so a member's request never runs as the owner because the
+  // owner's message joined the same response.
+  const actorFor = (ownerUserId: string) =>
+    responseActor(ownerUserId, responseRequesters);
   const callSeed = (toolCallId: string) =>
     toolCallId.trim() === ""
       ? `${spaceThreadId}:${crypto.randomUUID()}`
@@ -539,15 +541,18 @@ export const createSpaceTools = (
         const context = getContext();
         const owner = await space(context);
         // Adding shares the thread's family with every Space member, so
-        // only the owner may ask; a member or an automation cannot, nor
-        // a response that also read their message.
-        if (requesterUserId !== owner.owner_user_id)
+        // only the owner's own message may ask (`actsAsOwner`): not a
+        // member, not a response that also read a member's message, and
+        // not an automation, the owner's own included, whose words may be
+        // an outsider's (an issue an `issue-opened` subscription delivers).
+        if (!actsAsOwner(owner.owner_user_id, responseRequesters))
           throw new Error(
-            "Only the Space's owner can add a thread to it. Ask the owner to add it.",
-          );
-        if (!ownerAsked(owner.owner_user_id))
-          throw new Error(
-            "Only the Space's owner can add a thread to it, and this response also read someone else's message. Ask the owner to post the request again on its own.",
+            responseActor(owner.owner_user_id, responseRequesters) ===
+              owner.owner_user_id
+              ? "Only the Space's owner can add a thread to it, in a message of their own: this request came with one of the owner's automations, whose words may be anyone's. Ask the owner to post it themselves."
+              : responseRequesters.includes(owner.owner_user_id as UserId)
+                ? "Only the Space's owner can add a thread to it, and this response also read someone else's message. Ask the owner to post the request again on its own."
+                : "Only the Space's owner can add a thread to it. Ask the owner to add it.",
           );
         const threadId = parseThreadReference(data.thread);
         if (threadId === undefined)
@@ -615,7 +620,7 @@ export const createSpaceTools = (
             spaceThreadId,
             threadId,
             owner.owner_user_id,
-            requesterUserId ?? owner.owner_user_id,
+            actorFor(owner.owner_user_id) ?? owner.owner_user_id,
             owner.visibility,
             owner.workspace_access,
             owner.shared_workspace_id,
@@ -692,10 +697,11 @@ export const createSpaceTools = (
       run: async ({ data }) => {
         const context = getContext();
         const owner = await space(context);
-        // Anyone but the owner, or a response that also read their
-        // message, reaches only this shared Space's own threads, never
-        // the owner's other private ones.
-        const familyRoot = ownerAsked(owner.owner_user_id)
+        // Only the owner's own message (`actsAsOwner`) reaches the owner's
+        // other private Threads; anyone else, a response that also read
+        // their message, or an automation reaches only this shared Space's
+        // own threads.
+        const familyRoot = actsAsOwner(owner.owner_user_id, responseRequesters)
           ? undefined
           : (await readCallingThread(context.db, spaceThreadId))
               .sharedFamilyRoot;
@@ -803,6 +809,7 @@ export const createSpaceTools = (
       run: async () => {
         const context = getContext();
         const owner = await space(context);
+        const asker = actorFor(owner.owner_user_id);
         const person = async (userId: string) => {
           const [identity, email] = await Promise.all([
             userIdentity(context.db, userId as UserId),
@@ -816,13 +823,12 @@ export const createSpaceTools = (
         return {
           output: {
             actsAs: await person(owner.owner_user_id),
-            ...(requesterUserId === undefined ||
-            requesterUserId === owner.owner_user_id
+            ...(asker === undefined || asker === owner.owner_user_id
               ? {}
               : {
                   asker: {
-                    userId: requesterUserId,
-                    ...(await userIdentity(context.db, requesterUserId)),
+                    userId: asker,
+                    ...(await userIdentity(context.db, asker)),
                   },
                 }),
           },

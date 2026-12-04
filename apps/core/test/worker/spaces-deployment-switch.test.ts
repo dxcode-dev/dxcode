@@ -11,6 +11,7 @@ import app from "../../src/app.js";
 import { createAutomationTools } from "../../src/automations/agent-tools.js";
 import { sweepAutomations } from "../../src/automations/sweep.js";
 import type { Bindings } from "../../src/http/types.js";
+import { responseAuthorsOf } from "../../src/spaces/agent/response-authors.js";
 import {
   createTestBindings,
   TEST_CONFIG_ENCRYPTION_KEYS,
@@ -271,6 +272,8 @@ describe.each(modes)("Spaces $name", ({ value, on }) => {
           SPACE,
           () => ({ db: env.DB, bindings }),
           "sub_turn",
+          // The Space's owner asked.
+          responseAuthorsOf([owner]),
         ).find((tool) => tool.name === name) as {
           run: (input: never) => Promise<{ output: unknown }>;
         },

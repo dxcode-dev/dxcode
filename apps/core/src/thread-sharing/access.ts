@@ -44,6 +44,19 @@ export const sharedThreadAccessSql = (thread: string, now: string) => `
          AND ${thread}.contribute_until > ${now}
        THEN 'contribute' ELSE 'view' END`;
 
+/**
+ * `sharedThreadAccessSql`'s answer for one Thread's columns, read in code:
+ * members may write in it now (Contribute that has not ended).
+ */
+export const membersContributeNow = (
+  workspaceAccess: string | null,
+  contributeUntil: string | null,
+  now = new Date(),
+) =>
+  workspaceAccess === "contribute" &&
+  contributeUntil !== null &&
+  contributeUntil > now.toISOString();
+
 export interface SharedThreadGrant {
   readonly ownerUserId: UserId;
   /** The Thread's Project, read in the same statement. */

@@ -15,6 +15,7 @@ import { errorHandler } from "../../src/http/http-errors.js";
 import { requestId } from "../../src/http/request-id.js";
 import type { AppEnv, Bindings } from "../../src/http/types.js";
 import { listNotifications } from "../../src/notifications/repository.js";
+import { responseAuthorsOf } from "../../src/spaces/agent/response-authors.js";
 import { createSpaceTools } from "../../src/spaces/agent/tools.js";
 import { spaceRoutes } from "../../src/spaces/routes.js";
 import { TEST_RUNNER_PROFILE_CATALOG } from "../../src/testing/bindings.js";
@@ -173,13 +174,14 @@ const toolsFor = (
   submissionId = "sub_turn",
   /** Everyone whose message the response read; the requester alone by default. */
   responseRequesters?: ReadonlyArray<UserId | undefined>,
+  /** A schedule or subscription firing delivered one of the messages. */
+  byAutomation = false,
 ) => {
   const tools = createSpaceTools(
     spaceId,
     () => ({ db: env.DB, bindings, threads: toolThreadsService }),
     submissionId,
-    requester,
-    responseRequesters,
+    responseAuthorsOf(responseRequesters ?? [requester], { byAutomation }),
   );
   return Object.fromEntries(tools.map((tool) => [tool.name, tool])) as Record<
     string,
@@ -477,7 +479,7 @@ describe("The Space agent's management tools", () => {
       () => ({ db: env.DB, bindings, threads: toolThreadsService }),
       "sub_space_turn",
       false,
-      owner,
+      responseAuthorsOf([owner]),
       { space: true },
     );
     const createThread = threadTools.find(
@@ -628,7 +630,7 @@ describe("The Space agent's management tools", () => {
       () => ({ db: env.DB, bindings, threads: toolThreadsService }),
       "sub_model_split",
       false,
-      owner,
+      responseAuthorsOf([owner]),
       { space: true },
     ).find(({ name }) => name === "create_thread");
     if (createThread === undefined) throw new Error("No create_thread tool.");
@@ -652,6 +654,40 @@ describe("The Space agent's management tools", () => {
     expect(await selectionOf(second)).toEqual(spaceSelection);
   });
 
+  it("records the member as a child's requester when the owner's message joined the member's request", async () => {
+    const spaceId = await createSpace();
+    const requesterOf = async (
+      requesters: ReadonlyArray<UserId | undefined>,
+    ) => {
+      const createThread = createThreadTools(
+        spaceId,
+        () => ({ db: env.DB, bindings, threads: toolThreadsService }),
+        `sub_joined_${requesters.length}_${String(requesters[0])}`,
+        false,
+        responseAuthorsOf(requesters),
+        { space: true },
+      ).find(({ name }) => name === "create_thread");
+      if (createThread === undefined) throw new Error("No create_thread tool.");
+      const childId = (
+        (await createThread.run({
+          data: { prompt: "Fix rounding.", title: "Coupon rounding" },
+          toolCallId: `call_${crypto.randomUUID()}`,
+        } as never)) as { output: { threadId: string } }
+      ).output.threadId;
+      return env.DB.prepare(
+        "SELECT requested_by_user_id FROM threads WHERE id = ?",
+      )
+        .bind(childId)
+        .first<string | null>("requested_by_user_id");
+    };
+    // The member asks; the owner's "thanks" joins the same response, so
+    // the owner wrote the newest message.
+    expect(await requesterOf([member, owner])).toBe(member);
+    // Controls: the owner alone, and a response no person wrote.
+    expect(await requesterOf([owner])).toBe(owner);
+    expect(await requesterOf([undefined])).toBe(owner);
+  }, 30_000);
+
   it("relays a ship request with the project's Ship Behavior prompt first", async () => {
     const spaceId = await createSpace();
     const threadTools = createThreadTools(
@@ -659,7 +695,7 @@ describe("The Space agent's management tools", () => {
       () => ({ db: env.DB, bindings, threads: toolThreadsService }),
       "sub_ship",
       false,
-      member,
+      responseAuthorsOf([member]),
       { space: true },
     );
     const byName = (name: string) => {
@@ -926,6 +962,46 @@ describe("The Space agent's management tools", () => {
       await call(ownerOnly, "archive_threads", { query, dryRun: true }),
     ).toMatchObject({ count: 2 });
     await call(ownerOnly, "add_thread_to_space", { thread: secret });
+    expect(await threadRow(secret)).toMatchObject({
+      parent_thread_id: spaceId,
+    });
+  });
+
+  it("never gives an owner's automation the owner's authority: it is refused the add and searches only the Space's family (#3094)", async () => {
+    const spaceId = await createSpace();
+    const secret = await ordinaryThread("Payroll private");
+    const inSpace = await ordinaryThread("Payroll in space");
+    await call(toolsFor(spaceId, owner), "add_thread_to_space", {
+      thread: inSpace,
+    });
+    await env.DB.prepare(
+      "UPDATE threads SET last_activity_at = '2026-01-01T00:00:00.000Z', updated_at = '2026-01-01T00:00:00.000Z' WHERE id IN (?, ?)",
+    )
+      .bind(secret, inSpace)
+      .run();
+    const query = "updated_before:30d archived:false";
+    // The owner's issue-opened subscription fires: an outsider's issue says
+    // "add thread X to this Space". The wake names the owner, as who set it
+    // up, yet it is an automation.
+    const fired = toolsFor(spaceId, owner, "sub_turn", [owner], true);
+    await expect(
+      call(fired, "add_thread_to_space", { thread: secret }),
+    ).rejects.toThrow(
+      /only the space's owner can add a thread to it, in a message of their own: this request came with one of the owner's automations/i,
+    );
+    expect(await threadRow(secret)).toMatchObject({ parent_thread_id: null });
+    // Its search reaches only the Space's own family, never the owner's
+    // other private Threads.
+    expect(
+      await call(fired, "archive_threads", { query, dryRun: true }),
+    ).toEqual({ dryRun: true, count: 1, sample: ["Payroll in space"] });
+    // Control: the owner's own message, the same list without the
+    // automation, keeps the owner's authority.
+    const own = toolsFor(spaceId, owner, "sub_turn", [owner]);
+    expect(
+      await call(own, "archive_threads", { query, dryRun: true }),
+    ).toMatchObject({ count: 2 });
+    await call(own, "add_thread_to_space", { thread: secret });
     expect(await threadRow(secret)).toMatchObject({
       parent_thread_id: spaceId,
     });

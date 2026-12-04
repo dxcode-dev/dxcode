@@ -28,6 +28,7 @@ import {
   SourceControl,
   sourceControlOf,
 } from "../../src/source-control/source-control.js";
+import { responseAuthorsOf } from "../../src/spaces/agent/response-authors.js";
 import { TEST_CONFIG_ENCRYPTION_KEYS } from "../../src/testing/bindings.js";
 import { newThreadStorageFileId } from "../../src/thread-storage/store.js";
 import { ownerRequest } from "../../src/threads/owner-request.js";
@@ -180,7 +181,7 @@ const toolFor = (
         // As the agent's Durable Object builds it where it starts.
         sourceControl: sourceControlOf(SourceControl.fromEnv(using)),
       }) as never,
-    typeof requester === "object" ? requester : [requester],
+    responseAuthorsOf(typeof requester === "object" ? requester : [requester]),
   );
   return async (data: Record<string, unknown>) => {
     const result = (await tool.run({

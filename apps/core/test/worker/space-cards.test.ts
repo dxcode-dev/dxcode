@@ -19,6 +19,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { errorHandler } from "../../src/http/http-errors.js";
 import { requestId } from "../../src/http/request-id.js";
 import type { AppEnv, Bindings } from "../../src/http/types.js";
+import { responseAuthorsOf } from "../../src/spaces/agent/response-authors.js";
 import { spaceRoutes } from "../../src/spaces/routes.js";
 import { recordSpaceStatusLine } from "../../src/spaces/status-line.js";
 import { TEST_RUNNER_PROFILE_CATALOG } from "../../src/testing/bindings.js";
@@ -254,7 +255,7 @@ const startChild = async (spaceId: ThreadId, title: string) => {
     () => ({ db: env.DB, bindings, threads: toolThreadsService }),
     `sub_${title}`,
     false,
-    member,
+    responseAuthorsOf([member]),
   );
   const createThread = tools.find(({ name }) => name === "create_thread");
   if (createThread === undefined) throw new Error("No create_thread tool.");

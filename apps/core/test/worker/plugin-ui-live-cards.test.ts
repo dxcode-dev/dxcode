@@ -15,6 +15,7 @@ import {
   SourceControl,
   sourceControlOf,
 } from "../../src/source-control/source-control.js";
+import { responseAuthorsOf } from "../../src/spaces/agent/response-authors.js";
 import { TEST_CONFIG_ENCRYPTION_KEYS } from "../../src/testing/bindings.js";
 import { project, thread } from "./fixtures.js";
 import { runRepositories } from "./runtime.js";
@@ -234,7 +235,7 @@ const manageDx = (
           SourceControl.fromEnv({ ...bindings, DB: env.DB }),
         ),
       }) as never,
-    [who.userId],
+    responseAuthorsOf([who.userId]),
   );
   return tool
     .run({
