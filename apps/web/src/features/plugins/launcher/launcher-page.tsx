@@ -31,10 +31,10 @@ export function LauncherView({
         className="launcher-empty"
         icon={<Blocks />}
         title="No apps yet"
-        description="Each plugin installed for you or your workspace is an app here. Install one in Settings → Plugins."
+        description="Apps installed for you or your workspace show here. Install one in Settings → Apps."
         action={
           <Link to="/settings/$section" params={{ section: "plugins" }}>
-            Open Plugins
+            Open Settings → Apps
           </Link>
         }
       />

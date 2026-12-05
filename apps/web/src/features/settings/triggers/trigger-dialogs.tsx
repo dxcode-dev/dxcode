@@ -85,14 +85,14 @@ export function CreateTriggerForm({
       <header>
         <DialogTitle>Create trigger</DialogTitle>
         <DialogDescription>
-          dx gives you a webhook URL that runs the plugin's action.
+          dx gives you a webhook URL that runs the app's action.
         </DialogDescription>
       </header>
       <div className="plugin-bundle-field">
-        <label htmlFor="plugin-trigger-capability">Plugin trigger</label>
+        <label htmlFor="plugin-trigger-capability">App trigger</label>
         <SettingsSelect
           id="plugin-trigger-capability"
-          label="Plugin trigger"
+          label="App trigger"
           value={selectedKey}
           options={capabilities.map((capability) => [
             capabilityKey(capability),
@@ -161,7 +161,7 @@ export function TriggerUrl({
         </DialogTitle>
         <DialogDescription>
           {direct
-            ? "The old URL stopped working. The plugin reads the new one for what it registers from now on; if you gave the old URL to a provider yourself, give it this one. Anyone with it can call the plugin, so store it as a secret."
+            ? "The old URL stopped working. The app reads the new one for what it registers from now on; if you gave the old URL to a provider yourself, give it this one. Anyone with it can call the app, so store it as a secret."
             : "dx shows it only now. Anyone with it can send events, so store it as a secret."}
         </DialogDescription>
       </header>
@@ -207,9 +207,9 @@ const deliveryStatus = {
 } as const;
 
 const failureLabel = {
-  "execution-unavailable": "plugin runtime unavailable",
-  "execution-limited": "plugin hit a limit",
-  "plugin-disabled": "plugin turned off",
+  "execution-unavailable": "app runtime unavailable",
+  "execution-limited": "app hit a limit",
+  "plugin-disabled": "app turned off",
   "lease-expired": "timed out",
 } as const;
 
@@ -395,10 +395,9 @@ function DirectTriggerDetails({
           <span>version {trigger.pluginVersion}</span>
         </p>
         <DialogDescription>
-          Made by the plugin when it was installed. The plugin answers each
-          request to its URL itself and reads the URL on its own. New URL stops
-          the old one at once and shows the new one. It goes when the plugin is
-          removed.
+          Made by the app when it was installed. The app answers each request to
+          its URL itself and reads the URL on its own. New URL stops the old one
+          at once and shows the new one. It goes when the app is removed.
         </DialogDescription>
       </header>
       <div className="plugin-bundle-items">

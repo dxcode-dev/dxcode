@@ -1298,6 +1298,7 @@ export class PluginBundleService extends Context.Service<
             yield* Effect.gen(function* () {
               yield* webStore.put(id, bundle.webFiles ?? [], {
                 keep: current.version,
+                lease,
               });
               yield* bundles.insertVersion(
                 stored,

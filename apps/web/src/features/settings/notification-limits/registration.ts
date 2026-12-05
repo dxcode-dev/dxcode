@@ -10,8 +10,7 @@ export const workspaceNotificationsSettingsSection = {
   label: "Notifications",
   title: "Notifications",
   adminOnly: true,
-  description:
-    "How much the workspace's plugins may call and alert its members.",
+  description: "How much the workspace's apps may call and alert its members.",
   icon: Bell,
   component: WorkspaceNotificationLimitsSettings,
 } satisfies SettingsSectionRegistration;

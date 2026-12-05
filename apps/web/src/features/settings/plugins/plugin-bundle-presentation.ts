@@ -42,11 +42,11 @@ export const movingSecretsNote = (
     ...(names === undefined || names.length === 0
       ? []
       : [
-          `${listInWords(names)} ${names.length === 1 ? "leaves" : "leave"} ${where} secrets, and Threads stop receiving ${names.length === 1 ? "it" : "them"}. The plugin keeps ${names.length === 1 ? "it" : "them"} for itself, and removing the plugin deletes ${names.length === 1 ? "it" : "them"}.`,
+          `${listInWords(names)} ${names.length === 1 ? "leaves" : "leave"} ${where} secrets, and Threads stop receiving ${names.length === 1 ? "it" : "them"}. The app keeps ${names.length === 1 ? "it" : "them"} for itself, and removing the app deletes ${names.length === 1 ? "it" : "them"}.`,
         ]),
     ...kept.map(
       ({ name, readBy }) =>
-        `${name} stays in ${where} secrets because ${listInWords(readBy)} still ${readBy.length === 1 ? "reads" : "read"} it there, so Threads still receive it. The plugin keeps its own copy.`,
+        `${name} stays in ${where} secrets because ${listInWords(readBy)} still ${readBy.length === 1 ? "reads" : "read"} it there, so Threads still receive it. The app keeps its own copy.`,
     ),
   ];
   return lines.length === 0 ? undefined : lines.join(" ");

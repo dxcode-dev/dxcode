@@ -71,7 +71,7 @@ function PhoneCard() {
         title="Who calls"
         description={
           provider === undefined
-            ? "No plugin installed for you or your workspace places calls yet."
+            ? "No app installed for you or your workspace places calls yet."
             : `Urgent alerts can call you through ${provider.name}${provider.workspaceName === undefined ? "" : ` (${provider.workspaceName})`}.`
         }
       />
@@ -152,7 +152,7 @@ function PhoneCard() {
           title="Test call"
           description={
             provider === undefined
-              ? "A plugin that places calls is needed first."
+              ? "An app that places calls is needed first."
               : `Calls ${state.number} now. One a minute.`
           }
           control={
@@ -324,7 +324,7 @@ export function AccountChannelCard({
           <SettingsRow
             key={account.pluginId}
             title={title}
-            description={`Linked ${linkedDate(account.linkedAt)} through a plugin that no longer runs for you, so nothing reaches it. Remove it${channel.providers.length === 0 ? "" : ", then connect again"}.`}
+            description={`Linked ${linkedDate(account.linkedAt)} through an app that no longer runs for you, so nothing reaches it. Remove it${channel.providers.length === 0 ? "" : ", then connect again"}.`}
             control={removeButton(account.pluginId, title)}
           />
         );

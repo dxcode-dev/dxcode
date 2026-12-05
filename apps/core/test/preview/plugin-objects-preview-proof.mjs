@@ -15,6 +15,9 @@
 //    created and each refusal, none for a call that works.
 // 4. Updated to 1.1.0 from a ZIP: the sweep refreshes the instance, which
 //    then runs 1.1.0's code over the same rows.
+// 4b. Object timers: room-1 sets a timer with this.dx.timers and the host's
+//    alarm fires its onTimer; one set before the plugin is turned off waits,
+//    with one audit row, and fires only after it is on again.
 // 5. Turned off: the sweep closes the instances; turned on: reopened, and
 //    the rows are still there.
 // 6. objects.delete destroys one instance; removing the plugin destroys the
@@ -173,6 +176,8 @@ const filesOf = (version) => [
                 { name: "version" },
                 { name: "settings" },
                 { name: "wakeLater" },
+                { name: "schedule" },
+                { name: "fired" },
               ],
             },
           ],
@@ -188,6 +193,12 @@ export class Room extends PluginObject {
   constructor(ctx, env) {
     super(ctx, env);
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS member (who TEXT)");
+    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS fired (timer TEXT, due_at INTEGER, late INTEGER, attempt INTEGER, fired_at INTEGER, version TEXT)");
+  }
+  async schedule({ timer, inMs }) { return await this.dx.timers.set({ timer, at: Date.now() + inMs, data: { inMs } }); }
+  async fired() { return { fired: this.ctx.storage.sql.exec("SELECT * FROM fired ORDER BY rowid").toArray(), timers: await this.dx.timers.list({}) }; }
+  onTimer({ timer, dueAt, late, attempt }) {
+    this.ctx.storage.sql.exec("INSERT INTO fired VALUES (?, ?, ?, ?, ?, ?)", timer, dueAt, late ? 1 : 0, attempt, Date.now(), ${JSON.stringify(version)});
   }
   join({ who }, call) {
     this.ctx.storage.sql.exec("INSERT INTO member VALUES (?)", who);
@@ -519,6 +530,42 @@ try {
     "The update kept each instance's rows.",
   );
 
+  // 4b. Object timers: set inside the class, fired through onTimer.
+  const scheduled = await run([
+    room("room-1", "schedule", { timer: "soon", inMs: 5_000 }),
+    room("room-1", "fired"),
+  ]);
+  step("room-1 set the timer soon, 5 s ahead, with this.dx.timers", {
+    out: scheduled,
+  });
+  await expect(
+    scheduled[0].replaced === false &&
+      scheduled[1].timers.timers.some(({ timer }) => timer === "soon"),
+    "The timer is not pending.",
+  );
+  const firedSoon = await until(
+    async () => (await run([room("room-1", "fired")]))[0],
+    (out) => out?.fired?.some(({ timer }) => timer === "soon"),
+    120_000,
+  );
+  await expect(firedSoon !== undefined, "soon never fired.");
+  const soon = firedSoon.fired.find(({ timer }) => timer === "soon");
+  step("the host's alarm fired room-1's onTimer for soon", {
+    soon,
+    msAfterDue: soon.fired_at - soon.due_at,
+    pending: firedSoon.timers,
+  });
+  await expect(
+    soon.attempt === 1 && soon.version === "1.1.0",
+    "soon fired on the wrong try or code.",
+  );
+  const offSet = await run([
+    room("room-1", "schedule", { timer: "while-off", inMs: 15_000 }),
+  ]);
+  step("room-1 set while-off, 15 s ahead, then the plugin is turned off", {
+    out: offSet,
+  });
+
   // 5. Off and on.
   await setEnabled(pluginId, false);
   const closed = await until(
@@ -537,6 +584,7 @@ try {
     whileOff.status !== 200,
     "An off plugin's trigger answered 200.",
   );
+  const onRequested = Date.now();
   await setEnabled(pluginId, true);
   const reopened = await until(
     () => rows(pluginId),
@@ -552,6 +600,34 @@ try {
     rows: reopened,
     out: third,
   });
+  const offWaits = await d1(
+    `SELECT target, outcome, json_extract(detail_json, '$.reason') AS reason, created_at FROM plugin_audit WHERE plugin_id = '${pluginId}' AND action = 'timer.fire'`,
+  );
+  step("the preview's D1: the wait while off, one audit row", {
+    waits: offWaits,
+  });
+  await expect(
+    offWaits?.length === 1 &&
+      offWaits[0].outcome === "rejected" &&
+      offWaits[0].reason === "off",
+    `The wait while off: ${JSON.stringify(offWaits)}`,
+  );
+  const firedLate = await until(
+    async () => (await run([room("room-1", "fired")]))[0],
+    (out) => out?.fired?.some(({ timer }) => timer === "while-off"),
+    180_000,
+  );
+  await expect(firedLate !== undefined, "while-off never fired after on.");
+  const late = firedLate.fired.find(({ timer }) => timer === "while-off");
+  step("while-off fired after the plugin was on again, not while off", {
+    late,
+    dueBeforeOnMs: onRequested - late.due_at,
+    firedAfterOnMs: late.fired_at - onRequested,
+  });
+  await expect(
+    late.due_at < onRequested && late.fired_at >= onRequested,
+    "while-off fired while the plugin was off, or was not due while off.",
+  );
   await expect(
     third[0].members === 2 && third[1].members === 1,
     "Off and on kept each instance's rows.",

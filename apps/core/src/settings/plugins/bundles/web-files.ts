@@ -309,13 +309,13 @@ const versionWebIntegrities = async (
 // commits only while its update still holds it (`insertVersion`).
 
 /**
- * How long a lease lasts. An update writes at most `web.files` (5,000)
- * objects in one request: on a branch preview, an update writing 1,500 took
- * 5 minutes (#3164's proof), so 5,000 take about 17, under this with room.
- * A lease older than this belongs to a Worker that died, and the next
- * update or sweep may take it; until then a new update is refused.
+ * How long an update's lease lasts between renewals. The update renews it
+ * every `RENEW_EVERY_MS` while it writes, so a long update keeps it, and a
+ * renewal can fail once (a D1 error) with time to spare. A lease past this
+ * belongs to a Worker that died, so a new update waits at most this long
+ * after one before it may take the lease.
  */
-const LEASE_MS = 30 * 60_000;
+const LEASE_MS = 10 * 60_000;
 /**
  * The sweep's lease: one install's listing and deletes take seconds, and it
  * renews the lease before each delete batch, stopping if another took it.
@@ -356,13 +356,15 @@ export const claimWebLease = async (
 };
 
 /**
- * Extends the sweep's lease while it still holds it: true, or false when it
- * expired and another took it, so the sweep stops before deleting.
+ * Extends a lease while its holder still holds it: true, or false when it
+ * expired and another took it, so the holder stops before writing or
+ * deleting more.
  */
-const renewSweepLease = async (
+const renewWebLease = async (
   db: D1Database,
   installId: string,
   token: string,
+  length: number,
 ) =>
   (
     await db
@@ -370,13 +372,23 @@ const renewSweepLease = async (
         `UPDATE trusted_plugin SET web_lease_until = ?3
           WHERE id = ?1 AND web_lease_token = ?2`,
       )
-      .bind(
-        installId,
-        token,
-        new Date(Date.now() + SWEEP_LEASE_MS).toISOString(),
-      )
+      .bind(installId, token, new Date(Date.now() + length).toISOString())
       .run()
   ).meta.changes === 1;
+
+/**
+ * How often an update renews its lease while it writes: a D1 write every
+ * few minutes, not one per batch, and half of `LEASE_MS`, so one renewal
+ * that fails leaves time for the next.
+ */
+const RENEW_EVERY_MS = 5 * 60_000;
+
+/**
+ * The sentence an update gets when its lease was taken while it wrote, or
+ * ran out while every renewal failed.
+ */
+export const WEB_LEASE_LOST =
+  "The plugin changed while this update stored its files. Try again.";
 
 /** Gives the lease back, if it is still this holder's. */
 export const releaseWebLease = async (
@@ -524,7 +536,7 @@ export const sweepInstallWebFiles = async (
       );
       // A batch at a time, each only while the lease is still the sweep's.
       for (let start = 0; start < orphans.length; start += DELETE_BATCH) {
-        if (!(await renewSweepLease(db, id, token)))
+        if (!(await renewWebLease(db, id, token, SWEEP_LEASE_MS)))
           throw new Error("The sweep's lease was taken.");
         await bucket.delete(orphans.slice(start, start + DELETE_BATCH));
         deleted += Math.min(DELETE_BATCH, orphans.length - start);
@@ -573,6 +585,9 @@ export const sweepInstallWebFiles = async (
   return deleted;
 };
 
+/** An update's lease was taken while it wrote. */
+class LeaseLost extends Error {}
+
 /** Where installs keep their `web/` files: R2, under each install. */
 export class PluginWebStore extends Context.Service<
   PluginWebStore,
@@ -580,12 +595,14 @@ export class PluginWebStore extends Context.Service<
     /**
      * Puts each distinct file under the install, before a row names it.
      * With `keep`, a version of the install, files it already lists are
-     * in R2 and are not written again.
+     * in R2 and are not written again. With `lease`, the update's token,
+     * it renews the lease every few minutes while it writes, and stops
+     * with `WEB_LEASE_LOST` when another took it meanwhile.
      */
     readonly put: (
       installId: string,
       files: ReadonlyArray<PluginWebFile>,
-      options?: { readonly keep?: string },
+      options?: { readonly keep?: string; readonly lease?: string | null },
     ) => Effect.Effect<void, PluginBundleRejected>;
     /**
      * Deletes the objects of a removed install and marks it purged. With
@@ -627,13 +644,21 @@ export class PluginWebStore extends Context.Service<
     >;
   }
 >()("@dx/core/settings/plugins/PluginWebStore") {
-  static readonly r2 = (db: D1Database, bucket: R2Bucket | undefined) =>
-    Layer.succeed(
+  static readonly r2 = (db: D1Database, bucket: R2Bucket | undefined) => {
+    // When each lease this store claimed or renewed runs out, by its token,
+    // at the latest: the time before the write plus its length.
+    const leaseUntil = new Map<string, number>();
+    return Layer.succeed(
       PluginWebStore,
       PluginWebStore.of({
         claim: (installId) =>
           Effect.tryPromise({
-            try: () => claimWebLease(db, installId, "update"),
+            try: async () => {
+              const now = Date.now();
+              const token = await claimWebLease(db, installId, "update", now);
+              if (token !== undefined) leaseUntil.set(token, now + LEASE_MS);
+              return token;
+            },
             catch: (error) => {
               logger.warn("A plugin install's lease could not be taken.", {
                 event: "plugin_web_lease_failed",
@@ -703,11 +728,50 @@ export class PluginWebStore extends Context.Service<
                         files.map((file) => [file.integrity, file]),
                       ).values(),
                     ].filter(({ integrity }) => !stored.has(integrity));
+                    const lease = options?.lease ?? undefined;
+                    let renewedAt = Date.now();
+                    let until =
+                      lease === undefined
+                        ? Number.POSITIVE_INFINITY
+                        : (leaseUntil.get(lease) ?? renewedAt + LEASE_MS);
+                    let renewalFailed = false;
                     for (
                       let start = 0;
                       start < distinct.length;
                       start += PUT_CONCURRENCY
-                    )
+                    ) {
+                      const now = Date.now();
+                      if (
+                        lease !== undefined &&
+                        (now - renewedAt >= RENEW_EVERY_MS || now >= until)
+                      ) {
+                        // Taken: stop. Renewed: write on. A D1 error is not
+                        // a lost lease: write on while it has time left.
+                        const renewed = await renewWebLease(
+                          db,
+                          installId,
+                          lease,
+                          LEASE_MS,
+                        ).catch((error: unknown) => {
+                          if (!renewalFailed)
+                            logger.warn(
+                              "An update's lease was not renewed; it writes on while the lease lasts.",
+                              {
+                                event: "plugin_web_lease_renew_failed",
+                                pluginId: installId,
+                                error,
+                              },
+                            );
+                          renewalFailed = true;
+                          return undefined;
+                        });
+                        if (renewed === false) throw new LeaseLost();
+                        if (renewed === true) {
+                          renewedAt = now;
+                          until = now + LEASE_MS;
+                          leaseUntil.set(lease, until);
+                        } else if (now >= until) throw new LeaseLost();
+                      }
                       await Promise.all(
                         distinct
                           .slice(start, start + PUT_CONCURRENCY)
@@ -722,8 +786,13 @@ export class PluginWebStore extends Context.Service<
                             ),
                           ),
                       );
+                    }
                   },
                   catch: (error) => {
+                    if (error instanceof LeaseLost)
+                      return new PluginBundleRejected({
+                        reason: WEB_LEASE_LOST,
+                      });
                     logger.warn("A plugin's web files were not stored.", {
                       event: "plugin_web_store_failed",
                       pluginId: installId,
@@ -768,4 +837,5 @@ export class PluginWebStore extends Context.Service<
               }),
       }),
     );
+  };
 }

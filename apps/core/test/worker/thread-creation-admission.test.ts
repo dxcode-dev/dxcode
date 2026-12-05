@@ -140,17 +140,24 @@ const harness = (
     (await (
       await app.request(`/threads/${threadId}`, {}, routeEnv, execution)
     ).json()) as { data: { initialDispatch?: unknown } };
-  const create = async (body: Record<string, unknown>) => {
+  /** A create; a string is sent as the exact body. */
+  const create = async (body: Record<string, unknown> | string) => {
     const response = await app.request(
       "/threads",
       {
         method: "POST",
         headers: jsonHeaders,
-        body: JSON.stringify({
-          title: "Fix the flaky login test",
-          initialMessage: { body: "Fix the flaky login test", attachments: [] },
-          ...body,
-        }),
+        body:
+          typeof body === "string"
+            ? body
+            : JSON.stringify({
+                title: "Fix the flaky login test",
+                initialMessage: {
+                  body: "Fix the flaky login test",
+                  attachments: [],
+                },
+                ...body,
+              }),
       },
       routeEnv,
       execution,
@@ -343,6 +350,62 @@ describe("Thread creation admission in workerd with real D1", () => {
     expect(await search.run({ data: { query: "" } } as never)).toContain(
       'import { searchJiraIssuesUsingJql } from "atlassian"',
     );
+  });
+
+  /*
+   * The inline-image cap (#3175): a body just under it is admitted, and
+   * one just over it is refused before it is parsed. Ways that could fail:
+   * - the cap refuses a body that fits, such as one full-size image;
+   * - an oversized body is parsed, persisted, or dispatched;
+   * - it answers 400 instead of the contract's 413 INITIAL_MESSAGE_TOO_LARGE.
+   */
+  it("admits a create body just under the inline-image cap and refuses one just over it with 413", async () => {
+    const project = await createProjectViaApi("inline-image-cap");
+    const dispatched: Array<Parameters<Dispatch>[0]> = [];
+    const { create } = harness(flueValidatedDispatch(dispatched));
+    /** A create body exactly `bytes` long, its images base64 "A"s. */
+    const bodyOf = (threadId: string, bytes: number) => {
+      const shape = (a: number, b: number) => ({
+        projectId: project.data.id,
+        threadId,
+        title: "Fix the flaky login test",
+        initialMessage: {
+          body: "Fix the flaky login test",
+          attachments: [a, b].map((length) => ({
+            type: "image",
+            mimeType: "image/png",
+            data: "A".repeat(length),
+          })),
+        },
+      });
+      const overhead = JSON.stringify(shape(0, 0)).length;
+      const data = bytes - overhead;
+      // Each image's base64 length is a multiple of four.
+      const first = Math.floor(data / 2 / 4) * 4;
+      const second = Math.floor((data - first) / 4) * 4;
+      const json = JSON.stringify(shape(first, second));
+      return `${json.slice(0, -1)}${" ".repeat(bytes - json.length)}}`;
+    };
+    const CAP = 24 * 1024 * 1024;
+
+    const under = newThreadId();
+    const underBody = bodyOf(under, CAP - 16);
+    expect(underBody.length).toBe(CAP - 16);
+    const admitted = await create(underBody);
+    expect(admitted.status, await admitted.clone().text()).toBe(201);
+    await expect(threadRow(under)).resolves.toEqual({ id: under });
+    expect(dispatched).toHaveLength(1);
+
+    const over = newThreadId();
+    const overBody = bodyOf(over, CAP + 16);
+    expect(overBody.length).toBe(CAP + 16);
+    const refused = await create(overBody);
+    expect(refused.status).toBe(413);
+    await expect(refused.json()).resolves.toMatchObject({
+      data: { code: "INITIAL_MESSAGE_TOO_LARGE" },
+    });
+    await expect(threadRow(over)).resolves.toBeNull();
+    expect(dispatched).toHaveLength(1);
   });
 
   it("answers a permanent Flue rejection of inline images with its own code and removes the empty Thread", async () => {

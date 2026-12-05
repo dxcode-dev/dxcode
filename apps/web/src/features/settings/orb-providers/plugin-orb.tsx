@@ -193,9 +193,9 @@ export function PluginOrbCard({
   );
   if (choice.data === undefined || options === undefined) return null;
   return (
-    <SettingsCard title="Plugins">
+    <SettingsCard title="Apps">
       <PluginOrbChoiceRow
-        title="Plugin Orb"
+        title="App Orb"
         data={choice.data}
         scope={target.scope}
         options={options}

@@ -175,7 +175,7 @@ export function PluginDetails({
           : null}
         {rebuild === undefined ? null : (
           <p className="plugin-browser-limit" role="note">
-            This plugin does not load. {rebuild} Ask dx in any Thread to rebuild
+            This app does not load. {rebuild} Ask dx in any Thread to rebuild
             it, or remove it.
           </p>
         )}

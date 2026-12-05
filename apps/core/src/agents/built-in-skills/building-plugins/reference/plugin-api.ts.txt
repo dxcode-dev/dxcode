@@ -1036,6 +1036,43 @@ export interface PluginObjectCall {
 export interface PluginObjectApi {
   readonly settings: Pick<PluginSettings, "get">;
   readonly threads: Required<Pick<PluginThreadOperations, "open" | "post">>;
+  /**
+   * This instance's own timers: dx fills in the object and instance. When
+   * one is due, dx calls the class's `onTimer`, at least once; a timer that
+   * keeps failing is kept as `failed` for `list`, never dropped.
+   */
+  readonly timers: PluginObjectTimers;
+}
+
+/** A timer operation's options, without the instance dx fills in. */
+type OwnInstance<Options> = Omit<NonNullable<Options>, "object" | "name">;
+
+/**
+ * `this.dx.timers` in a plugin object: `ctx.timers` from the operation
+ * table, for this instance only, so `object` and `name` are dx's to fill.
+ */
+export interface PluginObjectTimers {
+  set(
+    options: OwnInstance<Parameters<PluginTimers["set"]>[0]>,
+  ): ReturnType<PluginTimers["set"]>;
+  cancel(
+    options: OwnInstance<Parameters<PluginTimers["cancel"]>[0]>,
+  ): ReturnType<PluginTimers["cancel"]>;
+  list(
+    options?: OwnInstance<Parameters<PluginTimers["list"]>[0]>,
+  ): ReturnType<PluginTimers["list"]>;
+}
+
+/** What a plugin object's `onTimer` is handed for a due timer. */
+export interface PluginObjectTimer {
+  readonly timer: string;
+  readonly data: unknown;
+  /** When it was due, in milliseconds since 1970. */
+  readonly dueAt: number;
+  /** More than a minute after `dueAt`, such as after the install was off. */
+  readonly late: boolean;
+  /** Which try this is, from 1. */
+  readonly attempt: number;
 }
 
 /** An instance's own storage: Cloudflare's SQLite-backed Durable Object storage. */
@@ -1081,6 +1118,8 @@ export abstract class PluginObject {
     blockConcurrencyWhile<T>(run: () => Promise<T>): Promise<T>;
   };
   protected declare readonly dx: PluginObjectApi;
+  /** A due timer this instance set; dx calls it at least once. */
+  onTimer?(timer: PluginObjectTimer): unknown;
   constructor(_ctx: unknown, _env: unknown) {
     // dx's own PluginObject replaces this one when it loads the code.
     throw new Error(

@@ -81,7 +81,7 @@ export function PluginBundleUpdate({
         />
         <DialogDescription>
           {update.upToDate
-            ? "This plugin already matches its source."
+            ? "This app already matches its source."
             : changed === 0
               ? update.manifest.code === undefined
                 ? "Only details that dx does not import changed."
@@ -294,8 +294,8 @@ export function SettingsOnUpdateNotes({
       {losing.length === 0 ? null : (
         <p className="plugin-bundle-help plugin-bundle-warning" role="note">
           {losing.length === 1
-            ? `After this update, ${losing[0]?.label} has no value: this version can't take the one it has today. Enter one in the plugin's settings once it's updated.`
-            : `After this update, ${losing.length} settings have no value: this version can't take the ones they have today. Enter each in the plugin's settings once it's updated.`}
+            ? `After this update, ${losing[0]?.label} has no value: this version can't take the one it has today. Enter one in the app's settings once it's updated.`
+            : `After this update, ${losing.length} settings have no value: this version can't take the ones they have today. Enter each in the app's settings once it's updated.`}
         </p>
       )}
     </>

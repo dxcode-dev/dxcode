@@ -25,7 +25,7 @@ import type { PluginsTarget } from "./plugins-queries.js";
 function ImportHeader() {
   return (
     <header>
-      <DialogTitle>Import Plugin</DialogTitle>
+      <DialogTitle>Import App</DialogTitle>
       <DialogDescription>
         Add the skills and remote MCP servers of an Agent Plugins or Claude Code
         plugin. They work in dx and Claude Code Threads. Nothing in it runs
@@ -139,7 +139,7 @@ export function ImportPluginForm({
         />
         {conflicts.length === 0 ? null : (
           <div className="plugin-bundle-conflicts" role="alert">
-            <strong>This plugin can't be installed here</strong>
+            <strong>This app can't be installed here</strong>
             <ul>
               {conflicts.map((conflict) => (
                 <li key={conflict}>{conflict}</li>
@@ -209,7 +209,7 @@ export function ImportPluginForm({
         </div>
         {reading === "catalog" ? (
           <p className="plugin-bundle-help" role="status">
-            Reading the plugin…
+            Reading the app…
           </p>
         ) : null}
         {error === undefined ? null : (
@@ -258,7 +258,7 @@ export function ImportPluginForm({
             }}
           />
           <p id={`${id}-url-help`} className="plugin-bundle-help">
-            A public repository, or a plugin folder in one.
+            A public repository, or an app folder in one.
           </p>
         </div>
         <div className="plugin-bundle-or" aria-hidden="true">
@@ -275,14 +275,14 @@ export function ImportPluginForm({
             <strong>
               {reading === "zip" ? "Reading the ZIP…" : "Upload a ZIP file"}
             </strong>
-            <span>The plugin folder, zipped. Up to 16 MB.</span>
+            <span>The app folder, zipped. Up to 16 MB.</span>
           </span>
         </button>
         <input
           ref={fileInput}
           className="skill-file-input"
           type="file"
-          aria-label="Choose plugin ZIP"
+          aria-label="Choose app ZIP"
           accept=".zip,application/zip"
           onChange={(event) => {
             const file = event.currentTarget.files?.[0];
@@ -339,8 +339,8 @@ function ReviewNotes({
       source.type === "github" &&
       source.catalog === undefined ? (
         <p className="plugin-bundle-help">
-          The catalog hasn't proven who publishes this plugin, so it installs as
-          a plain GitHub plugin.
+          The catalog hasn't proven who publishes this app, so it installs as a
+          plain GitHub app.
         </p>
       ) : null}
       {manifest.mcpServers.some((server) => !isStdioMcpServer(server)) ? (
@@ -351,8 +351,8 @@ function ReviewNotes({
       ) : null}
       {manifest.mcpServers.some(isStdioMcpServer) ? (
         <p className="plugin-bundle-help">
-          Local MCP servers run this plugin's command in each Thread's Orb.
-          Install only plugins you trust.
+          Local MCP servers run this app's command in each Thread's Orb. Install
+          only apps you trust.
         </p>
       ) : null}
       <MovingSecretsNote

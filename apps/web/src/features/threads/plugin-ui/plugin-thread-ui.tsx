@@ -124,7 +124,7 @@ function ThreadTypeUnavailable({ title }: { readonly title: string }) {
         <PanelsTopLeft aria-hidden="true" />
         <span>
           {title} view is unavailable here, so this Thread shows its chat. Its
-          plugin may be off, removed, or not trusted for you.
+          app may be off, removed, or not trusted for you.
         </span>
       </p>
     </div>
@@ -323,7 +323,7 @@ function PluginQuickActions({
   };
   return (
     <div className="plugin-ui-row">
-      <ul className="plugin-quick-actions" aria-label="Plugin actions">
+      <ul className="plugin-quick-actions" aria-label="App actions">
         {actions.map((action) => (
           <li key={action.id}>
             <Button

@@ -61,7 +61,7 @@ export function AddServerButton({
           <MenuItem key={runner.pluginId} onClick={() => onRun(runner)}>
             <MenuItemText
               title={`Run on ${runner.name}`}
-              description="A command such as npx or uvx, run by the plugin."
+              description="A command such as npx or uvx, run by the app."
             />
           </MenuItem>
         ))}

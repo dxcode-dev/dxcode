@@ -1,5 +1,10 @@
+import {
+  MAX_INLINE_IMAGE_REQUEST_BYTES,
+  type MessageTooLargeResponse,
+} from "@dx/api";
 import { Effect, Result } from "effect";
 import { Hono } from "hono";
+import { RequestBodyTooLarge, readBoundedJson } from "../http/bounded-body.js";
 import type { AppEnv } from "../http/types.js";
 import {
   recordStartupPhases,
@@ -85,9 +90,27 @@ export const threadSendRoutes = new Hono<AppEnv>().post(
         { status: "error", data: { code, message, requestId } },
         status,
       );
-    const delivered: unknown = await context.req.raw
-      .json()
-      .catch(() => undefined);
+    // Read under the cap while it streams in, never all of it at once.
+    let delivered: unknown;
+    try {
+      delivered = await readBoundedJson(
+        context.req.raw,
+        MAX_INLINE_IMAGE_REQUEST_BYTES,
+      );
+    } catch (error) {
+      if (error instanceof RequestBodyTooLarge)
+        return context.json<MessageTooLargeResponse>(
+          {
+            status: "error",
+            data: {
+              code: "MESSAGE_TOO_LARGE",
+              message: "This message is too large to send.",
+              requestId,
+            },
+          },
+          413,
+        );
+    }
     const kind = field(delivered, "kind");
     const text = field(delivered, "body");
     if (!(kind === "user" && typeof text === "string") && !(kind === "resume"))

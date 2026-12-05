@@ -56,8 +56,8 @@ const pickerModels = ({
       value: entry.mode,
       name: entry.label,
       provider: PLUGIN_AGENTS,
-      providerName: "Plugin agents",
-      route: "Plugin agents",
+      providerName: "App agents",
+      route: "App agents",
       routeMark: PLUGIN_AGENTS,
       description: `${entry.plugin} · ${
         entry.model === undefined

@@ -433,7 +433,7 @@ export function OrbProvidersSettings({
             description={
               policy.pluginOverridesAllowed
                 ? "Members' own provider accounts run their Orbs on this workspace's projects, ahead of the workspace's."
-                : "Off while the workspace policy turns off members' own plugin settings."
+                : "Off while the workspace policy turns off members' own app settings."
             }
             control={
               <MemberPolicyToggle

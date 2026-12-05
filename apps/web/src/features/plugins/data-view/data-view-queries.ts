@@ -214,7 +214,7 @@ const errorDetail = (error: unknown) =>
       ? (error as { data: { message: string } }).data.message
       : error instanceof Error
         ? error.message
-        : "The plugin could not answer.";
+        : "The app could not answer.";
 
 /** A view's `call` action. */
 export const dataViewCallMutationOptions = (address: DataViewAddress) =>

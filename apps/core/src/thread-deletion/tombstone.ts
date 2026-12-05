@@ -228,6 +228,20 @@ export const findOwnedDeletion = async (
     .first<ThreadDeletionRecord>()) ?? undefined;
 
 /**
+ * Whether any Thread row holds `threadId`, live or a tombstone, whoever
+ * owns it. Only for a create that already failed to insert it: the answer
+ * is the same for every holder (`ThreadIdUnavailable`).
+ */
+export const isThreadIdTaken = async (
+  db: D1Database,
+  threadId: string,
+): Promise<boolean> =>
+  (await db
+    .prepare("SELECT 1 AS taken FROM threads WHERE id = ?1")
+    .bind(threadId)
+    .first()) !== null;
+
+/**
  * Whether this ID is a deleted Thread's tombstone. With `ownerUserId`, only
  * that owner's: everyone else is told the Thread does not exist.
  */

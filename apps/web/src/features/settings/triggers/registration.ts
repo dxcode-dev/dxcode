@@ -15,7 +15,7 @@ export const personalPluginTriggersSettingsSection = {
   ...common,
   id: "personal-triggers",
   scope: "personal",
-  description: "Webhook URLs that send deliveries to your plugins' code.",
+  description: "Webhook URLs that send deliveries to your apps' code.",
 } satisfies SettingsSectionRegistration;
 
 export const workspacePluginTriggersSettingsSection = {
@@ -24,5 +24,5 @@ export const workspacePluginTriggersSettingsSection = {
   scope: "workspace",
   adminOnly: true,
   description:
-    "Webhook URLs for the workspace's plugins, which its admins manage.",
+    "Webhook URLs for the workspace's apps, which its admins manage.",
 } satisfies SettingsSectionRegistration;

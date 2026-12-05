@@ -35,8 +35,8 @@ export const pluginOrbText = (
   const effective = data.effective;
   if (effective.kind === "none")
     return scope === "workspace"
-      ? "None chosen: members' plugins that run a program are refused unless they choose their own Orb."
-      : "None chosen: plugins that run a program are refused until you choose an Orb.";
+      ? "None chosen: members' apps that run a program are refused unless they choose their own Orb."
+      : "None chosen: apps that run a program are refused until you choose an Orb.";
   const option = options.find(({ id }) => id === effective.runnerProfileId);
   const size = option?.label ?? effective.runnerProfileId;
   const cost =
@@ -48,12 +48,12 @@ export const pluginOrbText = (
   const payer =
     data.orb === undefined
       ? scope === "workspace"
-        ? " Whoever installs a plugin pays for its Orb's time."
+        ? " Whoever installs an app pays for its Orb's time."
         : ""
       : ` Paid by ${data.orb.payer.name}. This month: ${monthText(data.orb.month)}.`;
   const where =
     data.runnerProfileId !== null || scope === "plugin"
-      ? `Plugins' programs run on ${size}`
+      ? `Apps' programs run on ${size}`
       : effective.source === "workspace"
         ? `Your workspace's choice applies: ${size}`
         : effective.source === "deployment"

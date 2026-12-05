@@ -190,7 +190,7 @@ export const PLUGIN_OPERATIONS = {
     since: 2,
     stability: "experimental",
     summary:
-      "Sets a timer of the install: when `at` passes, dx sends `timer.fired` to the function code, or `POST /timers/<timer>` to its program, at least once. Setting a timer again replaces it. A timer that fails keeps being tried, then is kept as `failed` for `timers.list`, never dropped. Timers survive turning the install off and on; removing it deletes them. How many it may hold, how far ahead, and when a failing one is given up are the deployment's guards (`DX_PLUGIN_GUARDS`).",
+      "Sets a timer of the install, or of one of its objects' instances with `object` and `name`: when `at` passes, dx sends `timer.fired` to the function code, or `POST /timers/<timer>` to its program, or calls the object class's `onTimer`, at least once. Setting a timer again replaces it. A timer that fails keeps being tried, then is kept as `failed` for `timers.list`, never dropped. Timers survive turning the install off and on; removing it deletes them. How many it may hold, how far ahead, and when a failing one is given up are the deployment's guards (`DX_PLUGIN_GUARDS`).",
     form: "derived",
     input: Struct({
       timer: textOfAtMost(
@@ -205,6 +205,18 @@ export const PLUGIN_OPERATIONS = {
         Json,
         `Handed back in \`timer.fired\`, as JSON; at most ${PLUGIN_LIMITS["timers.set"].dataBytes.toLocaleString("en-US")} bytes.`,
       ),
+      object: optional(
+        textOfAtMost(
+          PLUGIN_LIMITS["objects.call"].nameChars,
+          "One of the install's objects, as the manifest names it, such as `Incident`: the timer is that instance's, and fires its class's `onTimer`. Left out, the timer is the install's own (`timer.fired`). Inside an object, dx fills in the object and instance.",
+        ),
+      ),
+      name: optional(
+        textOfAtMost(
+          PLUGIN_LIMITS["objects.call"].instanceChars,
+          "The object's instance, such as `inc_9`; with `object` only. Its first timer creates it.",
+        ).check(Schema.isMinLength(1)),
+      ),
     }),
     output: Struct({
       replaced: described(
@@ -213,7 +225,7 @@ export const PLUGIN_OPERATIONS = {
       ),
     }),
     args: [{ name: "options", as: "fields" }],
-    runtimes: [...IN_DX, "program"],
+    runtimes: [...IN_DX, "program", "object"],
     grant: "timers",
     review: REVIEW.timers,
     refusals: [
@@ -222,6 +234,7 @@ export const PLUGIN_OPERATIONS = {
       "bad_input",
       "too_large",
       "limit_reached",
+      "not_found",
       "rate_limited",
       "unavailable",
       "call_ended",
@@ -241,25 +254,38 @@ export const PLUGIN_OPERATIONS = {
     since: 2,
     stability: "experimental",
     summary:
-      "Cancels a timer of the install, pending or failed. Cancelling one that does not exist does nothing.",
+      "Cancels a timer of the install, or of an object's instance with `object` and `name`, pending or failed. Cancelling one that does not exist does nothing.",
     form: "derived",
     input: Struct({
       timer: textOfAtMost(
         PLUGIN_LIMITS["timers.set"].timerChars,
         "The timer's name.",
       ),
+      object: optional(
+        textOfAtMost(
+          PLUGIN_LIMITS["objects.call"].nameChars,
+          "One of the install's objects, as the manifest names it, such as `Incident`: the timer is that instance's, and fires its class's `onTimer`. Left out, the timer is the install's own (`timer.fired`). Inside an object, dx fills in the object and instance.",
+        ),
+      ),
+      name: optional(
+        textOfAtMost(
+          PLUGIN_LIMITS["objects.call"].instanceChars,
+          "The object's instance, such as `inc_9`; with `object` only. Its first timer creates it.",
+        ).check(Schema.isMinLength(1)),
+      ),
     }),
     output: Struct({
       cancelled: described(Bool, "A timer of this name existed and is gone."),
     }),
     args: [{ name: "options", as: "fields" }],
-    runtimes: [...IN_DX, "program"],
+    runtimes: [...IN_DX, "program", "object"],
     grant: "timers",
     review: REVIEW.timers,
     refusals: [
       "not_granted",
       "wrong_context",
       "bad_input",
+      "not_found",
       "unavailable",
       "call_ended",
     ],
@@ -268,12 +294,24 @@ export const PLUGIN_OPERATIONS = {
     since: 2,
     stability: "experimental",
     summary:
-      "The install's timers, earliest due first: pending ones, and failed ones with their last error, with how many match.",
+      "The install's timers, or an object instance's with `object` and `name`, earliest due first: pending ones, and failed ones with their last error, with how many match.",
     form: "derived",
     input: Struct({
       state: optional(
         Schema.Literals(["pending", "failed"]),
         "Only timers in this state; both when left out.",
+      ),
+      object: optional(
+        textOfAtMost(
+          PLUGIN_LIMITS["objects.call"].nameChars,
+          "One of the install's objects, as the manifest names it, such as `Incident`: the timer is that instance's, and fires its class's `onTimer`. Left out, the timer is the install's own (`timer.fired`). Inside an object, dx fills in the object and instance.",
+        ),
+      ),
+      name: optional(
+        textOfAtMost(
+          PLUGIN_LIMITS["objects.call"].instanceChars,
+          "The object's instance, such as `inc_9`; with `object` only. Its first timer creates it.",
+        ).check(Schema.isMinLength(1)),
       ),
     }),
     output: Struct({
@@ -287,13 +325,14 @@ export const PLUGIN_OPERATIONS = {
       ),
     }),
     args: [{ name: "options", as: "fields", default: {} }],
-    runtimes: [...IN_DX, "program"],
+    runtimes: [...IN_DX, "program", "object"],
     grant: "timers",
     review: REVIEW.timers,
     refusals: [
       "not_granted",
       "wrong_context",
       "bad_input",
+      "not_found",
       "unavailable",
       "call_ended",
     ],

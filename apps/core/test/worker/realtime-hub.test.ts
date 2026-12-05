@@ -29,6 +29,18 @@ const nextMessage = (socket: WebSocket): Promise<Record<string, unknown>> =>
     );
   });
 
+/**
+ * Waits until `ready()` holds, for at most `ms`: a socket hears an event
+ * when the hub sends it, which a loaded runner delays well past a fixed
+ * pause. On the deadline it returns, so the assertion after it names what
+ * was heard.
+ */
+const until = async (ready: () => boolean, ms = 10_000) => {
+  const deadline = Date.now() + ms;
+  while (!ready() && Date.now() < deadline)
+    await new Promise((resolve) => setTimeout(resolve, 10));
+};
+
 const connect = async (
   audience: string,
   participant: UserId,
@@ -367,16 +379,28 @@ describe("RealtimeHub", () => {
         scope: "msg-2",
       }),
     );
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(ownerSeen.filter(({ type }) => type === "presence.typing")).toEqual([
-      {
+    // Sent last, the member's next typing reaches the owner after every
+    // message above was handled: one socket's messages are handled in order,
+    // and the owner hears them in the order the hub sends them.
+    memberSocket.socket.send(
+      JSON.stringify({
+        type: "presence.typing",
+        topic: `thread:${threadId}`,
+        scope: "msg-3",
+      }),
+    );
+    const typing = () =>
+      ownerSeen.filter(({ type }) => type === "presence.typing");
+    await until(() => typing().some(({ scope }) => scope === "msg-3"));
+    expect(typing()).toEqual(
+      ["msg-1", "msg-3"].map((scope) => ({
         type: "presence.typing",
         topic: `thread:${threadId}`,
         userId: member,
         clientId: client(22),
-        scope: "msg-1",
-      },
-    ]);
+        scope,
+      })),
+    );
     expect(memberSeen).toEqual([]);
     expect(
       absentSeen.filter(
@@ -536,7 +560,9 @@ describe("RealtimeHub", () => {
       child,
       "artifacts.invalidated",
     );
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await until(() =>
+      seen.some(({ type }) => type === "artifacts.invalidated"),
+    );
     // Not present on the child, the member hears it through the Space.
     expect(
       seen

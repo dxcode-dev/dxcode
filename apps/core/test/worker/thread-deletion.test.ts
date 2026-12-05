@@ -570,6 +570,55 @@ describe("Thread deletion in workerd with real D1, R2, and Durable Objects", () 
     ).toBe(1);
   });
 
+  it("answers someone else's live Thread's ID as taken, as it does a deleted one", async () => {
+    const outsiderProject = project(
+      "prj_00000000-0000-4000-8000-000000000d03",
+      outsider,
+      "outsider-taken",
+    );
+    await runRepositories(
+      Effect.gen(function* () {
+        yield* (yield* ProjectRepository).insert(outsiderProject);
+      }),
+    );
+    await env.DB.prepare(
+      "UPDATE projects SET runner_profile_id = 'a1.medium' WHERE id = ?",
+    )
+      .bind(outsiderProject.id)
+      .run();
+    const create = (threadId: string) =>
+      send(outsider, "/threads", "POST", {
+        projectId: outsiderProject.id,
+        title: "Taken",
+        threadId,
+        initialMessage: { body: "Start", attachments: [] },
+      });
+
+    // The owner's live Thread: before #3175 a 503, which told it apart
+    // from a deleted one (409).
+    const live = await create(other.id);
+    expect(live.status).toBe(409);
+    const liveBody = await json(live);
+    expect((await remove(parent.id)).status).toBe(200);
+    const deleted = await create(parent.id);
+    expect(deleted.status).toBe(409);
+    const deletedBody = await json(deleted);
+    expect(liveBody.data.code).toBe("THREAD_ID_UNAVAILABLE");
+    expect({ ...liveBody.data, requestId: "" }).toEqual({
+      ...deletedBody.data,
+      requestId: "",
+    });
+    // Neither attempt changed the owner's Threads.
+    expect(
+      await count(
+        "SELECT count(*) AS n FROM threads WHERE id IN (?, ?) AND owner_user_id = ?",
+        other.id,
+        parent.id,
+        owner,
+      ),
+    ).toBe(2);
+  });
+
   it("reports a failed step as pending and finishes it on retry or by cron", async () => {
     await seedThreadData();
     recorder.failing.add("destroySandbox");

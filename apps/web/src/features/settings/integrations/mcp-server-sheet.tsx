@@ -577,7 +577,7 @@ export function McpServerSheet({
           <p className="mcp-sheet-meta">
             <span>
               {pluginRun
-                ? `Runs on ${runner?.name ?? "a plugin"}`
+                ? `Runs on ${runner?.name ?? "an app"}`
                 : server.endpoint}
             </span>
             <span aria-hidden="true">·</span>
@@ -627,7 +627,7 @@ export function McpServerSheet({
         <EditPluginServer
           key={server.id}
           server={server}
-          runner={runner ?? { name: "the plugin", secrets: [] }}
+          runner={runner ?? { name: "the app", secrets: [] }}
           busy={busy}
           run={run}
           onDirtyChange={onDirtyChange}

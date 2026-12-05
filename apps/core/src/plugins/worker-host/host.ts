@@ -444,12 +444,14 @@ const grantedCallInfo = (
       // draft's plugin is refused `wrong_context` when it does.
       events: (dependencies.install.code.events ?? []).length > 0,
       // Its own timers: a personal or workspace install whose manifest
-      // lists `timer.fired`, the only way a due timer is heard; never a
-      // repository's or a draft's, which nobody installed for anyone.
+      // lists `timer.fired`, the only way an install timer is heard, or
+      // declares objects, whose timers fire their class's `onTimer`; never
+      // a repository's or a draft's, which nobody installed for anyone.
       timers:
         dependencies.install.scope !== "repository" &&
         dependencies.install.draft === undefined &&
-        permissions.hooks.includes("timer.fired"),
+        (permissions.hooks.includes("timer.fired") ||
+          (dependencies.install.code.objects ?? []).length > 0),
       // Its own objects: a personal or workspace install that declares any.
       objects:
         dependencies.install.scope !== "repository" &&

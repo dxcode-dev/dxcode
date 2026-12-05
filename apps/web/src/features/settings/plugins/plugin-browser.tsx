@@ -56,12 +56,12 @@ const lines = (content: string) => {
 const readOnlyReason = (bundle: PluginBundleData, canMutate: boolean) =>
   !canMutate
     ? bundle.scope === "workspace"
-      ? "Only workspace admins can change this plugin."
+      ? "Only workspace admins can change this app."
       : undefined
     : bundle.source.type === "github"
-      ? "This plugin comes from GitHub. Change it there, then check for updates."
+      ? "This app comes from GitHub. Change it there, then check for updates."
       : bundle.source.type === "share"
-        ? "This plugin is a copy of a shared plugin. It changes when the person who shared it updates it."
+        ? "This app is a copy of a shared app. It changes when the person who shared it updates it."
         : undefined;
 
 /** The open file: read from dx when a person opens it. */
@@ -414,7 +414,7 @@ export function PluginBrowser({
         ref={zipInput}
         className="skill-file-input"
         type="file"
-        aria-label="Choose the plugin's new ZIP"
+        aria-label="Choose the app's new ZIP"
         accept=".zip,application/zip"
         onChange={(event) => {
           const file = event.currentTarget.files?.[0];
@@ -437,7 +437,7 @@ export function PluginBrowser({
         onOpenChange={(open) => {
           if (!open) setRemoving(undefined);
         }}
-        title={`Remove ${removing?.displayName ?? "this plugin"}?`}
+        title={`Remove ${removing?.displayName ?? "this app"}?`}
         description={
           removing === undefined || removalSummary(removing) === ""
             ? "New Threads stop loading it."

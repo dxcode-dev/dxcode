@@ -181,7 +181,7 @@ function AppTabContent({
       return (
         <EmptyState
           title="This screen needs a newer dx"
-          description="Its plugin shows it once dx runs plugin screens."
+          description="Its app shows it once dx runs app screens."
         />
       );
     case "settings":
@@ -226,7 +226,7 @@ export function AppPage({
           description={
             apps.isError
               ? "Check your connection and try again."
-              : "Its plugin may have been turned off or removed."
+              : "Its app may have been turned off or removed."
           }
           action={<Link to="/launcher">Open Apps</Link>}
         />

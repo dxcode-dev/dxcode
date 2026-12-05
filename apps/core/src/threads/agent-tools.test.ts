@@ -1,3 +1,4 @@
+import type { UserId } from "@dx/domain";
 import { Effect, Layer } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -222,6 +223,7 @@ vi.mock("../settings/routes.js", async () => {
 });
 
 import { Models } from "../models/models.js";
+import { responseAuthorsOf } from "../spaces/agent/response-authors.js";
 import { createThreadTools } from "./agent-tools.js";
 import { Threads } from "./threads.js";
 
@@ -423,12 +425,29 @@ const fakeDb = (
     }),
   }) as unknown as D1Database;
 
-const toolsFor = (db: D1Database, submissionId = "sub_turn_1") =>
+const toolsFor = (
+  db: D1Database,
+  submissionId = "sub_turn_1",
+  /** Whose words the response read, and whether it runs as a Space. */
+  response?: {
+    readonly authors: ReadonlyArray<string | undefined>;
+    readonly byAutomation?: boolean;
+    readonly space?: true;
+  },
+) =>
   Object.fromEntries(
     createThreadTools(
       CALLER,
       () => ({ db, bindings: { DB: db }, models, threads: standInThreads }),
       submissionId,
+      false,
+      response === undefined
+        ? undefined
+        : responseAuthorsOf(
+            response.authors as ReadonlyArray<UserId | undefined>,
+            { byAutomation: response.byAutomation === true },
+          ),
+      response?.space === undefined ? undefined : { space: true },
     ).map((tool) => [
       tool.name,
       tool as unknown as {
@@ -1002,5 +1021,81 @@ describe("Thread tools", () => {
         toolCallId: "f3",
       }),
     ).rejects.toThrow("is not reachable from this shared Thread");
+  });
+
+  /*
+   * Pins and snoozes live on the owner's Thread row: they are the owner's
+   * sidebar, not each member's (#3175). Ways that could break:
+   * - a member's request pins, unpins, snoozes, or wakes the shared Thread
+   *   or another Thread of its family;
+   * - the owner's message joining the member's lifts the limit;
+   * - an automation's or another Thread's words lift it;
+   * - a refused call still renames, recolors, or archives part-way;
+   * - it blocks a member's rename, recolor, or archive (Spaces archive), or
+   *   the owner's own request, or a private Thread.
+   */
+  it("in a shared Thread, pins or snoozes only for the owner's own message", async () => {
+    const MEMBER = "usr_member";
+    const shared = () =>
+      fakeDb(
+        new Map([
+          [CALLER, row(CALLER, { workspace_access: "contribute" })],
+          [OTHER, row(OTHER, { parent_thread_id: CALLER })],
+        ]),
+      );
+    const refused = "only the owner's own message can pin";
+    const tools = (response: Parameters<typeof toolsFor>[2], db = shared()) =>
+      toolsFor(db, "sub_pin", response);
+    for (const response of [
+      { authors: [MEMBER] },
+      { authors: [OWNER, MEMBER] },
+      { authors: [undefined] },
+      { authors: [OWNER], byAutomation: true },
+      { authors: [MEMBER], space: true as const },
+    ])
+      for (const data of [
+        { pinned: true },
+        { thread: OTHER, pinned: false },
+        { snoozed_until: "2026-12-24T09:00:00Z" },
+        { thread: OTHER, snoozed_until: "none" },
+        { thread: OTHER, title: "Renamed", pinned: true, archived: true },
+      ])
+        await expect(
+          tools(response).update_thread?.run({ data, toolCallId: "p" }),
+        ).rejects.toThrow(refused);
+    expect(routes.requests).toEqual([]);
+
+    // A member still renames, recolors, and archives.
+    await tools({ authors: [MEMBER] }).update_thread?.run({
+      data: { thread: OTHER, title: "Renamed", color: "green", archived: true },
+      toolCallId: "p_member",
+    });
+    // The owner's own message pins and snoozes in the shared Thread, and
+    // anyone's in a private one.
+    await tools({ authors: [OWNER] }).update_thread?.run({
+      data: { thread: OTHER, pinned: true, snoozed_until: "none" },
+      toolCallId: "p_owner",
+    });
+    await tools(
+      { authors: [MEMBER] },
+      fakeDb(
+        new Map([
+          [CALLER, row(CALLER)],
+          [OTHER, row(OTHER)],
+        ]),
+      ),
+    ).update_thread?.run({
+      data: { thread: OTHER, pinned: true },
+      toolCallId: "p_private",
+    });
+    expect(
+      routes.requests.map(({ method, path, body }) => [method, path, body]),
+    ).toEqual([
+      ["PATCH", `/v1/threads/${OTHER}`, { title: "Renamed", color: "green" }],
+      ["PATCH", `/v1/threads/${OTHER}/archive`, { archived: true }],
+      ["PATCH", `/v1/threads/${OTHER}/pin`, { pinned: true }],
+      ["PATCH", `/v1/threads/${OTHER}/snooze`, { snoozedUntil: null }],
+      ["PATCH", `/v1/threads/${OTHER}/pin`, { pinned: true }],
+    ]);
   });
 });

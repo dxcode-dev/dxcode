@@ -1017,6 +1017,18 @@ export interface TimersSetInput {
   readonly at: number;
   /** Handed back in `timer.fired`, as JSON; at most 4,096 bytes. */
   readonly data: unknown;
+  /**
+   * One of the install's objects, as the manifest names it, such as
+   * `Incident`: the timer is that instance's, and fires its class's `onTimer`.
+   * Left out, the timer is the install's own (`timer.fired`). Inside an
+   * object, dx fills in the object and instance. At most 64 characters.
+   */
+  readonly object?: string;
+  /**
+   * The object's instance, such as `inc_9`; with `object` only. Its first
+   * timer creates it. At most 128 characters.
+   */
+  readonly name?: string;
 }
 /** What `timers.set` returns. */
 export type TimersSetOutput = {
@@ -1028,6 +1040,18 @@ export type TimersSetOutput = {
 export interface TimersCancelInput {
   /** The timer's name. At most 64 characters. */
   readonly timer: string;
+  /**
+   * One of the install's objects, as the manifest names it, such as
+   * `Incident`: the timer is that instance's, and fires its class's `onTimer`.
+   * Left out, the timer is the install's own (`timer.fired`). Inside an
+   * object, dx fills in the object and instance. At most 64 characters.
+   */
+  readonly object?: string;
+  /**
+   * The object's instance, such as `inc_9`; with `object` only. Its first
+   * timer creates it. At most 128 characters.
+   */
+  readonly name?: string;
 }
 /** What `timers.cancel` returns. */
 export type TimersCancelOutput = {
@@ -1039,6 +1063,18 @@ export type TimersCancelOutput = {
 export interface TimersListInput {
   /** Only timers in this state; both when left out. */
   readonly state?: "pending" | "failed";
+  /**
+   * One of the install's objects, as the manifest names it, such as
+   * `Incident`: the timer is that instance's, and fires its class's `onTimer`.
+   * Left out, the timer is the install's own (`timer.fired`). Inside an
+   * object, dx fills in the object and instance. At most 64 characters.
+   */
+  readonly object?: string;
+  /**
+   * The object's instance, such as `inc_9`; with `object` only. Its first
+   * timer creates it. At most 128 characters.
+   */
+  readonly name?: string;
 }
 /** What `timers.list` returns. */
 export type TimersListOutput = {
@@ -1779,10 +1815,10 @@ export interface PluginOperationTypes {
       | "bad_input"
       | "too_large"
       | "limit_reached"
+      | "not_found"
       | "rate_limited"
       | "unavailable"
-      | "call_ended"
-      | "not_found";
+      | "call_ended";
   };
   readonly "timers.cancel": {
     readonly input: TimersCancelInput;
@@ -1791,9 +1827,9 @@ export interface PluginOperationTypes {
       | "not_granted"
       | "wrong_context"
       | "bad_input"
+      | "not_found"
       | "unavailable"
-      | "call_ended"
-      | "not_found";
+      | "call_ended";
   };
   readonly "timers.list": {
     readonly input: TimersListInput;
@@ -1802,9 +1838,9 @@ export interface PluginOperationTypes {
       | "not_granted"
       | "wrong_context"
       | "bad_input"
+      | "not_found"
       | "unavailable"
-      | "call_ended"
-      | "not_found";
+      | "call_ended";
   };
   readonly "objects.call": {
     readonly input: ObjectsCallInput;
@@ -2680,20 +2716,22 @@ export interface PluginStorage {
 /** `ctx.timers`. */
 export interface PluginTimers {
   /**
-   * `timers.set`: Sets a timer of the install: when `at` passes, dx sends
+   * `timers.set`: Sets a timer of the install, or of one of its objects'
+   * instances with `object` and `name`: when `at` passes, dx sends
    * `timer.fired` to the function code, or `POST /timers/<timer>` to its
-   * program, at least once. Setting a timer again replaces it. A timer that
-   * fails keeps being tried, then is kept as `failed` for `timers.list`, never
-   * dropped. Timers survive turning the install off and on; removing it
-   * deletes them. How many it may hold, how far ahead, and when a failing one
-   * is given up are the deployment's guards (`DX_PLUGIN_GUARDS`).
+   * program, or calls the object class's `onTimer`, at least once. Setting a
+   * timer again replaces it. A timer that fails keeps being tried, then is
+   * kept as `failed` for `timers.list`, never dropped. Timers survive turning
+   * the install off and on; removing it deletes them. How many it may hold,
+   * how far ahead, and when a failing one is given up are the deployment's
+   * guards (`DX_PLUGIN_GUARDS`).
    *
    * Limits: perHour 600, timerChars 64, dataBytes 4,096, maxBackoffMinutes 15,
    * perAlarm 10, parkedCheckMinutes 60, lateSeconds 60.
    * Every install may do this, so the install review does not list it: "Sets
    * its own timers".
    * Refusals: `not_granted`, `wrong_context`, `bad_input`, `too_large`,
-   * `limit_reached`, `rate_limited`, `unavailable`, `call_ended`, `not_found`.
+   * `limit_reached`, `not_found`, `rate_limited`, `unavailable`, `call_ended`.
    */
   set(options: {
     /**
@@ -2708,38 +2746,79 @@ export interface PluginTimers {
     readonly at: number;
     /** Handed back in `timer.fired`, as JSON; at most 4,096 bytes. */
     readonly data: unknown;
+    /**
+     * One of the install's objects, as the manifest names it, such as
+     * `Incident`: the timer is that instance's, and fires its class's
+     * `onTimer`. Left out, the timer is the install's own (`timer.fired`).
+     * Inside an object, dx fills in the object and instance. At most 64
+     * characters.
+     */
+    readonly object?: string;
+    /**
+     * The object's instance, such as `inc_9`; with `object` only. Its first
+     * timer creates it. At most 128 characters.
+     */
+    readonly name?: string;
   }): Promise<{
     /** A timer of this name was pending and is replaced. */
     readonly replaced: boolean;
   }>;
   /**
-   * `timers.cancel`: Cancels a timer of the install, pending or failed.
-   * Cancelling one that does not exist does nothing.
+   * `timers.cancel`: Cancels a timer of the install, or of an object's
+   * instance with `object` and `name`, pending or failed. Cancelling one that
+   * does not exist does nothing.
    * Every install may do this, so the install review does not list it: "Sets
    * its own timers".
-   * Refusals: `not_granted`, `wrong_context`, `bad_input`, `unavailable`,
-   * `call_ended`, `not_found`.
+   * Refusals: `not_granted`, `wrong_context`, `bad_input`, `not_found`,
+   * `unavailable`, `call_ended`.
    */
   cancel(options: {
     /** The timer's name. At most 64 characters. */
     readonly timer: string;
+    /**
+     * One of the install's objects, as the manifest names it, such as
+     * `Incident`: the timer is that instance's, and fires its class's
+     * `onTimer`. Left out, the timer is the install's own (`timer.fired`).
+     * Inside an object, dx fills in the object and instance. At most 64
+     * characters.
+     */
+    readonly object?: string;
+    /**
+     * The object's instance, such as `inc_9`; with `object` only. Its first
+     * timer creates it. At most 128 characters.
+     */
+    readonly name?: string;
   }): Promise<{
     /** A timer of this name existed and is gone. */
     readonly cancelled: boolean;
   }>;
   /**
-   * `timers.list`: The install's timers, earliest due first: pending ones, and
-   * failed ones with their last error, with how many match.
+   * `timers.list`: The install's timers, or an object instance's with `object`
+   * and `name`, earliest due first: pending ones, and failed ones with their
+   * last error, with how many match.
    *
    * Limits: timers 512.
    * Every install may do this, so the install review does not list it: "Sets
    * its own timers".
-   * Refusals: `not_granted`, `wrong_context`, `bad_input`, `unavailable`,
-   * `call_ended`, `not_found`.
+   * Refusals: `not_granted`, `wrong_context`, `bad_input`, `not_found`,
+   * `unavailable`, `call_ended`.
    */
   list(options?: {
     /** Only timers in this state; both when left out. */
     readonly state?: "pending" | "failed";
+    /**
+     * One of the install's objects, as the manifest names it, such as
+     * `Incident`: the timer is that instance's, and fires its class's
+     * `onTimer`. Left out, the timer is the install's own (`timer.fired`).
+     * Inside an object, dx fills in the object and instance. At most 64
+     * characters.
+     */
+    readonly object?: string;
+    /**
+     * The object's instance, such as `inc_9`; with `object` only. Its first
+     * timer creates it. At most 128 characters.
+     */
+    readonly name?: string;
   }): Promise<{
     /** Earliest due first; at most 512. */
     readonly timers: ReadonlyArray<PluginTimer>;

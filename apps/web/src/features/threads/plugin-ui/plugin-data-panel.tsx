@@ -52,7 +52,7 @@ export function PluginPanelBody({
             ? {}
             : {
                 disabledReason:
-                  "People who can only view this Thread cannot use its plugins.",
+                  "People who can only view this Thread cannot use its apps.",
               })}
         />
       </React.Suspense>

@@ -6,10 +6,10 @@ import { PluginsSettings } from "./plugins-settings.js";
 const common = {
   slug: "plugins",
   group: "library",
-  label: "Plugins",
-  title: "Plugins",
+  label: "Apps",
+  title: "Apps",
   description:
-    "Turn plugins on or off, choose provider keys, and import Agent Plugins and Claude Code plugins.",
+    "Turn apps on or off, choose provider keys, and import Agent Plugins and Claude Code plugins.",
   icon: Blocks,
   component: PluginsSettings,
 } as const;

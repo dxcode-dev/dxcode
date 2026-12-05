@@ -142,6 +142,7 @@ export const memoryBucket = () => {
     gate.waiting -= 1;
   };
   let onDelete: ((keys: ReadonlyArray<string>) => void) | undefined;
+  let onPut: ((key: string) => Promise<void> | void) | undefined;
   const bucket = {
     head: async (key: string) => (objects.has(key) ? { key } : null),
     put: async (
@@ -150,6 +151,7 @@ export const memoryBucket = () => {
       options?: { httpMetadata?: { contentType?: string } },
     ) => {
       await pass("put");
+      await onPut?.(key);
       calls.put += 1;
       if (failPutsAfter !== undefined && calls.put > failPutsAfter)
         throw new Error("R2 is unavailable.");
@@ -215,6 +217,10 @@ export const memoryBucket = () => {
     /** The next `count` deletes fail. */
     failNextDeletes: (count: number) => {
       failDeletes = count;
+    },
+    /** Runs before each put takes effect, with its key. */
+    onPut: (hook: ((key: string) => Promise<void> | void) | undefined) => {
+      onPut = hook;
     },
     /** Runs before each delete call takes effect, with its keys. */
     onDelete: (hook: ((keys: ReadonlyArray<string>) => void) | undefined) => {

@@ -101,8 +101,8 @@ export function PluginCatalogTab({
     <div className="plugin-catalog-tab">
       {total > 8 ? (
         <Input
-          aria-label="Search catalog plugins"
-          placeholder="Search plugins"
+          aria-label="Search catalog apps"
+          placeholder="Search apps"
           value={search}
           spellCheck={false}
           autoComplete="off"
@@ -113,7 +113,7 @@ export function PluginCatalogTab({
         <p className="plugin-bundle-help">Loading catalogs…</p>
       ) : items.length === 0 ? (
         <p className="plugin-bundle-help">
-          No catalogs yet. Add one to browse its plugins.
+          No catalogs yet. Add one to browse its apps.
         </p>
       ) : (
         <div className="plugin-bundle-items plugin-catalog-list">
@@ -215,9 +215,7 @@ export function PluginCatalogTab({
                   {entries.length === 0 ? (
                     <li>
                       <EmptyState
-                        title={
-                          query === "" ? "No plugins listed." : "No matches."
-                        }
+                        title={query === "" ? "No apps listed." : "No matches."}
                       />
                     </li>
                   ) : null}
@@ -277,7 +275,7 @@ export function PluginCatalogTab({
           if (!open) setRemoving(undefined);
         }}
         title={`Remove ${removing?.name ?? "catalog"}?`}
-        description="Plugins you installed from it stay installed."
+        description="Apps you installed from it stay installed."
         confirmLabel="Remove"
         destructive
         pending={removing !== undefined && working === removing.id}

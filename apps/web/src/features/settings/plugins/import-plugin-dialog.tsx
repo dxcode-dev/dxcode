@@ -88,13 +88,13 @@ function SharedPluginReview({
   return (
     <div className="plugin-bundle-form">
       <header>
-        <DialogTitle>Shared plugin</DialogTitle>
+        <DialogTitle>Shared app</DialogTitle>
         <DialogDescription>
           {shared.isError
             ? isBrokenShareLink(shared.error)
               ? "This share link doesn't work. Its owner may have stopped sharing it."
               : errorMessage(shared.error)
-            : "Reading the shared plugin…"}
+            : "Reading the shared app…"}
         </DialogDescription>
       </header>
       <footer className="plugin-bundle-actions">

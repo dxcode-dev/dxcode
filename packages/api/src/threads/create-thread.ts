@@ -22,10 +22,27 @@ import { ThreadIdUnavailableResponseSchema } from "./delete-thread.js";
 import { ThreadDetailDataSchema } from "./thread-data.js";
 
 // Mirrors Flue's public DeliveredAttachment contract. Flue applies this
-// per-image base64 limit on every delivery surface. dx also limits a message
-// to ten images, without a combined-size, text, or request-size cap.
+// per-image base64 limit on every delivery surface.
 export const FLUE_MAX_IMAGE_DATA_LENGTH = 14 * 1024 * 1024;
 export const MAX_IMAGES_PER_MESSAGE = 10;
+/**
+ * The most a request carrying inline images may send, in bytes: Thread
+ * creation (`POST /v1/threads`), a send (`POST /v1/agents/dx/:threadId`),
+ * and every other message to the agent's route. Core buffers and decodes the
+ * whole body in one isolate, so this stays well under its memory: one image
+ * at Flue's per-image limit and its text fit; ten such images do not. A
+ * larger body is refused before it is parsed, with 413
+ * `INITIAL_MESSAGE_TOO_LARGE` at creation and 413 `MESSAGE_TOO_LARGE`
+ * otherwise. Larger images go through `/v1/attachments`, named by ID.
+ */
+export const MAX_INLINE_IMAGE_REQUEST_BYTES = 24 * 1024 * 1024;
+
+/** A send or agent-route message over `MAX_INLINE_IMAGE_REQUEST_BYTES`, with 413. */
+export const MessageTooLargeResponseSchema = errorResponse(
+  "MESSAGE_TOO_LARGE",
+  "This message is too large to send.",
+);
+export type MessageTooLargeResponse = typeof MessageTooLargeResponseSchema.Type;
 
 const base64Character = (code: number) =>
   (code >= 65 && code <= 90) ||
@@ -72,10 +89,17 @@ const InitialThreadImageSchema = Schema.Struct({
   filename: Schema.optional(Schema.String),
 });
 
+/** Up to ten images, each within Flue's limit, all within the request cap. */
 export const InitialThreadMessageSchema = Schema.Struct({
   body: Schema.String,
   attachments: Schema.Array(InitialThreadImageSchema).check(
     Schema.isMaxLength(MAX_IMAGES_PER_MESSAGE),
+    Schema.makeFilter((images) =>
+      images.reduce((total, image) => total + image.data.length, 0) <=
+      MAX_INLINE_IMAGE_REQUEST_BYTES
+        ? undefined
+        : "Inline images together must fit the request cap (MAX_INLINE_IMAGE_REQUEST_BYTES); send larger ones through /v1/attachments.",
+    ),
   ),
 }).check(
   Schema.makeFilter((message) => {

@@ -27,6 +27,13 @@ const objectOf = (bindings: TimerBindings, install: PluginInstallRecord) => {
       "wrong_context",
       "Only an installed plugin has timers: a repository's or a draft's plugin is installed for no workspace or person.",
     );
+  // The grant also comes from declaring objects, whose timers fire their
+  // class's onTimer; an install timer needs `timer.fired` to be heard.
+  if (!install.code.permissions.hooks.includes("timer.fired"))
+    throw refused(
+      "not_granted",
+      `${install.name} lists no timer.fired in permissions.hooks, so nothing would hear an install timer; set a timer on one of its objects with object and name instead.`,
+    );
   const namespace = durableNamespace(bindings);
   if (namespace === undefined)
     throw refused(
@@ -58,18 +65,15 @@ export const objectRowStatement = (
     )
     .bind(installId, new Date(now).toISOString());
 
-export const setInstallTimer = async (
-  bindings: TimerBindings,
-  db: D1Database,
-  install: PluginInstallRecord,
-  input: {
-    readonly timer: string;
-    readonly at: number;
-    readonly data: unknown;
-  },
-  now = Date.now(),
-): Promise<{ readonly replaced: boolean }> => {
-  const object = objectOf(bindings, install);
+/**
+ * A timer's `at` and `data`, checked as every timer's are, an install's or
+ * an object instance's (plugins/objects/timers-client.ts): its JSON data.
+ */
+export const checkedTimer = (
+  bindings: Pick<Bindings, "DX_PLUGIN_GUARDS">,
+  input: { readonly at: number; readonly data: unknown },
+  now: number,
+) => {
   if (!Number.isFinite(input.at))
     throw refused(
       "bad_input",
@@ -95,6 +99,22 @@ export const setInstallTimer = async (
           `A timer's data is at most ${most} bytes of JSON; keep more in storage and name it in data.`,
       ),
     );
+  return dataJson;
+};
+
+export const setInstallTimer = async (
+  bindings: TimerBindings,
+  db: D1Database,
+  install: PluginInstallRecord,
+  input: {
+    readonly timer: string;
+    readonly at: number;
+    readonly data: unknown;
+  },
+  now = Date.now(),
+): Promise<{ readonly replaced: boolean }> => {
+  const object = objectOf(bindings, install);
+  const dataJson = checkedTimer(bindings, input, now);
   // The object is recorded before it holds a timer, so removing the install
   // always finds and empties it.
   await objectRowStatement(db, install.pluginId, now).run();

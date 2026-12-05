@@ -179,6 +179,20 @@ export type Binding<Name extends PluginOperationName> = (
 
 const text = (value: unknown, fallback?: string) =>
   value === undefined && fallback !== undefined ? fallback : String(value);
+/**
+ * A timer's instance: `object` and `name` together, or neither for the
+ * install's own timer. A `name` without `object` is refused rather than
+ * taken as the install's timer.
+ */
+const instanceOf = (object: unknown, name: unknown) => {
+  if (object === undefined && name !== undefined)
+    throw refused(
+      "bad_input",
+      "A timer names its object's instance with object and name together; name alone names nothing.",
+    );
+  return object;
+};
+
 const record = (value: unknown) =>
   (value ?? {}) as Readonly<Record<string, unknown>>;
 
@@ -317,25 +331,56 @@ const BINDINGS: { readonly [Name in PluginOperationName]: Binding<Name> } = {
     storage(call, (plugins, owner) => plugins.delete(owner, text(key))),
   "storage.list": (call, { prefix }) =>
     storage(call, (plugins, owner) => plugins.list(owner, text(prefix, ""))),
-  "timers.set": async (call, { timer, at, data }) =>
-    (await import("../timers/client.js")).setInstallTimer(
-      call.bindings,
-      call.db,
-      call.install,
-      { timer: text(timer), at: Number(at), data },
-    ),
-  "timers.cancel": async (call, { timer }) =>
-    (await import("../timers/client.js")).cancelInstallTimer(
-      call.bindings,
-      call.install,
-      text(timer),
-    ),
-  "timers.list": async (call, { state }) =>
-    (await import("../timers/client.js")).listInstallTimers(
-      call.bindings,
-      call.install,
-      state === "pending" || state === "failed" ? state : undefined,
-    ),
+  // With `object`, an object instance's timers (plugins/objects/client.ts);
+  // without, the install's own (plugins/timers/client.ts).
+  "timers.set": async (call, { timer, at, data, object, name }) =>
+    instanceOf(object, name) === undefined
+      ? (await import("../timers/client.js")).setInstallTimer(
+          call.bindings,
+          call.db,
+          call.install,
+          { timer: text(timer), at: Number(at), data },
+        )
+      : (await import("../objects/client.js")).setObjectTimer(
+          call.bindings,
+          call.db,
+          call.install,
+          {
+            object: text(object),
+            name: text(name, ""),
+            timer: text(timer),
+            at: Number(at),
+            data,
+          },
+        ),
+  "timers.cancel": async (call, { timer, object, name }) =>
+    instanceOf(object, name) === undefined
+      ? (await import("../timers/client.js")).cancelInstallTimer(
+          call.bindings,
+          call.install,
+          text(timer),
+        )
+      : (await import("../objects/client.js")).cancelObjectTimer(
+          call.bindings,
+          call.db,
+          call.install,
+          { object: text(object), name: text(name, ""), timer: text(timer) },
+        ),
+  "timers.list": async (call, { state, object, name }) => {
+    const only = state === "pending" || state === "failed" ? state : undefined;
+    return instanceOf(object, name) === undefined
+      ? (await import("../timers/client.js")).listInstallTimers(
+          call.bindings,
+          call.install,
+          only,
+        )
+      : (await import("../objects/client.js")).listObjectTimers(
+          call.bindings,
+          call.db,
+          call.install,
+          { object: text(object), name: text(name, ""), state: only },
+        );
+  },
   "objects.call": async (call, { object, name, method, args }) =>
     (await import("../objects/client.js")).callObject(
       call.bindings,
@@ -735,8 +780,12 @@ export const programGrants = (
     identity: installed,
     events: (install.code.events ?? []).length > 0,
     // `POST /timers/<timer>` reaches it only when its manifest lists
-    // `timer.fired`, as for function code.
-    timers: installed && install.code.permissions.hooks.includes("timer.fired"),
+    // `timer.fired`, as for function code; an object's timers fire its
+    // class's `onTimer` (the bindings below tell them apart).
+    timers:
+      installed &&
+      (install.code.permissions.hooks.includes("timer.fired") ||
+        (install.code.objects ?? []).length > 0),
     // Its own objects: an install that declares any. Whether the deployment
     // runs them is the binding's to say (plugins/objects/capability.ts).
     objects: installed && (install.code.objects ?? []).length > 0,

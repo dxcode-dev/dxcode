@@ -98,7 +98,7 @@ import {
 import { WorkspaceRepositoryD1 } from "../settings/workspace/repository-d1.js";
 import { WorkspacePolicyService } from "../settings/workspace-policy/service.js";
 import type { SourceControlShape } from "../source-control/source-control.js";
-import { isDeletedThread } from "../thread-deletion/tombstone.js";
+import { isThreadIdTaken } from "../thread-deletion/tombstone.js";
 import { canUseSharedThreads } from "../thread-sharing/access.js";
 import {
   announceInitialMentions,
@@ -135,7 +135,10 @@ export class ThreadInitialAdmissionUnavailable extends Schema.TaggedError<Thread
   {},
 ) {}
 
-/** A create named the ID of a deleted Thread, whose tombstone keeps it. */
+/**
+ * A create named an ID it cannot have: a deleted Thread's, whose tombstone
+ * keeps it, or another person's Thread.
+ */
 export class ThreadIdUnavailable extends Schema.TaggedError<ThreadIdUnavailable>()(
   "ThreadIdUnavailable",
   {},
@@ -1300,16 +1303,19 @@ const startThread = async (
                     : // A concurrent request created this row; its own
                       // title job owns the title.
                       service.get(principal, requestedThreadId).pipe(
-                        // Or the ID is a deleted Thread's tombstone,
-                        // which keeps it forever.
+                        // Or the ID is taken by a Thread that is not this
+                        // person's: someone else's, live or deleted, or a
+                        // tombstone of theirs, which keeps it forever. Each
+                        // answers alike, so the answer never tells whose
+                        // Thread it is or whether it was deleted.
                         Effect.catchTag("ThreadNotFound", () =>
                           Effect.promise(() =>
-                            isDeletedThread(db, requestedThreadId),
+                            isThreadIdTaken(db, requestedThreadId),
                           ).pipe(
-                            Effect.flatMap((deleted) =>
+                            Effect.flatMap((taken) =>
                               Effect.fail<
                                 ThreadIdUnavailable | PersistenceUnavailable
-                              >(deleted ? new ThreadIdUnavailable() : failure),
+                              >(taken ? new ThreadIdUnavailable() : failure),
                             ),
                           ),
                         ),

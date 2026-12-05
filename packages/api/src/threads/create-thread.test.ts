@@ -4,6 +4,8 @@ import {
   CreateThreadRequestSchema,
   FLUE_MAX_IMAGE_DATA_LENGTH,
   InitialThreadMessageSchema,
+  MAX_IMAGES_PER_MESSAGE,
+  MAX_INLINE_IMAGE_REQUEST_BYTES,
 } from "./create-thread.js";
 
 const projectId = "prj_00000000-0000-4000-8000-000000000072";
@@ -43,6 +45,34 @@ describe("Create Thread contract", () => {
         ],
       }),
     ).toThrow();
+  });
+
+  it("admits inline images only as far as the request cap, which one full-size image fits under", () => {
+    const image = (length: number) => ({
+      type: "image",
+      data: "A".repeat(length),
+      mimeType: "image/png",
+    });
+    const decode = (attachments: ReadonlyArray<unknown>) =>
+      Schema.decodeUnknownSync(InitialThreadMessageSchema)({
+        body: "Prompt",
+        attachments,
+      });
+    // The numbers agree: one image at Flue's limit fits; ten do not.
+    expect(FLUE_MAX_IMAGE_DATA_LENGTH).toBeLessThan(
+      MAX_INLINE_IMAGE_REQUEST_BYTES,
+    );
+    expect(MAX_IMAGES_PER_MESSAGE * FLUE_MAX_IMAGE_DATA_LENGTH).toBeGreaterThan(
+      MAX_INLINE_IMAGE_REQUEST_BYTES,
+    );
+    const half = MAX_INLINE_IMAGE_REQUEST_BYTES / 2;
+    expect(
+      decode([image(FLUE_MAX_IMAGE_DATA_LENGTH)]).attachments,
+    ).toHaveLength(1);
+    expect(decode([image(half), image(half)]).attachments).toHaveLength(2);
+    expect(() => decode([image(half), image(half), image(4)])).toThrow(
+      /request cap/,
+    );
   });
 
   it("requires a stable Thread identifier for an initial prompt", () => {

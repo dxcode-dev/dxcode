@@ -131,7 +131,7 @@ export function PluginPostMessage({
   readonly text: string;
   readonly sentAt?: string;
 }) {
-  const kind = note ? "Note" : "Plugin";
+  const kind = note ? "Note" : "App";
   return (
     <div className="plugin-post-message">
       <div

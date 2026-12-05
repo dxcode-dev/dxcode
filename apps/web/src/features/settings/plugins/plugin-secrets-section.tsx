@@ -101,7 +101,7 @@ export function PluginSecretsView({
   return (
     <PackageBrowserSection title="Secrets">
       <p className="plugin-bundle-help">
-        The plugin keeps these itself. No Thread&apos;s commands receive them.
+        The app keeps these itself. No Thread&apos;s commands receive them.
       </p>
       {secrets.map((secret) => (
         <PluginSecretRow
@@ -141,10 +141,10 @@ function PluginSecretRow({
     ? "No longer used by this version. Clear it."
     : secret.set
       ? secret.from === "install"
-        ? "Set by the plugin"
+        ? "Set by the app"
         : "Set"
       : secret.from === "install"
-        ? "The plugin has not set it yet"
+        ? "The app has not set it yet"
         : "Not set";
   return (
     <>

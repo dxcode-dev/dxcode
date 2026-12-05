@@ -8,6 +8,7 @@
     // Plugin objects run here before they are turned on for everyone
     // (plugins/objects/capability.ts).
     "DX_PLUGIN_OBJECTS": "preview",
+    "DX_DEPLOYMENT_TARGET": "branch",
     "DX_SESSION_SOCKET_CHECK_MS": "5000",
     "DX_CONFIG_ENCRYPTION_KEYS": "{\"activeVersion\":1,\"keys\":{\"1\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"}}",
     // The Bitbucket token coordinator reads its consumer from its own

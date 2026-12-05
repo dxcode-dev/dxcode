@@ -173,6 +173,54 @@ const reloaded = async (db: D1Database, install: PluginInstallRecord) => {
       };
 };
 
+/**
+ * Records a new instance, before its host is entered: refused for a
+ * `thread` object named for a Thread the install does not run in, and when
+ * the install holds the most instances. The host mounts no facet without a
+ * row the sweep can destroy.
+ */
+const admitInstance = async (
+  db: D1Database,
+  install: PluginInstallRecord,
+  declared: { readonly access: "thread" | "install" | "server" },
+  input: { readonly object: string; readonly name: string },
+  activation: number,
+  most: ReturnType<typeof guard>,
+) => {
+  if (
+    declared.access === "thread" &&
+    !(await installRunsInThread(db, install.pluginId, input.name))
+  )
+    throw refused(
+      "thread_not_found",
+      `${input.name} is not a Thread this install runs in, so ${install.name} keeps no ${input.object} named for it.`,
+    );
+  const created = await recordInstance(
+    db,
+    install,
+    input,
+    declared.access === "thread" ? input.name : null,
+    activation,
+    most,
+  );
+  if (created) {
+    await auditObject(db, install, {
+      action: "create",
+      object: input.object,
+      name: input.name,
+      outcome: "success",
+      detail: { activation },
+    });
+    return;
+  }
+  // Not written: another call wrote it first, the install was removed, or
+  // the install holds the most instances.
+  const again = await objectState(db, install, input.object, input.name);
+  if (again === undefined)
+    throw refused("unavailable", `${install.name} was removed.`);
+  if (again.known !== 1) throw limitReached(most);
+};
+
 export const callObject = async (
   bindings: ObjectBindings,
   db: D1Database,
@@ -209,46 +257,15 @@ export const callObject = async (
       throw refused("unavailable", `${install.name} was removed.`);
     const stale = state.integrity !== current.integrity;
     if (!stale) {
-      if (state.known !== 1) {
-        if (
-          declared.access === "thread" &&
-          !(await installRunsInThread(db, current.pluginId, input.name))
-        )
-          throw refused(
-            "thread_not_found",
-            `${input.name} is not a Thread this install runs in, so ${install.name} keeps no ${input.object} named for it.`,
-          );
-        const created = await recordInstance(
+      if (state.known !== 1)
+        await admitInstance(
           db,
           current,
+          declared,
           input,
-          declared.access === "thread" ? input.name : null,
           state.activation,
           most,
         );
-        if (created)
-          await auditObject(db, current, {
-            action: "create",
-            object: input.object,
-            name: input.name,
-            outcome: "success",
-            detail: { activation: state.activation },
-          });
-        else {
-          // Not written: another call wrote it first, the install was
-          // removed, or the install holds the most instances. The host
-          // mounts no facet without a row the sweep can destroy.
-          const again = await objectState(
-            db,
-            current,
-            input.object,
-            input.name,
-          );
-          if (again === undefined)
-            throw refused("unavailable", `${install.name} was removed.`);
-          if (again.known !== 1) throw limitReached(most);
-        }
-      }
       const answer: ObjectAnswer = await hostOf(
         bindings,
         current,
@@ -369,4 +386,115 @@ export const deleteObject = async (
       detail: { reason: "objects.delete" },
     });
   return { deleted: meta.changes > 0 };
+};
+
+// ─── An object instance's timers ───────────────────────────────────────────
+
+/** The instance a timer belongs to: `object` and `name` go together. */
+const timerInstance = (
+  bindings: ObjectBindings,
+  install: PluginInstallRecord,
+  input: { readonly object: string; readonly name: string },
+) => {
+  if (input.name === "")
+    throw refused(
+      "bad_input",
+      "A timer of an object names its instance: object and name go together.",
+    );
+  return declaredObject(bindings, install, input.object);
+};
+
+/**
+ * `timers.set` with `object` and `name` (wiki/plugin-objects-design.md,
+ * "Timers"): the instance's host keeps the timer and fires its class's
+ * `onTimer`. The instance's first timer creates it, as a first call does.
+ */
+export const setObjectTimer = async (
+  bindings: ObjectBindings,
+  db: D1Database,
+  install: PluginInstallRecord,
+  input: {
+    readonly object: string;
+    readonly name: string;
+    readonly timer: string;
+    readonly at: number;
+    readonly data: unknown;
+  },
+  now = Date.now(),
+): Promise<{ readonly replaced: boolean }> => {
+  const declared = timerInstance(bindings, install, input);
+  const { checkedTimer } = await import("../timers/client.js");
+  const dataJson = checkedTimer(bindings, input, now);
+  const state = await objectState(db, install, input.object, input.name);
+  if (state === undefined)
+    throw refused("unavailable", `${install.name} was removed.`);
+  if (state.known !== 1)
+    await admitInstance(
+      db,
+      install,
+      declared,
+      input,
+      state.activation,
+      guard(bindings, "objects.instancesPerInstall"),
+    );
+  const result = await hostOf(
+    bindings,
+    install,
+    input.object,
+    input.name,
+  ).setTimer(
+    { installId: install.pluginId, object: input.object, name: input.name },
+    { timer: input.timer, at: input.at, dataJson },
+    {
+      perInstall: guard(bindings, "timers.perObject"),
+      failedKept: guard(bindings, "timers.failedKept"),
+    },
+  );
+  if (result.ok) return { replaced: result.replaced };
+  const limit = guard(bindings, result.guard);
+  throw refused(
+    limitRefusal("limit_reached", limit, (most) =>
+      result.guard === "timers.failedKept"
+        ? `${input.object} "${input.name}" keeps ${most} failed timers, the most it may; read them with timers.list and cancel the ones it has handled before setting a new one ${guardHint(result.guard)}`
+        : `${input.object} "${input.name}" holds ${most} pending timers, the most it may ${guardHint(result.guard)}`,
+    ),
+  );
+};
+
+/** `timers.cancel` with `object` and `name`; an instance never created has none. */
+export const cancelObjectTimer = async (
+  bindings: ObjectBindings,
+  db: D1Database,
+  install: PluginInstallRecord,
+  input: {
+    readonly object: string;
+    readonly name: string;
+    readonly timer: string;
+  },
+): Promise<{ readonly cancelled: boolean }> => {
+  timerInstance(bindings, install, input);
+  const state = await objectState(db, install, input.object, input.name);
+  if (state?.known !== 1) return { cancelled: false };
+  return hostOf(bindings, install, input.object, input.name).cancelTimer(
+    input.timer,
+  );
+};
+
+/** `timers.list` with `object` and `name`; an instance never created has none. */
+export const listObjectTimers = async (
+  bindings: ObjectBindings,
+  db: D1Database,
+  install: PluginInstallRecord,
+  input: {
+    readonly object: string;
+    readonly name: string;
+    readonly state: "pending" | "failed" | undefined;
+  },
+) => {
+  timerInstance(bindings, install, input);
+  const state = await objectState(db, install, input.object, input.name);
+  if (state?.known !== 1) return { timers: [], total: 0 };
+  return hostOf(bindings, install, input.object, input.name).listTimers(
+    input.state,
+  );
 };

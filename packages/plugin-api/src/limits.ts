@@ -280,6 +280,11 @@ const GUARDS = {
     protects:
       "The work one alarm of the install's Durable Object does, on one thread.",
   },
+  "timers.perObject": {
+    default: 64,
+    protects:
+      "The work one alarm of an object instance's host does, on one thread.",
+  },
   "timers.failedKept": {
     default: 64,
     protects:

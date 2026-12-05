@@ -1,7 +1,15 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { PluginTarget } from "@dx/domain";
 import { configure, reset } from "@logtape/logtape";
-import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import {
   memoryBucket,
   migratedTemplate,
@@ -15,6 +23,7 @@ import {
   pluginWebPrefix,
   sweepInstallWebFiles,
   WEB_LEASE_HELD,
+  WEB_LEASE_LOST,
 } from "./web-files.js";
 import { buildZip } from "./zip-fixture.js";
 
@@ -402,6 +411,186 @@ describe("the lease before the first write", { timeout: 60_000 }, () => {
     ).rejects.toMatchObject({ reason: WEB_LEASE_HELD });
     expect(skills()).toEqual([{ name: "notes" }]);
     expect(activeVersion(sqlite, id)).toBe(before);
+  });
+});
+
+describe("an update that writes for longer than its lease", {
+  timeout: 60_000,
+}, () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /**
+   * Twenty files: three batches of eight writes. Each batch starts 6
+   * minutes after the last: past the 5 between renewals, inside the
+   * 10-minute lease, so only a renewed lease outlasts the update.
+   */
+  const slowVersion = () =>
+    screenPackage(
+      [
+        oncall,
+        ...Array.from({ length: 20 }, (_, index) => file(`s${index}.css`)),
+      ],
+      { version: "1.6.0" },
+    );
+  const STEP = 6 * 60_000;
+
+  /** Fails the lease renewal's D1 write while `failing()` says so. */
+  const failingRenewals = (db: D1Database, failing: () => boolean) =>
+    new Proxy(db, {
+      get(target, property, receiver) {
+        if (property !== "prepare")
+          return Reflect.get(target, property, receiver);
+        return (sql: string) => {
+          const statement = target.prepare(sql);
+          if (
+            !/SET web_lease_until = \?3\s+WHERE id = \?1 AND web_lease_token = \?2/.test(
+              sql,
+            )
+          )
+            return statement;
+          return {
+            ...statement,
+            bind: (...values: Array<unknown>) => {
+              const bound = statement.bind(...values);
+              return {
+                ...bound,
+                run: async () => {
+                  if (failing()) throw new Error("D1_ERROR: network lost");
+                  return bound.run();
+                },
+              };
+            },
+          };
+        };
+      },
+    }) as D1Database;
+
+  it("renews its lease while it writes, so a sweep cannot take it and the switch commits", async () => {
+    const { sqlite, db, r2, plugins } = setup();
+    const { id } = await plugins.install(
+      ACME,
+      await screenPackage([oncall]),
+      "usr_ada",
+    );
+    const bytes = await slowVersion();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const sweeps: Array<string | undefined> = [];
+    let puts = 0;
+    r2.onPut(async () => {
+      puts += 1;
+      // Each batch starts a step later, and a sweep then tries the lease.
+      if (puts % 8 === 1) {
+        vi.setSystemTime(Date.now() + STEP);
+        sweeps.push(await claimWebLease(db, id, "sweep"));
+      }
+    });
+    await plugins.update(ACME, id, bytes, "usr_ada");
+    r2.onPut(undefined);
+    expect(sweeps).toHaveLength(3);
+    expect(sweeps.every((token) => token === undefined)).toBe(true);
+    expect(activeVersion(sqlite, id)).toMatch(/^1\.6\.0\+/);
+    expect(r2.keys(pluginWebPrefix(id))).toEqual(activeKeys(sqlite, id));
+  });
+
+  it("stops writing when its lease was taken meanwhile, and never switches", async () => {
+    const { sqlite, r2, plugins } = setup();
+    const { id } = await plugins.install(
+      ACME,
+      await screenPackage([oncall]),
+      "usr_ada",
+    );
+    const before = activeVersion(sqlite, id);
+    const bytes = await slowVersion();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    let puts = 0;
+    r2.onPut(() => {
+      puts += 1;
+      if (puts === 1) {
+        // Another holder took the lease (it ran out while this Worker
+        // seemed dead), and time moves on.
+        sqlite
+          .prepare(
+            "UPDATE trusted_plugin SET web_lease_token = 'update_other' WHERE id = ?",
+          )
+          .run(id);
+        vi.setSystemTime(Date.now() + STEP);
+      }
+    });
+    await expect(
+      plugins.update(ACME, id, bytes, "usr_ada"),
+    ).rejects.toMatchObject({
+      _tag: "PluginBundleRejected",
+      reason: WEB_LEASE_LOST,
+    });
+    r2.onPut(undefined);
+    // It stopped at the renewal after its first batch.
+    expect(puts).toBe(8);
+    expect(activeVersion(sqlite, id)).toBe(before);
+    // The active version keeps every file; the taker keeps its lease.
+    for (const key of activeKeys(sqlite, id))
+      expect(r2.objects.has(key), key).toBe(true);
+    expect(
+      sqlite
+        .prepare("SELECT web_lease_token FROM trusted_plugin WHERE id = ?")
+        .get(id),
+    ).toEqual({ web_lease_token: "update_other" });
+  });
+
+  it("keeps writing through a D1 error while its lease has time left, and switches", async () => {
+    const { sqlite, db, r2 } = setup();
+    const { id } = await pluginService(db, r2.bucket).install(
+      ACME,
+      await screenPackage([oncall]),
+      "usr_ada",
+    );
+    const bytes = await slowVersion();
+    let renewals = 0;
+    // The first renewal (6 minutes in) fails; the lease has 4 left.
+    const flaky = failingRenewals(db, () => {
+      renewals += 1;
+      return renewals === 1;
+    });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    let puts = 0;
+    r2.onPut(() => {
+      puts += 1;
+      if (puts % 8 === 1) vi.setSystemTime(Date.now() + STEP);
+    });
+    await pluginService(flaky, r2.bucket).update(ACME, id, bytes, "usr_ada");
+    r2.onPut(undefined);
+    expect(renewals).toBe(2);
+    expect(puts).toBe(20);
+    expect(activeVersion(sqlite, id)).toMatch(/^1\.6\.0\+/);
+    expect(r2.keys(pluginWebPrefix(id))).toEqual(activeKeys(sqlite, id));
+  });
+
+  it("stops once its lease ran out while every renewal failed, and never switches", async () => {
+    const { sqlite, db, r2 } = setup();
+    const { id } = await pluginService(db, r2.bucket).install(
+      ACME,
+      await screenPackage([oncall]),
+      "usr_ada",
+    );
+    const before = activeVersion(sqlite, id);
+    const bytes = await slowVersion();
+    const down = failingRenewals(db, () => true);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    let puts = 0;
+    r2.onPut(() => {
+      puts += 1;
+      if (puts % 8 === 1) vi.setSystemTime(Date.now() + STEP);
+    });
+    await expect(
+      pluginService(down, r2.bucket).update(ACME, id, bytes, "usr_ada"),
+    ).rejects.toMatchObject({ reason: WEB_LEASE_LOST });
+    r2.onPut(undefined);
+    // 6 minutes: renewal fails, 4 left, it writes on; 12 minutes: run out.
+    expect(puts).toBe(16);
+    expect(activeVersion(sqlite, id)).toBe(before);
+    for (const key of activeKeys(sqlite, id))
+      expect(r2.objects.has(key), key).toBe(true);
   });
 });
 

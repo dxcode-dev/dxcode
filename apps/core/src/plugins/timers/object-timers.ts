@@ -48,7 +48,10 @@ export type TimerSetResult =
   | { readonly ok: true; readonly replaced: boolean }
   | {
       readonly ok: false;
-      readonly guard: "timers.perInstall" | "timers.failedKept";
+      readonly guard:
+        | "timers.perInstall"
+        | "timers.perObject"
+        | "timers.failedKept";
     };
 
 /** What `timers.list` answers: the first timers, earliest due first, and how many match. */
@@ -121,6 +124,35 @@ export interface TimerDependencies {
     install: ServiceInstall,
     fired: TimerFired,
   ) => Promise<string | undefined>;
+  /**
+   * Whose timers these are: an install's own, in its `PluginDurableHostObject`
+   * (the default), or one object instance's, in its `PluginObjectHost`
+   * (plugins/objects/timers.ts), which says whether the running install
+   * still hears them and how a wait is noted.
+   */
+  readonly owner?: TimerOwner;
+}
+
+/** How an object instance's host differs from an install's own timers. */
+export interface TimerOwner {
+  /** The guard on how many pending timers it holds. */
+  readonly pendingGuard: "timers.perInstall" | "timers.perObject";
+  /** Whether the running install hears these timers. */
+  readonly hears: (install: ServiceInstall) => boolean;
+  /**
+   * Notes that due timers wait because the install does not hear them:
+   * `running` is the install when it runs and only does not hear them (it
+   * no longer declares the object), undefined when it does not run.
+   */
+  readonly park: (
+    db: D1Database,
+    installId: string,
+    due: ReadonlyArray<TimerRow>,
+    now: number,
+    running: ServiceInstall | undefined,
+  ) => Promise<void>;
+  /** What the give-up audit row names: the timer, or the instance's timer. */
+  readonly target?: (timer: string) => string;
 }
 
 export class InstallTimers {
@@ -237,7 +269,7 @@ export class InstallTimers {
         ok: false,
         guard:
           admission === "perInstall"
-            ? "timers.perInstall"
+            ? (this.#dependencies.owner?.pendingGuard ?? "timers.perInstall")
             : "timers.failedKept",
       };
     const existing = rows.find((row) => row.timer === input.timer);
@@ -366,9 +398,13 @@ export class InstallTimers {
       const running = await loadRunningInstall(db, installId);
       // An update that dropped `timer.fired` leaves nothing to hear a timer:
       // its timers wait, as an install that does not run, with that reason.
-      const install = running?.code.permissions.hooks.includes("timer.fired")
-        ? running
-        : undefined;
+      // An object's timers are heard while the install declares the object.
+      const hears =
+        this.#dependencies.owner?.hears ??
+        ((candidate: ServiceInstall) =>
+          candidate.code.permissions.hooks.includes("timer.fired"));
+      const install =
+        running !== undefined && hears(running) ? running : undefined;
       if (install === undefined) {
         // Off, waiting, or removed: overdue timers wait, the alarm looks
         // again later, and the object is marked parked so the minute sweep
@@ -376,7 +412,11 @@ export class InstallTimers {
         // whole object.
         await this.#arm(now, false);
         const due = dueTimers(this.#rows(), now);
-        if (due.length > 0) await this.#park(db, installId, due, now);
+        if (due.length > 0) {
+          const owner = this.#dependencies.owner;
+          if (owner === undefined) await this.#park(db, installId, due, now);
+          else await owner.park(db, installId, due, now, running);
+        }
         return;
       }
       const due = dueTimers(this.#rows(), now).map((row) => claimed(row, now));
@@ -455,7 +495,7 @@ export class InstallTimers {
         scope: install.scope,
         ownerUserId: owner,
         action: CORE_AUDIT_ACTIONS.timerFire.action,
-        target: row.timer,
+        target: this.#dependencies.owner?.target?.(row.timer) ?? row.timer,
         outcome: "failed",
         detail: { attempts: row.attempts, reason: failure.slice(0, 300) },
       }).catch(() => undefined);

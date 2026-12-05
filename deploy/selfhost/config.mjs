@@ -152,6 +152,7 @@ const notificationLimits = (value) => {
  */
 export const PLUGIN_GUARD_KEYS = Object.freeze([
   "timers.perInstall",
+  "timers.perObject",
   "timers.failedKept",
   "timers.maxAheadDays",
   "objects.instancesPerInstall",

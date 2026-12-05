@@ -31,6 +31,8 @@ const RESERVED_METHODS = new Set([
   "connect",
   "constructor",
   "fetch",
+  // dx calls it for a due timer; a caller never does.
+  "onTimer",
   "webSocketClose",
   "webSocketError",
   "webSocketMessage",

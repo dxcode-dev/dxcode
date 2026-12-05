@@ -523,7 +523,7 @@ const pluginAgentFailurePresentation = (
   const start = text.indexOf("This Thread runs the");
   return {
     id,
-    title: "Plugin agent unavailable",
+    title: "App agent unavailable",
     message: text.slice(Math.max(start, 0), stamp.index).trim(),
     action: "resume",
   };

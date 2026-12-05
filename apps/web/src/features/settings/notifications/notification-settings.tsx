@@ -42,7 +42,7 @@ const unavailableHint = (
   if (subscription.channel === "push") return "Push not set up";
   const declared = channels.find(({ kind }) => kind === subscription.channel);
   if (declared === undefined)
-    return subscription.channel === "phone" ? "No phone plugin" : "Unavailable";
+    return subscription.channel === "phone" ? "No phone app" : "Unavailable";
   return (
     <Link
       to="/settings/$section"

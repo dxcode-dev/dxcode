@@ -49,10 +49,10 @@ export const ThreadDeletedResponseSchema = errorResponse(
   "THREAD_DELETED",
   "This Thread was deleted.",
 );
-/** A create that names the ID of a deleted Thread. */
+/** A create that names a taken ID: a deleted Thread's, or another person's Thread. */
 export const ThreadIdUnavailableResponseSchema = errorResponse(
   "THREAD_ID_UNAVAILABLE",
-  "This Thread ID belonged to a deleted Thread and cannot be reused.",
+  "This Thread ID is taken and cannot be used.",
 );
 
 export type DeleteThreadResponse = typeof DeleteThreadResponseSchema.Encoded;

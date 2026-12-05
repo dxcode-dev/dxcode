@@ -150,7 +150,7 @@ export const sweepPluginObjects = async (
   ]);
   const stopped = openIds.filter((id) => !running.has(id));
   const restarted = closedIds.filter((id) => running.has(id));
-  const [close] =
+  const [close, opened] =
     stopped.length === 0 && restarted.length === 0
       ? []
       : await db.batch([
@@ -168,14 +168,21 @@ export const sweepPluginObjects = async (
           LIMIT ?2`,
             )
             .bind(JSON.stringify(stopped), PER_TICK),
-          // Reopened: the facet mounts again on the next entry.
+          // Reopened, a page at a time: the facet mounts again on the next
+          // entry, and timers that waited while the install was off are
+          // looked at at once (the rest wait for their host's own look
+          // within the hour).
           db
             .prepare(
               `UPDATE plugin_object SET closed_at = NULL
-          WHERE closed_at IS NOT NULL
-            AND plugin_id IN (SELECT value FROM json_each(?1))`,
+          WHERE (plugin_id, object, name) IN (
+            SELECT plugin_id, object, name FROM plugin_object
+             WHERE closed_at IS NOT NULL
+               AND plugin_id IN (SELECT value FROM json_each(?1))
+             LIMIT ?2)
+          RETURNING plugin_id, object, name`,
             )
-            .bind(JSON.stringify(restarted)),
+            .bind(JSON.stringify(restarted), PER_TICK),
         ]);
   const stubOf = (row: Row) =>
     namespace.get(
@@ -192,7 +199,7 @@ export const sweepPluginObjects = async (
       waitUntil(
         run(row).catch((cause: unknown) =>
           logger.warn(
-            `A plugin object was not ${action}; the next minute retries.`,
+            `A plugin object was not ${action}; the sweep, or the host's own look within the hour, tries again.`,
             {
               event: "plugin_object_sweep_failed",
               action,
@@ -227,6 +234,15 @@ export const sweepPluginObjects = async (
       .bind(row.plugin_id, row.object, row.name, nowIso)
       .run();
   });
+  // A resume that fails only waits for the host's own look within the hour
+  // (the row is open already, so the sweep does not try it again).
+  each(
+    (opened?.results ?? []) as ReadonlyArray<Row>,
+    "resumed",
+    async (row) => {
+      await stubOf(row).resumeTimers();
+    },
+  );
   each(
     (refresh?.results ?? []) as ReadonlyArray<Row>,
     "refreshed",

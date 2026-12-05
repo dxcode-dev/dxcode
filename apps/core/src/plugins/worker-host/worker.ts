@@ -42,7 +42,7 @@ export type PluginHandlerName = PluginCodeEvent | `${string}:${string}`;
 export const PLUGIN_WORKER_COMPATIBILITY_DATE = "2026-08-20";
 
 /** Bump to restart every plugin worker when the runtime module changes. */
-const RUNTIME_GENERATION = 19;
+const RUNTIME_GENERATION = 20;
 
 export const pluginWorkerId = (
   install: {

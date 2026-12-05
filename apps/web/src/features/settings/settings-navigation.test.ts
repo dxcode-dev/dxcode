@@ -23,9 +23,9 @@ describe("settings navigation", () => {
   it("shows only the settings features currently exposed in each menu", () => {
     expect(menu("personal")).toEqual([
       [null, ["Account", "Integrations & MCP", "Experimental Features"]],
-      ["Usage", ["Model", "Orb", "Plugin usage"]],
+      ["Usage", ["Model", "Orb", "App usage"]],
       ["Agent", ["Instructions", "Models & Routing"]],
-      ["Library", ["Secrets & Env Vars", "Skills", "Plugins", "Triggers"]],
+      ["Library", ["Secrets & Env Vars", "Skills", "Apps", "Triggers"]],
       ["Projects & Orbs", ["Project Defaults", "Orb Providers"]],
       [
         "Interface",
@@ -37,7 +37,7 @@ describe("settings navigation", () => {
     expect(menu("workspace", "admin")).toEqual([
       [
         null,
-        ["Workspace", "Members", "Integrations & MCP", "Usage", "Plugin usage"],
+        ["Workspace", "Members", "Integrations & MCP", "Usage", "App usage"],
       ],
       ["Agent", ["Instructions", "Models & Routing"]],
       [
@@ -45,7 +45,7 @@ describe("settings navigation", () => {
         [
           "Secrets & Env Vars",
           "Skills",
-          "Plugins",
+          "Apps",
           "Triggers",
           "External API Apps",
         ],
@@ -59,7 +59,7 @@ describe("settings navigation", () => {
     expect(menu("workspace", "member")).toEqual([
       [null, ["Workspace", "Members", "Integrations & MCP"]],
       ["Agent", ["Instructions"]],
-      ["Library", ["Skills", "Plugins"]],
+      ["Library", ["Skills", "Apps"]],
       ["Interface", ["Composer"]],
     ]);
 

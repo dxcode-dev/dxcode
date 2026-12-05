@@ -49,7 +49,7 @@ const triggerHint = (trigger: PluginTriggerData) =>
   trigger.deliverySummary.deadLetter > 0
     ? `${trigger.deliverySummary.deadLetter} failed`
     : trigger.deliveryMode === "direct"
-      ? `${trigger.capabilityName} · made by the plugin, answers callers`
+      ? `${trigger.capabilityName} · made by the app, answers callers`
       : undefined;
 
 function TriggerRow({
@@ -191,8 +191,8 @@ export function PluginTriggersSettings({
         title="Triggers"
         description={
           workspaceSlug === undefined
-            ? "Webhooks that run an action in a plugin you trust. Pausing stops new deliveries; one already running may still finish."
-            : "Webhooks for the workspace's plugins, which its admins manage. Each runs as one person: whoever made it, or for a plugin's own trigger, whoever installed the plugin. It stops if that person leaves the workspace."
+            ? "Webhooks that run an action in an app you trust. Pausing stops new deliveries; one already running may still finish."
+            : "Webhooks for the workspace's apps, which its admins manage. Each runs as one person: whoever made it, or for an app's own trigger, whoever installed the app. It stops if that person leaves the workspace."
         }
         actions={
           <span className="first-party-plugins-heading-actions">
@@ -226,8 +226,8 @@ export function PluginTriggersSettings({
               <strong>No triggers yet</strong>
               <span>
                 {capabilities.length === 0
-                  ? "Triggers come from plugins that declare them. Trust a plugin with a webhook trigger, then create the trigger here to get its URL."
-                  : "Create a trigger to get a webhook URL for a plugin you trust."}
+                  ? "Triggers come from apps that declare them. Trust an app with a webhook trigger, then create the trigger here to get its URL."
+                  : "Create a trigger to get a webhook URL for an app you trust."}
               </span>
             </div>
           ) : (

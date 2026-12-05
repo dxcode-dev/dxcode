@@ -1822,7 +1822,7 @@ export const createThreadTools = (
     defineTool({
       name: "update_thread",
       description: description([
-        "Rename, recolor, pin or unpin, snooze or wake, or archive or restore one of this Thread owner's Threads. Omit thread to update this Thread. Change only what the user asked for.",
+        "Rename, recolor, pin or unpin, snooze or wake, or archive or restore one of this Thread owner's Threads. Omit thread to update this Thread. Change only what the user asked for. In a Thread shared with the workspace, only the owner's own message can pin or snooze.",
         "Archiving stops the Thread's Orb, so this Thread cannot archive itself.",
         "Snoozing hides a Thread from the owner's sidebar until its wake time; it keeps its Orb and keeps working. A message someone sends wakes it early. Threads started by another Thread follow their parent and cannot be snoozed.",
       ]),
@@ -1883,6 +1883,18 @@ export const createThreadTools = (
             );
           if (data.archived === true && threadId === callingThreadId)
             throw new Error("This Thread cannot archive itself.");
+          // Pins and snoozes are the owner's own sidebar. In a shared
+          // Thread only the owner's own message changes them; a member's
+          // request, an automation, or another Thread's relay may still
+          // rename, recolor, or archive, which Spaces rely on.
+          if (
+            (data.pinned !== undefined || data.snoozed_until !== undefined) &&
+            owner.sharedFamilyRoot !== undefined &&
+            !actsAsOwner(owner.ownerUserId, responseRequesters)
+          )
+            throw new Error(
+              "In a Thread shared with the workspace, only the owner's own message can pin, unpin, snooze, or wake a Thread: they are the owner's sidebar. Leave out pinned and snoozed_until, or ask the owner to send the request.",
+            );
           await readThread(context, owner, threadId);
           const patch = async (path: string, body: unknown) => {
             const { response, payload } = await ownerRequest(

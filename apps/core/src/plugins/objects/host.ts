@@ -151,14 +151,19 @@ export class ObjectHost {
     const limit = pluginCallLimitMs(install.scope);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      // Called on the stub itself: any property of an RPC stub, `call`
-      // included, is a remote method.
-      const methods = facet as unknown as Record<
-        string,
-        (args: unknown, info: ObjectCallInfo) => Promise<unknown>
-      >;
+      // Through the class's base (the SDK's PluginObject), which learns
+      // which instance it is before the method runs, so its this.dx.timers
+      // names it. The method was checked against the manifest above.
       const value = await Promise.race([
-        methods[entry.method]?.(entry.args ?? null, info),
+        (
+          facet as unknown as {
+            __dxCall(
+              method: string,
+              args: unknown,
+              info: ObjectCallInfo,
+            ): Promise<unknown>;
+          }
+        ).__dxCall(entry.method, entry.args ?? null, info),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new TimedOut()), limit);
         }),
@@ -193,7 +198,7 @@ export class ObjectHost {
         return {
           refused: "wrong_context",
           message:
-            "A plugin object cannot set an alarm (ctx.storage.setAlarm): dx holds its alarm. Set an install timer with ctx.timers from the plugin's function code.",
+            "Use this.dx.timers: a plugin object cannot set an alarm (ctx.storage.setAlarm); dx holds its alarm.",
         };
       return {
         refused: "call_failed",
@@ -265,6 +270,7 @@ export class ObjectHost {
   /** The install or the instance was removed: delete everything. */
   async destroy() {
     deleteFacet(this.#dependencies.state);
+    await this.#dependencies.state.storage.deleteAlarm();
     await this.#dependencies.state.storage.deleteAll();
   }
 }

@@ -360,7 +360,7 @@ export function ThreadHeader({
         ) : (
           <span
             className="thread-title-meta thread-title-agent"
-            title={`Runs the ${thread.pluginAgent.label} agent from the ${thread.pluginAgent.plugin} plugin, on ${summary.title}`}
+            title={`Runs the ${thread.pluginAgent.label} agent from the ${thread.pluginAgent.plugin} app, on ${summary.title}`}
             style={
               thread.pluginAgent.color === undefined
                 ? undefined

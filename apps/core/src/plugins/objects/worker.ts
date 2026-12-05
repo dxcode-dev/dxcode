@@ -70,6 +70,8 @@ const answered = (answer) => {
   return answer?.value;
 };
 export class PluginObject extends DurableObject {
+  // Which instance this is: dx says so with every method call and timer.
+  #identity;
   constructor(ctx, env) {
     super(ctx, env);
     const call = async (name, input) => answered(await env.DX.call(name, input ?? {}));
@@ -79,7 +81,28 @@ export class PluginObject extends DurableObject {
       dx[space] ??= {};
       dx[space][method] = (...values) => call(name, inputOf(name, values));
     }
+    // this.dx.timers are this instance's own: dx fills in the object and
+    // instance, so an object sets, cancels, and lists only its timers.
+    const own = (name) => (input) => {
+      if (this.#identity === undefined)
+        throw new Error("this.dx.timers works inside a method or onTimer, once dx has called this object.");
+      return call(name, { ...plain(input ?? {}), object: this.#identity.object, name: this.#identity.name });
+    };
+    dx.timers = Object.freeze({ set: own("timers.set"), cancel: own("timers.cancel"), list: own("timers.list") });
     this.dx = Object.freeze(dx);
+  }
+  // dx calls a method the manifest lists through here, saying which
+  // instance this is first.
+  __dxCall(method, args, call) {
+    this.#identity = { object: call.object, name: call.name };
+    return this[method](args, call);
+  }
+  // A due timer: the class's onTimer({ timer, data, dueAt, late, attempt }).
+  __dxTimer(fired, identity) {
+    this.#identity = { object: identity.object, name: identity.name };
+    if (typeof this.onTimer !== "function")
+      throw new Error(identity.object + " has no onTimer method, so its timers cannot fire.");
+    return this.onTimer(fired);
   }
   // dx reads the size of the object's own database for its usage row.
   __dxDatabaseSize() {

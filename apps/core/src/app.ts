@@ -430,6 +430,10 @@ app.route("/v1/drafts", workspaceDraftRoutes);
 app.route("/v1/agents/dx", threadSendRoutes);
 // A person's Stop drops what is queued: through dropQueued (queue-drop.ts),
 // which gives the chat authors back once the agent's routes accept it.
+// Authorized first: Stop reads the queue before the agent's routes run, so
+// someone else's Thread must 404 before its agent is reached at all. The
+// agent routes' own authorizeThread then keeps this result.
+app.use(STOP_ROUTE, authorizeThread);
 app.use(STOP_ROUTE, dropQueuedOnStop(threadQueueDropAgent.queued));
 app.route("/v1/agents/dx", dxAgentRoutes);
 

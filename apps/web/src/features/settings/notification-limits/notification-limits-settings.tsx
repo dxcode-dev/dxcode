@@ -33,15 +33,15 @@ const LIMITS: ReadonlyArray<{
     key: "urgentPerHour",
     title: "Urgent calls per person, per hour",
     description:
-      "Calls the workspace's phone plugin places to one member in an hour.",
+      "Calls the workspace's phone app places to one member in an hour.",
     min: 1,
     max: 100,
   },
   {
     key: "pluginAlertsPerHour",
-    title: "Alerts per plugin, per person, per hour",
+    title: "Alerts per app, per person, per hour",
     description:
-      "Alerts one of the workspace's plugins sends one member in an hour.",
+      "Alerts one of the workspace's apps sends one member in an hour.",
     min: 1,
     max: 1_000,
   },
@@ -49,7 +49,7 @@ const LIMITS: ReadonlyArray<{
     key: "phoneTestsPerDay",
     title: "Test calls per person, per day",
     description:
-      "Test calls a member places to confirm their number, through the workspace's plugin.",
+      "Test calls a member places to confirm their number, through the workspace's app.",
     min: 1,
     max: 50,
   },
@@ -163,7 +163,7 @@ export function WorkspaceNotificationLimitsSettings({
       >
         <SettingsCard
           title="Limits"
-          description="The workspace pays its plugins' provider, so it sets how much they may call and alert. Leave a field empty to keep the deployment's limit."
+          description="The workspace pays its apps' provider, so it sets how much they may call and alert. Leave a field empty to keep the deployment's limit."
         >
           {LIMITS.map(({ key, title, description, min, max }) => (
             <SettingsRow

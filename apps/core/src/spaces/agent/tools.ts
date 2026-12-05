@@ -12,13 +12,16 @@ import * as v from "valibot";
 import { ownerTimeZone } from "../../automations/schedules.js";
 import { userImageSql } from "../../avatars/storage.js";
 import { countFamilyMailReadsBeyondSharedScope } from "../../mail/store.js";
+import { mayStartThreadIn } from "../../projects/access.js";
 import { publishRealtimeInvalidation } from "../../realtime/publication.js";
+import { askOwner } from "../../settings/manage-dx/ask.js";
 import {
   issueItemUrl,
   issueRowsDefaultProvider,
 } from "../../source-control/source-control.js";
 import { searchThreadsItem } from "../../thread-search/routes.js";
 import { searchThreads } from "../../thread-search/service.js";
+import { membersContributeNow } from "../../thread-sharing/access.js";
 import {
   displayNameSql,
   ownerWorkspaceId,
@@ -131,6 +134,228 @@ export const createSpaceTools = (
       }>();
     if (row === null) throw new Error("This Space is unavailable.");
     return row;
+  };
+
+  /**
+   * Adding a Thread to a shared Space shares its whole family (the Thread
+   * and the Threads it started) with the Space's workspace, at the Space's
+   * access. The owner's card asks first, even on their own turn (a PR
+   * comment or an earlier message can steer that turn), unless the family
+   * already shows the workspace as much, or every Project in it is one the
+   * workspace can start Threads in:
+   * - Already shared: the family is shared with that workspace and the
+   *   Space grants View, or the Thread's Contribute is live and lasts at
+   *   least as long as the Space's. A narrower share (View joining a
+   *   Contribute Space, or another workspace's share) only ends this
+   *   exemption: it is no reason for a card by itself.
+   * - Every Project reachable: the Space's own Project, or a Project of the
+   *   Space's workspace with no binding or a workspace-owned one
+   *   (`mayStartThreadIn` for nobody). Each distinct Project of the family
+   *   is checked, so a child in a private Project asks too.
+   * A card for a Project also says how the family is shared now, and, for
+   * another workspace's share, that joining moves it. After the card the
+   * caller checks the family's mail reads again and re-reads the Space.
+   * The card names the Thread, each Project the workspace cannot reach, the
+   * Threads that join, and what the share grants; its title names nothing,
+   * since contributors see a dx card's title. At Allow the family is read
+   * again: if its Threads changed while the card waited, nothing is added.
+   * Answers the Threads the owner allowed, so the caller shares only those,
+   * or undefined when no card was needed.
+   * Example: "Release" in the Space's own Project with a child in Alice's
+   * private Payroll waits on her card, which names Payroll.
+   */
+  const confirmForeignProject = async (
+    context: ThreadToolsContext,
+    owner: Awaited<ReturnType<typeof space>>,
+    thread: {
+      readonly id: string;
+      readonly workspace_access: string | null;
+    },
+    signal: AbortSignal | undefined,
+  ): Promise<ReadonlyArray<string> | undefined> => {
+    const familyOf = async () =>
+      (
+        await context.db
+          .prepare(
+            `SELECT family.id, family.title, family.project_id,
+                    family.workspace_access, family.shared_workspace_id,
+                    family.contribute_until,
+                    project.name AS project_name, project.workspace_id
+               FROM threads AS family
+               JOIN projects AS project ON project.id = family.project_id
+              WHERE family.owner_user_id = ?2
+                AND family.lifecycle_state != 'deleted'
+                AND family.kind = 'thread'
+                AND (family.id = ?1 OR family.parent_thread_id = ?1)
+              ORDER BY family.id = ?1 DESC, family.id`,
+          )
+          .bind(thread.id, owner.owner_user_id)
+          .all<{
+            id: string;
+            title: string;
+            project_id: string;
+            workspace_access: string | null;
+            shared_workspace_id: string | null;
+            contribute_until: string | null;
+            project_name: string;
+            workspace_id: string | null;
+          }>()
+      ).results;
+    const family = await familyOf();
+    const added = family.find(({ id }) => id === thread.id);
+    if (added === undefined)
+      throw new Error(`Thread ${thread.id} was not found.`);
+    const spaceContributes = membersContributeNow(
+      owner.workspace_access,
+      owner.contribute_until,
+    );
+    // The family already shows the workspace as much as the Space would.
+    if (
+      (added.workspace_access ?? "none") !== "none" &&
+      added.shared_workspace_id === owner.shared_workspace_id &&
+      (!spaceContributes ||
+        (membersContributeNow(added.workspace_access, added.contribute_until) &&
+          (added.contribute_until ?? "") >= (owner.contribute_until ?? "")))
+    )
+      return undefined;
+    const spaceProject = await context.db
+      .prepare("SELECT project_id FROM threads WHERE id = ?1")
+      .bind(spaceThreadId)
+      .first<string>("project_id");
+    const projects = new Map(
+      family.map((row) => [
+        row.project_id,
+        { name: row.project_name, workspaceId: row.workspace_id },
+      ]),
+    );
+    const unreachable: Array<{ id: string; name: string }> = [];
+    for (const [projectId, project] of projects) {
+      if (projectId === spaceProject) continue;
+      if (
+        owner.shared_workspace_id !== null &&
+        project.workspaceId === owner.shared_workspace_id &&
+        // Unknown source control counts as unreachable: the card asks.
+        (await mayStartThreadIn(
+          context.sourceControl ?? {
+            viewerAccess: async () => {
+              throw new Error("Source control is unavailable.");
+            },
+          },
+          context.db,
+          undefined,
+          projectId,
+        ).catch(() => false))
+      )
+        continue;
+      unreachable.push({ id: projectId, name: project.name });
+    }
+    // Every Project is one the workspace reaches, but the family's share
+    // is narrower than the Space's: the card asks for that alone.
+    // A narrower share only ends the exemption above: with every Project
+    // one the workspace reaches, the family shows members nothing their own
+    // access does not, as for a private Thread of those Projects.
+    if (unreachable.length === 0) return undefined;
+    const narrower = (added.workspace_access ?? "none") !== "none";
+    const workspaceName = async (id: string | null) =>
+      (await context.db
+        .prepare("SELECT name FROM organization WHERE id = ?1")
+        .bind(id)
+        .first<string>("name")) ?? "the workspace";
+    const workspace = await workspaceName(owner.shared_workspace_id);
+    const sharedElsewhere =
+      narrower && added.shared_workspace_id !== owner.shared_workspace_id;
+    const sharedWith = sharedElsewhere
+      ? await workspaceName(added.shared_workspace_id)
+      : workspace;
+    const names = unreachable.map(({ name }) => name).join(", ");
+    const outcome = await askOwner(
+      {
+        db: context.db,
+        bindings: context.bindings,
+        threadId: spaceThreadId,
+        ...(signal === undefined ? {} : { signal }),
+      },
+      {
+        kind: "change",
+        title: "Add a Thread from another Project to this Space?",
+        scope: "Space",
+        confirmLabel: "Add",
+        items: [
+          {
+            label: "Thread",
+            format: "text",
+            content: `${added.title} (${added.id})`,
+          },
+          ...(unreachable.length === 0
+            ? []
+            : [
+                {
+                  label: unreachable.length === 1 ? "Project" : "Projects",
+                  format: "text" as const,
+                  content: `${unreachable
+                    .map(({ id, name }) => `${name} (${id})`)
+                    .join(", ")}, which ${workspace} cannot start Threads in.`,
+                },
+              ]),
+          ...(narrower
+            ? [
+                {
+                  label: "Sharing now",
+                  format: "text" as const,
+                  content: `Shared with ${sharedWith} for ${
+                    membersContributeNow(
+                      added.workspace_access,
+                      added.contribute_until,
+                    )
+                      ? sharedElsewhere
+                        ? "Contribute"
+                        : "Contribute, ending sooner than this Space's"
+                      : "View"
+                  }; ${
+                    sharedElsewhere
+                      ? `joining moves the share to ${workspace}, with this Space's access.`
+                      : "joining gives it this Space's access."
+                  }`,
+                },
+              ]
+            : []),
+          {
+            label: "Threads",
+            format: "text",
+            content: family
+              .map((row) => `${row.title} (${row.id}, ${row.project_name})`)
+              .join("\n"),
+          },
+          {
+            label: "Shared",
+            format: "text",
+            content: spaceContributes
+              ? `Shared with ${workspace} for Contribute, like this Space: its members can write in these Threads and read their transcripts, Orbs, files, Terminal, and diffs, which hold ${names === "" ? "their Projects'" : `${names}'s`} repository and Project variables.`
+              : `Shared with ${workspace} for View, like this Space: its members can read these Threads' transcripts, their Changes file lists (paths and counts, no diffs), and files they share in Thread storage; not their Orbs.`,
+          },
+        ],
+        plan: { topic: "spaces", operation: "confirm", requests: [] },
+      },
+    );
+    if (outcome === "expired" || !outcome.approved)
+      throw new Error(
+        outcome === "expired"
+          ? "The owner did not answer the card to add this Thread in time. Nothing was added."
+          : "The owner declined the card to add this Thread. Nothing was added.",
+      );
+    // What the owner allowed is what joins: a Thread started or removed
+    // while the card waited changes what would be shared.
+    const now = await familyOf();
+    const ids = (rows: typeof family) =>
+      rows
+        .map(({ id }) => id)
+        .sort()
+        .join(",");
+    if (ids(now) !== ids(family))
+      throw new Error(
+        "The Thread's family changed while the card waited, so it is not what the owner allowed. Nothing was added; ask again.",
+      );
+    return family.map(({ id }) => id);
   };
 
   const post = async (context: ThreadToolsContext, postId: string) => {
@@ -537,7 +762,8 @@ export const createSpaceTools = (
           v.description(describe("add_thread_to_space", "thread")),
         ),
       }),
-      run: async ({ data }) => {
+      run: async (run) => {
+        const { data } = run;
         const context = getContext();
         const owner = await space(context);
         // Adding shares the thread's family with every Space member, so
@@ -605,6 +831,30 @@ export const createSpaceTools = (
           throw new Error(
             "That thread's agent read email from the owner's Mail, and Space members would see it. Ask the owner to share that thread with the workspace themselves (Share in the thread), then add it.",
           );
+        const allowed =
+          owner.workspace_access !== "none"
+            ? await confirmForeignProject(context, owner, thread, run.signal)
+            : undefined;
+        // The card waited up to ten minutes: the family's agents may have
+        // read mail since, and the Space's own sharing may have changed.
+        // Both are read again, and the update writes what is true now.
+        const sharing = allowed === undefined ? owner : await space(context);
+        if (
+          allowed !== undefined &&
+          sharing.workspace_access !== "none" &&
+          ((await context.db
+            .prepare("SELECT workspace_access FROM threads WHERE id = ?1")
+            .bind(thread.id)
+            .first<string | null>("workspace_access")) ?? "none") === "none" &&
+          (await countFamilyMailReadsBeyondSharedScope(
+            context.db,
+            thread.id,
+            owner.owner_user_id,
+          )) > 0
+        )
+          throw new Error(
+            "That thread's agent read email from the owner's Mail, and Space members would see it. Ask the owner to share that thread with the workspace themselves (Share in the thread), then add it.",
+          );
         const { results } = await context.db
           .prepare(
             `UPDATE threads
@@ -616,6 +866,8 @@ export const createSpaceTools = (
               WHERE owner_user_id = ?3 AND lifecycle_state != 'deleted'
                 AND kind = 'thread'
                 AND (id = ?2 OR parent_thread_id = ?2)
+                -- After a card, only the Threads the owner allowed.
+                AND (?10 IS NULL OR id IN (SELECT value FROM json_each(?10)))
               RETURNING id`,
           )
           .bind(
@@ -623,11 +875,12 @@ export const createSpaceTools = (
             threadId,
             owner.owner_user_id,
             actorFor(owner.owner_user_id) ?? owner.owner_user_id,
-            owner.visibility,
-            owner.workspace_access,
-            owner.shared_workspace_id,
-            owner.contribute_until,
+            sharing.visibility,
+            sharing.workspace_access,
+            sharing.shared_workspace_id,
+            sharing.contribute_until,
             new Date().toISOString(),
+            allowed === undefined ? null : JSON.stringify(allowed),
           )
           .all<{ id: string }>();
         const added = results.map(({ id }) => id).sort();

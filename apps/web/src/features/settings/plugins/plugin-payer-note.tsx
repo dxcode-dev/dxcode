@@ -18,7 +18,7 @@ const pluginPayerText = (
 ) => {
   const effective = data.effective;
   if (effective.kind === "none")
-    return "It runs a program on an Orb, and none is chosen yet, so it won't run until one is. Choose one in Settings → Orb Providers → Plugins.";
+    return "It runs a program on an Orb, and none is chosen yet, so it won't run until one is. Choose one in Settings → Orb Providers → Apps.";
   const option = options.find(({ id }) => id === effective.runnerProfileId);
   const size = option?.label ?? effective.runnerProfileId;
   if (option?.provided === true)

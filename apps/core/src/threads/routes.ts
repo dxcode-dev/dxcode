@@ -8,7 +8,6 @@ import {
   ArchiveThreadRequestSchema,
   ArchiveThreadResponseSchema,
   CreateThreadRequestSchema,
-  FLUE_MAX_IMAGE_DATA_LENGTH,
   GetThreadInvalidRequestResponseSchema,
   GetThreadListItemInvalidRequestResponseSchema,
   GetThreadListItemNotFoundResponseSchema,
@@ -28,7 +27,7 @@ import {
   ListThreadsPersistenceUnavailableResponseSchema,
   ListThreadsQuerySchema,
   ListThreadsResponseSchema,
-  MAX_IMAGES_PER_MESSAGE,
+  MAX_INLINE_IMAGE_REQUEST_BYTES,
   MarkThreadSeenInvalidRequestResponseSchema,
   MarkThreadSeenNotFoundResponseSchema,
   MarkThreadSeenParamsSchema,
@@ -77,7 +76,7 @@ import {
   readExecutionWorkspaceReadiness,
   requestExecutionWorkspaces,
 } from "../execution/execution.js";
-import { MAX_JSON_REQUEST_BYTES } from "../http/bounded-body.js";
+import { RequestBodyTooLarge } from "../http/bounded-body.js";
 import {
   decodeJsonBody,
   decodeRequestInput,
@@ -137,6 +136,7 @@ import { ThreadService } from "./service.js";
 import {
   dispatchInitialThreadMessage,
   INITIAL_DISPATCH_RETRY_DELAYS_MS,
+  InitialMessageTooLarge,
   type InitialThreadAgentWarmer,
   type InitialThreadDispatcher,
   type InitialThreadOrb,
@@ -152,11 +152,6 @@ import {
   threadsOf,
   withThreads,
 } from "./threads.js";
-
-// Thread creation may carry up to ten inline images of up to 14 MB of base64
-// each, beside the message text; the cap admits that and no more.
-const MAX_CREATE_THREAD_REQUEST_BYTES =
-  MAX_IMAGES_PER_MESSAGE * FLUE_MAX_IMAGE_DATA_LENGTH + MAX_JSON_REQUEST_BYTES;
 
 class InvalidSnoozeTime extends Schema.TaggedError<InvalidSnoozeTime>()(
   "InvalidSnoozeTime",
@@ -369,8 +364,12 @@ export const createThreadRoutes = (
         decodeJsonBody(
           context.req,
           CreateThreadRequestSchema,
-          () => new InvalidThreadRequest(),
-          MAX_CREATE_THREAD_REQUEST_BYTES,
+          // Over the cap, the body is never parsed: 413, as the contract says.
+          (cause): InvalidThreadRequest | InitialMessageTooLarge =>
+            cause instanceof RequestBodyTooLarge
+              ? new InitialMessageTooLarge()
+              : new InvalidThreadRequest(),
+          MAX_INLINE_IMAGE_REQUEST_BYTES,
         ),
       ),
     );

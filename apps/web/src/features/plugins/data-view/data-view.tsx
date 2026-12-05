@@ -97,7 +97,7 @@ export function PluginDataView({
         tone="error"
         role="alert"
         title="This view could not load"
-        description="Its plugin may be off or removed."
+        description="Its app may be off or removed."
       />
     );
   if (definition.data === undefined || stateQuery.data === undefined)

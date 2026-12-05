@@ -50,10 +50,10 @@ export const workspaceUsageSettingsSection = {
 // Plugin usage: under Usage for a person, beside Usage for a workspace.
 const pluginUsage = {
   slug: "plugin-usage",
-  label: "Plugin usage",
-  title: "Plugin usage",
+  label: "App usage",
+  title: "App usage",
   description:
-    "Provider calls by plugin, provider, and capability, and the key that paid for them.",
+    "Provider calls by app, provider, and capability, and the key that paid for them.",
   icon: Blocks,
 } as const;
 

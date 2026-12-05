@@ -187,7 +187,7 @@ function PluginSettingsForm({
       }}
     >
       {workspaceDecides ? (
-        <p>Your workspace manages the provider and key for this plugin.</p>
+        <p>Your workspace manages the provider and key for this app.</p>
       ) : null}
       <SettingsRow
         title="Provider"
@@ -266,7 +266,7 @@ function OtherScopeLink({
         replace
         state={state}
       >
-        Personal Plugins
+        Personal Apps
       </Link>
     );
   if (workspace === undefined) return null;
@@ -277,7 +277,7 @@ function OtherScopeLink({
       replace
       state={state}
     >
-      Workspace Plugins
+      Workspace Apps
     </Link>
   );
 }
@@ -296,8 +296,8 @@ function EmptyPlugins({
     <div className="settings-card-empty ask-dx-empty">
       <p>
         {canImport
-          ? `No ${scope} plugins yet. Describe one to dx in any Thread, or import one:`
-          : `No ${scope} plugins yet.`}
+          ? `No ${scope} apps yet. Describe one to dx in any Thread, or import one:`
+          : `No ${scope} apps yet.`}
       </p>
       {canImport ? (
         <>
@@ -305,7 +305,7 @@ function EmptyPlugins({
             text={`Create a ${scope} plugin that adds a tool to check our deploy status`}
           />
           <Button size="sm" variant="outline" onClick={onImport}>
-            Import a plugin
+            Import an app
           </Button>
         </>
       ) : null}
@@ -400,20 +400,18 @@ export function PluginsSettings({
     <div className="first-party-plugins-settings plugins-page">
       <SettingsHeading
         title={
-          target.scope === "workspace"
-            ? "Workspace Plugins"
-            : "Personal Plugins"
+          target.scope === "workspace" ? "Workspace Apps" : "Personal Apps"
         }
         description={
           target.scope === "workspace"
-            ? "Plugins add tools, skills, and screens to dx for everyone in this workspace. A plugin turned off here is off for every member."
-            : "Plugins add tools, skills, and screens to your dx Threads. Your choices override your workspace's, unless it turns a plugin off or manages its keys."
+            ? "Apps add tools, skills, and screens to dx for everyone in this workspace. An app turned off here is off for every member."
+            : "Apps add tools, skills, and screens to your dx Threads. Your choices override your workspace's, unless it turns an app off or manages its keys."
         }
         actions={
           <span className="first-party-plugins-heading-actions">
             <span aria-live="polite">
               {resource.isPending || bundles.isPending
-                ? "Loading plugins…"
+                ? "Loading apps…"
                 : resource.error !== null
                   ? errorMessage(resource.error)
                   : message}
@@ -429,7 +427,7 @@ export function PluginsSettings({
                 disabled={busy}
                 onClick={() => setImporting(true)}
               >
-                <Plus aria-hidden="true" /> Add plugin
+                <Plus aria-hidden="true" /> Add app
               </Button>
             ) : null}
           </span>
@@ -525,11 +523,11 @@ export function PluginsSettings({
                     disabled={!canUpdate || busy}
                     label="Members can use their own keys"
                     subject="members' own keys"
-                    description="Members' next plugin calls follow the new policy."
+                    description="Members' next app calls follow the new policy."
                     onConfirm={(value) =>
                       run(
                         { type: "policy", allowPersonalOverrides: value },
-                        "Workspace plugin policy updated.",
+                        "Workspace app policy updated.",
                       )
                     }
                   />
@@ -540,8 +538,8 @@ export function PluginsSettings({
         </section>
       )}
       {target.scope === "workspace" && bundles.data !== undefined ? (
-        <section className="plugins-built-in" aria-label="Rules for plugins">
-          <h2>Rules for plugins</h2>
+        <section className="plugins-built-in" aria-label="Rules for apps">
+          <h2>Rules for apps</h2>
           <SettingsCard>
             <WorkspaceBundlePolicies
               bundles={bundles.data}
@@ -613,36 +611,36 @@ function WorkspaceBundlePolicies({
   return (
     <>
       <SettingsRow
-        title="Members can use their own copy of a plugin"
+        title="Members can use their own copy of an app"
         control={
           <MemberPolicyToggle
             checked={bundles.personalOverridesAllowed === true}
             disabled={!canMutate || busy}
-            label="Members can use their own copy of a plugin"
-            subject="personal plugin overrides"
-            description="When on, a member's own copy of a plugin this workspace installs runs instead of the workspace's, for that member only. When off, their copy is paused. The two never run together."
+            label="Members can use their own copy of an app"
+            subject="personal app overrides"
+            description="When on, a member's own copy of an app this workspace installs runs instead of the workspace's, for that member only. When off, their copy is paused. The two never run together."
             onConfirm={(value) =>
               run(
                 { type: "policy", allowPersonalOverrides: value },
-                "Workspace plugin policy updated.",
+                "Workspace app policy updated.",
               )
             }
           />
         }
       />
       <SettingsRow
-        title="Plugins from a repository or built in a Thread"
+        title="Apps from a repository or built in a Thread"
         control={
           <MemberPolicyToggle
             checked={bundles.repositoryPluginsAllowed !== false}
             disabled={!canMutate || busy}
-            label="Plugins from a repository or built in a Thread"
-            subject="plugins from repositories and Threads"
-            description="When on, a plugin a project's repository carries in .agents/plugins, or one an agent builds in a Thread, runs in that Thread's Orb only. An installed plugin of the same name is used instead. When off, neither runs."
+            label="Apps from a repository or built in a Thread"
+            subject="apps from repositories and Threads"
+            description="When on, an app a project's repository carries in .agents/plugins, or one an agent builds in a Thread, runs in that Thread's Orb only. An installed app of the same name is used instead. When off, neither runs."
             onConfirm={(value) =>
               run(
                 { type: "policy", allowRepositoryPlugins: value },
-                "Workspace plugin policy updated.",
+                "Workspace app policy updated.",
               )
             }
           />

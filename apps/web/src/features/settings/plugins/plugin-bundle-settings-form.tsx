@@ -165,7 +165,7 @@ function ListField({ setting, value, disabled, set }: FieldProps) {
     <div className="plugin-bundle-setting-list">
       {setting.placesUnavailable === true ? (
         <p className="plugin-bundle-help">
-          The plugin did not list its places just now; these are the saved rows.
+          The app did not list its places just now; these are the saved rows.
         </p>
       ) : null}
       {(setting.rows ?? []).length === 0 ? (
@@ -327,7 +327,7 @@ function SettingsFields({
         <span>Settings</span>
       </h3>
       <p className="plugin-bundle-help">
-        Only those who can change this plugin see these values; keep secrets in
+        Only those who can change this app see these values; keep secrets in
         Secrets &amp; Env Vars.
       </p>
       <form
@@ -360,8 +360,8 @@ function SettingsFields({
                 title={setting.label}
                 description={
                   setting.count === undefined
-                    ? "Set by the plugin's admins."
-                    : `${setting.count} ${setting.count === 1 ? "row" : "rows"}, set by the plugin's admins.`
+                    ? "Set by the app's admins."
+                    : `${setting.count} ${setting.count === 1 ? "row" : "rows"}, set by the app's admins.`
                 }
               />
             );

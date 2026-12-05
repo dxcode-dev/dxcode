@@ -90,7 +90,7 @@ function PluginUsageGroups<Row extends PluginUsageData>({
   readonly label: string;
 }) {
   return groups.length === 0 ? (
-    <p className="usage-empty">No plugin calls in this time period.</p>
+    <p className="usage-empty">No app calls in this time period.</p>
   ) : (
     <div className="usage-table-scroll">
       <table className="usage-list plugin-usage-list" aria-label={label}>
@@ -162,7 +162,7 @@ export function PluginUsageTable({
       firstColumn="Capability"
       rowLabel={(row) => row.capability}
       viewer={viewer}
-      label="Calls by plugin"
+      label="Calls by app"
     />
   );
 }
@@ -179,7 +179,7 @@ export function PluginUsageMemberTable({
         key: row.userId,
         label: row.userName,
       }))}
-      firstColumn="Plugin / capability"
+      firstColumn="App / capability"
       rowLabel={(row) => `${row.pluginName} · ${row.providerName}`}
       rowDetail={(row) => row.capability}
       viewer="workspace"
@@ -211,7 +211,7 @@ function PluginUsageTotals({
 }) {
   const calls = rows.reduce((total, row) => total + row.events, 0);
   const breakdowns = [
-    { title: "Plugins", rows: callsBy(rows, (row) => row.pluginName) },
+    { title: "Apps", rows: callsBy(rows, (row) => row.pluginName) },
     {
       title: "Paid with",
       rows: callsBy(rows, (row) => paidWith(row.credentialScope, viewer)),
@@ -268,7 +268,7 @@ function PluginUsageState({
   return (
     <div className="usage-state" aria-busy="true">
       <span className="tool-spinner" />
-      <strong>Loading plugin usage…</strong>
+      <strong>Loading app usage…</strong>
     </div>
   );
 }
@@ -285,7 +285,7 @@ export function PersonalPluginUsageSettings(_props: SettingsSectionProps) {
   return (
     <div className="personal-usage-settings">
       <SettingsHeading
-        title="Plugin Usage"
+        title="App Usage"
         actions={
           <div className="usage-toolbar">
             <UsageRangeTabs days={days} onDaysChange={setDays} />
@@ -307,7 +307,7 @@ export function PersonalPluginUsageSettings(_props: SettingsSectionProps) {
             />
             <SettingsCard
               title="Calls"
-              description="By plugin, and the key that paid for them."
+              description="By app, and the key that paid for them."
             >
               <PluginUsageTable rows={page.plugins} viewer="personal" />
             </SettingsCard>
@@ -345,7 +345,7 @@ function WorkspacePluginUsageForSlug({
   return (
     <div className="personal-usage-settings">
       <SettingsHeading
-        title="Plugin Usage"
+        title="App Usage"
         actions={
           <div className="usage-toolbar">
             <UsageRangeTabs days={days} onDaysChange={setDays} />
@@ -367,7 +367,7 @@ function WorkspacePluginUsageForSlug({
             />
             <SettingsCard
               title="Calls"
-              description="By plugin, and the key that paid for them."
+              description="By app, and the key that paid for them."
             >
               <PluginUsageTable rows={page.plugins} viewer="workspace" />
             </SettingsCard>

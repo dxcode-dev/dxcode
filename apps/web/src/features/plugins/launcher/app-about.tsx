@@ -91,7 +91,7 @@ export function AppAboutView({
             </SettingsLink>
             , and the install in{" "}
             <SettingsLink app={app} section="plugins">
-              Plugins
+              Apps
             </SettingsLink>
             .
           </>

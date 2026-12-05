@@ -97,7 +97,7 @@ const spaceToolText = {
   },
   add_thread_to_space: {
     description:
-      "Brings an existing thread of the Space owner's into this Space, only when the owner asks. Once added, it takes this Space's sharing and is listed among the Space's threads with its live status, and any threads it started come along. A thread that some other thread started can only come in together with its starter. Threads that belong to another Space are refused, and the error tells the person what they can do.",
+      "Brings an existing thread of the Space owner's into this Space, only when the owner asks. Once added, it takes this Space's sharing and is listed among the Space's threads with its live status, and any threads it started come along. A thread that some other thread started can only come in together with its starter. Threads that belong to another Space are refused, and the error tells the person what they can do. In a Space shared with a workspace, the call can wait up to 10 minutes on the owner's confirmation card: when any of the thread's family is in a Project that workspace can't start threads in, or the thread is shared for less than this Space gives. Declined or unanswered, nothing is added.",
     parameters: {
       thread:
         "The thread's URL or ID, such as thr_0193…, exactly as the person wrote it.",

@@ -199,7 +199,7 @@ export const mcpServerPlace = (
   return {
     template: undefined,
     runner,
-    where: `Runs on ${runner?.name ?? "a plugin"}`,
+    where: `Runs on ${runner?.name ?? "an app"}`,
   };
 };
 

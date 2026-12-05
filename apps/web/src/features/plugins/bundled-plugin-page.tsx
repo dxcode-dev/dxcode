@@ -31,7 +31,7 @@ export function BundledPluginPage({
     <PageShell title={title}>
       <EmptyState
         title={`${title} is off`}
-        description={`Your workspace turned ${title} off. Everything in it is kept, and comes back when a workspace admin turns it on in Settings → Plugins.`}
+        description={`Your workspace turned ${title} off. Everything in it is kept, and comes back when a workspace admin turns it on in Settings → Apps.`}
         action={<Link to="/">Go to Threads</Link>}
       />
     </PageShell>

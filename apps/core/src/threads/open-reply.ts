@@ -145,8 +145,7 @@ export const threadOpenRefusalReply = (
             status: "error",
             data: {
               code: "THREAD_ID_UNAVAILABLE",
-              message:
-                "This Thread ID belonged to a deleted Thread and cannot be reused.",
+              message: "This Thread ID is taken and cannot be used.",
               requestId,
             },
           }),

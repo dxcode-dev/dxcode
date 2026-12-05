@@ -27,8 +27,8 @@ export default function DxCredentialsCard({
           <span className="plugin-prompt-source">dx · {shown.scope}</span>
           <strong>{shown.title}</strong>
           <p className="plugin-prompt-message">
-            Shown only to you, only now. Anyone with a URL can call the plugin,
-            so share it only where it goes. The agent never sees it.
+            Shown only to you, only now. Anyone with a URL can call the app, so
+            share it only where it goes. The agent never sees it.
           </p>
           <ul className="dx-credentials">
             {shown.items.map((item) => (

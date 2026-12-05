@@ -121,7 +121,7 @@ const mutate = (target: PluginsTarget, action: FirstPartyPluginAction) => {
       return deleteFirstPartyPluginConfiguration(target, action.pluginId);
     case "policy":
       if (target.scope !== "workspace")
-        throw new Error("Plugin policy requires a workspace target.");
+        throw new Error("App policy requires a workspace target.");
       return setFirstPartyPluginWorkspacePolicy(
         target.workspaceSlug,
         action.allowPersonalOverrides,

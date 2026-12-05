@@ -33,7 +33,7 @@ const stateHint = (state: SkillData["effectiveState"]) =>
     : state === "blocked-by-policy"
       ? "Blocked by workspace policy"
       : state === "plugin-disabled"
-        ? "Its plugin is off"
+        ? "Its app is off"
         : undefined;
 
 /** Where the skill came from, and its version and size, under its name. */
