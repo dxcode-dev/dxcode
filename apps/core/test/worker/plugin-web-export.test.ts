@@ -23,9 +23,12 @@ import {
  *    replaced): the person is told to try again, which fails forever.
  * 3. Asked again after an update, the read misses a file of the new
  *    version.
+ * 4. The app is removed between the two reads (its objects purged): the
+ *    person is told a file is lost, and a loss is logged that never was.
  */
 
 const CHANGED = "The plugin was updated while dx read its files. Try again.";
+const REMOVED = "The plugin was removed while dx read its files.";
 const origin = "http://dx.test";
 const endpoint = "/v1/settings/personal/plugin-bundles";
 
@@ -248,6 +251,33 @@ describe("an export during an update", () => {
       expect(message).not.toMatch(/try again/i);
     }
   });
+
+  it("fails with the removal's sentence when the app is removed between its reads", async () => {
+    const { bindings, arm } = harness();
+    const { cookie } = await person(bindings, "web-export-removed@example.com");
+    const id = await send(
+      bindings,
+      cookie,
+      await screen("acme.export-removed", "1.0.0", {
+        "oncall.js": "export default 1;",
+        "x.css": "x{}",
+      }),
+    );
+    // The export read the active version; the app is removed (its objects
+    // purged) before the export reads the first file.
+    arm(async () => {
+      const removed = await call(bindings, `${endpoint}/${id}`, cookie, {
+        method: "DELETE",
+      });
+      expect(removed.status).toBeLessThan(300);
+    });
+    const exported = await call(bindings, `${endpoint}/${id}/export`, cookie);
+    expect(exported.status).toBeGreaterThanOrEqual(400);
+    expect(await messageOf(exported)).toBe(REMOVED);
+    expect(
+      (await env.DX_STORAGE.list({ prefix: pluginWebPrefix(id) })).objects,
+    ).toEqual([]);
+  });
 });
 
 describe("a copy from a share link during an update", () => {
@@ -331,5 +361,33 @@ describe("a copy from a share link during an update", () => {
     const message = await messageOf(copied);
     expect(message).toBe("dx could not read the plugin's web files.");
     expect(message).not.toMatch(/try again/i);
+  });
+
+  it("fails with the removal's sentence when the sharer removes the app between its reads", async () => {
+    const { bindings, arm } = harness();
+    const sharer = await person(bindings, "web-share-removed@example.com");
+    const recipient = await person(
+      bindings,
+      "web-share-removed-copy@example.com",
+    );
+    const id = await send(
+      bindings,
+      sharer.cookie,
+      await screen("acme.share-removed", "1.0.0", {
+        "oncall.js": "export default 1;",
+        "x.css": "x{}",
+      }),
+    );
+    const token = await share(bindings, sharer.cookie, id);
+    const install = await copy(bindings, recipient.cookie, token);
+    arm(async () => {
+      const removed = await call(bindings, `${endpoint}/${id}`, sharer.cookie, {
+        method: "DELETE",
+      });
+      expect(removed.status).toBeLessThan(300);
+    });
+    const copied = await install();
+    expect(copied.status).toBeGreaterThanOrEqual(400);
+    expect(await messageOf(copied)).toBe(REMOVED);
   });
 });

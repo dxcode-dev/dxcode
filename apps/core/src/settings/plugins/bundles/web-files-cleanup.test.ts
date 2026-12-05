@@ -25,6 +25,7 @@ import {
   versionWebFiles,
   WebFilesChanged,
   WebFilesLost,
+  WebFilesRemoved,
   WEB_LEASE_HELD,
   WEB_LEASE_LOST,
 } from "./web-files.js";
@@ -485,6 +486,47 @@ describe("an export during an update", { timeout: 60_000 }, () => {
         pluginId: id,
         version: active,
       });
+    } finally {
+      await reset();
+    }
+  });
+
+  it("answers removed, not lost, when the install is removed between its reads", async () => {
+    const records: Array<{ properties: Record<string, unknown> }> = [];
+    await configure({
+      reset: true,
+      sinks: { memory: (record) => records.push(record as never) },
+      loggers: [
+        { category: ["dx"], sinks: ["memory"], lowestLevel: "debug" },
+        { category: ["logtape", "meta"], sinks: [], lowestLevel: "error" },
+      ],
+    });
+    try {
+      const { sqlite, db, r2, plugins } = setup();
+      const { id } = await plugins.install(
+        ACME,
+        await screenPackage([oncall, file("x.css")]),
+        "usr_ada",
+      );
+      const read = activeVersion(sqlite, id);
+      // The read listed the version's files; the install is removed (its
+      // objects purged) before it reads the first one.
+      let removed = false;
+      r2.onGet(async () => {
+        if (removed) return;
+        removed = true;
+        await plugins.remove(ACME, id, "usr_ada");
+      });
+      await expect(
+        versionWebFiles(db, r2.bucket, id, read),
+      ).rejects.toBeInstanceOf(WebFilesRemoved);
+      r2.onGet(undefined);
+      expect(r2.keys(pluginWebPrefix(id))).toEqual([]);
+      expect(
+        records.filter(
+          ({ properties }) => properties.event === "plugin_web_file_lost",
+        ),
+      ).toEqual([]);
     } finally {
       await reset();
     }

@@ -143,6 +143,7 @@ export const memoryBucket = () => {
   };
   let onDelete: ((keys: ReadonlyArray<string>) => void) | undefined;
   let onPut: ((key: string) => Promise<void> | void) | undefined;
+  let onGet: ((key: string) => Promise<void> | void) | undefined;
   const bucket = {
     head: async (key: string) => (objects.has(key) ? { key } : null),
     put: async (
@@ -162,6 +163,7 @@ export const memoryBucket = () => {
       return { key };
     },
     get: async (key: string) => {
+      await onGet?.(key);
       calls.get += 1;
       const object = objects.get(key);
       return object === undefined
@@ -217,6 +219,10 @@ export const memoryBucket = () => {
     /** The next `count` deletes fail. */
     failNextDeletes: (count: number) => {
       failDeletes = count;
+    },
+    /** Runs before each get reads, with its key. */
+    onGet: (hook: ((key: string) => Promise<void> | void) | undefined) => {
+      onGet = hook;
     },
     /** Runs before each put takes effect, with its key. */
     onPut: (hook: ((key: string) => Promise<void> | void) | undefined) => {

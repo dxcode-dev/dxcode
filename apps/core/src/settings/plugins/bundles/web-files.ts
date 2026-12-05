@@ -270,11 +270,38 @@ export class WebFilesChanged extends Error {
  */
 export class WebFilesLost extends Error {}
 
+/** What a reader answers when the install was removed while it read. */
+export const WEB_FILES_REMOVED =
+  "The plugin was removed while dx read its files.";
+
+/**
+ * A file of the version read is gone because the install was removed
+ * meanwhile (its removal purges its objects): neither an update nor a loss.
+ */
+export class WebFilesRemoved extends Error {
+  constructor() {
+    super(WEB_FILES_REMOVED);
+  }
+}
+
+/**
+ * The sentence a reader of `versionWebFiles` answers for its failure:
+ * the update's or the removal's, else its own `generic` one (a lost file,
+ * or R2 failing), which never asks to try again.
+ */
+export const webFilesFailure = (error: unknown, generic: string) =>
+  error instanceof WebFilesChanged
+    ? WEB_FILES_CHANGED
+    : error instanceof WebFilesRemoved
+      ? WEB_FILES_REMOVED
+      : generic;
+
 /**
  * A version's `web/` files with their bytes, for an export or a share
  * link: each row's object from R2. A missing object fails the read, never
- * a plugin missing a file: `WebFilesChanged` when an update replaced the
- * version meanwhile, `WebFilesLost` when it is still the active one.
+ * a plugin missing a file: `WebFilesRemoved` when the install was removed
+ * meanwhile, `WebFilesChanged` when an update replaced the version, and
+ * `WebFilesLost` when it is still the active one.
  */
 export const versionWebFiles = async (
   db: D1Database,
@@ -298,11 +325,15 @@ export const versionWebFiles = async (
       pluginWebObjectKey(installId, row.integrity),
     );
     if (object === null) {
-      const active = await db
-        .prepare("SELECT active_version FROM trusted_plugin WHERE id = ?1")
+      const install = await db
+        .prepare(
+          "SELECT active_version, removed_at FROM trusted_plugin WHERE id = ?1",
+        )
         .bind(installId)
-        .first<string>("active_version");
-      if (active !== version) throw new WebFilesChanged();
+        .first<{ active_version: string; removed_at: string | null }>();
+      if (install === null || install.removed_at !== null)
+        throw new WebFilesRemoved();
+      if (install.active_version !== version) throw new WebFilesChanged();
       logger.error("A file of a plugin's active version is gone from R2.", {
         event: "plugin_web_file_lost",
         pluginId: installId,
@@ -736,10 +767,10 @@ export class PluginWebStore extends Context.Service<
             try: () => versionWebFiles(db, bucket, installId, version),
             catch: (error) =>
               new PluginBundleRejected({
-                reason:
-                  error instanceof WebFilesChanged
-                    ? WEB_FILES_CHANGED
-                    : "dx could not read the plugin's web files.",
+                reason: webFilesFailure(
+                  error,
+                  "dx could not read the plugin's web files.",
+                ),
               }),
           }),
         put: (installId, files, options) =>
