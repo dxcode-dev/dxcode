@@ -161,6 +161,8 @@ export const PLUGIN_GUARD_KEYS = Object.freeze([
   "web.files",
   "web.minWidthMax",
   "web.connectHosts",
+  "web.readySeconds",
+  "web.draftBytes",
   "views.perPlugin",
 ]);
 const pluginGuards = (value) => {

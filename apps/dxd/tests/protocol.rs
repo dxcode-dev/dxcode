@@ -2437,7 +2437,7 @@ async fn real_daemon_reports_memory_and_stops_listed_processes() {
     // second, which the snapshot listed and which had exited by the time a
     // loaded runner checked it below.
     let hold = fixture.state.join("memory-hog-hold");
-    let hog = ProcessGuard(
+    let mut hog = ProcessGuard(
         Command::new("bash")
             .args([
                 "-c",
@@ -2476,6 +2476,25 @@ async fn real_daemon_reports_memory_and_stops_listed_processes() {
             .spawn()
             .unwrap(),
     );
+    // The snapshot below lists every process in the Thread's home, so it
+    // waits until the hog has finished setting up: until its "held" line,
+    // the command substitution's subshell, `head`, and `tr` still run there
+    // and exit moments later, and the /proc read of one that the snapshot
+    // listed failed on a loaded Release runner.
+    let hog_stdout = hog.0.stdout.take().expect("hog stdout");
+    let held = tokio::time::timeout(
+        Duration::from_secs(60),
+        tokio::task::spawn_blocking(move || {
+            let mut line = String::new();
+            std::io::BufRead::read_line(&mut std::io::BufReader::new(hog_stdout), &mut line)
+                .map(|_| line)
+        }),
+    )
+    .await
+    .expect("the hog never held its memory")
+    .unwrap()
+    .unwrap();
+    assert_eq!(held.trim(), "held");
     let hog_pid = hog.0.id();
     let sleeper_pid = sleeper.0.id();
     let runner_pid = runner.0.id();

@@ -1,0 +1,64 @@
+/* Every live screen's box. The frame inside it never moves in the DOM;
+   only this box does, over a tab's slot or in the dock's corner. */
+.screen-layer-item {
+  position: fixed;
+  z-index: var(--z-panel);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--background);
+}
+.screen-layer-item[data-place="hidden"] {
+  visibility: hidden;
+  pointer-events: none;
+  inset: 0 auto auto 0;
+  width: 1px;
+  height: 1px;
+}
+.screen-layer-item[data-place="dock"] {
+  right: var(--space-4);
+  bottom: var(--space-4);
+  border-radius: var(--radius-lg);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--foreground) 12%, transparent),
+    var(--shadow-lg);
+}
+.screen-layer-notices {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-2);
+}
+.screen-layer-notices:empty {
+  display: none;
+}
+.screen-layer-dock-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3);
+  border-bottom: 1px solid var(--border);
+  font-size: var(--text-sm);
+}
+.screen-layer-dock-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.screen-layer-frame {
+  display: block;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border: 0;
+  background: var(--background);
+}
+/* A screen that failed shows its notice, not its frame. */
+.screen-layer-item[data-status="failed"] .screen-layer-frame {
+  display: none;
+}
+.screen-slot {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}

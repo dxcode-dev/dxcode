@@ -1,6 +1,6 @@
 import { PLUGIN_REFUSAL_CODES, type PluginRefusal } from "@dx/domain";
 import { Schema } from "effect";
-import { defineEndpoint } from "../http/endpoint.js";
+import { defineEndpoint, FileAnswerSchema } from "../http/endpoint.js";
 
 /**
  * How a plugin's screen calls its own plugin (wiki/plugin-screens-design.md,
@@ -61,3 +61,44 @@ export const CallPluginScreenOperationEndpoint = defineEndpoint({
     schema: PluginScreenCallErrorResponseSchema,
   })),
 });
+
+/** The URL a screen's SDK calls operations under, ending in `/`. */
+export const pluginScreenCallsPath = (installId: string) =>
+  CallPluginScreenOperationEndpoint.path
+    .replace(":installId", encodeURIComponent(installId))
+    .replace(":operation", "");
+
+/**
+ * The install's own path, ending in `/`: the start its calls and its `web/`
+ * files share (`/v1/plugins/plg_7/`). A screen's document lets it connect
+ * to this path on dx's origin, never to the whole origin.
+ */
+export const pluginScreenInstallScope = (installId: string) => {
+  const calls = pluginScreenCallsPath(installId);
+  return calls.slice(0, calls.lastIndexOf("/", calls.length - 2) + 1);
+};
+
+export const PluginScreenKitParamsSchema = Schema.Struct({
+  version: Schema.String.check(Schema.isPattern(/^[0-9a-f]{16}$/)),
+});
+
+/**
+ * `@dxcode/plugin-ui` for a screen that imports `dx:plugin-ui`: the kit's
+ * code as Core bundles it, at an address that names its version (the start
+ * of its sha256), so the browser keeps it for a year. The screen's document
+ * maps the specifier to it.
+ */
+export const GetPluginScreenKitEndpoint = defineEndpoint({
+  id: "pluginScreens.kit",
+  summary: "Read the plugin UI kit a screen imports",
+  method: "GET",
+  path: "/v1/plugins/screen-kit/:version/plugin-ui.js",
+  params: PluginScreenKitParamsSchema,
+  success: FileAnswerSchema,
+  answer: "file",
+  refusals: [{ status: 404, schema: PluginScreenCallErrorResponseSchema }],
+});
+
+/** The kit's address for a version. */
+export const pluginScreenKitPath = (version: string) =>
+  GetPluginScreenKitEndpoint.path.replace(":version", version);

@@ -6,7 +6,9 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./service": "./src/service.ts"
+    "./service": "./src/service.ts",
+    "./web": "./src/web/index.ts",
+    "./web/protocol": "./src/web/protocol.ts"
   },
   "files": [
     "src",

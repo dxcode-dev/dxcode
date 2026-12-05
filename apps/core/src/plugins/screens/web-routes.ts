@@ -105,6 +105,7 @@ export const pluginWebRoutes = new Hono<AppEnv>()
       screen,
       code: code.value,
       path: context.req.query("path") ?? "/",
+      origin: new URL(context.req.url).origin,
     });
     return context.body(document.html, 200, {
       "Content-Type": "text/html; charset=utf-8",

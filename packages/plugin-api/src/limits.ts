@@ -332,6 +332,20 @@ const GUARDS = {
     protects:
       "A screen's connect list, which the install review shows and its document's policy names.",
   },
+  /**
+   * The web shell's own bounds on a running screen, carried to it on each
+   * screen's descriptor (`ScreenDescriptor`), so the shell writes no number.
+   */
+  "web.readySeconds": {
+    default: 15,
+    protects:
+      "A person looking at an empty frame: a screen that has not said it is drawn in this time shows the failure notice with Reload.",
+  },
+  "web.draftBytes": {
+    default: 65_536,
+    protects:
+      "The tab's memory for a screen's draft, which the shell keeps and hands back after a reload.",
+  },
   "views.perPlugin": {
     default: 8,
     ceiling: 64,

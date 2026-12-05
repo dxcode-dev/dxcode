@@ -10,6 +10,7 @@
   "references": [
     { "path": "../../packages/api" },
     { "path": "../../packages/domain" },
+    { "path": "../../packages/plugin" },
     { "path": "../../packages/plugin-api" },
     { "path": "../../packages/transcript" }
   ]

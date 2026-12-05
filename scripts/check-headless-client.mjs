@@ -3,6 +3,10 @@
 //   allows. New calls go through `dxClient.call(<Endpoint>)` with an endpoint
 //   defined in @dx/api, so a UI never repeats a path by hand. When a file
 //   holds fewer, the baseline must shrink with it: run with --update.
+// - a plugin screen's SDK (packages/plugin/src/web) or the plugin UI kit
+//   (packages/plugin-ui/src) holds any `/v1` path literal: they read the
+//   URLs Core writes into a screen's document, so dx's paths stay dx's to
+//   change. Their baseline is zero, and no --update raises it.
 // - packages/client or packages/transcript imports a UI framework or reads a
 //   browser global, since every UI (web, native shells, a CLI) must be able
 //   to run them, and Core may run the transcript model too. The transcript
@@ -50,7 +54,7 @@ const walk = (directory) =>
     return entry.isDirectory() ? walk(path) : [path];
   });
 const isProductionSource = (path) =>
-  [".ts", ".tsx"].includes(extname(path)) &&
+  [".ts", ".tsx", ".js", ".mjs"].includes(extname(path)) &&
   !path.includes(".test.") &&
   !path.includes(".spec.") &&
   !path.includes(".stories.") &&
@@ -100,6 +104,22 @@ const pathLiteralCount = (path) => {
   });
   return count;
 };
+
+/** Code plugin screens run, which may hold no dx path at all. */
+const SCREEN_ROOTS = ["packages/plugin/src/web", "packages/plugin-ui/src"];
+const screenLiterals = SCREEN_ROOTS.flatMap((root) =>
+  existsSync(join(repositoryRoot, root))
+    ? walk(join(repositoryRoot, root))
+        .filter(isProductionSource)
+        .map((path) => [repositoryPath(path), pathLiteralCount(path)])
+        .filter(([, count]) => count > 0)
+    : [],
+);
+for (const [path, count] of screenLiterals)
+  console.error(
+    `${path}: ${count} /v1 path literals. A screen's SDK and the plugin UI kit read the URLs in the screen's document (its dx-screen JSON block), never a path of their own.`,
+  );
+if (screenLiterals.length > 0) process.exitCode = 1;
 
 const counts = Object.fromEntries(
   walk(join(repositoryRoot, "apps/web/src"))
@@ -221,6 +241,6 @@ if (failures.length > 0) {
   console.error("dx headless client check failed (wiki/headless-client.md):");
   for (const failure of failures) console.error(`- ${failure}`);
   process.exitCode = 1;
-} else {
+} else if (process.exitCode !== 1) {
   console.log("dx headless client rules hold.");
 }

@@ -27,6 +27,43 @@ const fixture = (rule, path, source, supporting = {}) => {
 };
 
 try {
+  // The screen host writes no number: a ready time, a size, a message's
+  // length all come from the descriptor or the protocol.
+  fixture(
+    "screen-limit-literals",
+    "features/plugins/screens/screen-host.ts",
+    `export const SCREEN_READY_MS = 15_000;`,
+  );
+  fixture(
+    "screen-limit-literals",
+    "features/plugins/screens/screen-layer.tsx",
+    `export const Box = ({ dock }) => <div style={{ width: dock?.width ?? 340 }} />;`,
+  );
+  {
+    // 0 and 1 are not limits, stories are fixtures, and other features
+    // keep their own numbers.
+    const displayRoot = join(temporaryRoot, "screen-limit-literals-controls");
+    const sourceRoot = join(displayRoot, "apps/web/src");
+    write(
+      sourceRoot,
+      "features/plugins/screens/screen-store.ts",
+      `export const next = (generation) => generation + 1 - 0;`,
+    );
+    write(
+      sourceRoot,
+      "features/plugins/screens/screen-layer.stories.tsx",
+      `export const size = { width: 340, height: 260 };`,
+    );
+    write(sourceRoot, "features/threads/limits.ts", `export const most = 500;`);
+    const found = inspectWebArchitecture({ sourceRoot, displayRoot }).filter(
+      (violation) => violation.rule === "screen-limit-literals",
+    );
+    assert.deepEqual(
+      found,
+      [],
+      "screen-limit-literals counts only real limits",
+    );
+  }
   fixture(
     "channel-names",
     "features/settings/integrations/slack-card.tsx",

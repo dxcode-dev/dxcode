@@ -288,6 +288,9 @@ importers:
       '@dx/transcript':
         specifier: workspace:^
         version: link:../../packages/transcript
+      '@dxcode/plugin':
+        specifier: workspace:^
+        version: link:../../packages/plugin
       '@dxcode/plugin-api':
         specifier: workspace:^
         version: link:../../packages/plugin-api
@@ -445,6 +448,9 @@ importers:
       '@dx/domain':
         specifier: workspace:^
         version: link:../../packages/domain
+      '@dxcode/plugin':
+        specifier: workspace:^
+        version: link:../../packages/plugin
       '@dxcode/plugin-ui':
         specifier: workspace:^
         version: link:../../packages/plugin-ui

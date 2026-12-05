@@ -1,7 +1,7 @@
 {
   "name": "@dx/core",
   "private": true,
-  "version": "0.2.249",
+  "version": "0.2.250",
   "license": "FSL-1.1-ALv2",
   "type": "module",
   "scripts": {
@@ -20,6 +20,7 @@
     "@dx/api": "workspace:^",
     "@dx/domain": "workspace:^",
     "@dx/transcript": "workspace:^",
+    "@dxcode/plugin": "workspace:^",
     "@dxcode/plugin-api": "workspace:^",
     "@dxcode/plugin-ui": "workspace:^",
     "@effect/sql-d1": "4.0.5",

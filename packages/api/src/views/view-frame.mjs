@@ -367,8 +367,12 @@ export const pluginStyleVariables = (palette, scheme) => {
 /**
  * The same variables as CSS, each color `light-dark()`, so a frame has dx's
  * look from its first paint and follows its color scheme without a message.
+ * A plugin screen's document (Core's `screens/document.ts`) carries it too.
+ *
+ * @param {string} palette
+ * @returns {string}
  */
-const pluginThemeCss = (palette) => {
+export const pluginThemeCss = (palette) => {
   const light = pluginColors(pick(palette, 0));
   const dark = pluginColors(pick(palette, 1));
   return [
@@ -387,7 +391,7 @@ const pluginThemeCss = (palette) => {
  * MCP Apps set inline on the root. A frame evaluates the same media queries
  * as the app, so it follows the person's setting as the app does.
  */
-const pluginContrastCss = (() => {
+export const pluginContrastCss = (() => {
   // Every role as a reference to the MCP Apps variable that carries it.
   const roleVariables = pluginColors(
     Object.fromEntries(

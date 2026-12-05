@@ -91,6 +91,17 @@ export declare const PLUGIN_UI_SPECIFIER: "dx:plugin-ui";
 /** Whether a view's HTML asks for `@dxcode/plugin-ui`. */
 export declare const usesPluginUi: (source: string) => boolean;
 /**
+ * The MCP Apps style variables for `palette` as CSS declarations (no
+ * selector), each color `light-dark()`: a frame has dx's look from its first
+ * paint and follows its color scheme without a message.
+ */
+export declare const pluginThemeCss: (palette: string) => string;
+/**
+ * The app's contrast and forced-colors overrides of those variables, as
+ * `@media` rules.
+ */
+export declare const pluginContrastCss: string;
+/**
  * MCP Apps `hostContext.styles.variables` for an MCP Apps card: dx's tokens
  * for the palette in light or dark.
  */

@@ -1,7 +1,7 @@
 {
   "name": "@dx/web",
   "private": true,
-  "version": "0.2.249",
+  "version": "0.2.250",
   "license": "FSL-1.1-ALv2",
   "type": "module",
   "scripts": {
@@ -23,6 +23,7 @@
     "@dx/api": "workspace:^",
     "@dx/client": "workspace:^",
     "@dx/domain": "workspace:^",
+    "@dxcode/plugin": "workspace:^",
     "@dxcode/plugin-ui": "workspace:^",
     "@excalidraw/excalidraw": "0.18.1",
     "@flue/react": "file:../../third-party/flue/react-398c4b780848b7f55938b7eddb689f62b9accadd.tgz",

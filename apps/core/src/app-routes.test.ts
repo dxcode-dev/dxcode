@@ -42,6 +42,7 @@ vi.mock("./auth/better-auth.js", async (importOriginal) => {
 import { DxAgent } from "./agents/dx-agent.js";
 import app from "./app.js";
 import { d1Session } from "./persistence/d1-session.js";
+import { PLUGIN_UI_KIT_VERSION } from "./plugins/screens/kit.js";
 import {
   createTestBindings,
   TEST_API_TOKEN,
@@ -244,6 +245,21 @@ describe("plugin screen routes before item 4", () => {
       expect(text, operation).not.toContain("No plugin installed for you");
       expect(text, operation).not.toContain("sends at most");
     }
+  });
+
+  it("answers 404 for the plugin UI kit a screen's document imports", async () => {
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    // Mounted, the kit's own version answers 200 with its JavaScript.
+    const response = await app.request(
+      `/v1/plugins/screen-kit/${PLUGIN_UI_KIT_VERSION}/plugin-ui.js`,
+      { headers: { cookie: "dx.session_token=session-1" } },
+      createTestBindings({ DB: ownedThreadBinding }),
+    );
+    expect(response.status).toBe(404);
+    expect(response.headers.get("content-type") ?? "").not.toContain(
+      "javascript",
+    );
   });
 });
 

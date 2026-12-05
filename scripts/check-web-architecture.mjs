@@ -12,6 +12,8 @@ const PLUGIN_NAMES_MESSAGE =
   "The web app names no plugin (scripts/plugin-names.mjs): each hyphenated name under examples/plugins/*/plugin.json in kebab, camel, or Pascal case (log-watch, logWatch, LogWatch), and the one-word plugins dx is moving out of its own code (huddles, artifacts) in identifiers and import paths. A plugin adds or changes a screen with no dx release, so draw what the install's manifest and the Apps list declare (wiki/plugin-screens-design.md). Stories and test fixtures are exempt; the built-in Huddles and Artifacts features are the baseline, which only goes down.";
 
 const messages = {
+  "screen-limit-literals":
+    "The plugin screen host (features/plugins/screens/) writes no number of its own: a screen's ready time, its draft's size, its dock's size, and the like come from the deployment's guards and the manifest, carried on the screen's descriptor (ScreenDescriptor), or from @dxcode/plugin/web/protocol for the protocol's own constants (wiki/plugin-screens-design.md, \"Limits and their ceilings\"). Only 0 and 1 may be written here; stories are fixtures and are exempt.",
   "channel-names":
     "The web app names no outside channel service (Slack, Telegram, Discord) in code or UI text: a channel's kind, title, and words come from the plugin's declaration, so a second channel needs no web change (wiki/architecture-direction.md, 12-04). Draw the declared channel's title instead, and keep vendor names to comments, tests, fixtures, and stories.",
   "browser-persistence-ownership":
@@ -184,6 +186,27 @@ const namespaces = (imports, specifier) =>
     .flatMap((entry) => entry.values)
     .filter((entry) => entry.imported === "*")
     .map((entry) => entry.local);
+
+/** The plugin screen host, which holds no number but 0 and 1. */
+const SCREEN_HOST = "/features/plugins/screens/";
+
+/** Numbers other than 0 and 1 in a file, each with where it is. */
+const numericLiterals = (source, path) => {
+  const found = [];
+  const ast = parse(source, {
+    sourceType: "module",
+    sourceFilename: path,
+    plugins: ["typescript", ...(path.endsWith(".tsx") ? ["jsx"] : [])],
+  });
+  traverse(ast, {
+    NumericLiteral(literal) {
+      const { value, start, extra } = literal.node;
+      if (value === 0 || value === 1) return;
+      found.push({ index: start, evidence: `number ${extra?.raw ?? value}` });
+    },
+  });
+  return found;
+};
 
 /** Outside services only a channel plugin provides; see channel-names. */
 const CHANNEL_NAMES = /slack|telegram|discord/i;
@@ -499,6 +522,9 @@ export const inspectWebArchitecture = ({
         )
         .flatMap((entry) => entry.values.map((value) => value.local)),
     );
+    if (normalized(path).includes(SCREEN_HOST) && !path.includes(".stories."))
+      for (const literal of numericLiterals(source, path))
+        add("screen-limit-literals", literal.index, literal.evidence);
     // Stories are fixtures: they may play a real channel's install.
     if (!path.includes(".stories."))
       for (const name of channelNames(source, path))
