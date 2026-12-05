@@ -153,7 +153,11 @@ import {
   previewSignature,
 } from "./signature.js";
 import { writeZip, type ZipFile } from "./zip-writer.js";
-import { versionWebFiles } from "./web-files.js";
+import {
+  versionWebFiles,
+  WEB_FILES_CHANGED,
+  WebFilesChanged,
+} from "./web-files.js";
 
 /**
  * The places of a list setting's kind, from the install's
@@ -1302,7 +1306,12 @@ const registerRoutes = (
                   bundle.id,
                   bundle.version,
                 ),
-              catch: () => rejected("dx could not read the plugin's files."),
+              catch: (error) =>
+                rejected(
+                  error instanceof WebFilesChanged
+                    ? WEB_FILES_CHANGED
+                    : "dx could not read the plugin's files.",
+                ),
             });
       const input = {
         bundle,

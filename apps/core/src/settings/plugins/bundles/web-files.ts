@@ -249,9 +249,32 @@ export const servableWebFile = async (
 };
 
 /**
- * A version's `web/` files with their bytes, for an export: each row's
- * object from R2. A file whose object is gone (a removed install) is left
- * out, so the export reads as a plugin missing it.
+ * What an export or a share link gets when a file of the version it read is
+ * gone because an update switched meanwhile and freed the files only that
+ * version named (#3164). Asked again, it reads the new active version whole.
+ */
+export const WEB_FILES_CHANGED =
+  "The plugin was updated while dx read its files. Try again.";
+
+/** A file of the version read is gone, and that version is no longer active. */
+export class WebFilesChanged extends Error {
+  constructor() {
+    super(WEB_FILES_CHANGED);
+  }
+}
+
+/**
+ * A file of the version read is gone, and that version is still active: the
+ * file is lost, not replaced, so asking again would fail the same way. Its
+ * reader answers its generic failure, and the loss is logged as an error.
+ */
+export class WebFilesLost extends Error {}
+
+/**
+ * A version's `web/` files with their bytes, for an export or a share
+ * link: each row's object from R2. A missing object fails the read, never
+ * a plugin missing a file: `WebFilesChanged` when an update replaced the
+ * version meanwhile, `WebFilesLost` when it is still the active one.
  */
 export const versionWebFiles = async (
   db: D1Database,
@@ -274,11 +297,25 @@ export const versionWebFiles = async (
     const object = await bucket.get(
       pluginWebObjectKey(installId, row.integrity),
     );
-    if (object !== null)
-      files.push({
+    if (object === null) {
+      const active = await db
+        .prepare("SELECT active_version FROM trusted_plugin WHERE id = ?1")
+        .bind(installId)
+        .first<string>("active_version");
+      if (active !== version) throw new WebFilesChanged();
+      logger.error("A file of a plugin's active version is gone from R2.", {
+        event: "plugin_web_file_lost",
+        pluginId: installId,
+        version,
         path: row.path,
-        content: new Uint8Array(await object.arrayBuffer()),
+        integrity: row.integrity,
       });
+      throw new WebFilesLost();
+    }
+    files.push({
+      path: row.path,
+      content: new Uint8Array(await object.arrayBuffer()),
+    });
   }
   return files;
 };
@@ -697,9 +734,12 @@ export class PluginWebStore extends Context.Service<
         files: (installId, version) =>
           Effect.tryPromise({
             try: () => versionWebFiles(db, bucket, installId, version),
-            catch: () =>
+            catch: (error) =>
               new PluginBundleRejected({
-                reason: "dx could not read the plugin's web files.",
+                reason:
+                  error instanceof WebFilesChanged
+                    ? WEB_FILES_CHANGED
+                    : "dx could not read the plugin's web files.",
               }),
           }),
         put: (installId, files, options) =>

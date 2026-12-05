@@ -79,6 +79,16 @@ beforeEach(async () => {
         SELECT RAISE(ABORT, 'trusted plugin files are immutable');
       END
     `),
+    // A version's web/ file rows (0284) cascade from its version row.
+    env.DB.prepare("DROP TRIGGER IF EXISTS trusted_plugin_web_file_no_delete"),
+    env.DB.prepare("DELETE FROM trusted_plugin_web_file"),
+    env.DB.prepare(`
+      CREATE TRIGGER trusted_plugin_web_file_no_delete
+      BEFORE DELETE ON trusted_plugin_web_file
+      BEGIN
+        SELECT RAISE(ABORT, 'trusted plugin web files are immutable');
+      END
+    `),
     env.DB.prepare("DROP TRIGGER IF EXISTS trusted_plugin_version_no_delete"),
     env.DB.prepare("DELETE FROM trusted_plugin_version"),
     env.DB.prepare(`

@@ -22,6 +22,9 @@ import {
   claimWebLease,
   pluginWebPrefix,
   sweepInstallWebFiles,
+  versionWebFiles,
+  WebFilesChanged,
+  WebFilesLost,
   WEB_LEASE_HELD,
   WEB_LEASE_LOST,
 } from "./web-files.js";
@@ -411,6 +414,80 @@ describe("the lease before the first write", { timeout: 60_000 }, () => {
     ).rejects.toMatchObject({ reason: WEB_LEASE_HELD });
     expect(skills()).toEqual([{ name: "notes" }]);
     expect(activeVersion(sqlite, id)).toBe(before);
+  });
+});
+
+describe("an export during an update", { timeout: 60_000 }, () => {
+  it("fails instead of leaving out a file the update freed, and reads the new version whole", async () => {
+    const { sqlite, db, r2, plugins } = setup();
+    const { id } = await plugins.install(
+      ACME,
+      await screenPackage([oncall, file("x.css")]),
+      "usr_ada",
+    );
+    // The export read the active version, v1; then an update switched to
+    // v2 and freed x.css, which only v1 named.
+    const read = activeVersion(sqlite, id);
+    await plugins.update(
+      ACME,
+      id,
+      await screenPackage([oncall, file("y.css")], { version: "1.6.0" }),
+      "usr_ada",
+    );
+    await expect(
+      versionWebFiles(db, r2.bucket, id, read),
+    ).rejects.toBeInstanceOf(WebFilesChanged);
+    // Asked again, it reads the active version with every file.
+    const again = await versionWebFiles(
+      db,
+      r2.bucket,
+      id,
+      activeVersion(sqlite, id),
+    );
+    expect(again.map(({ path }) => path)).toEqual([
+      "web/oncall.js",
+      "web/y.css",
+    ]);
+  });
+
+  it("fails as lost, logged once as an error, when a file of the active version is gone", async () => {
+    const records: Array<{
+      level: string;
+      properties: Record<string, unknown>;
+    }> = [];
+    await configure({
+      reset: true,
+      sinks: { memory: (record) => records.push(record as never) },
+      loggers: [
+        { category: ["dx"], sinks: ["memory"], lowestLevel: "debug" },
+        { category: ["logtape", "meta"], sinks: [], lowestLevel: "error" },
+      ],
+    });
+    try {
+      const { sqlite, db, r2, plugins } = setup();
+      const { id } = await plugins.install(
+        ACME,
+        await screenPackage([oncall, file("x.css")]),
+        "usr_ada",
+      );
+      const active = activeVersion(sqlite, id);
+      const [lost] = activeKeys(sqlite, id);
+      r2.objects.delete(lost as string);
+      await expect(
+        versionWebFiles(db, r2.bucket, id, active),
+      ).rejects.toBeInstanceOf(WebFilesLost);
+      const errors = records.filter(
+        ({ properties }) => properties.event === "plugin_web_file_lost",
+      );
+      expect(errors).toHaveLength(1);
+      expect(errors[0]?.level).toBe("error");
+      expect(errors[0]?.properties).toMatchObject({
+        pluginId: id,
+        version: active,
+      });
+    } finally {
+      await reset();
+    }
   });
 });
 
