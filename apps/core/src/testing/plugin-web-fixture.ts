@@ -148,31 +148,58 @@ export const memoryBucket = () => {
     head: async (key: string) => (objects.has(key) ? { key } : null),
     put: async (
       key: string,
-      value: Uint8Array,
-      options?: { httpMetadata?: { contentType?: string } },
+      value: Uint8Array | ReadableStream<Uint8Array>,
+      options?: {
+        httpMetadata?: { contentType?: string };
+        sha256?: string;
+      },
     ) => {
       await pass("put");
       await onPut?.(key);
       calls.put += 1;
       if (failPutsAfter !== undefined && calls.put > failPutsAfter)
         throw new Error("R2 is unavailable.");
+      // A stream is read whole, as R2 reads the body it is handed.
+      const bytes =
+        value instanceof ReadableStream
+          ? new Uint8Array(await new Response(value).arrayBuffer())
+          : new Uint8Array(value);
+      // R2 refuses bytes whose SHA-256 is not the one given.
+      if (options?.sha256 !== undefined) {
+        const actual = [
+          ...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
+        ]
+          .map((byte) => byte.toString(16).padStart(2, "0"))
+          .join("");
+        if (actual !== options.sha256)
+          throw new Error(
+            "put: The SHA-256 checksum you specified did not match what we received.",
+          );
+      }
       objects.set(key, {
-        bytes: new Uint8Array(value),
+        bytes,
         contentType: options?.httpMetadata?.contentType,
       });
-      return { key };
+      return { key, size: bytes.byteLength };
     },
-    get: async (key: string) => {
+    get: async (
+      key: string,
+      options?: { range?: { offset?: number; length?: number } },
+    ) => {
       await onGet?.(key);
       calls.get += 1;
       const object = objects.get(key);
-      return object === undefined
-        ? null
-        : {
-            key,
-            body: new Blob([object.bytes.slice()]).stream(),
-            arrayBuffer: async () => object.bytes.slice().buffer,
-          };
+      if (object === undefined) return null;
+      const offset = options?.range?.offset ?? 0;
+      const length = options?.range?.length ?? object.bytes.byteLength - offset;
+      const part = object.bytes.slice(offset, offset + length);
+      return {
+        key,
+        size: object.bytes.byteLength,
+        ...(options?.range === undefined ? {} : { range: { offset, length } }),
+        body: new Blob([part]).stream(),
+        arrayBuffer: async () => part.slice().buffer,
+      };
     },
     list: async (options: {
       prefix?: string;

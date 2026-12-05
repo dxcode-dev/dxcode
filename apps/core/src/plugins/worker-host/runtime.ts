@@ -366,6 +366,115 @@ const ready = () => {
 };
 
 /** JSON values only cross back into dx. */
+// ─── ctx.files ───
+// UTF-8 and base64 by hand: QuickJS may have neither TextEncoder nor btoa.
+const utf8 = (text) => {
+  if (typeof TextEncoder === "function") return new TextEncoder().encode(text);
+  const out = [];
+  for (const char of String(text)) {
+    let code = char.codePointAt(0);
+    if (code < 0x80) out.push(code);
+    else if (code < 0x800) out.push(0xc0 | (code >> 6), 0x80 | (code & 63));
+    else if (code < 0x10000) out.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 63), 0x80 | (code & 63));
+    else out.push(0xf0 | (code >> 18), 0x80 | ((code >> 12) & 63), 0x80 | ((code >> 6) & 63), 0x80 | (code & 63));
+  }
+  return new Uint8Array(out);
+};
+const fromUtf8 = (bytes) => {
+  if (typeof TextDecoder === "function") return new TextDecoder().decode(bytes);
+  let text = "";
+  for (let index = 0; index < bytes.length; ) {
+    const byte = bytes[index];
+    const size = byte < 0x80 ? 1 : byte < 0xe0 ? 2 : byte < 0xf0 ? 3 : 4;
+    let code = size === 1 ? byte : byte & (0xff >> (size + 1));
+    for (let more = 1; more < size; more += 1) code = (code << 6) | (bytes[index + more] & 63);
+    text += String.fromCodePoint(code);
+    index += size;
+  }
+  return text;
+};
+const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const toBase64 = (bytes) => {
+  let out = "";
+  for (let index = 0; index < bytes.length; index += 3) {
+    const a = bytes[index], b = bytes[index + 1], c = bytes[index + 2];
+    out += BASE64[a >> 2] + BASE64[((a & 3) << 4) | ((b ?? 0) >> 4)] +
+      (b === undefined ? "=" : BASE64[((b & 15) << 2) | ((c ?? 0) >> 6)]) +
+      (c === undefined ? "=" : BASE64[c & 63]);
+  }
+  return out;
+};
+const fromBase64 = (text) => {
+  const clean = String(text).replace(/=+$/, "");
+  const out = new Uint8Array(Math.floor((clean.length * 3) / 4));
+  let bits = 0, value = 0, at = 0;
+  for (const char of clean) {
+    value = (value << 6) | BASE64.indexOf(char);
+    bits += 6;
+    if (bits >= 8) { bits -= 8; out[at++] = (value >> bits) & 0xff; }
+  }
+  return out;
+};
+const bytesOfContent = async (content) => {
+  if (content instanceof Uint8Array) return content;
+  if (content instanceof ArrayBuffer) return new Uint8Array(content);
+  if (ArrayBuffer.isView(content)) return new Uint8Array(content.buffer, content.byteOffset, content.byteLength);
+  if (typeof content === "string") return utf8(content);
+  if (typeof Blob === "function" && content instanceof Blob) return new Uint8Array(await content.arrayBuffer());
+  throw new TypeError("ctx.files takes a file's bytes as a Uint8Array, an ArrayBuffer, a Blob, or a string.");
+};
+const tooLarge = (message) => {
+  const error = new Error(message);
+  error.name = "PluginRefused";
+  error.code = "too_large";
+  return error;
+};
+const hexOf = (buffer) => [...new Uint8Array(buffer)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+const filesOf = (host, form) => {
+  // A put's entry as its call carries it: a stream of 1 MiB chunks with its
+  // length and SHA-256, or base64.
+  const entryOf = async (options) => {
+    const { content, ...rest } = options ?? {};
+    const bytes = await bytesOfContent(content);
+    if (bytes.byteLength > form.callBytes) throw tooLarge(form.tooLarge);
+    const fields = plain(rest) ?? {};
+    if (form.form === "inline") return { ...fields, contentBase64: toBase64(bytes) };
+    const sha256 = hexOf(await crypto.subtle.digest("SHA-256", bytes));
+    let offset = 0;
+    const stream = new ReadableStream({
+      pull(controller) {
+        if (offset >= bytes.byteLength) return controller.close();
+        controller.enqueue(bytes.slice(offset, offset + 1048576));
+        offset += 1048576;
+      },
+    });
+    return { ...fields, content: stream, bytes: bytes.byteLength, sha256 };
+  };
+  // A read's bytes, as a stream or decoded, with helpers that read them once.
+  const readOf = (answer) => {
+    if (answer.contentBase64 !== undefined) {
+      const bytes = fromBase64(answer.contentBase64);
+      return { file: answer.file, content: bytes, bytes: async () => bytes, text: async () => fromUtf8(bytes) };
+    }
+    let whole;
+    const bytes = () => (whole ??= new Response(answer.content).arrayBuffer().then((buffer) => new Uint8Array(buffer)));
+    return { file: answer.file, content: answer.content, bytes, text: async () => fromUtf8(await bytes()) };
+  };
+  return {
+    put: async (options) => host.call("files.put", await entryOf(options)),
+    get: async (options) => readOf(await host.call("files.get", plain(options) ?? {})),
+    list: (options) => host.call("files.list", plain(options) ?? {}),
+    delete: (options) => host.call("files.delete", plain(options) ?? {}),
+    putMany: async (options) => {
+      const entries = [...((options ?? {}).files ?? [])];
+      const total = (await Promise.all(entries.map(async (entry) => (await bytesOfContent((entry ?? {}).content)).byteLength))).reduce((sum, size) => sum + size, 0);
+      if (total > form.callBytes) throw tooLarge("The files of one files.putMany call are at most " + form.callBytes + " bytes together. " + form.tooLarge);
+      return host.call("files.putMany", { files: await Promise.all(entries.map(entryOf)) });
+    },
+    deleteMany: (options) => host.call("files.deleteMany", plain(options) ?? {}),
+  };
+};
+
 const plain = (value) => {
   if (value === undefined) return undefined;
   const text = JSON.stringify(value);
@@ -579,6 +688,10 @@ const context = (call, dx, time) => {
   if (derived.timers !== undefined) ctx.timers = Object.freeze(derived.timers);
   // Its own objects: an install that declares any.
   if (derived.objects !== undefined) ctx.objects = Object.freeze(derived.objects);
+  // Its own files (wiki/plugin-files-design.md): the bytes cross as a
+  // stream, or as base64 where the call says so (call.files), up to the
+  // call's ceiling, which a larger file is refused at before it is sent.
+  if (call.grants.files && call.files !== undefined) ctx.files = Object.freeze(filesOf(host, call.files));
   if (call.grants.plugins) {
     ctx.plugins = Object.freeze({
       // dx checks the grant and both installs, and audits it.

@@ -313,6 +313,7 @@ export const read = (env: Pick<Bindings, "DB">) => env.DB;`,
       "worker-platform-imports": {},
       "plugin-guard-readers": {},
       "install-timer-deletes": {},
+      "plugin-files-prefix": {},
       "object-facets": {},
     },
     "A mounted Hono app's fetch and a wrapper's callers count; its forwarding call, comments (Slack in one), owners, tests, Copilot, logger names, type-only cycles, one folder's writes, SQL-like prose, and Bindings in types or a Pick do not",
@@ -1719,6 +1720,31 @@ export const wipe = (sql) => sql.exec("DELETE FROM install_timer");`,
   remove("plugins/hosts/durable/object.ts");
   remove("plugins/timers/object-timers.ts");
   assert.equal(check().status, 0, "Without the other deletes it passes");
+
+  // plugin-files-prefix holds at zero: only plugins/files/store.ts names
+  // the R2 prefix of plugins' files, so its rows find every object; a key
+  // built from pieces or in a template does not slip past.
+  write(
+    "plugins/files/store.ts",
+    `export const pluginFilesPrefix = (id) => \`plugin-files/\${id}/\`;`,
+  );
+  assert.equal(check().status, 0, "The one owner passes");
+  write(
+    "plugins/files/route.ts",
+    `export const key = (id, file) => \`plugin-files/\${id}/install/\${file}\`;
+export const prefix = (id) => "plugin-" + "files/" + id;
+export const purge = (bucket) => bucket.list({ prefix: "plugin-files/" });`,
+  );
+  for (const flags of [[], ["--update"]]) {
+    const refused = check(...flags);
+    assert.equal(refused.status, 1, "plugin-files-prefix holds at zero");
+    assert.match(refused.output, /hold at zero[\s\S]*- plugin-files-prefix:/);
+    assert.match(refused.output, /plugins\/files\/route\.ts: 3/);
+    assert.doesNotMatch(refused.output, /plugins\/files\/store\.ts: /);
+  }
+  remove("plugins/files/route.ts");
+  remove("plugins/files/store.ts");
+  assert.equal(check().status, 0, "Without the second namer it passes");
 
   // object-facets holds at zero: only plugins/objects/enter.ts mounts a
   // plugin's class as a facet or loads it with getDurableObjectClass.

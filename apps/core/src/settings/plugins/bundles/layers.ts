@@ -6,6 +6,7 @@ import {
   D1WriteBatch,
   deferredWritesD1,
 } from "../../../persistence/d1-deferred-writes.js";
+import { PluginFileStore } from "../../../plugins/files/store.js";
 import {
   type GuardBindings,
   PluginGuardBindings,
@@ -21,10 +22,10 @@ import { WorkspaceRepositoryD1 } from "../../workspace/repository-d1.js";
 import { WorkspacePolicyRepositoryD1 } from "../../workspace-policy/repository-d1.js";
 import { WorkspacePolicyService } from "../../workspace-policy/service.js";
 import { PluginCatalogRepositoryD1 } from "../catalogs/repository-d1.js";
+import { PluginFeatures } from "./features.js";
 import { PluginInstallsChanged } from "./installs-changed.js";
 import { PluginPackageStore } from "./plugin-package.js";
 import { PluginBundleRepositoryD1 } from "./repository-d1.js";
-import { PluginFeatures } from "./features.js";
 import { PluginBundleService } from "./service.js";
 import { PluginShareLinksD1 } from "./share-links.js";
 import { PluginSignaturesD1 } from "./signature.js";
@@ -140,6 +141,8 @@ export const pluginBundleLayers = (
         }),
         // Its purge marks a removed install at once, outside held writes.
         PluginWebStore.r2(binding, storage),
+        // Its files go with it, under their own prefix (plugins/files/).
+        PluginFileStore.r2(binding, storage),
         writeBatch,
       ),
     ),

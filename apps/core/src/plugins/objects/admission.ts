@@ -4,8 +4,8 @@ import { Effect } from "effect";
 import { authorizeThreadRequest } from "../../auth/authorize-thread.js";
 import { installRunsInThread } from "../services/installs.js";
 import type { PluginInstallRecord } from "../worker-host/host.js";
-import type { ObjectSocketEntry } from "./host.js";
 import { findOwnerCodePluginInstall } from "../worker-host/resolve.js";
+import type { ObjectSocketEntry } from "./host.js";
 
 /**
  * Who may enter an instance when a person causes the entry: a screen's
@@ -234,6 +234,9 @@ const SCREEN_OPERATIONS: Record<
   "objects.call": "object",
   "views.get": "reads",
   "exports.call": "may-write",
+  // A person's upload, dispatched by the install's files route (which a
+  // read-only viewer never reaches); the screen call route refuses it.
+  "files.upload": "may-write",
 };
 
 export type ScreenAdmitted =

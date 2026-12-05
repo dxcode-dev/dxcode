@@ -158,3 +158,23 @@ export const personalOverlapState = (
     ? { kind: "replacing", workspaceName: first.workspaceName }
     : { kind: "paused", workspaceName: pausing.workspaceName };
 };
+
+/**
+ * Whether an install's code runs for a person now: a bundle, on, not
+ * removed, and theirs or their workspace's, as `pluginRunsForOwnerSql`
+ * decides. The question other modules ask, with values, such as whether a
+ * person may open one of the install's files.
+ */
+export const installRunsForPerson = async (
+  db: D1Database,
+  installId: string,
+  userId: string,
+) =>
+  (await db
+    .prepare(
+      `SELECT 1 AS runs FROM trusted_plugin plugin
+        WHERE plugin.id = ?1 AND plugin.kind = 'bundle'
+          AND ${pluginRunsForOwnerSql("plugin", "?2")}`,
+    )
+    .bind(installId, userId)
+    .first<{ runs: number }>()) !== null;

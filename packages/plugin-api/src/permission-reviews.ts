@@ -59,6 +59,8 @@ const INSTALL = {
   "ui:quick-action": REVIEW.quickActions,
   plugins: REVIEW.plugins,
   events: REVIEW.events,
+  files: REVIEW.files,
+  "files:uploads": REVIEW.fileUploads,
 } as const satisfies Record<PluginReviewPermission, PluginOperationReview>;
 
 export const PLUGIN_PERMISSION_REVIEW = Object.fromEntries(

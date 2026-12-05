@@ -1,4 +1,5 @@
 import type { ThreadId, UserId } from "@dx/domain";
+import { PLUGIN_LIMITS } from "@dxcode/plugin-api/limits";
 import { moveHomeArtifacts } from "./artifact-library/moves.js";
 import { purgeUnsentAttachments } from "./attachments/store.js";
 import { attachmentTransfer } from "./attachments/transfer.js";
@@ -28,6 +29,10 @@ import {
   sweepSnoozeWakes,
   THREAD_SWEEP_CRON,
 } from "./notifications/notifications.js";
+import {
+  hourlyFilesPass,
+  purgeRemovedInstallFiles,
+} from "./plugins/files/store.js";
 import { pruneRateAdmissions } from "./plugins/rates/rates.js";
 import { sweepPluginServices } from "./plugins/services/lifecycle.js";
 import { pluginServiceLogger } from "./plugins/services/log.js";
@@ -71,6 +76,14 @@ const WEB_FILES_SWEEP_MINUTE = 37;
  * orphans, so 50 stay far below a cron run's subrequests.
  */
 const WEB_FILES_SWEEP_INSTALLS = 50;
+/** The minute of each hour the plugin files' pass runs. */
+const PLUGIN_FILES_PASS_MINUTE = 41;
+/**
+ * Stale writes, and installs whose counter it sets from their rows, one
+ * pass takes: a D1 statement and an R2 delete each for the writes, one
+ * statement for every counter.
+ */
+const PLUGIN_FILES_PASS_LIMIT = 50;
 
 export const scheduled = (
   controller: ScheduledController,
@@ -473,6 +486,25 @@ export const scheduled = (
         now: controller.scheduledTime,
       }),
     );
+  // A removed install's files, when its removal or its workspace's deletion
+  // could not delete them; once an hour, writes whose Worker died and each
+  // install's counter set from its rows (plugins/files/store.ts).
+  if (webFilesDb !== undefined) {
+    context.waitUntil(
+      purgeRemovedInstallFiles(webFilesDb, bindings.DX_STORAGE, { limit: 20 }),
+    );
+    if (
+      new Date(controller.scheduledTime).getUTCMinutes() ===
+      PLUGIN_FILES_PASS_MINUTE
+    )
+      context.waitUntil(
+        hourlyFilesPass(webFilesDb, bindings.DX_STORAGE, {
+          limit: PLUGIN_FILES_PASS_LIMIT,
+          writingMs: PLUGIN_LIMITS["files.put"].writingMinutes * 60_000,
+          now: controller.scheduledTime,
+        }),
+      );
+  }
   // Schedules and GitHub events wake Threads; a dx run ends with its turn,
   // so nothing else would (automations/wake.ts).
   context.waitUntil(

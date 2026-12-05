@@ -21,6 +21,13 @@
  * takes only a limit, and `scripts/check-limit-casts.mjs` refuses a cast
  * to either brand outside this file.
  */
+/**
+ * Files one install stores in an hour, whatever stores them: `files.put`,
+ * each entry of `files.putMany`, and each upload count toward one budget,
+ * the `file-puts` rate, so its number is written once here.
+ */
+const FILE_PUTS_PER_HOUR = 3_600;
+
 const LIMITS = {
   /**
    * The plugin's manifest, read at install (`plugin.json`): dx cuts a longer
@@ -234,6 +241,45 @@ const LIMITS = {
     webInputBytes: 66_560,
   },
   "objects.list": { instances: 100 },
+  /**
+   * An install's files (wiki/plugin-files-design.md): ceilings a schema, the
+   * SDK, or the route reads. How large a file and an install's folder may
+   * be, and how many files it holds, are guards, in `PLUGIN_GUARDS`.
+   */
+  "files.put": {
+    /** Files one install stores in an hour, the `file-puts` rate. */
+    perHour: FILE_PUTS_PER_HOUR,
+    keyChars: 200,
+    nameChars: 255,
+    mediaTypeChars: 127,
+    /**
+     * The small-file form's file, as `contentBase64`: a program's whole
+     * call is one dxd frame of about 1 MiB (`DXD_MAX_SERVICE_FRAME_BYTES`),
+     * and 512 KiB is 683 KiB in base64.
+     */
+    inlineBytes: 524_288,
+    /**
+     * A Dynamic Worker on OpenOrange sends a call's body as one bridge
+     * message of at most 16 MiB in base64, which no setting raises: 12 MiB
+     * failed when measured, and this is half of that
+     * (wiki/raw/plugin-files-stream-2026-12-05/).
+     */
+    loaderBytes: 6_291_456,
+    /** A write older than this is a Worker that died; the next put takes it over. */
+    writingMinutes: 15,
+  },
+  "files.get": { keyChars: 200 },
+  "files.list": { files: 1_000, defaultFiles: 100, keyChars: 200 },
+  "files.delete": { keyChars: 200 },
+  "files.putMany": { perCall: 100, perHour: FILE_PUTS_PER_HOUR },
+  "files.deleteMany": { perCall: 1_000, keyChars: 200 },
+  /** A person's upload through the install's files route. */
+  "files.upload": {
+    /** Uploads one person makes to one install in an hour. */
+    perHour: 600,
+    /** The install's `file-puts` budget, which uploads spend too. */
+    putsPerHour: FILE_PUTS_PER_HOUR,
+  },
 } as const;
 
 /**
@@ -267,6 +313,16 @@ export type PluginLimits = typeof PLUGIN_LIMITS;
  * (a test reads the migration).
  */
 export const MAX_WEB_PATH_CHARS = 512;
+
+/**
+ * A file's media type as dx stores it (wiki/plugin-files-design.md):
+ * `type/subtype`, lowercase, no parameters, at most 127 characters, as
+ * `files.put`'s `mediaTypeChars` says. The bindings refuse any other form,
+ * and the files route stores a browser's other forms as
+ * `application/octet-stream`.
+ */
+export const PLUGIN_FILE_MEDIA_TYPE =
+  /^[a-z0-9][a-z0-9!#$&^_.+-]{0,62}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,62}$/;
 
 /**
  * Guards: dx's own numbers against a mistake, each a deployment setting the
@@ -352,6 +408,26 @@ const GUARDS = {
     default: 65_536,
     protects:
       "The tab's memory for a screen's draft, which the shell keeps and hands back after a reload.",
+  },
+  /**
+   * An install's files (wiki/plugin-files-design.md, "Limits"). One member
+   * can fill an install's folder through uploads; that is accepted while
+   * apps are trusted.
+   */
+  "files.fileBytes": {
+    default: 26_214_400,
+    protects:
+      "The plugin's own isolate, which holds a file's bytes to hash them, and the time one call or upload holds Core.",
+  },
+  "files.installBytes": {
+    default: 1_073_741_824,
+    protects:
+      "The deployment's R2 storage, from an install that writes in a loop and never deletes.",
+  },
+  "files.perInstall": {
+    default: 10_000,
+    protects:
+      "The removal purge and files.list, which walk every file of the install.",
   },
   "views.perPlugin": {
     default: 8,

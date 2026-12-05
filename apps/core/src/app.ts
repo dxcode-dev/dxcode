@@ -60,6 +60,7 @@ import { threadOrbMemoryRoutes } from "./orb-memory/routes.js";
 import { confirmMissesAtPrimary, d1Session } from "./persistence/d1-session.js";
 import { pluginAgentRoutes } from "./plugins/agents/routes.js";
 import { mcpAppViewRoutes } from "./plugins/code/mcp-apps-route.js";
+import { pluginFileRoutes } from "./plugins/files/route.js";
 import { pluginIconRoutes } from "./plugins/icons/routes.js";
 import { pluginServiceHttpRoutes } from "./plugins/services/http.js";
 import { pluginThreadUiRoutes } from "./plugins/thread-ui/routes.js";
@@ -287,6 +288,9 @@ app.route("/v1/apps", appsRoutes);
 app.route("/v1/plugins/views", pluginAppRoutes);
 app.route("/v1/plugins/views", pluginDataViewRoutes);
 app.route("/v1/plugins/views", pluginViewRoutes);
+// An install's files: a person reads one, or uploads one from its screen
+// (wiki/plugin-files-design.md, section 3).
+app.route("/v1/plugins", pluginFileRoutes());
 app.route("/v1/projects", projectRoutes);
 app.route("/v1/projects", projectRepositoryBrowseRoutes);
 app.route("/v1/projects", projectMailRoutes);

@@ -133,6 +133,8 @@ export const COUNTS = {
     'Reads of DX_PLUGIN_GUARDS (a member named so, or a destructured key), and imports or member reads of PLUGIN_GUARDS or brandGuardOverride, outside plugins/guards.ts. A guard is an operator setting with one reader, guard(bindings, name), so the operator\'s number always applies (wiki/plugin-objects-design.md, "Limits: ceilings and guards"). Call guard() instead of reading the setting or the defaults.',
   "install-timer-deletes":
     "Statements deleting from or dropping install_timer (an install's timers, in its Durable Object), also built from string pieces, anywhere but the cancel, #delivered, and emptyIfNoTimers methods of plugins/timers/object-timers.ts, and storage deleteAll calls in plugins/timers/ and plugins/hosts/durable/ anywhere but emptyIfNoTimers and object.ts's destroy (only for a removed install). Each must be the method's own code, not a closure in it. A timer never vanishes: it fires and is deleted, is cancelled, is destroyed with its removed install, or stays as failed (wiki/plugin-objects-design.md, \"Timers\"). Mark it failed instead of deleting it.",
+  "plugin-files-prefix":
+    'Strings naming the R2 prefix of plugins\' files ("plugin-files/", also built from string pieces) outside plugins/files/store.ts. One file writes and deletes an install\'s files and their rows, so a row is written before its object and deleted only after it, and the removal purge finds every object (wiki/plugin-files-design.md, "Where the bytes live"). Call the store\'s functions instead of building a key.',
   "object-facets":
     "Uses of Durable Object facets (a `facets` member, as in `ctx.facets`) and of `getDurableObjectClass` (a member or an import) outside plugins/objects/enter.ts. A plugin's class is loaded and mounted in one place, which remounts only forward to a higher activation and answers `busy` to an older one, so a late call never rolls a plugin's code back over its data (wiki/plugin-objects-design.md, \"Loading and versions\"). Call enterFacet, refreshFacet, closeFacet, or deleteFacet instead.",
   "tool-name-literals":
@@ -222,6 +224,8 @@ const ZERO_COUNTS = [
   "install-timer-deletes",
   // 0 from the start: one module loads and mounts a plugin's class.
   "object-facets",
+  // 0 from the start: one module names the plugin files' R2 prefix.
+  "plugin-files-prefix",
 ];
 /** The agent whose tools act for the response's authors. */
 const AGENT_MODULE = "agents/dx-agent.ts";
@@ -352,6 +356,9 @@ const TABLE_OWNERS = {
   // An install's web/ file rows, written with its R2 objects; an owner may
   // be one file (#3164).
   trusted_plugin_web_file: "settings/plugins/bundles/web-files.ts",
+  // An install's files and its counter (wiki/plugin-files-design.md).
+  plugin_file: "plugins/files/store.ts",
+  plugin_file_usage: "plugins/files/store.ts",
   // What Bitbucket answered about a person's own reach, kept a few minutes
   // (#3181); it leaves with its connection by ON DELETE CASCADE.
   bitbucket_reach_check: "source-control/bitbucket/reach.ts",
@@ -2736,6 +2743,8 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
     if (sourcePath !== GUARD_READER)
       record("plugin-guard-readers", guardReads(ast));
     record("install-timer-deletes", timerDeletes(ast, sourcePath));
+    if (sourcePath !== FILES_OWNER)
+      record("plugin-files-prefix", filesPrefixUses(ast));
     if (sourcePath !== FACET_MOUNTER) record("object-facets", facetUses(ast));
     brandForgeryUses.push(...brandForgeries(ast, sourcePath, path));
     for (const name of forbiddenNames(ast))
@@ -3122,6 +3131,25 @@ const facetUses = (ast) => {
  * Where an install's timers may be deleted: each file and the methods
  * allowed there, a whole-storage deleteAll included.
  */
+/** The one module that names the R2 prefix of plugins' files. */
+const FILES_OWNER = "plugins/files/store.ts";
+/** Strings, built from literals or not, that name that prefix. */
+const filesPrefixUses = (ast) => {
+  let count = 0;
+  const scan = (path) => {
+    if (path.parentPath?.isBinaryExpression({ operator: "+" })) return;
+    if (literalText(path.node).includes("plugin-files/")) count += 1;
+  };
+  traverse(ast, {
+    StringLiteral: scan,
+    TemplateLiteral: scan,
+    BinaryExpression(path) {
+      if (path.node.operator === "+") scan(path);
+    },
+  });
+  return count;
+};
+
 const TIMER_OWNER = "plugins/timers/object-timers.ts";
 const TIMER_DELETERS = new Map([
   [TIMER_OWNER, new Set(["cancel", "delivered", "emptyIfNoTimers"])],

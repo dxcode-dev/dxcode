@@ -183,6 +183,31 @@ export interface PluginExecOptions {
   readonly timeoutMs?: number;
 }
 
+export interface PluginFile {
+  /** dx's id for the file: `pf_` and 32 hex characters. */
+  readonly id: string;
+  /** The key the plugin stored it under, unique in its area. */
+  readonly key: string;
+  /** The file name a download gets. */
+  readonly name: string;
+  /** Its media type, such as `text/csv`. */
+  readonly mediaType: string;
+  /** Its size in bytes. */
+  readonly bytes: number;
+  /** The SHA-256 of its bytes, in hex. */
+  readonly sha256: string;
+  /** Whose it is: `install`, every person the install runs for. */
+  readonly scope: "install";
+  /** When it was stored, as an ISO time. */
+  readonly createdAt: string;
+  /**
+   * Its address on dx's origin, such as `/v1/plugins/plg_7/files/pf_3a9c…`: a
+   * person the install runs for opens it signed in; add `?download=1` to
+   * download it.
+   */
+  readonly url: string;
+}
+
 export interface PluginInputOptions {
   /** At most 120 characters. */
   readonly title: string;
@@ -1003,6 +1028,218 @@ export interface StorageListInput {
 /** What `storage.list` returns. */
 export type StorageListOutput = ReadonlyArray<string>;
 
+/** What `files.put` takes. */
+export interface FilesPutInput {
+  /**
+   * The file's key in the install's folder, compared as given: `Export` and
+   * `export` are two keys. The same key with the same bytes again stores
+   * nothing. At most 200 characters.
+   */
+  readonly key: string;
+  /**
+   * The file name a download gets, such as `incidents-2026-12-05.csv`; no
+   * control characters, `/`, or `\`. At most 255 characters.
+   */
+  readonly name: string;
+  /**
+   * Its media type, `type/subtype` in lowercase with no parameters, such as
+   * `text/csv`; dx refuses any other form. At most 127 characters.
+   */
+  readonly mediaType: string;
+  /**
+   * The bytes, as a `ReadableStream`, in function code; the SDK makes it from
+   * what the plugin passes.
+   */
+  readonly content?: unknown;
+  /** The bytes in base64, in a program or QuickJS. */
+  readonly contentBase64?: string;
+  /** The bytes' length, with `content`. */
+  readonly bytes?: number;
+  /** The SHA-256 of the bytes, in hex. */
+  readonly sha256?: string;
+  /** Whose files: `install`, the default and the only one this version takes. */
+  readonly scope?: "install" | "person" | "thread";
+}
+/** What `files.put` returns. */
+export type FilesPutOutput = {
+  readonly file: PluginFile;
+  /** The key already held these bytes; nothing was stored. */
+  readonly repeated: boolean;
+};
+
+/** What `files.get` takes. */
+export interface FilesGetInput {
+  /** dx's id for the file, `pf_…`. */
+  readonly id?: string;
+  /** The key it was stored under, compared as given. At most 200 characters. */
+  readonly key?: string;
+  /** Whose files: `install`, the default and the only one this version takes. */
+  readonly scope?: "install" | "person" | "thread";
+}
+/** What `files.get` returns. */
+export type FilesGetOutput = {
+  readonly file: PluginFile;
+  /** The bytes, as a `ReadableStream`, in function code. */
+  readonly content?: unknown;
+  /** The bytes in base64, in a program or QuickJS. */
+  readonly contentBase64?: string;
+};
+
+/** What `files.list` takes. */
+export interface FilesListInput {
+  /**
+   * Only keys that start with this text, compared as given; `%` and `_` are
+   * ordinary characters. At most 200 characters.
+   */
+  readonly prefix?: string;
+  /** The `cursor` of the page before. */
+  readonly cursor?: string;
+  /** Files a page holds, 1 to 1,000; 100 when left out. */
+  readonly limit?: number;
+  /** Whose files: `install`, the default and the only one this version takes. */
+  readonly scope?: "install" | "person" | "thread";
+}
+/** What `files.list` returns. */
+export type FilesListOutput = {
+  readonly files: ReadonlyArray<PluginFile>;
+  /** Present when more files follow. */
+  readonly cursor?: string;
+  readonly usage: {
+    /** Bytes the folder holds. */
+    readonly bytes: number;
+    /** Files the folder holds. */
+    readonly files: number;
+  };
+};
+
+/** What `files.delete` takes. */
+export interface FilesDeleteInput {
+  /** dx's id for the file, `pf_…`. */
+  readonly id?: string;
+  /** The key it was stored under, compared as given. At most 200 characters. */
+  readonly key?: string;
+  /** Whose files: `install`, the default and the only one this version takes. */
+  readonly scope?: "install" | "person" | "thread";
+}
+/** What `files.delete` returns. */
+export type FilesDeleteOutput = {
+  readonly deleted: boolean;
+};
+
+/** What `files.putMany` takes. */
+export interface FilesPutManyInput {
+  readonly files: ReadonlyArray<{
+    /**
+     * The file's key in the install's folder, compared as given: `Export` and
+     * `export` are two keys. The same key with the same bytes again stores
+     * nothing. At most 200 characters.
+     */
+    readonly key: string;
+    /**
+     * The file name a download gets, such as `incidents-2026-12-05.csv`; no
+     * control characters, `/`, or `\`. At most 255 characters.
+     */
+    readonly name: string;
+    /**
+     * Its media type, `type/subtype` in lowercase with no parameters, such as
+     * `text/csv`; dx refuses any other form. At most 127 characters.
+     */
+    readonly mediaType: string;
+    /**
+     * The bytes, as a `ReadableStream`, in function code; the SDK makes it
+     * from what the plugin passes.
+     */
+    readonly content?: unknown;
+    /** The bytes in base64, in a program or QuickJS. */
+    readonly contentBase64?: string;
+    /** The bytes' length, with `content`. */
+    readonly bytes?: number;
+    /** The SHA-256 of the bytes, in hex. */
+    readonly sha256?: string;
+    /** Whose files: `install`, the default and the only one this version takes. */
+    readonly scope?: "install" | "person" | "thread";
+  }>;
+}
+/** What `files.putMany` returns. */
+export type FilesPutManyOutput = {
+  readonly results: ReadonlyArray<
+    | {
+        readonly key: string;
+        readonly file: PluginFile;
+        readonly repeated: boolean;
+      }
+    | {
+        readonly key: string;
+        readonly refused: {
+          readonly code: string;
+          readonly message: string;
+        };
+      }
+  >;
+};
+
+/** What `files.deleteMany` takes. */
+export interface FilesDeleteManyInput {
+  readonly ids?: ReadonlyArray<string>;
+  readonly keys?: ReadonlyArray<string>;
+  /** At most 200 characters. */
+  readonly prefix?: string;
+  /** The `cursor` of the call before, with `prefix`. */
+  readonly cursor?: string;
+  /** Whose files: `install`, the default and the only one this version takes. */
+  readonly scope?: "install" | "person" | "thread";
+}
+/** What `files.deleteMany` returns. */
+export type FilesDeleteManyOutput = {
+  /** The keys deleted. */
+  readonly deleted: ReadonlyArray<string>;
+  /** Keys or ids with no file. */
+  readonly missing: ReadonlyArray<string>;
+  /** With `prefix`: more files match. */
+  readonly cursor?: string;
+};
+
+/** What `files.upload` takes. */
+export interface FilesUploadInput {
+  /**
+   * The file's key in the install's folder, compared as given: `Export` and
+   * `export` are two keys. The same key with the same bytes again stores
+   * nothing. At most 200 characters.
+   */
+  readonly key: string;
+  /**
+   * The file name a download gets, such as `incidents-2026-12-05.csv`; no
+   * control characters, `/`, or `\`. At most 255 characters.
+   */
+  readonly name: string;
+  /**
+   * Its media type, `type/subtype` in lowercase with no parameters, such as
+   * `text/csv`; dx refuses any other form. At most 127 characters.
+   */
+  readonly mediaType: string;
+  /**
+   * The bytes, as a `ReadableStream`, in function code; the SDK makes it from
+   * what the plugin passes.
+   */
+  readonly content?: unknown;
+  /** The bytes in base64, in a program or QuickJS. */
+  readonly contentBase64?: string;
+  /** The bytes' length, with `content`. */
+  readonly bytes?: number;
+  /** The SHA-256 of the bytes, in hex. */
+  readonly sha256?: string;
+  /** Whose files: `install`, the default and the only one this version takes. */
+  readonly scope?: "install" | "person" | "thread";
+  /** The person uploading; the route sets it. */
+  readonly uploadedBy: string;
+}
+/** What `files.upload` returns. */
+export type FilesUploadOutput = {
+  readonly file: PluginFile;
+  /** The key already held these bytes; nothing was stored. */
+  readonly repeated: boolean;
+};
+
 /** What `timers.set` takes. */
 export interface TimersSetInput {
   /**
@@ -1806,6 +2043,95 @@ export interface PluginOperationTypes {
       | "call_ended"
       | "not_found";
   };
+  readonly "files.put": {
+    readonly input: FilesPutInput;
+    readonly output: FilesPutOutput;
+    readonly refusals:
+      | "not_granted"
+      | "wrong_context"
+      | "bad_input"
+      | "too_large"
+      | "limit_reached"
+      | "conflict"
+      | "busy"
+      | "rate_limited"
+      | "unavailable"
+      | "call_ended"
+      | "not_found";
+  };
+  readonly "files.get": {
+    readonly input: FilesGetInput;
+    readonly output: FilesGetOutput;
+    readonly refusals:
+      | "not_granted"
+      | "wrong_context"
+      | "bad_input"
+      | "not_found"
+      | "too_large"
+      | "unavailable"
+      | "call_ended";
+  };
+  readonly "files.list": {
+    readonly input: FilesListInput;
+    readonly output: FilesListOutput;
+    readonly refusals:
+      | "not_granted"
+      | "wrong_context"
+      | "bad_input"
+      | "call_ended"
+      | "not_found";
+  };
+  readonly "files.delete": {
+    readonly input: FilesDeleteInput;
+    readonly output: FilesDeleteOutput;
+    readonly refusals:
+      | "not_granted"
+      | "wrong_context"
+      | "bad_input"
+      | "unavailable"
+      | "call_ended"
+      | "not_found";
+  };
+  readonly "files.putMany": {
+    readonly input: FilesPutManyInput;
+    readonly output: FilesPutManyOutput;
+    readonly refusals:
+      | "not_granted"
+      | "wrong_context"
+      | "bad_input"
+      | "too_large"
+      | "rate_limited"
+      | "unavailable"
+      | "call_ended"
+      | "not_found";
+  };
+  readonly "files.deleteMany": {
+    readonly input: FilesDeleteManyInput;
+    readonly output: FilesDeleteManyOutput;
+    readonly refusals:
+      | "not_granted"
+      | "wrong_context"
+      | "bad_input"
+      | "unavailable"
+      | "call_ended"
+      | "not_found";
+  };
+  readonly "files.upload": {
+    readonly input: FilesUploadInput;
+    readonly output: FilesUploadOutput;
+    readonly refusals:
+      | "not_granted"
+      | "wrong_context"
+      | "bad_input"
+      | "too_large"
+      | "limit_reached"
+      | "conflict"
+      | "busy"
+      | "rate_limited"
+      | "unavailable"
+      | "call_ended"
+      | "not_found";
+  };
   readonly "timers.set": {
     readonly input: TimersSetInput;
     readonly output: TimersSetOutput;
@@ -2356,6 +2682,12 @@ export type PluginProgramOperation =
   | "storage.set"
   | "storage.delete"
   | "storage.list"
+  | "files.put"
+  | "files.get"
+  | "files.list"
+  | "files.delete"
+  | "files.putMany"
+  | "files.deleteMany"
   | "timers.set"
   | "timers.cancel"
   | "timers.list"
@@ -2552,6 +2884,21 @@ export interface PluginHookTypes {
 export const PLUGIN_OPERATION_LIMITS = {
   "storage.set": { keys: 1000, keyChars: 256, valueBytes: 65536 },
   "storage.list": { keys: 1000 },
+  "files.put": {
+    perHour: 3600,
+    keyChars: 200,
+    nameChars: 255,
+    mediaTypeChars: 127,
+    inlineBytes: 524288,
+    loaderBytes: 6291456,
+    writingMinutes: 15,
+  },
+  "files.get": { keyChars: 200 },
+  "files.list": { files: 1000, defaultFiles: 100, keyChars: 200 },
+  "files.delete": { keyChars: 200 },
+  "files.putMany": { perCall: 100, perHour: 3600 },
+  "files.deleteMany": { perCall: 1000, keyChars: 200 },
+  "files.upload": { perHour: 600, putsPerHour: 3600 },
   "timers.set": {
     perHour: 600,
     timerChars: 64,

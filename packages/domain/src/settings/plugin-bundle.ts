@@ -755,6 +755,14 @@ const PluginCodePermissionFields = Schema.Struct({
    * personal one.
    */
   notifications: Schema.optional(Schema.Boolean),
+  /**
+   * `ctx.files`: files in the install's own folder of dx's file storage
+   * (wiki/plugin-files-design.md). `uploads` lets the people it runs for
+   * upload files to it through its files route, from its screens.
+   */
+  files: Schema.optional(
+    Schema.Struct({ uploads: Schema.optional(Schema.Boolean) }),
+  ),
   /** Plugins whose `exports` `ctx.plugins.call` may call, by name. */
   plugins: Schema.optional(
     Schema.Array(PluginName).check(Schema.isMaxLength(MAX_PLUGIN_CALL_TARGETS)),
@@ -825,6 +833,8 @@ export const PLUGIN_PERMISSIONS = [
   "service",
   // Notifying people, and the channels it delivers dx's notifications on.
   "notifications",
+  // Files in its own folder, and whether people may upload to it.
+  "files",
 ] as const;
 
 export type PluginPermission = (typeof PLUGIN_PERMISSIONS)[number];

@@ -91,6 +91,17 @@ import type {
   ExecInput,
   ExecOutput,
   FetchInput,
+  FilesDeleteInput,
+  FilesDeleteManyInput,
+  FilesDeleteManyOutput,
+  FilesDeleteOutput,
+  FilesGetInput,
+  FilesGetOutput,
+  FilesListInput,
+  FilesListOutput,
+  FilesPutInput,
+  FilesPutManyOutput,
+  FilesPutOutput,
   HostCallInput,
   LogInput,
   PluginAccounts,
@@ -102,6 +113,7 @@ import type {
   PluginConfirmWithFieldsOptions,
   PluginConversations,
   PluginExecOptions,
+  PluginFile,
   PluginHookTypes,
   PluginIdentity,
   PluginInputOptions,
@@ -586,6 +598,13 @@ export interface PluginContext {
    * plugin, and in a call that may reach only its storage (`changes.prompt`).
    */
   readonly timers?: PluginTimers;
+  /**
+   * The install's own files (wiki/plugin-files-design.md): a folder in dx's
+   * file storage that only this install reaches. A person the install runs
+   * for opens a file at its `url`. Present when the manifest asks for
+   * `files`; absent in a call that may reach only its storage.
+   */
+  readonly files?: PluginFiles;
   /**
    * The install's own objects (the manifest's `objects`,
    * wiki/plugin-objects-design.md): classes of this code that dx runs as
@@ -1190,11 +1209,63 @@ type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 type Holds<Check extends true> = Check;
 type Defined<T> = Exclude<T, undefined>;
 
+/** A file's bytes, as `ctx.files.put` takes them. */
+export type PluginFileContent = Uint8Array | ArrayBuffer | Blob | string;
+
+/** What `ctx.files.put`, and each entry of `putMany`, takes. */
+export type PluginFilePut = Omit<
+  FilesPutInput,
+  "content" | "contentBase64" | "bytes" | "sha256"
+> & {
+  /** The bytes; the SDK sends them as a stream or base64, as the call takes. */
+  readonly content: PluginFileContent;
+};
+
+/** A file read with `ctx.files.get`. */
+export interface PluginFileRead {
+  readonly file: PluginFile;
+  /**
+   * The bytes: a `ReadableStream` in a Dynamic Worker; a `Uint8Array` where
+   * they cross as base64 (QuickJS, an Orb host). Read them once, or use
+   * `bytes()` or `text()`.
+   */
+  readonly content: ReadableStream<Uint8Array> | Uint8Array;
+  bytes(): Promise<Uint8Array>;
+  text(): Promise<string>;
+}
+
+/**
+ * `ctx.files`: the install's own files. Each refuses as its operation in
+ * the table says; a file larger than the call carries is refused
+ * `too_large` before it is sent.
+ */
+export interface PluginFiles {
+  put(options: PluginFilePut): Promise<FilesPutOutput>;
+  get(options: FilesGetInput): Promise<PluginFileRead>;
+  list(options?: FilesListInput): Promise<FilesListOutput>;
+  delete(options: FilesDeleteInput): Promise<FilesDeleteOutput>;
+  putMany(options: {
+    readonly files: ReadonlyArray<PluginFilePut>;
+  }): Promise<FilesPutManyOutput>;
+  deleteMany(options: FilesDeleteManyInput): Promise<FilesDeleteManyOutput>;
+}
+
 /**
  * The members written here by hand, each checked against its operation in
  * the table: this type fails to compile when one drifts.
  */
 export type CustomOperationsMatchTheTable = [
+  // ctx.files: what each method answers is its operation's output.
+  Holds<Same<Awaited<ReturnType<PluginFiles["put"]>>, FilesPutOutput>>,
+  Holds<Same<Awaited<ReturnType<PluginFiles["list"]>>, FilesListOutput>>,
+  Holds<Same<Parameters<PluginFiles["get"]>[0], FilesGetInput>>,
+  Holds<Same<PluginFileRead["file"], FilesGetOutput["file"]>>,
+  Holds<
+    Same<
+      Omit<PluginFilePut, "content">,
+      Omit<FilesPutInput, "content" | "contentBase64" | "bytes" | "sha256">
+    >
+  >,
   // ctx.log
   Holds<Same<"info" | "warn" | "error", LogInput["level"]>>,
   // ctx.fetch: the request it sends; its answer becomes a Response.

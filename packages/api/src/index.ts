@@ -133,6 +133,7 @@ export * from "./settings/plugin-catalogs.js";
 export * from "./settings/plugin-catalogs-endpoints.js";
 export * from "./settings/plugin-data-view-endpoints.js";
 export * from "./settings/plugin-data-views.js";
+export * from "./settings/plugin-file-endpoints.js";
 export * from "./settings/plugin-host-usage.js";
 export * from "./settings/plugin-icons.js";
 export * from "./settings/plugin-icons-endpoints.js";

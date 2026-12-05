@@ -50,17 +50,28 @@ import { resolveThreadCodePlugins } from "../worker-host/resolve.js";
 const logger = getLogger(["dx", "plugins", "screens"]);
 
 /**
+ * The web operations a person's upload reaches through its own route, with
+ * the file as the body, never this JSON call (wiki/plugin-files-design.md,
+ * section 3).
+ */
+type RoutedWebOperation = "files.upload";
+
+/**
  * Each web operation's body limit, from its entry in the table. Typed by
  * `WebOperationName`, so an operation that starts serving `"web"` does not
- * compile here until it states one.
+ * compile here until it states one, or is routed elsewhere.
  */
-const WEB_INPUT_BYTES: Readonly<Record<WebOperationName, PluginLimit>> = {
+const WEB_INPUT_BYTES: Readonly<
+  Record<Exclude<WebOperationName, RoutedWebOperation>, PluginLimit>
+> = {
   "exports.call": PLUGIN_OPERATIONS["exports.call"].limits.webInputBytes,
   "views.get": PLUGIN_OPERATIONS["views.get"].limits.webInputBytes,
   "objects.call": PLUGIN_OPERATIONS["objects.call"].limits.webInputBytes,
 };
 
-const isWebOperation = (name: string): name is WebOperationName =>
+const isWebOperation = (
+  name: string,
+): name is Exclude<WebOperationName, RoutedWebOperation> =>
   pluginOperation(name)?.runtimes.includes("web") === true &&
   Object.hasOwn(WEB_INPUT_BYTES, name);
 

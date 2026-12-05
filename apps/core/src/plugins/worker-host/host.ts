@@ -33,7 +33,6 @@ import {
 } from "../../settings/environment-variables/encryption.js";
 import { EnvironmentVariableRepositoryD1 } from "../../settings/environment-variables/repository-d1.js";
 import type { InstallManager } from "../../settings/plugins/bundles/access.js";
-import type { PluginCallerRole } from "./caller-role.js";
 import { redactTriggerCapabilities } from "../../settings/triggers/direct.js";
 import { readCallingThread } from "../../threads/calling-thread.js";
 import { ownerPrincipal } from "../../threads/owner-principal.js";
@@ -54,6 +53,7 @@ import {
   waitForAgentAnswer,
 } from "../agents/agents.js";
 import { insertPluginAudit } from "../audit/audit.js";
+import { callFileForm, type FileForm } from "../files/form.js";
 import { pluginCallLimitMs } from "../limits.js";
 import {
   deleteInstallSecret,
@@ -81,6 +81,7 @@ import {
 } from "../thread-ui/thread-ui.js";
 import { callPlugin } from "../views/plugin-calls.js";
 import { type Audited, audited } from "./audited.js";
+import type { PluginCallerRole } from "./caller-role.js";
 import {
   dispatchPluginOperation,
   type RateAdmissionPoints,
@@ -110,6 +111,7 @@ import {
   threadInfoOf,
   threadMessagesOptionsOf,
 } from "./thread-access.js";
+import { pluginHostKind } from "./worker.js";
 
 /**
  * The dx side of one plugin call: an RPC target the plugin's Dynamic Worker
@@ -207,6 +209,12 @@ export interface PluginCallInfo {
   readonly hosts?: ReadonlyArray<PluginHostKind>;
   /** The plugin whose `ctx.plugins.call` this export call serves. */
   readonly calledBy?: string;
+  /**
+   * `ctx.files`: how bytes cross this call and how many, beside the grant
+   * `files` (wiki/plugin-files-design.md, "Where it works"). A stream in a
+   * Dynamic Worker; base64 in QuickJS and on an Orb, which says so itself.
+   */
+  readonly files?: FileForm;
 }
 
 export interface PluginHostDependencies {
@@ -407,6 +415,16 @@ const grantedCallInfo = (
     ...(dependencies.threadId === undefined
       ? {}
       : { threadId: dependencies.threadId }),
+    ...(permissions.files === undefined
+      ? {}
+      : {
+          files: callFileForm(
+            dependencies.bindings,
+            pluginHostKind(dependencies.bindings) === "quickjs"
+              ? "quickjs"
+              : "worker",
+          ),
+        }),
     grants: {
       network: permissions.network.length > 0,
       secrets: permissions.secrets.length > 0,
@@ -473,6 +491,9 @@ const grantedCallInfo = (
         (threads.has("create") || threads.has("post")) &&
         dependencies.archivedLive !== true,
       identity: dependencies.install.scope !== "repository",
+      // Its own files: an install whose manifest asks for them. A draft's
+      // or a repository's call is refused `wrong_context` by the binding.
+      files: permissions.files !== undefined,
       directTriggers:
         dependencies.install.scope !== "repository" &&
         dependencies.install.draft === undefined &&

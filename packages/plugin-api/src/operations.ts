@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { PLUGIN_LIMITS } from "./limits.js";
+import { limitRefusal, PLUGIN_LIMITS } from "./limits.js";
 import {
   defineOperation,
   PLUGIN_EXPORT_NAME,
@@ -21,6 +21,7 @@ import {
   PluginConfirmOptions,
   PluginConfirmWithFieldsOptions,
   PluginExecOptions,
+  PluginFile,
   PluginInputOptions,
   PluginNoticeLevel,
   PluginQuickActionSpec,
@@ -95,6 +96,74 @@ const threadId = described(
   Str,
   "The Thread, by id; absent for the Thread the call runs in.",
 );
+
+// ─── Files ───
+/** Which files a call reaches; only the install's in version 1. */
+const FILE_SCOPE = optional(
+  Schema.Literals(["install", "person", "thread"]),
+  "Whose files: `install`, the default and the only one this version takes.",
+);
+/** One file, by dx's id or by the plugin's key. */
+const FILE_HANDLE = (operation: "files.get" | "files.delete") => ({
+  id: optional(Str, "dx's id for the file, `pf_…`."),
+  key: optional(
+    textOfAtMost(
+      PLUGIN_LIMITS[operation].keyChars,
+      "The key it was stored under, compared as given.",
+    ),
+  ),
+});
+/** What `files.put` takes, and each entry of `files.putMany`. */
+const FILE_PUT_ENTRY = Struct({
+  key: textOfAtMost(
+    PLUGIN_LIMITS["files.put"].keyChars,
+    "The file's key in the install's folder, compared as given: `Export` and `export` are two keys. The same key with the same bytes again stores nothing.",
+  ).check(Schema.isMinLength(1)),
+  name: textOfAtMost(
+    PLUGIN_LIMITS["files.put"].nameChars,
+    "The file name a download gets, such as `incidents-2026-12-05.csv`; no control characters, `/`, or `\\`.",
+  ).check(
+    Schema.isMinLength(1),
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: it refuses them.
+    Schema.isPattern(/^[^\u0000-\u001f\u007f/\\]+$/),
+  ),
+  mediaType: textOfAtMost(
+    PLUGIN_LIMITS["files.put"].mediaTypeChars,
+    "Its media type, `type/subtype` in lowercase with no parameters, such as `text/csv`; dx refuses any other form.",
+  ),
+  content: optional(
+    Json,
+    "The bytes, as a `ReadableStream`, in function code; the SDK makes it from what the plugin passes.",
+  ),
+  contentBase64: optional(Str, "The bytes in base64, in a program or QuickJS."),
+  bytes: optional(Num, "The bytes' length, with `content`."),
+  sha256: optional(
+    textMatching(/^[0-9a-f]{64}$/, "The SHA-256 of the bytes, in hex."),
+  ),
+  scope: FILE_SCOPE,
+});
+const FILE_PUT_ANSWER = Struct({
+  file: PluginFile,
+  repeated: described(
+    Bool,
+    "The key already held these bytes; nothing was stored.",
+  ),
+});
+/** The install's budget of stored files an hour, shared by every way in. */
+const FILE_PUTS = (operation: "files.put" | "files.putMany" | "files.upload") =>
+  ({
+    rate: "file-puts",
+    max:
+      operation === "files.upload"
+        ? PLUGIN_LIMITS["files.upload"].putsPerHour
+        : PLUGIN_LIMITS[operation].perHour,
+    windowMs: HOUR,
+    by: "install",
+    keep: (output: unknown) =>
+      (output as { readonly repeated?: unknown } | undefined)?.repeated !==
+      true,
+    refusal: (most: string) => `A plugin stores at most ${most} files an hour.`,
+  }) as const satisfies PluginOperationRate;
 
 export const PLUGIN_OPERATIONS = {
   // ─── Log ───
@@ -183,6 +252,298 @@ export const PLUGIN_OPERATIONS = {
     refusals: ["bad_input", "wrong_context", "call_ended"],
     storageOnly: true,
     limits: PLUGIN_LIMITS["storage.list"],
+  }),
+
+  // ─── Files (wiki/plugin-files-design.md) ───
+  "files.put": defineOperation({
+    since: 2,
+    stability: "experimental",
+    summary:
+      "Stores one file in the install's own folder of dx's file storage, under `key`. The same key with the same bytes again stores nothing and answers `repeated: true`; with other bytes it is refused `conflict`. In function code the SDK takes the bytes as a `Uint8Array`, `ArrayBuffer`, or string and sends them as a stream; a program and QuickJS send `contentBase64`, up to the small-file ceiling. How large a file and the folder may be, and how many files it holds, are the deployment's guards (`DX_PLUGIN_GUARDS`).",
+    form: "custom",
+    input: FILE_PUT_ENTRY,
+    output: FILE_PUT_ANSWER,
+    args: [{ name: "options", as: "fields" }],
+    runtimes: [...IN_DX, "program"],
+    grant: "files",
+    permission: "files",
+    review: REVIEW.files,
+    audit: { action: "files.put", target: "key" },
+    refusals: [
+      "not_granted",
+      "wrong_context",
+      "bad_input",
+      "too_large",
+      "limit_reached",
+      "conflict",
+      "busy",
+      "rate_limited",
+      "unavailable",
+      "call_ended",
+    ],
+    limits: PLUGIN_LIMITS["files.put"],
+    rates: [FILE_PUTS("files.put")],
+  }),
+  "files.get": defineOperation({
+    since: 2,
+    stability: "experimental",
+    summary:
+      "Reads one of the install's files, by `id` or `key`: its details and its bytes, as a stream in function code, or `contentBase64` up to the small-file ceiling in a program or QuickJS.",
+    form: "custom",
+    input: Struct({
+      ...FILE_HANDLE("files.get"),
+      scope: FILE_SCOPE,
+    }),
+    output: Struct({
+      file: PluginFile,
+      content: optional(
+        Json,
+        "The bytes, as a `ReadableStream`, in function code.",
+      ),
+      contentBase64: optional(
+        Str,
+        "The bytes in base64, in a program or QuickJS.",
+      ),
+    }),
+    args: [{ name: "options", as: "fields" }],
+    runtimes: [...IN_DX, "program"],
+    grant: "files",
+    permission: "files",
+    review: REVIEW.files,
+    refusals: [
+      "not_granted",
+      "wrong_context",
+      "bad_input",
+      "not_found",
+      "too_large",
+      "unavailable",
+      "call_ended",
+    ],
+    limits: PLUGIN_LIMITS["files.get"],
+  }),
+  "files.list": defineOperation({
+    since: 2,
+    stability: "experimental",
+    summary:
+      "Lists the install's files in order of `key`, those whose key starts with `prefix` when given, a page at a time: pass the answer's `cursor` for the next page. `usage` is the whole folder's bytes and files.",
+    form: "custom",
+    input: Struct({
+      prefix: optional(
+        textOfAtMost(
+          PLUGIN_LIMITS["files.list"].keyChars,
+          "Only keys that start with this text, compared as given; `%` and `_` are ordinary characters.",
+        ),
+      ),
+      cursor: optional(Str, "The `cursor` of the page before."),
+      limit: optional(
+        Num,
+        `Files a page holds, 1 to ${PLUGIN_LIMITS["files.list"].files.toLocaleString("en-US")}; ${PLUGIN_LIMITS["files.list"].defaultFiles} when left out.`,
+      ),
+      scope: FILE_SCOPE,
+    }),
+    output: Struct({
+      files: Schema.Array(PluginFile),
+      cursor: optional(Str, "Present when more files follow."),
+      usage: Struct({
+        bytes: described(Num, "Bytes the folder holds."),
+        files: described(Num, "Files the folder holds."),
+      }),
+    }),
+    args: [{ name: "options", as: "fields" }],
+    runtimes: [...IN_DX, "program"],
+    grant: "files",
+    permission: "files",
+    review: REVIEW.files,
+    refusals: ["not_granted", "wrong_context", "bad_input", "call_ended"],
+    limits: PLUGIN_LIMITS["files.list"],
+  }),
+  "files.delete": defineOperation({
+    since: 2,
+    stability: "experimental",
+    summary:
+      "Deletes one of the install's files, by `id` or `key`. `deleted` is false when there was none.",
+    form: "custom",
+    input: Struct({
+      ...FILE_HANDLE("files.delete"),
+      scope: FILE_SCOPE,
+    }),
+    output: Struct({ deleted: Bool }),
+    args: [{ name: "options", as: "fields" }],
+    runtimes: [...IN_DX, "program"],
+    grant: "files",
+    permission: "files",
+    review: REVIEW.files,
+    audit: {
+      action: "files.delete",
+      target: (input) =>
+        typeof input.key === "string"
+          ? input.key
+          : typeof input.id === "string"
+            ? input.id
+            : undefined,
+    },
+    refusals: [
+      "not_granted",
+      "wrong_context",
+      "bad_input",
+      "unavailable",
+      "call_ended",
+    ],
+    limits: PLUGIN_LIMITS["files.delete"],
+  }),
+  "files.putMany": defineOperation({
+    since: 2,
+    stability: "experimental",
+    summary:
+      "Stores many files in one call, each as `files.put` would, and answers each at its index: never all or nothing, since one entry's refusal does not undo another's. Retrying the whole call is safe, by key. The entries' bytes together are at most the call's ceiling for its form.",
+    form: "custom",
+    input: Struct({
+      files: Schema.Array(FILE_PUT_ENTRY).check(
+        Schema.isMaxLength(PLUGIN_LIMITS["files.putMany"].perCall, {
+          "dx/refusal": limitRefusal(
+            "too_large",
+            PLUGIN_LIMITS["files.putMany"].perCall,
+            (most) => `files.putMany stores at most ${most} files a call.`,
+          ),
+        }),
+      ),
+    }),
+    output: Struct({
+      results: Schema.Array(
+        Schema.Union([
+          Struct({
+            key: Str,
+            file: PluginFile,
+            repeated: Bool,
+          }),
+          Struct({
+            key: Str,
+            refused: Struct({ code: Str, message: Str }),
+          }),
+        ]),
+      ),
+    }),
+    args: [{ name: "options", as: "fields" }],
+    runtimes: [...IN_DX, "program"],
+    grant: "files",
+    permission: "files",
+    review: REVIEW.files,
+    audit: {
+      action: "files.putMany",
+      target: (input) =>
+        Array.isArray(input.files) ? `${input.files.length} files` : undefined,
+    },
+    refusals: [
+      "not_granted",
+      "wrong_context",
+      "bad_input",
+      "too_large",
+      "rate_limited",
+      "unavailable",
+      "call_ended",
+    ],
+    limits: PLUGIN_LIMITS["files.putMany"],
+    rates: [{ ...FILE_PUTS("files.putMany"), admittedBy: "binding" }],
+  }),
+  "files.deleteMany": defineOperation({
+    since: 2,
+    stability: "experimental",
+    summary:
+      "Deletes many of the install's files: by `ids` or `keys`, or the first ones in key order whose key starts with `prefix`, with `cursor` when more match. Each named file is deleted, or the call fails; a failed call may have removed some files' bytes, and the same call again finishes it.",
+    form: "custom",
+    input: Struct({
+      ids: optional(
+        Schema.Array(Str).check(
+          Schema.isMaxLength(PLUGIN_LIMITS["files.deleteMany"].perCall),
+        ),
+      ),
+      keys: optional(
+        Schema.Array(
+          textOfAtMost(PLUGIN_LIMITS["files.deleteMany"].keyChars),
+        ).check(Schema.isMaxLength(PLUGIN_LIMITS["files.deleteMany"].perCall)),
+      ),
+      prefix: optional(
+        textOfAtMost(PLUGIN_LIMITS["files.deleteMany"].keyChars),
+      ),
+      cursor: optional(Str, "The `cursor` of the call before, with `prefix`."),
+      scope: FILE_SCOPE,
+    }),
+    output: Struct({
+      deleted: described(Schema.Array(Str), "The keys deleted."),
+      missing: described(Schema.Array(Str), "Keys or ids with no file."),
+      cursor: optional(Str, "With `prefix`: more files match."),
+    }),
+    args: [{ name: "options", as: "fields" }],
+    runtimes: [...IN_DX, "program"],
+    grant: "files",
+    permission: "files",
+    review: REVIEW.files,
+    audit: {
+      action: "files.deleteMany",
+      target: (input) =>
+        typeof input.prefix === "string"
+          ? `prefix ${input.prefix}`
+          : Array.isArray(input.keys)
+            ? `${input.keys.length} keys`
+            : Array.isArray(input.ids)
+              ? `${input.ids.length} ids`
+              : undefined,
+    },
+    refusals: [
+      "not_granted",
+      "wrong_context",
+      "bad_input",
+      "unavailable",
+      "call_ended",
+    ],
+    limits: PLUGIN_LIMITS["files.deleteMany"],
+  }),
+  "files.upload": defineOperation({
+    since: 2,
+    stability: "experimental",
+    summary:
+      "A person's upload to the install's files route (`POST /v1/plugins/<id>/files`), which dx runs for them; the plugin's code never calls it. Its key starts with `upload/`.",
+    form: "none",
+    input: Struct({
+      ...FILE_PUT_ENTRY.fields,
+      uploadedBy: described(Str, "The person uploading; the route sets it."),
+    }),
+    output: FILE_PUT_ANSWER,
+    args: [],
+    runtimes: ["web"],
+    grant: "fileUploads",
+    permission: "files:uploads",
+    review: REVIEW.fileUploads,
+    // The person is the row's owner; the key is its target; the file's name
+    // and bytes are never in it.
+    audit: { action: "files.upload", target: "key" },
+    refusals: [
+      "not_granted",
+      "wrong_context",
+      "bad_input",
+      "too_large",
+      "limit_reached",
+      "conflict",
+      "busy",
+      "rate_limited",
+      "unavailable",
+      "call_ended",
+    ],
+    limits: PLUGIN_LIMITS["files.upload"],
+    rates: [
+      {
+        rate: "file-uploads",
+        max: PLUGIN_LIMITS["files.upload"].perHour,
+        windowMs: HOUR,
+        by: { field: "uploadedBy" },
+        refusal: (most) =>
+          `A person uploads at most ${most} files an hour to one plugin.`,
+      },
+      {
+        ...FILE_PUTS("files.upload"),
+        max: PLUGIN_LIMITS["files.upload"].putsPerHour,
+      },
+    ],
   }),
 
   // ─── Timers ───
@@ -1807,7 +2168,16 @@ export type PluginOperationOutput<Name extends PluginOperationName> =
  * Widening this union is a reviewed edit; `objects.call` joined in step 6's
  * PR 4, reaching only an object's methods marked `web: true`.
  */
-export type WebOperationName = "exports.call" | "views.get" | "objects.call";
+export type WebOperationName =
+  | "exports.call"
+  | "views.get"
+  | "objects.call"
+  /**
+   * A person's upload through the install's files route, which dispatches
+   * it with the session's person (wiki/plugin-files-design.md, section 3);
+   * the screen call route refuses it, since its body is JSON.
+   */
+  | "files.upload";
 
 /** Each operation whose `runtimes` list `"web"` but whose name is not in `WebOperationName`. */
 type WebServedOutsideItsList = {

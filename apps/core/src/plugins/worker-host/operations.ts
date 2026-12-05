@@ -12,9 +12,9 @@ import {
   DISPATCHER_REFUSALS,
   type LimitRefusal,
   limitRefusal,
+  PLUGIN_OPERATIONS,
   PLUGIN_REFUSALS,
   type PluginCallGrants,
-  PLUGIN_OPERATIONS,
   type PluginOperationAudit,
   type PluginOperationInput,
   type PluginOperationName,
@@ -34,6 +34,7 @@ import {
   insertPluginAuditOrThrow,
   type PluginAuditOutcome,
 } from "../audit/audit.js";
+import type { PersonViewer } from "../objects/admission.js";
 import {
   type AdmittedRate,
   admitInCall,
@@ -54,7 +55,6 @@ import {
   readPluginViewState,
   setPluginViewState,
 } from "../views/state.js";
-import type { PersonViewer } from "../objects/admission.js";
 import { Audited, audited } from "./audited.js";
 import type { PluginHost, PluginInstallRecord } from "./host.js";
 import {
@@ -324,7 +324,29 @@ const actingInstall = async (call: OperationCall) => {
 };
 
 /** Each operation's one function in Core. A missing one fails to compile. */
+/** `files.*`, from their own folder, loaded on the first call. */
+const files =
+  <
+    Name extends keyof Awaited<
+      typeof import("../files/bindings.js")
+    >["filesBindings"],
+  >(
+    name: Name,
+  ): Binding<Name> =>
+  async (call, input) =>
+    (await import("../files/bindings.js")).filesBindings[name](
+      call,
+      input as never,
+    );
+
 const BINDINGS: { readonly [Name in PluginOperationName]: Binding<Name> } = {
+  "files.put": files("files.put"),
+  "files.get": files("files.get"),
+  "files.list": files("files.list"),
+  "files.delete": files("files.delete"),
+  "files.putMany": files("files.putMany"),
+  "files.deleteMany": files("files.deleteMany"),
+  "files.upload": files("files.upload"),
   log: (call, { level, message, data }) =>
     hostOf(call).log(text(level), text(message), data ?? {}),
   "storage.get": (call, { key }) =>
@@ -806,6 +828,8 @@ export const programGrants = (
     // Its own objects: an install that declares any. Whether the deployment
     // runs them is the binding's to say (plugins/objects/capability.ts).
     objects: installed && (install.code.objects ?? []).length > 0,
+    // Its own files, in base64 over DX_API.
+    files: installed && install.code.permissions.files !== undefined,
   };
 };
 
@@ -838,6 +862,11 @@ export const screenGrants = (
     install.scope !== "repository" &&
     install.draft === undefined &&
     (install.code.objects ?? []).length > 0,
+  // A person's upload through the install's files route, for a manifest
+  // that takes uploads (wiki/plugin-files-design.md, section 3).
+  fileUploads:
+    install.scope !== "repository" &&
+    install.code.permissions.files?.uploads === true,
 });
 
 const isRefusal = (code: unknown): code is PluginRefusal =>

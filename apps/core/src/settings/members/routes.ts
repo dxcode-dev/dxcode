@@ -21,13 +21,14 @@ import { requestExecutionWorkspaces } from "../../execution/execution.js";
 import { readBoundedJson } from "../../http/bounded-body.js";
 import type { AppEnv } from "../../http/types.js";
 import { httpErrorLogger } from "../../logging.js";
+import { purgeRemovedInstallFiles } from "../../plugins/files/store.js";
 import { closeDepartedRealtimeMembers } from "../../realtime/publication.js";
 import { builtSourceControl } from "../../source-control/source-control.js";
 import { purgeDeletedThread } from "../../thread-deletion/cleanup.js";
 import { deployedThreadCleanup } from "../../thread-deletion/routes.js";
+import { purgeRemovedInstallWebFiles } from "../plugins/bundles/web-files.js";
 import { workspaceCredentialRevoker } from "../workspace/credential-revocation.js";
 import { deleteWorkspace } from "../workspace/deletion.js";
-import { purgeRemovedInstallWebFiles } from "../plugins/bundles/web-files.js";
 import {
   acceptInvite,
   createInviteLink,
@@ -272,9 +273,15 @@ workspaceMemberRoutes.post("/delete", (c) =>
         ),
       );
     }
-    // Its installs' web/ files go too; the minute sweep retries a failure.
+    // Its installs' web/ files and files go too; the minute's purges retry
+    // a failure.
     c.executionCtx.waitUntil(
       purgeRemovedInstallWebFiles(database(c), c.env.DX_STORAGE, {
+        workspaceId: viewer.workspaceId,
+      }),
+    );
+    c.executionCtx.waitUntil(
+      purgeRemovedInstallFiles(database(c), c.env.DX_STORAGE, {
         workspaceId: viewer.workspaceId,
       }),
     );

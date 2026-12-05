@@ -602,6 +602,7 @@
   "source-control-thread-reads": {},
   "plugin-guard-readers": {},
   "install-timer-deletes": {},
+  "plugin-files-prefix": {},
   "object-facets": {},
   "tool-name-literals": {
     "apps/core/src/agents/dx-agent-prompt.ts": 25,

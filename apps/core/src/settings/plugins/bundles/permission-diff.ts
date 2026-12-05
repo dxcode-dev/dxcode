@@ -82,6 +82,7 @@ export const pluginGrantRows = {
     agents: "agents",
     shell: "shell",
     notifications: "notifications",
+    files: "files",
     plugins: "plugins",
   } as const satisfies {
     readonly [Key in keyof PluginCodePermissions]-?: PluginPermission;
@@ -239,6 +240,15 @@ const lists = (manifest: Grants) => {
           ]
         : [],
     shell: permissions?.shell === true ? ["run commands in the Orb"] : [],
+    files:
+      permissions?.files === undefined
+        ? []
+        : [
+            "store files people can open",
+            ...(permissions.files.uploads === true
+              ? ["take people's uploads"]
+              : []),
+          ],
     // A new required setting asks the installer for something; an optional
     // one does not change what the code may reach.
     settings: (code?.settings ?? []).flatMap(({ label, required, type }) =>

@@ -66,6 +66,17 @@ export interface PluginCallGrants {
    * `objects`, on a deployment that runs them (wiki/plugin-objects-design.md).
    */
   readonly objects?: boolean;
+  /**
+   * `ctx.files`: a personal or workspace install whose manifest asks for
+   * `files` (wiki/plugin-files-design.md). How bytes cross, and how many,
+   * the call says beside its grants (`files` on the call).
+   */
+  readonly files?: boolean;
+  /**
+   * `files.upload` from the install's files route: an install whose
+   * manifest sets `files.uploads`, for a person it runs for.
+   */
+  readonly fileUploads?: boolean;
   /** `ctx.views.set`: the install declares views described as data. */
   readonly viewState?: boolean;
   /**
@@ -219,7 +230,9 @@ export type PluginReviewPermission =
   | "ui:notify"
   | "ui:quick-action"
   | "plugins"
-  | "events";
+  | "events"
+  | "files"
+  | "files:uploads";
 
 /**
  * One positional argument of the `ctx` method, and how it fills the input.

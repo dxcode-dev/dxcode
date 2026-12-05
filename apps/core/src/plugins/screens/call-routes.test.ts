@@ -248,6 +248,12 @@ describe("what a screen may call", () => {
     ["secrets.get", { name: "TOKEN" }],
     ["plugins.call", { plugin: "slack", fn: "x" }],
     ["fetch", { url: "https://example.com" }],
+    // A person's upload reaches its own route, with the file as the body.
+    [
+      "files.upload",
+      { key: "upload/a", name: "a.txt", mediaType: "text/plain" },
+    ],
+    ["files.put", { key: "a", name: "a.txt", mediaType: "text/plain" }],
     ["no.such", {}],
   ])("refuses %s, which a screen may not call", async (operation, input) => {
     const { status, body } = await answer(

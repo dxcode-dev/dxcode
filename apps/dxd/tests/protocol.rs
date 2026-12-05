@@ -4036,12 +4036,17 @@ impl DesktopFixture {
                 .spawn()
                 .unwrap()
         };
+        // -noreset, as the Orb's Desktop session runs it: otherwise Xvfb
+        // resets whenever its last client leaves, and a client still opening
+        // its connection then (openbox starting, or dxd's next desktop call)
+        // never gets a setup reply.
         let xvfb = ProcessGuard(quiet(Command::new(bin.join("Xvfb")).arg(&display).args([
             "-screen",
             "0",
             "1280x800x24",
             "-nolisten",
             "tcp",
+            "-noreset",
         ])));
         let socket = PathBuf::from(format!("/tmp/.X11-unix/X{number}"));
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -4049,8 +4054,12 @@ impl DesktopFixture {
             assert!(Instant::now() < deadline, "Xvfb never listened");
             std::thread::sleep(Duration::from_millis(50));
         }
-        // openbox adopts windows mapped before it runs, so nothing waits
-        // for it here.
+        // openbox adopts windows mapped before it runs, but not one mapped
+        // while it starts: that window is never managed, so it is never
+        // listed. On the Orb the window manager runs long before anyone opens
+        // an app; here the fixture waits for openbox's --startup command.
+        let ready = home.join(".local/state/openbox-ready");
+        std::fs::create_dir_all(ready.parent().unwrap()).unwrap();
         let openbox = ProcessGuard(quiet(
             Command::new(bin.join("openbox"))
                 .arg("--config-file")
@@ -4058,8 +4067,15 @@ impl DesktopFixture {
                     Path::new(env!("CARGO_MANIFEST_DIR"))
                         .join("../../deploy/orb/desktop/openbox/rc.xml"),
                 )
+                .arg("--startup")
+                .arg(format!("touch '{}'", ready.display()))
                 .env("DISPLAY", &display),
         ));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !ready.exists() {
+            assert!(Instant::now() < deadline, "openbox never started");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let state = home.join(".local/state/dx-desktop");
         std::fs::create_dir_all(&state).unwrap();
         std::fs::write(
@@ -5676,8 +5692,36 @@ async fn real_daemon_keeps_the_agents_commands_apart_from_its_own_supervision() 
         json!({"type": "request", "generation": generation, "requestId": "cancelled-run", "operation": exec("exec-cancel-run-0001", &format!("setsid nohup sleep 60 >/dev/null 2>&1 & echo $! > {home}/kept-after-cancel.pid; sleep 60"))}),
     )
     .await;
-    // Cancel once the command is running (it wrote its background pid).
-    while !fixture.home.join("kept-after-cancel.pid").exists() {
+    // Cancel once the command is running and its background process has
+    // moved to its own session: `$!` is written as soon as the child forks,
+    // before it runs `setsid`, and a cancel in between ends it with the
+    // command's group (a loaded runner's "cancel ended a process in its own
+    // session").
+    let pid_file = fixture.home.join("kept-after-cancel.pid");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "the background process never left the command's session"
+        );
+        let leads_its_session = std::fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|text| text.trim().parse::<u32>().ok())
+            .and_then(|pid| {
+                let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+                let session = stat
+                    .rsplit_once(") ")?
+                    .1
+                    .split(' ')
+                    .nth(3)?
+                    .parse::<u32>()
+                    .ok()?;
+                Some(session == pid)
+            })
+            .unwrap_or(false);
+        if leads_its_session {
+            break;
+        }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     send(

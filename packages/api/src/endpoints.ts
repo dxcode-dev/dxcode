@@ -375,6 +375,10 @@ import {
   GetThreadPluginDataViewStateEndpoint,
   ListPluginAppsEndpoint,
 } from "./settings/plugin-data-view-endpoints.js";
+import {
+  GetPluginFileEndpoint,
+  UploadPluginFileEndpoint,
+} from "./settings/plugin-file-endpoints.js";
 import { GetPluginIconEndpoint } from "./settings/plugin-icons-endpoints.js";
 import { GetLucideIconEndpoint } from "./settings/plugin-lucide-icon-endpoints.js";
 import {
@@ -962,6 +966,8 @@ export const dxEndpoints: ReadonlyArray<Endpoint> = [
   GetPluginDataViewDefinitionEndpoint,
   GetPluginDataViewStateEndpoint,
   GetPluginIconEndpoint,
+  GetPluginFileEndpoint,
+  UploadPluginFileEndpoint,
   GetLucideIconEndpoint,
   CreateProjectEndpoint,
   DeleteProjectEndpoint,

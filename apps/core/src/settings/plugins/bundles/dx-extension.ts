@@ -151,6 +151,7 @@ const permissionFields = new Set([
   "agents",
   "shell",
   "notifications",
+  "files",
   "plugins",
 ]);
 
@@ -623,6 +624,31 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
     typeof rawPermissions.notifications !== "boolean"
   )
     return off("permissions.notifications must be true or false.");
+  // Files in its own folder: true, or { uploads: true } to take uploads.
+  const rawFiles = rawPermissions.files;
+  if (
+    rawFiles !== undefined &&
+    typeof rawFiles !== "boolean" &&
+    !(
+      typeof rawFiles === "object" &&
+      rawFiles !== null &&
+      !Array.isArray(rawFiles) &&
+      Object.keys(rawFiles).every((key) => key === "uploads") &&
+      ((rawFiles as { uploads?: unknown }).uploads === undefined ||
+        typeof (rawFiles as { uploads?: unknown }).uploads === "boolean")
+    )
+  )
+    return off(
+      'permissions.files must be true, or { "uploads": true } to let people upload files to it.',
+    );
+  const files =
+    rawFiles === true
+      ? {}
+      : typeof rawFiles === "object" && rawFiles !== null
+        ? (rawFiles as { uploads?: boolean }).uploads === true
+          ? { uploads: true }
+          : {}
+        : undefined;
   // The plugins ctx.plugins.call may reach.
   const callTargets = readDxCallTargets(rawPermissions.plugins, pluginName);
   if (!callTargets.ok) return off(callTargets.reason);
@@ -696,6 +722,7 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
     ...(rawPermissions.agents === true ? { agents: true } : {}),
     ...(rawPermissions.shell === true ? { shell: true } : {}),
     ...(rawPermissions.notifications === true ? { notifications: true } : {}),
+    ...(files === undefined ? {} : { files }),
     ...(callTargets.value === undefined ? {} : { plugins: callTargets.value }),
   });
   if (Option.isNone(permissions))

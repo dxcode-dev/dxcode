@@ -99,6 +99,12 @@ export const REVIEW = {
     `Calls the ${listInWords(permissions.plugins ?? [])} ${(permissions.plugins ?? []).length === 1 ? "plugin" : "plugins"}`) as PluginOperationReview,
   events: (({ events }) =>
     `Tells your other plugins when ${listInWords((events ?? []).map(({ name, description }) => `${description.replace(/\.$/, "").replace(/^./, (first) => first.toLowerCase())} (${name})`))}`) as PluginOperationReview,
+  files: sentence(
+    "Stores files in dx that the people it runs for can open by their address",
+  ),
+  fileUploads: sentence(
+    "Lets the people it runs for upload files to it from its screens",
+  ),
   // What every install may do, which the install review does not list.
   log: sentence("Writes to dx's log"),
   storage: sentence("Keeps its own data in dx"),

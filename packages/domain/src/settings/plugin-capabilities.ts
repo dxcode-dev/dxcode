@@ -192,6 +192,11 @@ export const pluginCapabilities = (
   }
   if (permissions.notifications === true)
     add("notifications", review.notifications.install(NO_MANIFEST));
+  if (permissions.files !== undefined) {
+    add("files", review.files.install(NO_MANIFEST));
+    if (permissions.files.uploads === true)
+      add("files:uploads", review["files:uploads"].install(NO_MANIFEST));
+  }
   // Schedules and listeners: on the program when there is one, else inside
   // dx with no Orb, so no Orb cost.
   const where = code.service === undefined ? " inside dx, with no Orb" : "";
@@ -339,6 +344,10 @@ export const pluginPermissionChangeText = (
       return HOST_CHANGE_TEXT[value] ?? "Runs in a new place";
     case "service":
       return value.charAt(0).toUpperCase() + value.slice(1);
+    case "files":
+      return value === "take people's uploads"
+        ? review["files:uploads"].install(NO_MANIFEST)
+        : review.files.install(NO_MANIFEST);
     case "notifications":
       if (value.startsWith("receive:"))
         return receiveText(value.slice("receive:".length));

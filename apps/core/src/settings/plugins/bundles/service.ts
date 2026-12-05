@@ -35,6 +35,7 @@ import { RESERVED_PLUGIN_NAMES } from "@dxcode/plugin-api";
 import { getLogger } from "@logtape/logtape";
 import { Context, DateTime, Effect, Layer, Schema } from "effect";
 import { D1WriteBatch } from "../../../persistence/d1-deferred-writes.js";
+import { PluginFileStore } from "../../../plugins/files/store.js";
 import { SettingsAudit, type SettingsAuditEvent } from "../../audit.js";
 import {
   effectiveMcpModuleId,
@@ -48,6 +49,7 @@ import {
   PluginBundleSourceUnavailable,
 } from "./errors.js";
 import { exportPluginBundle, withSkillFiles } from "./export.js";
+import { PluginFeatures } from "./features.js";
 import {
   fetchGitHubArchive,
   fetchGitHubPlugin,
@@ -60,7 +62,6 @@ import {
   pluginPermissionDiff,
 } from "./permission-diff.js";
 import { PluginPackageStore } from "./plugin-package.js";
-import { PluginFeatures } from "./features.js";
 import { type ParsedBundle, readPluginBundle } from "./read-bundle.js";
 import { PluginShareLinks } from "./share-links.js";
 import {
@@ -506,6 +507,7 @@ export class PluginBundleService extends Context.Service<
 
       const packages = yield* PluginPackageStore;
       const webStore = yield* PluginWebStore;
+      const fileStore = yield* PluginFileStore;
       const shares = yield* PluginShareLinks;
       const signatures = yield* PluginSignatures;
 
@@ -880,8 +882,10 @@ export class PluginBundleService extends Context.Service<
           yield* bundles
             .remove(target, id, removedAt)
             .pipe(Effect.catchTag("PluginNotFound", () => Effect.void));
-          // Its web/ files go with it; the minute sweep retries a failure.
+          // Its web/ files and its files go with it; the minute's purges
+          // retry a failure.
           yield* webStore.purge(id);
+          yield* fileStore.purge(id);
         },
       );
 

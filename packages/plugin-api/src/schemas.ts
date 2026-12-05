@@ -141,6 +141,35 @@ export const PluginTimer = named(
   }),
 );
 
+// ─── Files ───
+/** One of the install's files (wiki/plugin-files-design.md). */
+export const PluginFile = named(
+  "PluginFile",
+  Schema.Struct({
+    id: described(
+      Schema.String,
+      "dx's id for the file: `pf_` and 32 hex characters.",
+    ),
+    key: described(
+      Schema.String,
+      "The key the plugin stored it under, unique in its area.",
+    ),
+    name: described(Schema.String, "The file name a download gets."),
+    mediaType: described(Schema.String, "Its media type, such as `text/csv`."),
+    bytes: described(Schema.Number, "Its size in bytes."),
+    sha256: described(Schema.String, "The SHA-256 of its bytes, in hex."),
+    scope: described(
+      Schema.Literal("install"),
+      "Whose it is: `install`, every person the install runs for.",
+    ),
+    createdAt: described(Schema.String, "When it was stored, as an ISO time."),
+    url: described(
+      Schema.String,
+      "Its address on dx's origin, such as `/v1/plugins/plg_7/files/pf_3a9c…`: a person the install runs for opens it signed in; add `?download=1` to download it.",
+    ),
+  }),
+);
+
 export const ThreadInfo = named(
   "ThreadInfo",
   Schema.Struct({

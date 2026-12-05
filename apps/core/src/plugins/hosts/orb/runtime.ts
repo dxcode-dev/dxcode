@@ -11,6 +11,7 @@ import {
 } from "../../../execution/dxd/dxd.js";
 import { pluginPackageKey } from "../../../settings/plugins/bundles/plugin-package.js";
 import { insertPluginAudit } from "../../audit/audit.js";
+import { callFileForm } from "../../files/form.js";
 import {
   type PluginCallInfo,
   type PluginHost,
@@ -416,7 +417,11 @@ const invokeOrb = async (
       call: {
         method: run.method,
         args: encodeBytes(run.args) as ReadonlyArray<unknown>,
-        info,
+        // On an Orb, a file's bytes cross as base64 (plugins/files/form.ts).
+        info:
+          info.files === undefined
+            ? info
+            : { ...info, files: callFileForm(dependencies.bindings, "orb") },
       },
       // withHost keeps the precise limit, and pauses it while a person
       // answers a prompt; dxd only bounds a call that outlives it.
