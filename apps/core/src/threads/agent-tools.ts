@@ -16,6 +16,7 @@ import {
   isDeploymentOnlyOrbProvider,
   ModeId,
   orbProviderBetaFeature,
+  PROJECTLESS_PROJECT_NAME,
   pickClaudePlan,
   type RunnerProfileCatalog,
   shipPromptFor,
@@ -33,8 +34,10 @@ import { investigateBugReport } from "../bug-reports/investigation.js";
 import { loadRunnerProfileCatalog } from "../execution/runner-profiles/catalog.js";
 import type { Bindings } from "../http/types.js";
 import { Models } from "../models/models.js";
+import { mayStartThreadIn } from "../projects/access.js";
 import { publishRealtimeInvalidation } from "../realtime/publication.js";
 import { listenForThreadHints } from "../realtime/thread-hints.js";
+import { askOwner } from "../settings/manage-dx/ask.js";
 import { threadProjectReachableSql } from "../settings/members/membership-sql.js";
 import type { SourceControlShape } from "../source-control/source-control.js";
 import { actsAsOwner, responseActor } from "../spaces/agent/response-actor.js";
@@ -762,43 +765,224 @@ export const createThreadTools = (
   };
   /**
    * The Project a call names in `project_id` (in a Space, by ID or name),
-   * or this Thread's when it names none. In a Thread shared with the
-   * workspace, a response that does not act for the owner alone
-   * (`actsAsOwner`) reaches only this Thread's Project, whose Orb its
-   * members already reach; a child there would share the owner's other
-   * Project, with its repository, variables, and Orb, with them. Example:
-   * Bob asks in Alice's shared Thread for a child in her private Project
-   * Q; it is refused, as manage_dx refuses Q's variables (`projectFor`).
+   * or this Thread's when it names none. A child copies its parent's
+   * sharing, so in a Thread shared with a workspace a response may name a
+   * Project the person it acts for (`responseActor`) could start a Thread
+   * in themselves:
+   * - This Thread's Project: always.
+   * - A Project of the workspace the Thread is shared with. With no binding
+   *   or a workspace-owned one, every member reaches it, so any response
+   *   qualifies, even one acting for nobody. One bound through a personal
+   *   grant needs the person the response acts for to reach it themselves
+   *   (`mayStartThreadIn`, the check Projects use for "can start
+   *   Threads"), else the refusal. The owner's own message and a member's
+   *   own then start it with no card; a response that acts for the owner
+   *   without her message (her schedule or subscription, a relay) waits on
+   *   her card, since its words may be anyone's and the child shows the
+   *   repository to members who cannot reach it.
+   * - Anything else: only a response that acts for the owner alone
+   *   (`actsAsOwner`), and its child waits on the owner's card
+   *   (`confirmSharedChild`), since a PR comment or an earlier message can
+   *   steer the owner's own turn. Every other response gets one refusal,
+   *   the same whether the Project exists or not.
+   * Example: in Alice's Thread shared with Acme, Bob may start a child in
+   * Acme's unbound Warehouse. Acme's Payments, bound through Alice's
+   * personal GitHub grant, is refused for Bob until his own connection
+   * reaches its repository; for Alice it starts with no card. Her private
+   * Payroll is refused for Bob and waits on her card for her.
+   * `outside` is set when the child needs that card.
    */
-  const namedProjectId = async (
+  const namedProject = async (
     context: ThreadToolsContext,
     owner: CallingThread,
     value: string | undefined,
+  ): Promise<{
+    readonly projectId: string | undefined;
+    readonly outside?: {
+      readonly id: string;
+      readonly name: string;
+      /** Why the card is asked, when the owner's own message did not ask. */
+      readonly askedIn?: string;
+    };
+  }> => {
+    if (value === undefined) return { projectId: defaultProjectId(owner) };
+    if (owner.sharedFamilyRoot === undefined)
+      return {
+        projectId: space ? await projectIdOrName(context, owner, value) : value,
+      };
+    const ownerAlone = actsAsOwner(owner.ownerUserId, responseRequesters);
+    const refusal =
+      "In a Thread shared with a workspace, a child starts only in this Thread's Project or in a Project of that workspace the person you act for could start a Thread in themselves; any other Project needs the owner's own message. Leave out project_id to use this Thread's Project, or ask the owner to send the request.";
+    // A response not the owner's looks only among Projects its sharing
+    // already shows, so a refusal never tells whether another exists. A
+    // name matching several prefers this Thread's Project, then the shared
+    // workspace's. Other members' "No Project" rows in the workspace stay
+    // hidden, as `projectsNamed` hides them.
+    const found = await context.db
+      .prepare(
+        `SELECT project.id, project.name, project.workspace_id
+           FROM projects AS project
+          WHERE project.deleted_at IS NULL
+            AND (project.id = ?2${space ? " OR lower(project.name) = lower(?2)" : ""})
+            AND ${threadProjectReachableSql("project", "?1")}
+            AND (project.name != ?6 OR project.owner_user_id = ?1)
+            AND (?3 = 0 OR project.id = ?4
+                 OR (?5 IS NOT NULL AND project.workspace_id = ?5))
+          ORDER BY project.id = ?2 DESC, project.id = ?4 DESC,
+                   (?5 IS NOT NULL AND project.workspace_id = ?5) DESC,
+                   project.created_at
+          LIMIT 1`,
+      )
+      .bind(
+        owner.ownerUserId,
+        value.trim(),
+        ownerAlone ? 0 : 1,
+        owner.projectId,
+        owner.sharedWorkspaceId ?? null,
+        PROJECTLESS_PROJECT_NAME,
+      )
+      .first<{ id: string; name: string; workspace_id: string | null }>();
+    if (found === null)
+      throw new Error(
+        ownerAlone
+          ? `No Project named or with ID "${value}" is reachable for this Thread's owner.`
+          : refusal,
+      );
+    if (found.id === owner.projectId)
+      return { projectId: defaultProjectId(owner) };
+    if (
+      owner.sharedWorkspaceId !== undefined &&
+      found.workspace_id === owner.sharedWorkspaceId
+    ) {
+      // Without source control, a personal grant fails closed.
+      const sourceControl = context.sourceControl ?? {
+        viewerAccess: async () => {
+          throw new Error("Source control is unavailable to this Thread.");
+        },
+      };
+      // Every member reaches it: no binding, or a workspace-owned one.
+      if (
+        await mayStartThreadIn(sourceControl, context.db, undefined, found.id)
+      )
+        return { projectId: found.id };
+      // Bound through someone's personal grant: the person the response
+      // acts for must reach it themselves.
+      const actor = responseActor(owner.ownerUserId, responseRequesters);
+      if (!(await mayStartThreadIn(sourceControl, context.db, actor, found.id)))
+        throw new Error(refusal);
+      // The owner's own message, or a member's own: no card.
+      if (ownerAlone || actor !== owner.ownerUserId)
+        return { projectId: found.id };
+      // Acts for the owner without her own message: her schedule or
+      // subscription woke the Thread, or another Thread relayed a request
+      // for her. Words in it may be anyone's (a PR comment), and the child
+      // shows the repository to members who cannot reach it: her card.
+      return {
+        projectId: found.id,
+        outside: {
+          id: found.id,
+          name: found.name,
+          askedIn: `${
+            responseRequesters.relayed
+              ? "Asked in a turn another Thread started, relaying a request for the owner."
+              : "Asked in a turn the owner's schedule or subscription started, which can carry other people's words."
+          } Members without their own access to the repository will read it through the child.`,
+        },
+      };
+    }
+    if (!ownerAlone) throw new Error(refusal);
+    return {
+      projectId: found.id,
+      outside: { id: found.id, name: found.name },
+    };
+  };
+  /**
+   * Asks the owner, on dx's card above the composer, to start a child in a
+   * Project its sharing does not already show (`namedProject`): any
+   * Project on the owner's own turn, or, on a turn that acts for the owner
+   * without her message (her automation, a relay), a workspace Project
+   * bound through a personal grant, with `askedIn` saying what woke it.
+   * Nothing starts unless she allows it. `askedIn` and the title show to
+   * contributors, so neither names the Project.
+   * The card names the Project, says what the child's sharing grants, and
+   * lists every argument the call set. Members who contribute see a dx
+   * card's title but not its items (thread-ui routes), and View members see
+   * no card, so the title names no Project. Example: "Start a shared child
+   * Thread in another Project?" with "Payroll (prj_…)" and "Shared with
+   * Acme for Contribute, like this Thread: …".
+   */
+  const confirmSharedChild = async (
+    context: ThreadToolsContext,
+    owner: CallingThread,
+    project: {
+      readonly id: string;
+      readonly name: string;
+      readonly askedIn?: string;
+    },
+    call: {
+      readonly prompt?: string | undefined;
+      readonly title?: string | undefined;
+      readonly agent_mode?: string | undefined;
+      readonly effort?: string | undefined;
+      readonly orb_provider?: string | undefined;
+      readonly orb_size?: string | undefined;
+      readonly claude_plan?: string | undefined;
+      readonly request_post_id?: string | undefined;
+    },
+    signal: AbortSignal | undefined,
   ) => {
-    if (value === undefined) return defaultProjectId(owner);
-    if (
-      owner.sharedFamilyRoot === undefined ||
-      actsAsOwner(owner.ownerUserId, responseRequesters)
-    )
-      return space ? await projectIdOrName(context, owner, value) : value;
-    // Only this Thread's own Project, compared without looking up the
-    // owner's others, so a refusal never tells whether one exists.
-    const named = value.trim();
-    const ownName = space
-      ? await context.db
-          .prepare(
-            "SELECT name FROM projects WHERE id = ?1 AND deleted_at IS NULL",
-          )
-          .bind(owner.projectId)
-          .first<string>("name")
-      : null;
-    if (
-      named === owner.projectId ||
-      (ownName !== null && ownName.toLowerCase() === named.toLowerCase())
-    )
-      return defaultProjectId(owner);
+    const workspace =
+      (await context.db
+        .prepare(
+          `SELECT workspace.name FROM threads AS thread
+             JOIN organization AS workspace
+               ON workspace.id = thread.shared_workspace_id
+            WHERE thread.id = ?1`,
+        )
+        .bind(callingThreadId)
+        .first<string>("name")) ?? "the workspace";
+    // What each sharing grants a member (product-architecture.md, "The Orb
+    // is for contributors"; `mayReadOrbContents`).
+    const shared = owner.othersWrite
+      ? `Shared with ${workspace} for Contribute, like this Thread: its members can write in the child and read its transcript, Orb, files, Terminal, and diffs, which hold ${project.name}'s repository and Project variables.`
+      : `Shared with ${workspace} for View, like this Thread: its members can read the child's transcript, its Changes file list (paths and counts, no diffs), and files it shares in Thread storage; not its Orb.`;
+    const argument = (label: string, value: string | undefined) =>
+      value === undefined
+        ? []
+        : [{ label, format: "text" as const, content: value }];
+    const outcome = await askOwner(
+      {
+        db: context.db,
+        bindings: context.bindings,
+        threadId: callingThreadId,
+        ...(signal === undefined ? {} : { signal }),
+        ...(project.askedIn === undefined ? {} : { askedIn: project.askedIn }),
+      },
+      {
+        kind: "change",
+        title: "Start a shared child Thread in another Project?",
+        scope: "Threads",
+        confirmLabel: "Start",
+        items: [
+          ...argument("Project", `${project.name} (${project.id})`),
+          ...argument("Shared", shared),
+          ...argument("Title", call.title),
+          ...argument("Agent mode", call.agent_mode),
+          ...argument("Effort", call.effort),
+          ...argument("Orb provider", call.orb_provider),
+          ...argument("Orb size", call.orb_size),
+          ...argument("Claude plan", call.claude_plan),
+          ...argument("Request post", call.request_post_id),
+          ...argument("Prompt", call.prompt),
+        ],
+        plan: { topic: "threads", operation: "confirm", requests: [] },
+      },
+    );
+    if (outcome !== "expired" && outcome.approved) return;
     throw new Error(
-      "In a Thread shared with the workspace, only the owner's own message can name another Project. Leave out project_id to use this Thread's Project, or ask the owner to send the request.",
+      outcome === "expired"
+        ? `The owner did not answer the card to start a child in ${project.name} in time. No Thread was started.`
+        : `The owner declined the card to start a child in ${project.name}. No Thread was started.`,
     );
   };
   const shipInput = v.optional(
@@ -911,7 +1095,7 @@ export const createThreadTools = (
             v.description(
               spaceParameter(
                 "project_id",
-                "Project ID for the child Thread. Defaults to this Thread's project. In a Thread shared with the workspace, only the owner's own message can name another Project.",
+                "Project ID for the child Thread. Defaults to this Thread's project. In a Thread shared with a workspace, the child is shared too, so it may use only this Thread's Project or a Project of that workspace the person you act for could start a Thread in; any other Project needs the owner's own message and their confirmation card.",
               ),
             ),
           ),
@@ -972,11 +1156,22 @@ export const createThreadTools = (
                 agentMode: data.agent_mode,
                 prompt: data.prompt,
                 title: data.title,
-                projectId: await namedProjectId(
-                  context,
-                  owner,
-                  data.project_id,
-                ),
+                projectId: await (async () => {
+                  const named = await namedProject(
+                    context,
+                    owner,
+                    data.project_id,
+                  );
+                  if (named.outside !== undefined)
+                    await confirmSharedChild(
+                      context,
+                      owner,
+                      named.outside,
+                      data,
+                      signal,
+                    );
+                  return named.projectId;
+                })(),
                 bugReport: data.bug_report !== undefined,
                 orbChoice:
                   data.orb_provider !== undefined ||
@@ -1003,11 +1198,8 @@ export const createThreadTools = (
                   data.orb_provider,
                   data.orb_size,
                 );
-          const projectId = await namedProjectId(
-            context,
-            owner,
-            data.project_id,
-          );
+          const named = await namedProject(context, owner, data.project_id);
+          const projectId = named.projectId;
           // A Space's child is requested by the author of the post that
           // asked for it.
           const requestPost =
@@ -1093,6 +1285,14 @@ export const createThreadTools = (
               },
             };
           }
+          if (named.outside !== undefined)
+            await confirmSharedChild(
+              context,
+              owner,
+              named.outside,
+              data,
+              signal,
+            );
           signal?.throwIfAborted();
           const opened = await withThreads(toolThreads(context), (threads) =>
             threads
@@ -1388,7 +1588,9 @@ export const createThreadTools = (
       }),
       run: async ({ data }) =>
         withContext(async (context, owner) => {
-          const projectId = await namedProjectId(
+          // A lookup starts nothing, so a Project outside the sharing
+          // needs no card here.
+          const { projectId } = await namedProject(
             context,
             owner,
             data.project_id,

@@ -338,6 +338,14 @@ export interface ViewerReach {
    * reaching a repository is "no repository access", not "connect".
    */
   readonly connected: boolean;
+  /**
+   * Whether dx's own tables decide `reaches`. GitHub's do: an installation
+   * lists the repositories it is entitled to. Bitbucket's do not: any active
+   * connection counts as reaching, and only Bitbucket could say whether it
+   * reads the repository. A check that must not let someone in on a guess
+   * (`viewerAccess`'s `decidedOnly`) counts an undecided reach as none.
+   */
+  readonly decided: boolean;
 }
 
 export interface GitHost {

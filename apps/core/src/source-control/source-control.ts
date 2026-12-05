@@ -240,11 +240,16 @@ export interface SourceControlShape {
    * id is `available` for a provider that answers no reach. One read per
    * provider. Example: `viewerAccess({ provider: "github", userId,
    * repositoryIds: ["123"] })` → `Map { "123" => "available" }`.
+   *
+   * With `decidedOnly`, a reach dx's tables cannot decide (Bitbucket's, or
+   * a provider that answers none) is not `available`: a check that lets
+   * someone in only on a known answer asks this way.
    */
   readonly viewerAccess: (input: {
     readonly provider: string;
     readonly userId: string;
     readonly repositoryIds: ReadonlyArray<string>;
+    readonly decidedOnly?: boolean;
   }) => Promise<ReadonlyMap<string, ViewerSourceAccess>>;
   /**
    * The reads a provider's issue tools make as a Thread's owner; undefined
@@ -356,15 +361,22 @@ const shape = (
             ];
       }),
     issueEvents: (provider) => registry.adapterFor(provider)?.issueEvents,
-    viewerAccess: async ({ provider, userId, repositoryIds }) => {
+    viewerAccess: async ({ provider, userId, repositoryIds, decidedOnly }) => {
       const reaches = registry.adapterFor(provider)?.viewerReaches;
       if (reaches === undefined)
-        return new Map(repositoryIds.map((id) => [id, "available" as const]));
+        return new Map(
+          repositoryIds.map((id) => [
+            id,
+            decidedOnly === true
+              ? ("no-repository-access" as const)
+              : ("available" as const),
+          ]),
+        );
       const reach = await reaches(userId, repositoryIds);
       return new Map(
         repositoryIds.map((id) => [
           id,
-          reach.reaches.has(id)
+          reach.reaches.has(id) && (reach.decided || decidedOnly !== true)
             ? ("available" as const)
             : reach.connected
               ? ("no-repository-access" as const)

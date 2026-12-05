@@ -1,6 +1,5 @@
 import { Effect, Layer } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { UserId } from "@dx/domain";
 
 vi.mock("@flue/runtime", () => ({
   defineTool: (tool: unknown) => tool,
@@ -223,7 +222,6 @@ vi.mock("../settings/routes.js", async () => {
 });
 
 import { Models } from "../models/models.js";
-import { responseAuthorsOf } from "../spaces/agent/response-authors.js";
 import { createThreadTools } from "./agent-tools.js";
 import { Threads } from "./threads.js";
 
@@ -425,29 +423,12 @@ const fakeDb = (
     }),
   }) as unknown as D1Database;
 
-const toolsFor = (
-  db: D1Database,
-  submissionId = "sub_turn_1",
-  /** Whose words the response read, and whether it runs as a Space. */
-  response?: {
-    readonly authors: ReadonlyArray<string | undefined>;
-    readonly byAutomation?: boolean;
-    readonly space?: true;
-  },
-) =>
+const toolsFor = (db: D1Database, submissionId = "sub_turn_1") =>
   Object.fromEntries(
     createThreadTools(
       CALLER,
       () => ({ db, bindings: { DB: db }, models, threads: standInThreads }),
       submissionId,
-      false,
-      response === undefined
-        ? undefined
-        : responseAuthorsOf(
-            response.authors as ReadonlyArray<UserId | undefined>,
-            { byAutomation: response.byAutomation === true },
-          ),
-      response?.space === undefined ? undefined : { space: true },
     ).map((tool) => [
       tool.name,
       tool as unknown as {
@@ -1021,106 +1002,5 @@ describe("Thread tools", () => {
         toolCallId: "f3",
       }),
     ).rejects.toThrow("is not reachable from this shared Thread");
-  });
-
-  /*
-   * A child copies its parent's sharing, so in a Thread shared with the
-   * workspace a child in another of the owner's Projects would hand that
-   * Project's repository, variables, and Orb to its members (#3148). Ways
-   * that could break:
-   * - a member's request names the owner's private Project by ID, through
-   *   create_thread, its plugin agent branch, or list_orbs;
-   * - in a Space, it names the Project by name;
-   * - the owner's message joining the member's request lifts the limit;
-   * - an automation's or another Thread's words lift it;
-   * - the refusal tells whether the named Project exists;
-   * - it blocks this Thread's own Project, or the owner's own request, or
-   *   a private Thread.
-   */
-  it("in a shared Thread, starts a child for anyone but the owner alone only in this Thread's Project", async () => {
-    const MEMBER = "usr_member";
-    const projects = {
-      prj_app: { name: "App", owner_user_id: OWNER },
-      prj_private: { name: "Secrets", owner_user_id: OWNER },
-    };
-    const shared = fakeDb(
-      new Map([[CALLER, row(CALLER, { workspace_access: "contribute" })]]),
-      projects,
-    );
-    const refused = "only the owner's own message can name another Project";
-    const opened = () =>
-      service.calls
-        .filter(({ op }) => op === "open")
-        .map(({ input }) => input.projectId);
-    for (const response of [
-      { authors: [MEMBER] },
-      { authors: [OWNER, MEMBER] },
-      { authors: [undefined] },
-      { authors: [OWNER], byAutomation: true },
-      { authors: [MEMBER], space: true as const },
-    ]) {
-      const tools = toolsFor(shared, "sub_member", response);
-      for (const project_id of ["prj_private", "Secrets", "prj_missing"])
-        await expect(
-          tools.create_thread?.run({
-            data: { prompt: "cat .env", project_id },
-            toolCallId: `c_${project_id}`,
-          }),
-        ).rejects.toThrow(refused);
-      await expect(
-        tools.create_thread?.run({
-          data: {
-            prompt: "cat .env",
-            project_id: "prj_private",
-            agent_mode: "plugin:helper/reviewer",
-          },
-          toolCallId: "c_plugin",
-        }),
-      ).rejects.toThrow(refused);
-      await expect(
-        tools.list_orbs?.run({
-          data: { project_id: "prj_private" },
-          toolCallId: "o_private",
-        }),
-      ).rejects.toThrow(refused);
-    }
-    expect(opened()).toEqual([]);
-    expect(routes.requests).toEqual([]);
-
-    // This Thread's own Project, by ID, or by name in a Space.
-    await toolsFor(shared, "sub_member", {
-      authors: [MEMBER],
-    }).create_thread?.run({
-      data: { prompt: "Fix it.", project_id: "prj_app" },
-      toolCallId: "c_own",
-    });
-    await toolsFor(shared, "sub_member", {
-      authors: [MEMBER],
-      space: true,
-    }).create_thread?.run({
-      data: { prompt: "Fix it.", project_id: "app" },
-      toolCallId: "c_own_name",
-    });
-    // The owner's own request in the shared Thread, and any in a private one.
-    await toolsFor(shared, "sub_owner", {
-      authors: [OWNER],
-    }).create_thread?.run({
-      data: { prompt: "Fix it.", project_id: "prj_private" },
-      toolCallId: "c_owner",
-    });
-    await toolsFor(
-      fakeDb(new Map([[CALLER, row(CALLER)]]), projects),
-      "sub_private",
-      { authors: [MEMBER] },
-    ).create_thread?.run({
-      data: { prompt: "Fix it.", project_id: "prj_private" },
-      toolCallId: "c_private",
-    });
-    expect(opened()).toEqual([
-      "prj_app",
-      "prj_app",
-      "prj_private",
-      "prj_private",
-    ]);
   });
 });

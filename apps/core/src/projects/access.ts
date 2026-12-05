@@ -13,25 +13,18 @@ interface AccessRow {
   readonly authority_owner_scope: string | null;
   readonly authority_owner_id: string | null;
   readonly authority_repository_id: string | null;
+  /** The user reaches the Project: their own, or their workspace's. */
+  readonly reaches: number;
 }
 
 const BATCH = 50;
 
-/**
- * Computes whether the user can manage each Project and start Threads in it,
- * from local D1 state only (no provider calls). A Project bound through
- * another member's grant needs the user's own connection that reaches the
- * repository, as the provider's own tables say: source control reads them
- * (`SourceControlShape.viewerAccess`), one read per provider for all of
- * `projectIds` (a page of at most 100), after the Projects are read. Example: a GitHub grant whose installation is entitled
- * to the repository.
- */
-export const projectViewerAccess = async (
-  sourceControl: Pick<SourceControlShape, "viewerAccess">,
+/** Each Project's management and binding, read for `userId` (null: nobody). */
+const accessRows = async (
   db: D1Database,
-  userId: string,
+  userId: string | null,
   projectIds: ReadonlyArray<string>,
-): Promise<ReadonlyMap<string, ProjectViewerAccess>> => {
+) => {
   const rows: AccessRow[] = [];
   for (let index = 0; index < projectIds.length; index += BATCH) {
     const ids = projectIds.slice(index, index + BATCH);
@@ -46,6 +39,11 @@ export const projectViewerAccess = async (
                               AND member.organizationId = project.workspace_id
                               AND member.role IN ('owner', 'admin'))))
                      THEN 1 ELSE 0 END AS can_manage,
+                CASE WHEN (project.workspace_id IS NULL
+                           AND project.owner_user_id = ?1)
+                       OR (project.workspace_id IS NOT NULL
+                           AND ${activeMemberSql("project.workspace_id", "?1")})
+                     THEN 1 ELSE 0 END AS reaches,
                 authority.provider AS authority_provider,
                 authority.owner_scope AS authority_owner_scope,
                 authority.owner_id AS authority_owner_id,
@@ -63,16 +61,31 @@ export const projectViewerAccess = async (
       .all<AccessRow>();
     rows.push(...result.results);
   }
-  // A Project bound through another member's personal grant needs the
-  // viewer's own connection: a workspace-owned grant serves every active
-  // member, and the viewer's own grant is theirs.
-  const needsOwn = (row: AccessRow) =>
-    row.authority_provider !== null &&
-    row.authority_owner_scope !== "workspace" &&
-    row.authority_owner_id !== userId;
+  return rows;
+};
+
+/**
+ * A Project bound through another member's personal grant needs the
+ * viewer's own connection: a workspace-owned grant serves every active
+ * member, and the viewer's own grant is theirs. Nobody (null) has no
+ * connection, so every personal grant needs one.
+ */
+const needsOwn = (row: AccessRow, userId: string | null) =>
+  row.authority_provider !== null &&
+  row.authority_owner_scope !== "workspace" &&
+  row.authority_owner_id !== userId;
+
+/** `projectViewerAccess` for rows already read. */
+const accessOf = async (
+  sourceControl: Pick<SourceControlShape, "viewerAccess">,
+  userId: string,
+  rows: ReadonlyArray<AccessRow>,
+  /** Count a reach dx's tables cannot decide as none (`viewerAccess`). */
+  decidedOnly = false,
+): Promise<ReadonlyMap<string, ProjectViewerAccess>> => {
   const byProvider = new Map<string, Set<string>>();
   for (const row of rows) {
-    if (!needsOwn(row)) continue;
+    if (!needsOwn(row, userId)) continue;
     const provider = row.authority_provider as string;
     const repositories = byProvider.get(provider) ?? new Set<string>();
     repositories.add(row.authority_repository_id ?? "");
@@ -88,6 +101,7 @@ export const projectViewerAccess = async (
               provider,
               userId,
               repositoryIds: [...repositoryIds],
+              ...(decidedOnly ? { decidedOnly } : {}),
             }),
           ] as const,
       ),
@@ -97,10 +111,10 @@ export const projectViewerAccess = async (
   for (const row of rows) {
     const provider = row.authority_provider;
     const source: ViewerSourceAccess =
-      provider === null || !needsOwn(row)
+      provider === null || !needsOwn(row, userId)
         ? "available"
         : (viewer.get(provider)?.get(row.authority_repository_id ?? "") ??
-          "available");
+          (decidedOnly ? "no-repository-access" : "available"));
     const threads: ProjectViewerAccess["threads"] =
       provider === null || source === "available"
         ? { status: "available" }
@@ -115,6 +129,54 @@ export const projectViewerAccess = async (
     access.set(row.id, { canManage: row.can_manage === 1, threads });
   }
   return access;
+};
+
+/**
+ * Computes whether the user can manage each Project and start Threads in it,
+ * from local D1 state only (no provider calls). A Project bound through
+ * another member's grant needs the user's own connection that reaches the
+ * repository, as the provider's own tables say: source control reads them
+ * (`SourceControlShape.viewerAccess`), one read per provider for all of
+ * `projectIds` (a page of at most 100), after the Projects are read. Example: a GitHub grant whose installation is entitled
+ * to the repository.
+ */
+export const projectViewerAccess = async (
+  sourceControl: Pick<SourceControlShape, "viewerAccess">,
+  db: D1Database,
+  userId: string,
+  projectIds: ReadonlyArray<string>,
+): Promise<ReadonlyMap<string, ProjectViewerAccess>> =>
+  accessOf(sourceControl, userId, await accessRows(db, userId, projectIds));
+
+/**
+ * Whether `userId` could start a Thread in the Project themselves: they
+ * reach it, and its source binding serves them (`projectViewerAccess`'s
+ * `threads` is available). Nobody (undefined), as for a response no person
+ * wrote, qualifies only where the binding needs no one's own connection:
+ * no binding, or a workspace-owned one. Only a reach dx's own tables decide
+ * counts (`viewerAccess`'s `decidedOnly`): GitHub's installation
+ * entitlements do, Bitbucket's "any active connection" does not, so another
+ * member's Bitbucket binding never qualifies. Example: Acme's Payments,
+ * bound through Alice's personal GitHub grant, qualifies for Alice and for
+ * Bob only once his own grant reaches the repository, never for nobody; the
+ * same Project bound through Alice's Bitbucket connection qualifies only
+ * for Alice.
+ */
+export const mayStartThreadIn = async (
+  sourceControl: Pick<SourceControlShape, "viewerAccess">,
+  db: D1Database,
+  userId: string | undefined,
+  projectId: string,
+): Promise<boolean> => {
+  const rows = await accessRows(db, userId ?? null, [projectId]);
+  const row = rows[0];
+  if (row === undefined) return false;
+  if (userId === undefined) return !needsOwn(row, null);
+  if (row.reaches !== 1) return false;
+  return (
+    (await accessOf(sourceControl, userId, rows, true)).get(projectId)?.threads
+      .status === "available"
+  );
 };
 
 /**

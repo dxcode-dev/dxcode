@@ -18,6 +18,12 @@ export interface CallingThread {
    */
   readonly sharedFamilyRoot?: string;
   /**
+   * While the Thread is shared, the workspace it is shared with: its members
+   * already reach that workspace's Projects, so a child there shows them
+   * nothing new.
+   */
+  readonly sharedWorkspaceId?: string;
+  /**
    * Someone besides the owner can write in the Thread now: it is shared
    * with the workspace for Contribute and the grant has not ended (a Space
    * with members is shared so). Read through `othersCanWrite`.
@@ -50,7 +56,7 @@ export const readCallingThread = async (
   const row = await db
     .prepare(
       `SELECT t.owner_user_id, t.project_id, t.model_selection,
-         t.parent_thread_id, t.workspace_access, t.kind, t.lifecycle_state,
+         t.parent_thread_id, t.workspace_access, t.shared_workspace_id, t.kind, t.lifecycle_state,
          t.contribute_until,
          p.name = ? AND p.owner_user_id = t.owner_user_id AS projectless,
          s.thread_model, s.thread_thinking
@@ -65,6 +71,7 @@ export const readCallingThread = async (
       model_selection: string;
       parent_thread_id: string | null;
       workspace_access: string | null;
+      shared_workspace_id?: string | null;
       contribute_until: string | null;
       kind: string | null;
       lifecycle_state: string;
@@ -87,6 +94,9 @@ export const readCallingThread = async (
     projectId: row.project_id,
     selection,
     ...(shared ? { sharedFamilyRoot: row.parent_thread_id ?? threadId } : {}),
+    ...(shared && typeof row.shared_workspace_id === "string"
+      ? { sharedWorkspaceId: row.shared_workspace_id }
+      : {}),
     othersWrite: membersContributeNow(
       row.workspace_access,
       row.contribute_until,

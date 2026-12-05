@@ -214,5 +214,7 @@ export const githubViewerReaches =
         ),
       ),
       connected: (connected?.results.length ?? 0) > 0,
+      // Installation entitlements and selections are dx's own record.
+      decided: true,
     };
   };

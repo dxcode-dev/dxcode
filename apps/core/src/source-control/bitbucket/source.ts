@@ -99,12 +99,14 @@ export const bitbucketSourceControlProvider = ({
     ownerClone: bitbucketOwnerClone(db, env),
     describeError: describeBitbucketError,
     connected,
-    // Any active connection reaches the repository as far as dx can tell.
+    // Any active connection reaches the repository as far as dx can tell;
+    // only Bitbucket could say whether it reads it, so it is undecided.
     viewerReaches: async (userId, repositoryIds) => {
       const reaches = await connected(userId);
       return {
         reaches: new Set(reaches ? repositoryIds : []),
         connected: reaches,
+        decided: false,
       };
     },
     tokenRenewal: bitbucketTokenRenewal(env, db, fetcher),
