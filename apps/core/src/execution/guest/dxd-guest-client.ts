@@ -483,12 +483,7 @@ export type WorkspaceSandboxRoute =
   | { readonly route: "dxd"; readonly release: string | null }
   | {
       readonly route: "provider";
-      readonly reason:
-        | "flag-off"
-        | "unsupported"
-        | "not-ready"
-        | "outdated"
-        | "flag-unreadable";
+      readonly reason: "unsupported" | "not-ready" | "outdated";
     };
 
 const SANDBOX_METHODS = [

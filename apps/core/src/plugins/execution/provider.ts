@@ -678,10 +678,9 @@ export interface ExecutionWorkspaces {
   readonly orbBilling: OrbBillingPolicy;
 }
 
-/** A Thread's owner: who they are and their experimental features (JSON). */
+/** A Thread's owner. */
 export interface ExecutionOwner {
   readonly userId: string;
-  readonly experimentalFeatures: string | null;
 }
 
 /**

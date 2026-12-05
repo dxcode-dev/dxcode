@@ -96,6 +96,7 @@ import {
 import { withSandboxTiming } from "./guest/sandbox-timing.js";
 import {
   chooseWorkspaceSandboxRoute,
+  logSandboxFallback,
   ownerActivationSettings,
   readOwnerActivationSettings,
 } from "./guest/workspace-route.js";
@@ -1020,9 +1021,9 @@ const activationFor =
         );
       // The reads of the preparation after source activation start now, so
       // their round trips overlap the checks and the workspace open.
-      // The owner, as the target read found them (else one read): their
-      // flag, and the providers they connected whose command-line tool dx
-      // installs, every provider asked at once.
+      // The owner, as the target read found them (else one read): the
+      // providers they connected whose command-line tool dx installs, every
+      // provider asked at once.
       const ownerSettings =
         context.owner === undefined
           ? readOwnerActivationSettings(db, id)
@@ -1033,10 +1034,6 @@ const activationFor =
           : deployment.sourceControl().connectedClis(ownerUserId),
       );
       connectedClis.catch(() => undefined);
-      const routeFlag = ownerSettings.then(
-        (settings) => settings.dxdWorkspaceRoute,
-      );
-      routeFlag.catch(() => undefined);
       const additionalRepositories = readAdditionalRepositories(db, id);
       const timing = stepTiming(
         executionWorkspaceLogger,
@@ -1298,13 +1295,12 @@ const activationFor =
         const providerSandbox = () => workspace.sandbox(sourceCwd);
         let routeChoice: Promise<WorkspaceSandboxRoute> | undefined;
         const factory: SandboxFactory = {
-          // The dxd workspace route, when the owner turned it on and the
-          // Thread's daemon serves it; else the provider's own API.
+          // The dxd workspace route when the Thread's daemon serves it;
+          // else the provider's own API.
           createSandbox: async () => {
             const startedAt = Date.now();
             routeChoice ??= chooseWorkspaceSandboxRoute({
               provider: context.profile.adapter,
-              flag: routeFlag,
               readiness:
                 bindings.THREAD_EXECUTION === undefined
                   ? undefined
@@ -1338,17 +1334,10 @@ const activationFor =
                 ),
                 cwd: sourceCwd,
                 provider: providerSandbox,
-                onFallback: (operation, cause) =>
-                  executionWorkspaceLogger.warn(
-                    "A sandbox operation took the provider route.",
-                    {
-                      event: "workspace_sandbox_route_fallback",
-                      threadId,
-                      provider: context.profile.adapter,
-                      operation,
-                      reason: cause.reason,
-                    },
-                  ),
+                onFallback: logSandboxFallback(
+                  threadId,
+                  context.profile.adapter,
+                ),
               }),
             );
           },

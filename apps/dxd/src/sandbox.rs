@@ -1,7 +1,8 @@
 //! The agent's workspace operations (capability `sandbox` version 1): shell
 //! commands and file access anywhere the workspace user can reach, the same
-//! on every Orb provider. Core sends them only for a Thread whose owner turned
-//! the route on; the provider's own API then keeps bootstrap alone.
+//! on every Orb provider. Core sends every Thread's agent operations here; the
+//! provider's own API keeps bootstrap, and runs an operation only when dxd
+//! could not take it (wiki/runtime-architecture.md, "Agent workspace route").
 //!
 //! Unlike Files (`files.rs`, `files_sandbox.rs`), nothing here is confined to
 //! the worktree or refuses `.git` or links: the agent's own commands already

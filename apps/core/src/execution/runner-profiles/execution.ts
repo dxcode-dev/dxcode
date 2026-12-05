@@ -54,8 +54,6 @@ const ExecutionRunnerRow = Schema.Struct({
   allow_personal_plugin_overrides: NullableNumber,
   allow_personal_execution_overrides: NullableNumber,
   owner_is_member: NullableNumber,
-  // A Thread's owner's experimental features; null for a plugin Orb.
-  owner_preferences: NullableString,
   is_thread: NullableNumber,
 });
 
@@ -222,8 +220,6 @@ const targetQuery = `SELECT threads.runner_profile_id AS thread_runner_profile_i
           "pin.account_owner_id",
           "threads.owner_user_id",
         )} ELSE NULL END AS owner_is_member,
-        (SELECT p.preferences FROM personal_experimental_feature_preferences p
-          WHERE p.user_id = threads.owner_user_id) AS owner_preferences,
         1 AS is_thread
    FROM threads
    -- A Thread's Project is fixed; access is checked before activation, and
@@ -279,7 +275,6 @@ const pluginOrbTargetQuery = `SELECT orb.runner_profile_id AS thread_runner_prof
           "pin.account_owner_id",
           "orb.payer_user_id",
         )} ELSE NULL END AS owner_is_member,
-        NULL AS owner_preferences,
         NULL AS is_thread
    FROM plugin_orb AS orb
    LEFT JOIN execution_workspace AS pin ON pin.thread_id = orb.id
@@ -434,15 +429,12 @@ export const resolveExecutionTarget = Effect.fn("resolveExecutionTarget")(
         ? withPinnedOrbTarget(selected, row.provider_template)
         : selected;
     // What activation reads of a Thread's owner, handed on so it reads
-    // nothing more: who they are and their experimental features.
+    // nothing more: who they are.
     // Its Project and whether it is active now, as a run start's source
     // admission takes them (execution/activation.ts), so it reads no
     // `threads` row of its own.
     const owner: {
-      readonly owner?: {
-        readonly userId: string;
-        readonly experimentalFeatures: string | null;
-      };
+      readonly owner?: { readonly userId: string };
       readonly thread?: {
         readonly projectId: string;
         readonly active: boolean;
@@ -452,20 +444,14 @@ export const resolveExecutionTarget = Effect.fn("resolveExecutionTarget")(
         ? {}
         : typeof row.thread_project_id === "string"
           ? {
-              owner: {
-                userId: row.owner_user_id,
-                experimentalFeatures: row.owner_preferences,
-              },
+              owner: { userId: row.owner_user_id },
               thread: {
                 projectId: row.thread_project_id,
                 active: row.thread_active === 1,
               },
             }
           : {
-              owner: {
-                userId: row.owner_user_id,
-                experimentalFeatures: row.owner_preferences,
-              },
+              owner: { userId: row.owner_user_id },
             };
     if (!options.admission) return { profile, credential, ...owner };
     const [membership, policyRow] = ownerPolicy;

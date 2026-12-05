@@ -80,16 +80,11 @@ const mocks = vi.hoisted(() => {
             // GitHub's `connected` answer for the owner.
             bind: vi.fn(() => ({ first: firstGithubConnection })),
           }
-        : sql.includes("personal_experimental_feature_preferences") ||
-            sql === "SELECT owner_user_id FROM threads WHERE id = ?"
+        : sql === "SELECT owner_user_id FROM threads WHERE id = ?"
           ? {
-              // Activation's and the bootstrap's read of the owner, the
-              // first with their experimental features.
+              // Activation's and the bootstrap's read of the owner.
               bind: vi.fn(() => ({
-                first: async () => ({
-                  owner_user_id: "user-test",
-                  preferences: null,
-                }),
+                first: async () => ({ owner_user_id: "user-test" }),
               })),
             }
           : sql.includes("thread_source_snapshot") &&

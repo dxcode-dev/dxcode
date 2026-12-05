@@ -254,13 +254,6 @@ export const createExperimentalFeatureRegistry = (
 export const MAILBOX_FEATURE_ID = "mailbox";
 
 /**
- * The personal flag that routes the agent's commands and file access in a
- * Thread's Orb through dxd instead of the Orb provider's API
- * (wiki/runtime-architecture.md, "Agent workspace route").
- */
-export const DXD_WORKSPACE_ROUTE_FEATURE_ID = "dxd-workspace-route";
-
-/**
  * The personal flag that opens a Thread's transcript as items Core projects
  * (`/v1/threads/:threadId/transcript`). The web keeps rendering its own
  * projection and, with the flag on, compares the two and logs differences.
@@ -403,29 +396,6 @@ export const productionExperimentalFeatureRegistry =
         },
       },
       {
-        id: DXD_WORKSPACE_ROUTE_FEATURE_ID,
-        title: "Agent workspace through dxd",
-        description:
-          "Agents run commands and file access in the Orb through dx's daemon instead of the provider's API. Turning it off applies from the next turn.",
-        // Tracked in the private repository, so no public issue yet.
-        owner: { team: "dx/execution" },
-        status: "graduating",
-        defaultEnabled: true,
-        allowedScope: "personal",
-        kind: "capability",
-        risk: "high",
-        prerequisites: [],
-        incompatibilities: [],
-        activation: "immediate",
-        reviewDate: "2027-02-15",
-        lifecyclePlan: {
-          migration: "Nothing stored; off reverts on the next turn.",
-          graduation:
-            "On by default; retire the flag as graduated, so the provider route is only the fallback.",
-          removal: "Drop the dxd sandbox route.",
-        },
-      },
-      {
         id: SERVER_TRANSCRIPT_FEATURE_ID,
         title: "Transcript from the server",
         description:
@@ -473,6 +443,7 @@ export const productionExperimentalFeatureRegistry =
       },
     ],
     migrations: [
+      { kind: "retire", id: "dxd-workspace-route", outcome: "graduated" },
       { kind: "retire", id: "needs-you-prioritize", outcome: "removed" },
       { kind: "retire", id: "artifact-asks", outcome: "removed" },
       { kind: "retire", id: "orb-restart", outcome: "removed" },

@@ -4,9 +4,14 @@
  * a fake daemon on a real socket that keeps files in memory.
  *
  * Ways it could fail (tasks/dxd-workspace-route.md):
- * - the flag off still reaches dxd, or the flag on never does;
- * - an owner who never set the flag stays on the provider route, though
- *   the route is on by default;
+ * - activation still reads the owner's experimental features, so a stored
+ *   preference for the retired flag `dxd-workspace-route` could choose the
+ *   route again;
+ * - a fallback leaves no `workspace_sandbox_route_fallback` line, or one
+ *   without its reason;
+ * - a file write dxd received, whose reply was lost, runs on the provider
+ *   or is written twice;
+ * - local, runner, or an outdated daemon takes the dxd route it can't serve;
  * - a daemon without the `sandbox` capability takes requests it can't serve;
  * - file bytes are corrupted crossing as text, or a file larger than one
  *   frame is truncated or misassembled (writes `DXW1`, reads `DXF1`);
@@ -18,15 +23,10 @@
  */
 import { env, runInDurableObject } from "cloudflare:test";
 import { createHash } from "node:crypto";
-import {
-  DXD_WORKSPACE_ROUTE_FEATURE_ID,
-  ProjectRepository,
-  type ThreadId,
-  ThreadRepository,
-} from "@dx/domain";
+import { ProjectRepository, type ThreadId, ThreadRepository } from "@dx/domain";
 import type { Sandbox } from "@flue/runtime";
 import { Effect } from "effect";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DXD_RELEASE } from "../../src/execution/dxd/protocol.js";
 import {
   DxdRouteUnavailable,
@@ -37,8 +37,11 @@ import {
 } from "../../src/execution/guest/dxd-guest-client.js";
 import {
   chooseWorkspaceSandboxRoute,
-  dxdWorkspaceRouteOn,
+  logSandboxFallback,
+  readOwnerActivationSettings,
 } from "../../src/execution/guest/workspace-route.js";
+import { resolveExecutionTarget } from "../../src/execution/runner-profiles/execution.js";
+import type { Bindings } from "../../src/http/types.js";
 import {
   DaemonUnavailable,
   threadSandboxReadiness,
@@ -55,7 +58,11 @@ const now = "2026-11-20T03:00:00.000Z";
 const readiness = (waitMs: number) =>
   threadSandboxReadiness(env, threadId, waitMs);
 
-const seed = async (flag: boolean | undefined) => {
+/**
+ * `retiredOff` stores the preference an owner saved while the route was
+ * the experimental flag `dxd-workspace-route` and they turned it off.
+ */
+const seed = async (retiredOff = false) => {
   await env.DB.prepare(
     'INSERT OR IGNORE INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, ?, ?)',
   )
@@ -71,22 +78,22 @@ const seed = async (flag: boolean | undefined) => {
       );
     }),
   );
-  if (flag === undefined)
-    await env.DB.prepare(
-      "DELETE FROM personal_experimental_feature_preferences WHERE user_id = ?",
-    )
-      .bind(owner)
-      .run();
-  else
+  if (retiredOff)
     await env.DB.prepare(
       `INSERT OR REPLACE INTO personal_experimental_feature_preferences
          (user_id, preferences, revision, updated_at) VALUES (?, ?, 1, ?)`,
     )
       .bind(
         owner,
-        JSON.stringify([{ id: DXD_WORKSPACE_ROUTE_FEATURE_ID, enabled: flag }]),
+        JSON.stringify([{ id: "dxd-workspace-route", enabled: false }]),
         now,
       )
+      .run();
+  else
+    await env.DB.prepare(
+      "DELETE FROM personal_experimental_feature_preferences WHERE user_id = ?",
+    )
+      .bind(owner)
       .run();
   const keyId = `key-${threadId}`;
   await env.DB.prepare(
@@ -185,6 +192,11 @@ const connectDaemon = async (
     files: new Map<string, Uint8Array>(),
     staged: new Map<string, Uint8Array>(),
     outputs: new Map<string, Uint8Array>(),
+    /**
+     * Apply a write's last chunk, then drop the connection before the
+     * reply, as a dxd restart does.
+     */
+    dropWrittenReply: false,
     /** Answer a command, or `undefined` to leave it unanswered. */
     exec: (
       _operation: Record<string, unknown>,
@@ -281,6 +293,15 @@ const connectDaemon = async (
       }
       case "sandbox.write": {
         const key = `upload:${operation.upload}`;
+        // A restarted dxd has no staging file for a later chunk.
+        if ((operation.offset as number) > 0 && !daemon.staged.has(key)) {
+          daemon.respond(frame.requestId, {
+            kind: "failure",
+            code: "upload-missing",
+            message: "the upload's staging file is gone",
+          });
+          return;
+        }
         const staged = daemon.staged.get(key) ?? new Uint8Array();
         const next = new Uint8Array(operation.sizeBytes as number);
         next.set(staged.subarray(0, next.byteLength));
@@ -288,6 +309,10 @@ const connectDaemon = async (
         daemon.staged.set(key, next);
         if (operation.last === true) {
           daemon.files.set(path, next);
+          if (daemon.dropWrittenReply) {
+            daemon.socket.close(1012, "restart");
+            return;
+          }
           daemon.respond(frame.requestId, { kind: "written" });
         } else daemon.respond(frame.requestId, { kind: "staged" });
         return;
@@ -436,17 +461,17 @@ let daemons: Array<{ readonly socket: WebSocket }> = [];
 afterEach(() => {
   for (const daemon of daemons) daemon.socket.close(1000, "done");
   daemons = [];
+  vi.restoreAllMocks();
 });
 
 describe("the dxd workspace route", () => {
-  it("runs the agent's commands and file access through dxd when the owner turned it on", async () => {
-    await seed(true);
+  it("runs the agent's commands and file access through dxd", async () => {
+    await seed();
     const daemon = await connectDaemon();
     daemons.push(daemon);
     const route = await chooseWorkspaceSandboxRoute({
       readiness,
       provider: "e2b",
-      flag: dxdWorkspaceRouteOn(env.DB, threadId),
       waitMs: 2_000,
     });
     expect(route).toEqual({ route: "dxd", release: DXD_RELEASE });
@@ -585,41 +610,117 @@ describe("the dxd workspace route", () => {
     expect(providerCalls).toEqual([]);
   });
 
-  it("takes the dxd route for an owner who never set the flag", async () => {
-    await seed(undefined);
+  it("reads no experimental feature of the owner on the way to the route, so a stored retired flag chooses nothing", async () => {
+    await seed(true);
+    const statements: Array<string> = [];
+    const db = new Proxy(env.DB, {
+      get: (target, key) => {
+        const value = Reflect.get(target, key, target);
+        if (key === "prepare")
+          return (sql: string) => {
+            statements.push(sql);
+            return target.prepare(sql);
+          };
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const bindings = { ...env, DB: db } as unknown as Bindings;
+    // Activation's two reads of the owner: the execution target and, when
+    // that did not find them, the owner read.
+    await Effect.runPromise(
+      Effect.result(
+        resolveExecutionTarget(bindings, threadId, { admission: false }),
+      ),
+    );
+    expect(await readOwnerActivationSettings(db, threadId)).toEqual({
+      ownerUserId: owner,
+    });
+    expect(statements.length).toBeGreaterThan(1);
+    expect(
+      statements.filter((sql) =>
+        sql.includes("personal_experimental_feature_preferences"),
+      ),
+    ).toEqual([]);
     const daemon = await connectDaemon();
     daemons.push(daemon);
     expect(
       await chooseWorkspaceSandboxRoute({
         readiness,
         provider: "e2b",
-        flag: dxdWorkspaceRouteOn(env.DB, threadId),
         waitMs: 2_000,
       }),
     ).toEqual({ route: "dxd", release: DXD_RELEASE });
   });
 
-  it("keeps the provider route when the flag is off or the daemon predates the route", async () => {
-    await seed(false);
+  it("rewrites a file once through dxd when the reply to its last chunk was lost, never on the provider", async () => {
+    await seed();
+    const first = await connectDaemon();
+    first.dropWrittenReply = true;
+    const providerCalls: Array<string> = [];
+    const sandbox = dxdRoutedSandbox({
+      client: dxdGuestClient(threadSandboxTransport(env, threadId)),
+      cwd: "/home/user",
+      provider: async () => providerSandbox(providerCalls),
+      onFallback: (operation) => providerCalls.push(`fallback:${operation}`),
+    });
+    // Two chunks: the second, last one is applied, then dxd restarts.
+    const content = bytes(1_536 * 1_024, 9);
+    const write = sandbox.writeFile("/home/user/two-chunks.bin", content);
+    for (
+      let turn = 0;
+      turn < 300 && !first.files.has("/home/user/two-chunks.bin");
+      turn += 1
+    )
+      await new Promise((settle) => setTimeout(settle, 10));
     expect(
-      await chooseWorkspaceSandboxRoute({
-        readiness,
-        provider: "e2b",
-        flag: dxdWorkspaceRouteOn(env.DB, threadId),
-      }),
-    ).toEqual({ route: "provider", reason: "flag-off" });
+      sameBytes(first.files.get("/home/user/two-chunks.bin"), content),
+    ).toBe(true);
+    const second = await connectDaemon();
+    daemons.push(second);
+    await write;
+
+    const writes = (daemon: typeof first) =>
+      daemon.requests
+        .filter(({ operation }) => operation.operation === "sandbox.write")
+        .map(({ operation }) => ({
+          upload: operation.upload,
+          offset: operation.offset,
+          last: operation.last,
+        }));
+    const [lost] = writes(first).slice(-1);
+    expect(lost).toMatchObject({ offset: 1_048_576, last: true });
+    // Nothing else: Core's own rewrite, not a caller's retry of a failed
+    // write (Flue's write retries after making the parents).
+    expect(second.requests.map(({ operation }) => operation.operation)).toEqual(
+      ["sandbox.write", "sandbox.write", "sandbox.write"],
+    );
+    const [resent, ...again] = writes(second);
+    // The lost chunk is resent as it was; the restarted dxd has no staging
+    // file for it, so Core writes the whole file once more, as one upload.
+    expect(resent).toEqual(lost);
+    expect(again).toEqual([
+      { upload: again[0]?.upload, offset: 0, last: false },
+      { upload: again[0]?.upload, offset: 1_048_576, last: true },
+    ]);
+    expect(again[0]?.upload).not.toBe(lost?.upload);
+    expect(
+      sameBytes(second.files.get("/home/user/two-chunks.bin"), content),
+    ).toBe(true);
+    expect(providerCalls).toEqual([]);
+  });
+
+  it("keeps the provider route where dxd cannot serve it: local, runner, a daemon that predates the route", async () => {
+    await seed();
     expect(
       await chooseWorkspaceSandboxRoute({
         readiness,
         provider: "local",
-        flag: Promise.resolve(true),
       }),
     ).toEqual({ route: "provider", reason: "unsupported" });
     expect(
       await chooseWorkspaceSandboxRoute({
         readiness,
         provider: "runner",
-        flag: Promise.resolve(true),
       }),
     ).toEqual({ route: "provider", reason: "unsupported" });
 
@@ -633,7 +734,6 @@ describe("the dxd workspace route", () => {
       await chooseWorkspaceSandboxRoute({
         readiness,
         provider: "e2b",
-        flag: Promise.resolve(true),
         waitMs: 600,
       }),
     ).toEqual({ route: "provider", reason: "outdated" });
@@ -646,7 +746,7 @@ describe("the dxd workspace route", () => {
   });
 
   it("resends a command with the same execId after the daemon reconnects", async () => {
-    await seed(true);
+    await seed();
     const first = await connectDaemon();
     first.exec = () => undefined;
     const client = dxdGuestClient(threadSandboxTransport(env, threadId));
@@ -682,15 +782,24 @@ describe("the dxd workspace route", () => {
     expect(resent?.operation.execId).toBe(sent?.operation.execId);
   });
 
-  it("runs on the provider only what dxd never received", async () => {
+  it("runs on the provider only what dxd never received, and logs it with its reason", async () => {
     const fallbacks: Array<string> = [];
     const providerCalls: Array<string> = [];
+    const logged: Array<Record<string, unknown>> = [];
+    vi.spyOn(console, "warn").mockImplementation((line: unknown) => {
+      if (typeof line === "object" && line !== null)
+        logged.push(line as Record<string, unknown>);
+    });
+    const log = logSandboxFallback(threadId, "e2b");
     const routed = (transport: DxdSandboxTransport) =>
       dxdRoutedSandbox({
         client: dxdGuestClient(transport),
         cwd: "/home/user",
         provider: async () => providerSandbox(providerCalls),
-        onFallback: (operation) => fallbacks.push(operation),
+        onFallback: (operation, cause) => {
+          fallbacks.push(operation);
+          log(operation, cause);
+        },
       });
     const unavailable = (outcome: "known" | "unknown") =>
       new DaemonUnavailable({
@@ -712,6 +821,19 @@ describe("the dxd workspace route", () => {
     expect(attempts).toBe(3);
     expect(fallbacks).toEqual(["exec"]);
     expect(providerCalls).toEqual(["exec"]);
+    expect(
+      logged.filter(
+        ({ event }) => event === "workspace_sandbox_route_fallback",
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        event: "workspace_sandbox_route_fallback",
+        threadId,
+        provider: "e2b",
+        operation: "exec",
+        reason: "unavailable",
+      }),
+    ]);
 
     // Lost after dispatch: resent with the same execId, never the provider.
     const execIds: Array<unknown> = [];
