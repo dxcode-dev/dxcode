@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { makeE2BConnector } from "../../execution/e2b/connector.js";
+import { makeE2BConnector } from "../../execution/execution.js";
 import type { OrbConnection } from "./connections-d1.js";
 import {
   type OrbProviderSetInput,

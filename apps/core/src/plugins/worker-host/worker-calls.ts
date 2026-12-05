@@ -11,7 +11,7 @@ import {
 import { pluginHook } from "@dxcode/plugin-api";
 import { getLogger } from "@logtape/logtape";
 import { Option, Schema } from "effect";
-import type { ExecutionWorkspacesShape } from "../../execution/execution-workspaces.js";
+import type { ExecutionWorkspacesShape } from "../../execution/execution.js";
 import type { Bindings } from "../../http/types.js";
 import { LinkedAccounts } from "../../notifications/notifications.js";
 import { resolveItemIcon } from "../../settings/plugins/bundles/plugin-icon.js";
@@ -611,7 +611,7 @@ export const withHost = async <A>(
       dependencies.executionWorkspaces ??
       (() => {
         builtExecutionWorkspaces ??= Promise.all([
-          import("../../execution/execution-workspaces.js"),
+          import("../../execution/execution.js"),
           // The platform's waitUntil, imported with the service it is for.
           import("../../runtime/wait-until.js"),
         ]).then(([module, platform]) =>

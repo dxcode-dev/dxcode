@@ -4,12 +4,12 @@ import migrationManifest from "../../migration-manifest.json" with {
 };
 import { loadAuthenticationRequirements } from "../auth/requirements.js";
 import { loadSignInConfiguration } from "../auth/sign-in-configuration.js";
-import { loadE2BRequirements } from "../execution/e2b/requirements.js";
-import { validateLocalRuntimeConfiguration } from "../execution/local/adapter.js";
 import {
   decodeRunnerProfileCatalog,
+  loadE2BRequirements,
   loadRunnerProfileCatalog,
-} from "../execution/runner-profiles/catalog.js";
+  validateLocalRuntimeConfiguration,
+} from "../execution/execution.js";
 import type { Bindings } from "../http/types.js";
 import { decodeD1Binding } from "../persistence/d1-binding.js";
 import {

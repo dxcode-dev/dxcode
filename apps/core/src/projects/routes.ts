@@ -73,11 +73,11 @@ import { D1Client } from "@effect/sql-d1";
 import { Effect, Layer, Match, Option, Result, Schema } from "effect";
 import { Hono } from "hono";
 import { sniffAttachmentType } from "../attachments/store.js";
-import { requestExecutionWorkspaces } from "../execution/execution-workspaces.js";
 import {
   loadRunnerProfileCatalog,
+  requestExecutionWorkspaces,
   selectRunnerProfile,
-} from "../execution/runner-profiles/catalog.js";
+} from "../execution/execution.js";
 import { feedbackWidgetSettingsRoutes } from "../feedback-widget/settings-routes.js";
 import { readBoundedJson } from "../http/bounded-body.js";
 import {

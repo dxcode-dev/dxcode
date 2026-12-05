@@ -120,8 +120,8 @@ import {
   type ExecutionWorkspacesLayer,
   type ExecutionWorkspacesShape,
   executionWorkspacesOf,
-} from "../execution/execution-workspaces.js";
-import { loadDaemonReleaseMetadata } from "../execution/guest/daemon-release.js";
+  loadDaemonReleaseMetadata,
+} from "../execution/execution.js";
 import { readBoundedText } from "../http/bounded-body.js";
 import type { Bindings } from "../http/types.js";
 import { threadDaemonLogger } from "../logging.js";

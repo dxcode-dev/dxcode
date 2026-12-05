@@ -9,10 +9,10 @@ import {
   type DeploymentOrbs,
   deploymentOrbsFor,
   deploymentSizeAccount,
+  loadRunnerProfileCatalog,
   namedSizeDeploymentProviders,
   presentedDeploymentProviders,
-} from "../../execution/deployment-orbs.js";
-import { loadRunnerProfileCatalog } from "../../execution/runner-profiles/catalog.js";
+} from "../../execution/execution.js";
 import type { Bindings } from "../../http/types.js";
 import { defaultMachine, ownsMachine } from "../../runners/repository.js";
 import { threadProjectReachableSql } from "../../settings/members/membership-sql.js";

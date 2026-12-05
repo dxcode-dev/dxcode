@@ -299,6 +299,280 @@ const versionWebIntegrities = async (
       .all<{ integrity: string }>()
   ).results.map(({ integrity }) => integrity);
 
+// ─── Freeing storage ─────────────────────────────────────────────────────
+//
+// An update deletes, after its version switch commits, the objects only the
+// version it replaced named; the hourly sweep deletes objects no file row
+// of the active version names (an update that failed or died, a delete that
+// failed). Both hold the install's lease while they write or delete, so
+// neither deletes what the other is about to name, and a version switch
+// commits only while its update still holds it (`insertVersion`).
+
+/**
+ * How long a lease lasts. An update writes at most `web.files` (5,000)
+ * objects in one request: on a branch preview, an update writing 1,500 took
+ * 5 minutes (#3164's proof), so 5,000 take about 17, under this with room.
+ * A lease older than this belongs to a Worker that died, and the next
+ * update or sweep may take it; until then a new update is refused.
+ */
+const LEASE_MS = 30 * 60_000;
+/**
+ * The sweep's lease: one install's listing and deletes take seconds, and it
+ * renews the lease before each delete batch, stopping if another took it.
+ * Short, so an update refused by the sweep waits a minute or two at most.
+ */
+const SWEEP_LEASE_MS = 2 * 60_000;
+
+/** The sentence an update gets while another holds the install's lease. */
+export const WEB_LEASE_HELD =
+  "Another update of this plugin is still storing its files. Try again in a minute.";
+
+/**
+ * Takes the install's lease: its token, or undefined while another holds
+ * an unexpired one (or the install is gone).
+ */
+export const claimWebLease = async (
+  db: D1Database,
+  installId: string,
+  holder: "update" | "sweep",
+  now = Date.now(),
+) => {
+  const length = holder === "sweep" ? SWEEP_LEASE_MS : LEASE_MS;
+  const token = `${holder}_${crypto.randomUUID()}`;
+  const result = await db
+    .prepare(
+      `UPDATE trusted_plugin SET web_lease_token = ?2, web_lease_until = ?3
+        WHERE id = ?1 AND removed_at IS NULL
+          AND (web_lease_until IS NULL OR web_lease_until <= ?4)`,
+    )
+    .bind(
+      installId,
+      token,
+      new Date(now + length).toISOString(),
+      new Date(now).toISOString(),
+    )
+    .run();
+  return result.meta.changes === 1 ? token : undefined;
+};
+
+/**
+ * Extends the sweep's lease while it still holds it: true, or false when it
+ * expired and another took it, so the sweep stops before deleting.
+ */
+const renewSweepLease = async (
+  db: D1Database,
+  installId: string,
+  token: string,
+) =>
+  (
+    await db
+      .prepare(
+        `UPDATE trusted_plugin SET web_lease_until = ?3
+          WHERE id = ?1 AND web_lease_token = ?2`,
+      )
+      .bind(
+        installId,
+        token,
+        new Date(Date.now() + SWEEP_LEASE_MS).toISOString(),
+      )
+      .run()
+  ).meta.changes === 1;
+
+/** Gives the lease back, if it is still this holder's. */
+export const releaseWebLease = async (
+  db: D1Database,
+  installId: string,
+  token: string,
+) => {
+  await db
+    .prepare(
+      `UPDATE trusted_plugin SET web_lease_token = NULL, web_lease_until = NULL
+        WHERE id = ?1 AND web_lease_token = ?2`,
+    )
+    .bind(installId, token)
+    .run();
+};
+
+/** Deletes keys, a thousand to a call. */
+const deleteKeys = async (bucket: R2Bucket, keys: ReadonlyArray<string>) => {
+  for (let start = 0; start < keys.length; start += DELETE_BATCH)
+    await bucket.delete(keys.slice(start, start + DELETE_BATCH));
+};
+
+/**
+ * After an update's switch committed: deletes the objects `previous` named
+ * that no file row of the now-active version names, both read from the
+ * rows in one statement. Answers how many it deleted; a failure is logged
+ * and left to the sweep.
+ */
+export const pruneReplacedVersion = async (
+  db: D1Database,
+  bucket: R2Bucket,
+  installId: string,
+  previous: string,
+) => {
+  try {
+    const gone = (
+      await db
+        .prepare(
+          `SELECT integrity FROM trusted_plugin_web_file
+            WHERE plugin_id = ?1 AND version = ?2
+           EXCEPT
+           SELECT file.integrity FROM trusted_plugin plugin
+             JOIN trusted_plugin_web_file file
+               ON file.plugin_id = plugin.id
+              AND file.version = plugin.active_version
+            WHERE plugin.id = ?1`,
+        )
+        .bind(installId, previous)
+        .all<{ integrity: string }>()
+    ).results.map(({ integrity }) => pluginWebObjectKey(installId, integrity));
+    await deleteKeys(bucket, gone);
+    if (gone.length > 0)
+      logger.info("An update deleted the files only its old version named.", {
+        event: "plugin_web_pruned",
+        pluginId: installId,
+        objects: gone.length,
+      });
+    return gone.length;
+  } catch (error) {
+    logger.warn(
+      "An update's old files were not deleted; the hourly sweep will.",
+      { event: "plugin_web_prune_failed", pluginId: installId, error },
+    );
+    return 0;
+  }
+};
+
+/** Every key under a prefix, page by page. */
+const listKeys = async (bucket: R2Bucket, prefix: string) => {
+  const keys: Array<string> = [];
+  let cursor: string | undefined;
+  for (;;) {
+    const listed = await bucket.list({
+      prefix,
+      limit: DELETE_BATCH,
+      ...(cursor === undefined ? {} : { cursor }),
+    });
+    keys.push(...listed.objects.map(({ key }) => key));
+    if (!listed.truncated) return keys;
+    cursor = (listed as { cursor?: string }).cursor;
+    if (cursor === undefined) return keys;
+  }
+};
+
+/**
+ * The hourly sweep: for up to `limit` live installs that have web files,
+ * the ones it saw longest ago first, deletes each object under the install
+ * that no file row of the active version names. An install whose lease is
+ * held (an update in flight) is skipped. With no such install it reads
+ * nothing from R2. A failed install is retried next run and logged once,
+ * until a run succeeds. Answers how many objects it deleted; never throws.
+ */
+export const sweepInstallWebFiles = async (
+  db: D1Database,
+  bucket: R2Bucket | undefined,
+  options: { readonly limit: number; readonly now?: number },
+): Promise<number> => {
+  if (bucket === undefined) return 0;
+  let installs: ReadonlyArray<{ id: string; failed: string | null }>;
+  try {
+    installs = (
+      await db
+        .prepare(
+          `SELECT plugin.id AS id, plugin.web_sweep_failed_at AS failed
+             FROM trusted_plugin plugin
+            WHERE plugin.removed_at IS NULL AND plugin.kind = 'bundle'
+              AND EXISTS (SELECT 1 FROM trusted_plugin_web_file file
+                           WHERE file.plugin_id = plugin.id)
+            ORDER BY plugin.web_swept_at IS NOT NULL, plugin.web_swept_at
+            LIMIT ?1`,
+        )
+        .bind(Math.max(1, Math.floor(options.limit)))
+        .all<{ id: string; failed: string | null }>()
+    ).results;
+  } catch (error) {
+    logger.warn("Plugin installs with web files could not be listed.", {
+      event: "plugin_web_sweep_failed",
+      error,
+    });
+    return 0;
+  }
+  let deleted = 0;
+  for (const { id, failed } of installs) {
+    const now = options.now ?? Date.now();
+    let token: string | undefined;
+    try {
+      token = await claimWebLease(db, id, "sweep", now);
+      if (token === undefined) continue;
+      const named = new Set(
+        (
+          await db
+            .prepare(
+              `SELECT file.integrity AS integrity FROM trusted_plugin plugin
+                 JOIN trusted_plugin_web_file file
+                   ON file.plugin_id = plugin.id
+                  AND file.version = plugin.active_version
+                WHERE plugin.id = ?1`,
+            )
+            .bind(id)
+            .all<{ integrity: string }>()
+        ).results.map(({ integrity }) => pluginWebObjectKey(id, integrity)),
+      );
+      const orphans = (await listKeys(bucket, pluginWebPrefix(id))).filter(
+        (key) => !named.has(key),
+      );
+      // A batch at a time, each only while the lease is still the sweep's.
+      for (let start = 0; start < orphans.length; start += DELETE_BATCH) {
+        if (!(await renewSweepLease(db, id, token)))
+          throw new Error("The sweep's lease was taken.");
+        await bucket.delete(orphans.slice(start, start + DELETE_BATCH));
+        deleted += Math.min(DELETE_BATCH, orphans.length - start);
+      }
+      await db
+        .prepare(
+          `UPDATE trusted_plugin SET web_swept_at = ?2, web_sweep_failed_at = NULL
+            WHERE id = ?1`,
+        )
+        .bind(id, new Date(now).toISOString())
+        .run();
+      if (orphans.length > 0)
+        logger.info("The sweep deleted files no active version names.", {
+          event: "plugin_web_swept",
+          pluginId: id,
+          objects: orphans.length,
+        });
+      if (failed !== null)
+        logger.info("The sweep deleted an install's files after failing.", {
+          event: "plugin_web_sweep_recovered",
+          pluginId: id,
+          failedSince: failed,
+        });
+    } catch (error) {
+      // Left unswept, so the next run takes it first; logged the first time.
+      const marked = await db
+        .prepare(
+          `UPDATE trusted_plugin SET web_sweep_failed_at = ?2
+            WHERE id = ?1 AND web_sweep_failed_at IS NULL`,
+        )
+        .bind(id, new Date(now).toISOString())
+        .run()
+        .then(({ meta }) => meta.changes === 1)
+        .catch(() => false);
+      if (marked)
+        logger.warn("The sweep could not delete an install's old files.", {
+          event: "plugin_web_sweep_failed",
+          pluginId: id,
+          error,
+        });
+    } finally {
+      if (token !== undefined)
+        await releaseWebLease(db, id, token).catch(() => undefined);
+    }
+  }
+  return deleted;
+};
+
 /** Where installs keep their `web/` files: R2, under each install. */
 export class PluginWebStore extends Context.Service<
   PluginWebStore,
@@ -325,6 +599,24 @@ export class PluginWebStore extends Context.Service<
       installId: string,
       options?: { readonly failedInstall?: boolean },
     ) => Effect.Effect<void>;
+    /**
+     * Takes the install's lease for an update, before it writes a file:
+     * its token, or `WEB_LEASE_HELD` while another update (or the sweep)
+     * holds it.
+     */
+    readonly claim: (
+      installId: string,
+    ) => Effect.Effect<string, PluginBundleRejected>;
+    /** Gives the lease back; never fails. */
+    readonly release: (installId: string, token: string) => Effect.Effect<void>;
+    /**
+     * After the version switch committed, deletes the objects only
+     * `previous` named; never fails (the sweep retries).
+     */
+    readonly pruneReplaced: (
+      installId: string,
+      previous: string,
+    ) => Effect.Effect<void>;
     /** A version's `web/` files with their bytes, for an export. */
     readonly files: (
       installId: string,
@@ -339,6 +631,44 @@ export class PluginWebStore extends Context.Service<
     Layer.succeed(
       PluginWebStore,
       PluginWebStore.of({
+        claim: (installId) =>
+          Effect.tryPromise({
+            try: () => claimWebLease(db, installId, "update"),
+            catch: (error) => {
+              logger.warn("A plugin install's lease could not be taken.", {
+                event: "plugin_web_lease_failed",
+                pluginId: installId,
+                error,
+              });
+              return new PluginBundleRejected({
+                reason: "dx could not store the plugin's web files. Try again.",
+              });
+            },
+          }).pipe(
+            Effect.flatMap((token) =>
+              token === undefined
+                ? Effect.fail(
+                    new PluginBundleRejected({ reason: WEB_LEASE_HELD }),
+                  )
+                : Effect.succeed(token),
+            ),
+          ),
+        release: (installId, token) =>
+          Effect.promise(() =>
+            releaseWebLease(db, installId, token).catch((error: unknown) =>
+              logger.warn("A plugin install's lease was not given back.", {
+                event: "plugin_web_lease_failed",
+                pluginId: installId,
+                error,
+              }),
+            ),
+          ),
+        pruneReplaced: (installId, previous) =>
+          bucket === undefined
+            ? Effect.void
+            : Effect.promise(() =>
+                pruneReplacedVersion(db, bucket, installId, previous),
+              ).pipe(Effect.asVoid),
         files: (installId, version) =>
           Effect.tryPromise({
             try: () => versionWebFiles(db, bucket, installId, version),

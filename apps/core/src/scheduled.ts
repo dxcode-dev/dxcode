@@ -8,8 +8,9 @@ import {
   ExecutionWorkspaces,
   type ExecutionWorkspacesLayer,
   executionWorkspacesOf,
-} from "./execution/execution-workspaces.js";
-import { sweepIdleDeadlines } from "./execution/idle-deadlines.js";
+  pauseIdleAgent37Instance,
+  sweepIdleDeadlines,
+} from "./execution/execution.js";
 import type { Bindings } from "./http/types.js";
 import {
   attachmentLogger,
@@ -33,7 +34,10 @@ import { pluginServiceLogger } from "./plugins/services/log.js";
 import { sweepServiceSchedules } from "./plugins/services/schedules.js";
 import { waitUntil } from "./runtime/wait-until.js";
 import { refreshModelsDev } from "./settings/model-routing/live-catalog.js";
-import { purgeRemovedInstallWebFiles } from "./settings/plugins/bundles/web-files.js";
+import {
+  purgeRemovedInstallWebFiles,
+  sweepInstallWebFiles,
+} from "./settings/plugins/bundles/web-files.js";
 import {
   scheduleUsageRetention,
   scheduleWorkspaceUsageBackfill,
@@ -59,6 +63,14 @@ import { ownerPrincipal, Threads, withThreads } from "./threads/threads.js";
  */
 /** The minute of each hour the plugin event prune runs. */
 const EVENT_PRUNE_MINUTE = 17;
+/** The minute of each hour the sweep of plugin web files runs. */
+const WEB_FILES_SWEEP_MINUTE = 37;
+/**
+ * Installs one sweep takes: each is a D1 read, its R2 listing (a call per
+ * thousand objects, five for `web.files`' 5,000), and a delete per thousand
+ * orphans, so 50 stay far below a cron run's subrequests.
+ */
+const WEB_FILES_SWEEP_INSTALLS = 50;
 
 export const scheduled = (
   controller: ScheduledController,
@@ -448,6 +460,19 @@ export const scheduled = (
         limit: 20,
       }),
     );
+  // Once an hour, a live install's objects that no file row of its active
+  // version names: an update that failed or died, or a delete that failed.
+  if (
+    webFilesDb !== undefined &&
+    new Date(controller.scheduledTime).getUTCMinutes() ===
+      WEB_FILES_SWEEP_MINUTE
+  )
+    context.waitUntil(
+      sweepInstallWebFiles(webFilesDb, bindings.DX_STORAGE, {
+        limit: WEB_FILES_SWEEP_INSTALLS,
+        now: controller.scheduledTime,
+      }),
+    );
   // Schedules and GitHub events wake Threads; a dx run ends with its turn,
   // so nothing else would (automations/wake.ts).
   context.waitUntil(
@@ -520,17 +545,14 @@ export const scheduled = (
   // An idle Orb whose provider cannot pause it by itself (Agent37) pauses
   // within a minute of its deadline.
   context.waitUntil(
-    import("./execution/agent37/provider.js")
-      .then(({ pauseIdleAgent37Instance }) =>
-        sweepIdleDeadlines(
-          bindings,
-          {
-            agent37: (sweepBindings, instanceId, threadId) =>
-              pauseIdleAgent37Instance(sweepBindings, instanceId, threadId),
-          },
-          controller.scheduledTime,
-        ),
-      )
+    sweepIdleDeadlines(
+      bindings,
+      {
+        agent37: (sweepBindings, instanceId, threadId) =>
+          pauseIdleAgent37Instance(sweepBindings, instanceId, threadId),
+      },
+      controller.scheduledTime,
+    )
       .then((paused) => {
         if (paused > 0)
           orbProvidersLogger.info("Idle Orbs paused.", {

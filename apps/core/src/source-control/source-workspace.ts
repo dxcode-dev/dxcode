@@ -8,11 +8,11 @@ import {
   type ThreadSourceSnapshot,
 } from "@dx/domain";
 import { Context, DateTime, Effect, type Exit, Layer, Schema } from "effect";
+import type { WorkspacePreparation } from "../execution/execution.js";
 import {
   SOURCE_TOOL_VERSION_CONTRACT,
   SourceRuntimeToolUnavailable,
-} from "../execution/guest/source-tool-requirements.js";
-import type { WorkspacePreparation } from "../execution/workspace-preparation.js";
+} from "../execution/execution.js";
 import { sourceControlLogger } from "../logging.js";
 import { stepTiming } from "../observability/step-timing.js";
 import {

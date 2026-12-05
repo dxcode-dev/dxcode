@@ -2,7 +2,7 @@ import { PLUGIN_ORB_UNAVAILABLE_MESSAGE } from "@dx/api";
 import { UserId } from "@dx/domain";
 import { Schema } from "effect";
 import { registeredClosedOrbProviders } from "../../execution/deployment-orbs-registration.js";
-import { orbProviderConnectorsFor } from "../../execution/orb-providers.js";
+import { orbProviderConnectorsFor } from "../../execution/execution.js";
 import type { Bindings } from "../../http/types.js";
 import { hiddenOrbProviders } from "../execution/orb-provider-beta.js";
 import {

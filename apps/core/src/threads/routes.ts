@@ -73,8 +73,10 @@ import {
 import { DateTime, Effect, Match, Option, Result, Schema } from "effect";
 import { type Context, Hono } from "hono";
 import { linkMessageAttachments } from "../attachments/message.js";
-import { requestExecutionWorkspaces } from "../execution/execution-workspaces.js";
-import { readExecutionWorkspaceReadiness } from "../execution/workspace-readiness.js";
+import {
+  readExecutionWorkspaceReadiness,
+  requestExecutionWorkspaces,
+} from "../execution/execution.js";
 import { MAX_JSON_REQUEST_BYTES } from "../http/bounded-body.js";
 import {
   decodeJsonBody,

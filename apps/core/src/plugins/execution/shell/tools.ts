@@ -1,7 +1,7 @@
 import { Type } from "@earendil-works/pi-ai";
 import type { Sandbox, SandboxToolFactory } from "@flue/runtime";
 import { getLogger } from "@logtape/logtape";
-import { withOneCommandLease } from "../../../execution/command-lease.js";
+import { withOneCommandLease } from "../../../execution/execution.js";
 import { SecretMaskingFailed } from "../../../settings/environment-variables/masking.js";
 import { environmentMaskerOf } from "../../../settings/environment-variables/sandbox.js";
 import { shellDefinitions } from "./definitions.js";

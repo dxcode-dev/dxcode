@@ -123,9 +123,25 @@ export const memoryBucket = () => {
     string,
     { bytes: Uint8Array; contentType: string | undefined }
   >();
-  const calls = { put: 0, delete: 0 };
+  const calls = { put: 0, delete: 0, list: 0, get: 0 };
   let failDeletes = 0;
   let failPutsAfter: number | undefined;
+  // Gates that hold puts or deletes until released, to order two requests.
+  const gates: Record<
+    "put" | "delete",
+    { held: Promise<void> | undefined; waiting: number }
+  > = {
+    put: { held: undefined, waiting: 0 },
+    delete: { held: undefined, waiting: 0 },
+  };
+  const pass = async (kind: "put" | "delete") => {
+    const gate = gates[kind];
+    if (gate.held === undefined) return;
+    gate.waiting += 1;
+    await gate.held;
+    gate.waiting -= 1;
+  };
+  let onDelete: ((keys: ReadonlyArray<string>) => void) | undefined;
   const bucket = {
     head: async (key: string) => (objects.has(key) ? { key } : null),
     put: async (
@@ -133,6 +149,7 @@ export const memoryBucket = () => {
       value: Uint8Array,
       options?: { httpMetadata?: { contentType?: string } },
     ) => {
+      await pass("put");
       calls.put += 1;
       if (failPutsAfter !== undefined && calls.put > failPutsAfter)
         throw new Error("R2 is unavailable.");
@@ -143,6 +160,7 @@ export const memoryBucket = () => {
       return { key };
     },
     get: async (key: string) => {
+      calls.get += 1;
       const object = objects.get(key);
       return object === undefined
         ? null
@@ -152,24 +170,35 @@ export const memoryBucket = () => {
             arrayBuffer: async () => object.bytes.slice().buffer,
           };
     },
-    list: async (options: { prefix?: string; limit?: number }) => {
+    list: async (options: {
+      prefix?: string;
+      limit?: number;
+      cursor?: string;
+    }) => {
+      calls.list += 1;
       const keys = [...objects.keys()]
         .filter((key) => key.startsWith(options.prefix ?? ""))
         .sort();
       const limit = options.limit ?? 1_000;
+      const from = options.cursor === undefined ? 0 : Number(options.cursor);
+      const page = keys.slice(from, from + limit);
+      const truncated = keys.length > from + limit;
       return {
-        objects: keys.slice(0, limit).map((key) => ({ key })),
-        truncated: keys.length > limit,
+        objects: page.map((key) => ({ key })),
+        truncated,
+        ...(truncated ? { cursor: String(from + limit) } : {}),
       };
     },
     delete: async (keys: string | ReadonlyArray<string>) => {
+      await pass("delete");
       calls.delete += 1;
       if (failDeletes > 0) {
         failDeletes -= 1;
         throw new Error("R2 is unavailable.");
       }
-      for (const key of typeof keys === "string" ? [keys] : keys)
-        objects.delete(key);
+      const list = typeof keys === "string" ? [keys] : keys;
+      onDelete?.(list);
+      for (const key of list) objects.delete(key);
     },
   };
   return {
@@ -186,6 +215,29 @@ export const memoryBucket = () => {
     /** The next `count` deletes fail. */
     failNextDeletes: (count: number) => {
       failDeletes = count;
+    },
+    /** Runs before each delete call takes effect, with its keys. */
+    onDelete: (hook: ((keys: ReadonlyArray<string>) => void) | undefined) => {
+      onDelete = hook;
+    },
+    /**
+     * Holds every put or delete until the returned release runs; `waiting`
+     * answers whether a call is held, so a test knows it got that far.
+     */
+    hold: (kind: "put" | "delete") => {
+      let release = () => {};
+      gates[kind].held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return {
+        waiting: () => gates[kind].waiting > 0,
+        /** How many calls are held. */
+        count: () => gates[kind].waiting,
+        release: () => {
+          gates[kind].held = undefined;
+          release();
+        },
+      };
     },
   };
 };

@@ -537,6 +537,7 @@ describe("a workspace plugin update", () => {
       Effect.gen(function* () {
         yield* (yield* PluginBundleRepository).insertVersion(
           record(id, target, admin, second),
+          { version: first.version, webLease: null },
           second.codeModules,
         );
       }).pipe(

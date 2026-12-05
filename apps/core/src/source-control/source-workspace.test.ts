@@ -9,7 +9,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   type WorkspacePreparation,
   workspacePreparationFor,
-} from "../execution/workspace-preparation.js";
+} from "../execution/execution.js";
 import { sourceControlLogger } from "../logging.js";
 import { classifyRunFailure } from "../runtime/run-failure.js";
 import { sourceThreadRead } from "../threads/threads.js";

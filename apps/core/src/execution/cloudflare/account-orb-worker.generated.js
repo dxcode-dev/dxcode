@@ -2389,7 +2389,7 @@ getLogger(["dx", "automations"]);
 getLogger(["dx", "spaces"]);
 getLogger(["dx", "onboarding"]);
 //#endregion
-//#region apps/core/src/execution/disk-cleanup-script.ts
+//#region apps/core/src/orb-disk/disk-cleanup-script.ts
 var KIB = 1024;
 var MIB = 1024 * KIB;
 /** Package-manager caches and stores under the Orb user's home. */

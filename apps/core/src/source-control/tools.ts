@@ -9,7 +9,7 @@ import { Effect, Layer, Schema } from "effect";
 import {
   executeTrustedLocalCommand,
   executeTrustedSourceCommand,
-} from "../execution/guest/source-command-admission.js";
+} from "../execution/execution.js";
 import { decodeD1Binding } from "../persistence/d1-binding.js";
 import { sourceAccessDenied } from "./authority.js";
 import { sourceControlFacts } from "./descriptors.js";

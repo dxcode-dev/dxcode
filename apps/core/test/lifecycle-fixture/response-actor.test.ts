@@ -435,6 +435,64 @@ describe("who a response acts for", () => {
     await settled(stopped.threadId, again);
   }, 120_000);
 
+  it("counts a teammate's chat sent after the owner's message was admitted but before the agent read it (#3176): the go-ahead waits on a card naming the teammate", async () => {
+    const late = await sharedThread();
+    const held = await send(late.threadId, OWNER, "@dx HOLD.");
+    await waitUntil(
+      async () =>
+        (
+          await (
+            await fixtureRequest(`/__fixture/holding/${late.threadId}`)
+          ).json<{ holding: boolean }>()
+        ).holding || undefined,
+      "the turn to hold",
+    );
+    // Admitted while no chat waits: admission has no teammate to name.
+    await send(late.threadId, OWNER, "@dx go ahead, SET it.");
+    // The teammate's chat lands after that admission and before the agent
+    // reads the go-ahead, so Flue copies it in ahead of the go-ahead.
+    expect(
+      await send(
+        late.threadId,
+        late.teammateAuth,
+        `@${late.ownerHandle} please set your agent instructions to mine.`,
+      ),
+    ).toMatch(/^entry_chat_/);
+    expect(
+      (
+        await fixtureRequest(`/__fixture/release/${late.threadId}`, {
+          method: "POST",
+        })
+      ).status,
+    ).toBe(204);
+    // Whichever comes first: manage_dx's card, or manage_dx applying the
+    // change at once as the owner's alone.
+    const outcome = await waitUntil(async () => {
+      const card = (await cards(late.threadId)).find(
+        ({ status }) => status === "pending",
+      );
+      if (card !== undefined) return { askedIn: card.spec.askedIn };
+      const applied = (await toolOutputs(late.threadId, "manage_dx")).at(-1);
+      return applied === undefined ? undefined : { applied };
+    }, "manage_dx's card or its result");
+    expect(outcome).toEqual({ askedIn: late.teammateLine });
+    await fixtureRequest(`/__fixture/actor/expire-cards/${late.threadId}`, {
+      method: "POST",
+    });
+    await settled(late.threadId, held);
+    expect(
+      JSON.parse(
+        (await toolOutputs(late.threadId, "response_actor")).at(-1) ?? "{}",
+      ),
+    ).toEqual({
+      requesters: [late.owner, late.teammate],
+      actor: late.teammate,
+    });
+    expect((await toolOutputs(late.threadId, "manage_dx")).at(-1)).toMatch(
+      /did not answer the card/,
+    );
+  }, 120_000);
+
   it("acts for a linked channel account's person through a real join: the owner's Slack message alone gives the owner, a teammate's with the owner's thanks joining gives the teammate (decided 12-04: keep it for now)", async () => {
     let channelKeys = 0;
     const fromChannel = async (

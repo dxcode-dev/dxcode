@@ -6,7 +6,7 @@ import pluginUi from "@dxcode/plugin-ui/plugin-ui.js?raw";
 import { defineSkill, type Sandbox, type SkillDefinition } from "@flue/runtime";
 import { parse } from "yaml";
 import { encodeBase64 } from "../encoding/base64.js";
-import { AGENT_SKILLS_DIRECTORY } from "../execution/workspace-context.js";
+import { AGENT_SKILLS_DIRECTORY } from "../execution/execution.js";
 import { builtInSkillsLogger } from "../logging.js";
 import {
   BUILT_IN_SKILL_NAMES,

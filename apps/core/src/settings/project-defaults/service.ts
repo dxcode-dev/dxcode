@@ -31,7 +31,7 @@ import {
   type LoadedRunnerProfileCatalog,
   type RunnerProfileUnavailable,
   selectRunnerProfile,
-} from "../../execution/runner-profiles/catalog.js";
+} from "../../execution/execution.js";
 import { SettingsAudit } from "../audit.js";
 import { SettingsService } from "../service.js";
 import { WorkspacePolicyService } from "../workspace-policy/service.js";

@@ -153,8 +153,18 @@ describe("an install's web/ files", () => {
         .filter(({ version }) => version === second.version)
         .map(({ path }) => path),
     ).toEqual(["web/grid.css", "web/oncall.js"]);
-    // The kept file is one object; the changed module is a second.
-    expect(r2.keys(pluginWebPrefix(first.id))).toHaveLength(3);
+    // The kept file is one object; the changed module replaced the old
+    // one, which only the first version named (web-files-cleanup.test.ts).
+    expect(r2.keys(pluginWebPrefix(first.id))).toEqual(
+      [
+        ...new Set(
+          listed
+            .filter(({ version }) => version === second.version)
+            .map(({ integrity }) => pluginWebObjectKey(first.id, integrity)),
+        ),
+      ].sort(),
+    );
+    expect(r2.keys(pluginWebPrefix(first.id))).toHaveLength(2);
   });
 
   it("leave R2 with the install; its rows stay; another workspace's copy stays", async () => {

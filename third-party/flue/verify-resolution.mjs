@@ -25,11 +25,11 @@ for (const [path, version] of [
     version,
   );
 }
-const revision = "398c4b780848b7f55938b7eddb689f62b9accadd";
+const revision = "d165f8a1dbb0a16c4636da4f1011289755328b4a";
 const artifact = readFileSync(resolve(here, `runtime-${revision}.tgz`));
 assert.equal(
   createHash("sha256").update(artifact).digest("hex"),
-  "edc3e3b56980a3c8de7306e4f0bb22035e58069df38668d47c81618860f53640",
+  "0af28f069a3364628685cfb01b21479a91415f5c9c9b4fdb31aaeba5524794e7",
 );
 assert.ok(
   readFileSync(resolve(runtime, "DX_SOURCE_REVISION"), "utf8").includes(
@@ -44,17 +44,17 @@ for (const [name, directory, hash] of [
   [
     "sdk",
     sdk,
-    "e100385fadf3f98f212b1b583a1f8275bc6c42875379bfcc808da670bbb2ab96",
+    "44450c322ace92d89dbe9602e2bb632551115a24964d3a3d466d338248a7fdd3",
   ],
   [
     "react",
     react,
-    "57bf12d6e53482989d62f89191bf8e6864fc786f61601b20db4202917b8cc029",
+    "f7441f513fd70bbde171b9e3ac172cf3ed524cae505e343d979293d9494618d4",
   ],
   [
     "vite",
     vite,
-    "a297800782c8427fe6571ba3ca88f82630711c9277d41134f43d2107dd1ee9e5",
+    "4f24329e343dd92a8c93c81f4a1cd3f9551c51673b034a7e6839b3a7a466d1c9",
   ],
 ]) {
   assert.ok(
@@ -81,6 +81,7 @@ assert.equal(typeof api.createModelEventSourceRegistrar, "function");
 assert.equal(typeof api.InputTooLargeError, "function");
 assert.equal(typeof sdkApi.isInputTooLargeError, "function");
 assert.equal(typeof api.usePromptData, "function");
+assert.equal(typeof api.useDeliveredChat, "function");
 assert.equal(api.getModelInvocationContext(), undefined);
 assert.equal("withModelInvocation" in api, false);
 assert.equal("lockModelRecoveryPolicy" in api, false);

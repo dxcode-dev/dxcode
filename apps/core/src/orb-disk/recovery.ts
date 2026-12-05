@@ -13,7 +13,7 @@
 // Any other failure, and a disk-full failure where there is no guard (the
 // local runtime), fails as before.
 
-import type { WorkspacePreparation } from "../execution/workspace-preparation.js";
+import type { WorkspacePreparation } from "../execution/execution.js";
 import { executionWorkspaceLogger } from "../logging.js";
 import type { SourceWorkspaceDiskOptions } from "../source-control/source-workspace.js";
 import {

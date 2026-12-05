@@ -31,7 +31,7 @@ import { Effect, type Layer, Result, Schema } from "effect";
 import * as v from "valibot";
 import { reportIdFrom } from "../bug-reports/agent-tools.js";
 import { investigateBugReport } from "../bug-reports/investigation.js";
-import { loadRunnerProfileCatalog } from "../execution/runner-profiles/catalog.js";
+import { loadRunnerProfileCatalog } from "../execution/execution.js";
 import type { Bindings } from "../http/types.js";
 import { Models } from "../models/models.js";
 import { mayStartThreadIn } from "../projects/access.js";

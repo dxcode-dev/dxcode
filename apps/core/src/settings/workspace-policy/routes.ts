@@ -20,7 +20,7 @@ import {
   type LoadedRunnerProfileCatalog,
   loadRunnerProfileCatalog,
   RunnerProfileConfigurationUnavailable,
-} from "../../execution/runner-profiles/catalog.js";
+} from "../../execution/execution.js";
 import {
   decodeJsonBody,
   decodeRequestInput,

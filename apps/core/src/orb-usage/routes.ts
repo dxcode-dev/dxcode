@@ -6,7 +6,7 @@ import {
 import { ThreadId } from "@dx/domain";
 import { DateTime, Schema } from "effect";
 import { Hono } from "hono";
-import { requestExecutionWorkspaces } from "../execution/execution-workspaces.js";
+import { requestExecutionWorkspaces } from "../execution/execution.js";
 import type { AppEnv } from "../http/types.js";
 import { orbProvidersLogger } from "../logging.js";
 import { ORB_USAGE_WINDOW_MS, type OrbRunSummary } from "./runs.js";

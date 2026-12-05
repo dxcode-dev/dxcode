@@ -63,7 +63,9 @@ const hex = (text: string) =>
 /** Undoes one level of single-quote shell quoting. */
 const unquote = (text: string) => text.replaceAll("'\\''", "'");
 
-vi.mock("../../src/execution/execution-workspaces.js", () => ({
+// Code outside execution/ reaches the Thread workspaces through its entry.
+vi.mock("../../src/execution/execution.js", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   ExecutionWorkspaces: { fromEnv: () => undefined },
   executionWorkspacesOf: () => ({
     existingSandboxFactory: {

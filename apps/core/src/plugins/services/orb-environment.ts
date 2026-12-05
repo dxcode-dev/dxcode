@@ -1,7 +1,9 @@
 import { GitAuthorEmail, GitAuthorName } from "@dx/domain";
 import { Effect, Schema } from "effect";
-import { loadRunnerProfileCatalog } from "../../execution/runner-profiles/catalog.js";
-import { resolveExecutionRunnerProfile } from "../../execution/runner-profiles/execution.js";
+import {
+  loadRunnerProfileCatalog,
+  resolveExecutionRunnerProfile,
+} from "../../execution/execution.js";
 import type { Bindings } from "../../http/types.js";
 import type { ExecutionEnvironmentSnapshot } from "../../settings/environment-variables/execution.js";
 import type { SigningExecutionPlan } from "../../settings/keys/execution.js";

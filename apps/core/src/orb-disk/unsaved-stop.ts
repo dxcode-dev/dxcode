@@ -9,8 +9,8 @@
 // kept and what is gone.
 
 import type { ThreadId } from "@dx/domain";
-import type { UnsavedStop } from "../execution/cloudflare/orb-container.js";
-import { UNSAVED_WORK_MAX_BYTES } from "../execution/unsaved-work-script.js";
+import type { UnsavedStop } from "../execution/execution.js";
+import { UNSAVED_WORK_MAX_BYTES } from "../execution/execution.js";
 import { type RestoredWork, savedAtText } from "./read-only.js";
 
 export const WORKSPACE_UNSAVED_STOP_SIGNAL = "workspace_unsaved_stop";

@@ -24,19 +24,19 @@ import {
 import { Effect, Option, Result, Schema } from "effect";
 import { type Context, Hono } from "hono";
 import {
-  accountDeploymentProviders,
-  type DeploymentOrbs,
-  loadDeploymentOrbs,
-  namedSizeDeploymentProviders,
-  presentedDeploymentProviders,
-} from "../../execution/deployment-orbs.js";
-import {
   registeredClosedOrbProviders,
   registeredOrbsUnavailableNotice,
 } from "../../execution/deployment-orbs-registration.js";
-import { pauseConnectionOrbs } from "../../execution/idle-deadlines.js";
-import { orbProviderConnectorsFor } from "../../execution/orb-providers.js";
-import { loadRunnerProfileCatalog } from "../../execution/runner-profiles/catalog.js";
+import {
+  accountDeploymentProviders,
+  type DeploymentOrbs,
+  loadDeploymentOrbs,
+  loadRunnerProfileCatalog,
+  namedSizeDeploymentProviders,
+  orbProviderConnectorsFor,
+  pauseConnectionOrbs,
+  presentedDeploymentProviders,
+} from "../../execution/execution.js";
 import { readBoundedJson } from "../../http/bounded-body.js";
 import type { AppEnv, Bindings } from "../../http/types.js";
 import { orbProvidersLogger, settingsAuditLogger } from "../../logging.js";

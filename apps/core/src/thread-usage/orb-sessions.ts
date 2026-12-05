@@ -6,7 +6,7 @@ import {
   type RunnerResources,
 } from "@dx/domain";
 import { Option, Schema } from "effect";
-import type { OrbBillingPolicy } from "../execution/orb-billing.js";
+import type { OrbBillingPolicy } from "../execution/execution.js";
 import type { ExecutionAccount } from "../plugins/execution/provider.js";
 
 const HOUR_MS = 3_600_000;

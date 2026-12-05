@@ -1141,162 +1141,182 @@ export class PluginBundleService extends Context.Service<
           // The plugin's files are stored before anything changes, so a
           // storage failure leaves the installed version as it was.
           yield* storePackage(bundle);
-          // Removals first, so an added item may reuse a removed one's name.
-          for (const { skill } of installedSkills) {
-            if (
-              !bundle.skills.some(
-                ({ manifest }) => manifest.name === skill.name,
-              )
-            ) {
-              yield* skills.remove(target, skill.id, auditContext);
-            }
-          }
-          for (const { server } of installedServers) {
-            if (
-              !remoteServers(bundle.manifest).some(
-                ({ name }) => name === server.name,
-              )
-            ) {
-              yield* mcpServers.remove(
-                target as McpServerTarget,
-                server.id,
-                auditContext,
-              );
-            }
-          }
-          // Removed items free their names and their room for added ones,
-          // which check against what is stored: removals are sent first.
-          const removes =
-            installedSkills.some(
-              ({ skill }) =>
+          // While either version has web files, the update holds the
+          // install's lease from before its first write (a removal commits
+          // early) to its last delete, so a refused claim changes nothing.
+          const hasWebFiles =
+            (bundle.webFiles?.length ?? 0) > 0 ||
+            current.manifest.code?.webTree !== undefined;
+          const lease = hasWebFiles ? yield* webStore.claim(id) : null;
+          yield* Effect.gen(function* () {
+            // Removals first, so an added item may reuse a removed one's name.
+            for (const { skill } of installedSkills) {
+              if (
                 !bundle.skills.some(
                   ({ manifest }) => manifest.name === skill.name,
-                ),
-            ) ||
-            installedServers.some(
-              ({ server }) =>
+                )
+              ) {
+                yield* skills.remove(target, skill.id, auditContext);
+              }
+            }
+            for (const { server } of installedServers) {
+              if (
                 !remoteServers(bundle.manifest).some(
                   ({ name }) => name === server.name,
-                ),
-            );
-          // Every read below happens before its own writes: the scope's
-          // skills and servers as they are once the removals landed.
-          const scope = removes
-            ? yield* commitWrites(auditContext).pipe(
-                Effect.andThen(installedItems(target, id)),
-              )
-            : {
-                scopeSkills: allScope.scopeSkills,
-                scopeServers: allScope.scopeServers,
-              };
-          for (const preview of bundle.skills) {
-            const installed = installedSkills.find(
-              ({ skill }) => skill.name === preview.manifest.name,
-            );
-            if (installed === undefined) {
-              yield* skills.createFromPreview(target, preview, auditContext, {
-                enabled: true,
-                pluginId: id,
-                existing: scope.scopeSkills,
-              });
-            } else if (installed.active.integrity !== preview.integrity) {
-              // A skill someone pinned keeps its pinned version active.
-              yield* skills.publishFromPreview(
-                target,
-                installed.skill.id,
-                preview,
-                !installed.skill.pinned,
-                auditContext,
-                { current: installed },
-              );
-            }
-          }
-          for (const server of remoteServers(bundle.manifest)) {
-            const installed = installedServers.find(
-              ({ server: existing }) => existing.name === server.name,
-            );
-            // Secrets a person entered belong to the server's origin: they
-            // stay for a new path on the same host, never follow a move.
-            const moved =
-              installed !== undefined &&
-              !sameOrigin(installed.server.endpoint, server.endpoint);
-            const headers = [
-              ...server.headers.map(({ name, value }) => ({
-                name,
-                secret: false,
-                value,
-              })),
-              ...(moved
-                ? []
-                : (installed?.server.headers.filter(({ secret }) => secret) ??
-                  [])),
-            ];
-            if (installed === undefined) {
-              yield* mcpServers.create(
-                target as McpServerTarget,
-                {
-                  name: server.name,
-                  endpoint: server.endpoint,
-                  authType: server.authType,
-                  timeoutMs: 10_000 as never,
-                  headers,
-                  projectIds: [],
-                  roles: ["owner", "admin", "member"],
-                  pluginId: id,
-                },
-                auditContext,
-                { existing: scope.scopeServers },
-              );
-            } else if (
-              installed.server.endpoint !== server.endpoint ||
-              installed.server.authType !== server.authType ||
-              !sameHeaders(installed.server.headers, server.headers)
-            ) {
-              // Clear credentials before the endpoint moves, so a failure
-              // between the two never leaves secrets on the new host.
-              if (moved) {
-                yield* mcpRepository.clearCredentials(
+                )
+              ) {
+                yield* mcpServers.remove(
                   target as McpServerTarget,
-                  installed.server.id,
+                  server.id,
+                  auditContext,
                 );
               }
-              // A new endpoint or auth clears discovered tools, so they are
-              // reviewed again before any of them runs.
-              yield* mcpServers.update(
-                target as McpServerTarget,
-                installed.server.id,
-                {
-                  endpoint: server.endpoint,
-                  authType: server.authType,
-                  headers,
-                  authModeChanged:
-                    moved || installed.server.authType !== server.authType,
-                  ...(moved
-                    ? { clearAuthReference: true, oauthClientId: null }
-                    : {}),
-                },
-                auditContext,
-                { current: installed.server },
-              );
             }
-          }
-          // Its web/ files are in R2 before a row names them; only the
-          // files the active version lacks are written. When the update
-          // fails because the install was removed meanwhile, its files go.
-          yield* Effect.gen(function* () {
-            yield* webStore.put(id, bundle.webFiles ?? [], {
-              keep: current.version,
-            });
-            yield* bundles.insertVersion(
-              stored,
-              bundle.codeModules,
-              bundle.iconFiles,
-              bundle.webFiles,
+            // Removed items free their names and their room for added ones,
+            // which check against what is stored: removals are sent first.
+            const removes =
+              installedSkills.some(
+                ({ skill }) =>
+                  !bundle.skills.some(
+                    ({ manifest }) => manifest.name === skill.name,
+                  ),
+              ) ||
+              installedServers.some(
+                ({ server }) =>
+                  !remoteServers(bundle.manifest).some(
+                    ({ name }) => name === server.name,
+                  ),
+              );
+            // Every read below happens before its own writes: the scope's
+            // skills and servers as they are once the removals landed.
+            const scope = removes
+              ? yield* commitWrites(auditContext).pipe(
+                  Effect.andThen(installedItems(target, id)),
+                )
+              : {
+                  scopeSkills: allScope.scopeSkills,
+                  scopeServers: allScope.scopeServers,
+                };
+            for (const preview of bundle.skills) {
+              const installed = installedSkills.find(
+                ({ skill }) => skill.name === preview.manifest.name,
+              );
+              if (installed === undefined) {
+                yield* skills.createFromPreview(target, preview, auditContext, {
+                  enabled: true,
+                  pluginId: id,
+                  existing: scope.scopeSkills,
+                });
+              } else if (installed.active.integrity !== preview.integrity) {
+                // A skill someone pinned keeps its pinned version active.
+                yield* skills.publishFromPreview(
+                  target,
+                  installed.skill.id,
+                  preview,
+                  !installed.skill.pinned,
+                  auditContext,
+                  { current: installed },
+                );
+              }
+            }
+            for (const server of remoteServers(bundle.manifest)) {
+              const installed = installedServers.find(
+                ({ server: existing }) => existing.name === server.name,
+              );
+              // Secrets a person entered belong to the server's origin: they
+              // stay for a new path on the same host, never follow a move.
+              const moved =
+                installed !== undefined &&
+                !sameOrigin(installed.server.endpoint, server.endpoint);
+              const headers = [
+                ...server.headers.map(({ name, value }) => ({
+                  name,
+                  secret: false,
+                  value,
+                })),
+                ...(moved
+                  ? []
+                  : (installed?.server.headers.filter(({ secret }) => secret) ??
+                    [])),
+              ];
+              if (installed === undefined) {
+                yield* mcpServers.create(
+                  target as McpServerTarget,
+                  {
+                    name: server.name,
+                    endpoint: server.endpoint,
+                    authType: server.authType,
+                    timeoutMs: 10_000 as never,
+                    headers,
+                    projectIds: [],
+                    roles: ["owner", "admin", "member"],
+                    pluginId: id,
+                  },
+                  auditContext,
+                  { existing: scope.scopeServers },
+                );
+              } else if (
+                installed.server.endpoint !== server.endpoint ||
+                installed.server.authType !== server.authType ||
+                !sameHeaders(installed.server.headers, server.headers)
+              ) {
+                // Clear credentials before the endpoint moves, so a failure
+                // between the two never leaves secrets on the new host.
+                if (moved) {
+                  yield* mcpRepository.clearCredentials(
+                    target as McpServerTarget,
+                    installed.server.id,
+                  );
+                }
+                // A new endpoint or auth clears discovered tools, so they are
+                // reviewed again before any of them runs.
+                yield* mcpServers.update(
+                  target as McpServerTarget,
+                  installed.server.id,
+                  {
+                    endpoint: server.endpoint,
+                    authType: server.authType,
+                    headers,
+                    authModeChanged:
+                      moved || installed.server.authType !== server.authType,
+                    ...(moved
+                      ? { clearAuthReference: true, oauthClientId: null }
+                      : {}),
+                  },
+                  auditContext,
+                  { current: installed.server },
+                );
+              }
+            }
+            // Its web/ files are in R2 before a row names them; only the
+            // files the active version lacks are written. The switch commits
+            // only while the update holds the lease and the active version is
+            // still the one it read (web-files.ts, "Freeing storage"). After
+            // the switch, the files only the replaced version named go. When
+            // the update fails because the install was removed meanwhile,
+            // its files go; any other file it wrote is the sweep's.
+            yield* Effect.gen(function* () {
+              yield* webStore.put(id, bundle.webFiles ?? [], {
+                keep: current.version,
+              });
+              yield* bundles.insertVersion(
+                stored,
+                { version: current.version, webLease: lease },
+                bundle.codeModules,
+                bundle.iconFiles,
+                bundle.webFiles,
+              );
+              yield* recordSignature(id, bundle.version, reviewed.signature);
+              yield* commitWrites(auditContext);
+              if (hasWebFiles)
+                yield* webStore.pruneReplaced(id, current.version);
+            }).pipe(
+              Effect.onError(() => webStore.purge(id, { failedInstall: true })),
             );
-            yield* recordSignature(id, bundle.version, reviewed.signature);
-            yield* commitWrites(auditContext);
           }).pipe(
-            Effect.onError(() => webStore.purge(id, { failedInstall: true })),
+            Effect.ensuring(
+              lease === null ? Effect.void : webStore.release(id, lease),
+            ),
           );
           yield* audit(
             "plugin_bundle.update",

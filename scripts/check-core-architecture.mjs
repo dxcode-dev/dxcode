@@ -345,7 +345,14 @@ const TABLE_OWNERS = {
   plugin_object: "plugins/objects",
   // Secrets an install holds itself; every other folder calls its functions.
   plugin_install_secret: "plugins/secrets",
+  // An install's web/ file rows, written with its R2 objects; an owner may
+  // be one file (#3164).
+  trusted_plugin_web_file: "settings/plugins/bundles/web-files.ts",
 };
+
+/** Whether a source path is inside its table's owner: a folder or a file. */
+const ownsTable = (sourcePath, owner) =>
+  sourcePath === owner || sourcePath.startsWith(`${owner}/`);
 /**
  * Members a contract may not have: a Worker secret's name, and the names of
  * the deployment's D1 objects, are the installation's, not the provider's.
@@ -2676,7 +2683,7 @@ const measure = ({ root = repositoryRoot, entries = MODULE_ENTRIES } = {}) => {
       [...writtenTables(ast, tables)].filter(
         (table) =>
           Object.hasOwn(TABLE_OWNERS, table) &&
-          !sourcePath.startsWith(`${TABLE_OWNERS[table]}/`),
+          !ownsTable(sourcePath, TABLE_OWNERS[table]),
       ).length,
     );
     if (module !== HARNESS_OWNER)

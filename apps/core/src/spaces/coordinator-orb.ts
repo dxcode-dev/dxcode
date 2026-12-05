@@ -14,7 +14,7 @@ import { registeredSpaceCoordinatorDefault } from "../execution/deployment-orbs-
 import {
   loadRunnerProfileCatalog,
   selectRunnerProfile,
-} from "../execution/runner-profiles/catalog.js";
+} from "../execution/execution.js";
 import { readBoundedJson } from "../http/bounded-body.js";
 import type { AppEnv, Bindings } from "../http/types.js";
 import { spaceLogger } from "../logging.js";

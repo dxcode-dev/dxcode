@@ -46,10 +46,10 @@ import {
 import { createClaudeCodeViewMediaTool } from "../claude-code/view-media.js";
 import {
   ADDITIONAL_REPOSITORIES_SIGNAL,
+  AGENT_SKILLS_DIRECTORY,
   takeAdditionalRepositoryNote,
-} from "../execution/additional-repository-note.js";
-import { takeDxFilesSandbox } from "../execution/dx-files-sandbox.js";
-import { AGENT_SKILLS_DIRECTORY } from "../execution/workspace-context.js";
+  takeDxFilesSandbox,
+} from "../execution/execution.js";
 import {
   executorAvailable,
   executorSandbox,

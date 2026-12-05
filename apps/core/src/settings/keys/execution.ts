@@ -15,7 +15,7 @@ import { Effect, Option, Schema } from "effect";
 import {
   loadRunnerProfileCatalog,
   selectRunnerProfile,
-} from "../../execution/runner-profiles/catalog.js";
+} from "../../execution/execution.js";
 import type { Bindings } from "../../http/types.js";
 import { decodeD1Binding } from "../../persistence/d1-binding.js";
 import { threadProjectReachableSql } from "../members/membership-sql.js";

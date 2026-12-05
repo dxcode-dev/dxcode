@@ -16,7 +16,7 @@ import {
 } from "@dx/domain";
 import { D1Client } from "@effect/sql-d1";
 import { Effect, Layer } from "effect";
-import { readExecutionWorkspaceReadiness } from "../execution/workspace-readiness.js";
+import { readExecutionWorkspaceReadiness } from "../execution/execution.js";
 import {
   threadPluginAgentData,
   threadPluginAgentStatement,

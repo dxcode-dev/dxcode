@@ -11,7 +11,7 @@ import type {
 } from "@flue/sdk";
 import { Context, Effect, Layer, Result, Schema } from "effect";
 import type { Context as HonoContext, MiddlewareHandler } from "hono";
-import type { ExecutionWorkspacesShape } from "../execution/execution-workspaces.js";
+import type { ExecutionWorkspacesShape } from "../execution/execution.js";
 import type { AppEnv, Bindings } from "../http/types.js";
 import { threadPersistenceLogger } from "../logging.js";
 import {
@@ -382,7 +382,7 @@ export class Threads extends Context.Service<Threads, ThreadsShape>()(
     const executionWorkspacesForOpens =
       async (): Promise<ExecutionWorkspacesShape> => {
         if (executionWorkspaces === undefined) {
-          const module = await import("../execution/execution-workspaces.js");
+          const module = await import("../execution/execution.js");
           // The platform's waitUntil, imported when an Orb first opens here.
           const platform = await import("../runtime/wait-until.js");
           executionWorkspaces = module.executionWorkspacesOf(

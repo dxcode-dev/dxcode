@@ -13,7 +13,7 @@ import { authorizeThreadRequest } from "../auth/authorize-thread.js";
 import {
   type ExecutionWorkspacesShape,
   requestExecutionWorkspaces,
-} from "../execution/execution-workspaces.js";
+} from "../execution/execution.js";
 import type { AppEnv, Bindings } from "../http/types.js";
 import { threadDeletionLogger } from "../logging.js";
 import { scheduleRealtimeInvalidation } from "../realtime/publication.js";

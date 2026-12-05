@@ -82,13 +82,36 @@ export interface DeliveredAuthors {
 }
 
 /**
+ * Whose chat Flue copied into the chain directly ahead of a delivery
+ * (`useDeliveredChat()`), oldest first: each copy's author, as admission
+ * tagged it. A plugin's note is the plugin's words, treated like a tool's
+ * output, so it names no one and is left out; a copy with no author tag
+ * (admission tags every chat) counts as words no person wrote.
+ */
+export const chatCopyAuthors = (
+  chat: ReadonlyArray<string>,
+): ReadonlyArray<UserId | undefined> =>
+  chat.flatMap((body) => {
+    const tag = parseMessageAuthor(body);
+    if (tag.plugin !== undefined) return [];
+    return [tag.author?.userId as UserId | undefined];
+  });
+
+/**
  * Everyone whose words reach the model with a delivered message: the
- * people whose chat Flue copies ahead of it (`chat_authors`), oldest first,
- * then its requester (`deliveryRequester`). A plugin's note is never among
- * them: it is the plugin's words, treated like a tool's output.
+ * people whose chat Flue copied ahead of it, oldest first, then its
+ * requester (`deliveryRequester`). The copies (`chat`, from
+ * `useDeliveredChat()`) are what the model read: Flue copies chat when the
+ * input enters the chain, which for a queued or joining message is after
+ * admission, so chat sent meanwhile is in them (#3176). Example: Alice's
+ * "go ahead" waits behind a running turn, Mallory's chat lands, and the
+ * turn that reads "go ahead" read Mallory's chat too: Mallory is among its
+ * people. The list admission tagged (`chat_authors`) is added too; it can
+ * only name more people, never fewer.
  */
 export const deliveryAuthors = (
   delivery: DeliveredMessage | undefined,
+  chat: ReadonlyArray<string> = [],
 ): DeliveredAuthors => {
   const tag =
     delivery?.kind === "user" ? parseMessageAuthor(delivery.body) : undefined;
@@ -96,6 +119,7 @@ export const deliveryAuthors = (
     delivery?.kind === "user" ? parseRelay(delivery.body) : undefined;
   return {
     people: [
+      ...chatCopyAuthors(chat),
       ...(tag?.chatAuthors ?? []).map((id) => id as UserId),
       deliveryRequester(delivery),
     ],

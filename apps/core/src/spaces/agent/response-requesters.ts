@@ -1,5 +1,10 @@
 import type { UserId } from "@dx/domain";
-import { useAgentStart, useDelivery, usePersistentState } from "@flue/runtime";
+import {
+  useAgentStart,
+  useDeliveredChat,
+  useDelivery,
+  usePersistentState,
+} from "@flue/runtime";
 import { type DeliveredAuthors, deliveryAuthors } from "../agent-prompt.js";
 import { type ResponseAuthors, responseAuthorsOf } from "./response-authors.js";
 
@@ -17,7 +22,7 @@ interface ResponseRequesters {
 /** Whose words the delivered message brings; none outside a delivery. */
 const delivered = (): DeliveredAuthors => {
   try {
-    return deliveryAuthors(useDelivery());
+    return deliveryAuthors(useDelivery(), useDeliveredChat());
   } catch {
     return { people: [undefined], byAutomation: false, relayed: false };
   }
@@ -30,9 +35,9 @@ const delivered = (): DeliveredAuthors => {
  * member's request would otherwise run as the owner once the owner's
  * message joins the same response. DxAgent hands the list to every tool
  * that acts for someone, and `responseActor` answers for whom. Flue runs
- * `useAgentStart` once per delivered message, after rendering with it, and
- * keeps the write with that message, so a resumed attempt still knows every
- * author.
+ * `useAgentStart` once per delivered message, after rendering with it and
+ * the chat copied ahead of it, and keeps the write with that message, so a
+ * resumed attempt still knows every author.
  */
 export const useResponseRequesters = (
   /** The submission that woke this response. */

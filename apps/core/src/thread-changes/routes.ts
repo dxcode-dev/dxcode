@@ -25,7 +25,7 @@ import { Effect, Schema } from "effect";
 import type { Context } from "hono";
 import { Hono } from "hono";
 import { setBrowserSessionHeaders } from "../auth/session-sockets.js";
-import { requestExecutionWorkspaces } from "../execution/execution-workspaces.js";
+import { requestExecutionWorkspaces } from "../execution/execution.js";
 import { readBoundedJson } from "../http/bounded-body.js";
 import { requestServerTiming } from "../http/server-timing.js";
 import type { AppEnv } from "../http/types.js";

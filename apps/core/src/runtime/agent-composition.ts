@@ -10,7 +10,7 @@ import {
   ExecutionWorkspaces,
   type ExecutionWorkspacesShape,
   executionWorkspacesOf,
-} from "../execution/execution-workspaces.js";
+} from "../execution/execution.js";
 import type { Bindings } from "../http/types.js";
 import { agentModelLogger } from "../logging.js";
 import { askModels } from "../models/models.js";

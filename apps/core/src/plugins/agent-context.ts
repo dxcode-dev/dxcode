@@ -8,7 +8,7 @@ import { mayUseBugReportTools } from "../bug-reports/agent-tools.js";
 import {
   additionalRepositoryDirectories,
   readAdditionalRepositories,
-} from "../execution/source-preparation.js";
+} from "../execution/execution.js";
 import type { Bindings } from "../http/types.js";
 import { resolveAgentMailbox as resolveMailboxScope } from "../mail/agent-tools.js";
 import { LinkedAccounts } from "../notifications/notifications.js";

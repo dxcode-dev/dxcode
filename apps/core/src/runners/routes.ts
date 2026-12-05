@@ -8,7 +8,7 @@ import { orbProviderBetaFeature } from "@dx/domain";
 import { getLogger } from "@logtape/logtape";
 import { Option, Schema } from "effect";
 import { type Context, Hono } from "hono";
-import { runnerArchiveKey } from "../execution/runner/provider.js";
+import { runnerArchiveKey } from "../execution/execution.js";
 import { readBoundedBody } from "../http/bounded-body.js";
 import { expandIpv6 } from "../http/egress.js";
 import type { AppEnv } from "../http/types.js";

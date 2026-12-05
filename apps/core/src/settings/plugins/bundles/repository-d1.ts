@@ -27,6 +27,7 @@ import {
   revokeDirectTriggers,
 } from "../../triggers/direct.js";
 import { workspaceCopiesFor } from "./overlap.js";
+import { GUARD_FAILED } from "../../../persistence/d1-deferred-writes.js";
 import { webFileStatements } from "./web-files.js";
 
 const BundleRow = Schema.Struct({
@@ -354,7 +355,13 @@ export const PluginBundleRepositoryD1 = (
         });
       }),
       insertVersion: Effect.fn("PluginBundleRepository.insertVersion")(
-        function* (bundle, codeModules = [], iconFiles = [], webFiles = []) {
+        function* (
+          bundle,
+          switchFrom,
+          codeModules = [],
+          iconFiles = [],
+          webFiles = [],
+        ) {
           const files = [
             ...(yield* codeFileStatements(db, bundle, codeModules)),
             ...pluginIconStatements(db, iconFiles),
@@ -393,11 +400,15 @@ export const PluginBundleRepositoryD1 = (
                   ),
                 db
                   .prepare(
+                    // Only from the version the update read, and only while
+                    // it holds the install's web-files lease (web-files.ts).
                     `UPDATE trusted_plugin
                         SET active_version = ?, updated_at = ?,
                             activation = activation + 1
                       WHERE id = ? AND scope = ? AND target_id = ?
-                        AND kind = 'bundle' AND removed_at IS NULL`,
+                        AND kind = 'bundle' AND removed_at IS NULL
+                        AND active_version = ?6
+                        AND (?7 IS NULL OR web_lease_token = ?7)`,
                   )
                   .bind(
                     bundle.version,
@@ -405,7 +416,15 @@ export const PluginBundleRepositoryD1 = (
                     bundle.id,
                     bundle.target.scope,
                     bundle.target.id,
+                    switchFrom.version,
+                    switchFrom.webLease,
                   ),
+                // A refused switch fails the whole batch, also when writes go
+                // straight out (approving a proposal): no version row, file,
+                // or trigger of a version that never became active.
+                db.prepare(
+                  `SELECT json('${GUARD_FAILED}') WHERE changes() = 0`,
+                ),
                 ...files,
                 // After the version row: a trigger names its version.
                 ...triggers,
@@ -414,9 +433,12 @@ export const PluginBundleRepositoryD1 = (
                 // empties is kept as its own value.
                 ...writes,
               ]),
+            // A key clash, or the guard after a refused switch: someone
+            // changed the plugin meanwhile, and nothing was written.
             catch: (cause) =>
               String(cause).includes("UNIQUE") ||
-              String(cause).includes("PRIMARY KEY")
+              String(cause).includes("PRIMARY KEY") ||
+              String(cause).includes("malformed JSON")
                 ? new PluginIntegrityConflict()
                 : unavailable("settings.pluginBundles.insertVersion")(cause),
           });

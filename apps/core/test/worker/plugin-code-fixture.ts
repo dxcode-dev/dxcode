@@ -104,6 +104,12 @@ export const updateTo = async (
 ) => {
   const bundle = await bundleOf(plugin, version);
   const now = new Date().toISOString();
+  // The version an update would have read: the switch is from it only.
+  const from = (await env.DB.prepare(
+    "SELECT active_version FROM trusted_plugin WHERE id = ?",
+  )
+    .bind(pluginId)
+    .first<string>("active_version")) as string;
   await Effect.runPromise(
     Effect.gen(function* () {
       const repository = yield* PluginBundleRepository;
@@ -121,6 +127,7 @@ export const updateTo = async (
           installedByUserId: installedBy,
           updatedAt: now,
         }),
+        { version: from, webLease: null },
         bundle.codeModules,
       );
     }).pipe(Effect.provide(fixtureRepository)),

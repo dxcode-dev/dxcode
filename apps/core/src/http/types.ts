@@ -8,7 +8,7 @@ import type { Context } from "hono";
 import type { DxAuth } from "../auth/better-auth.js";
 import type { BrowserSessionLookup } from "../auth/request-auth.js";
 import type { BrowserSessionBinding } from "../auth/session-sockets.js";
-import type { OrbContainerObject } from "../execution/cloudflare/orb-container-object.js";
+import type { OrbContainerObject } from "../execution/execution.js";
 import type { LinkedAccountsLayer } from "../notifications/notifications.js";
 import type { ExecutionWorkspaces as ExecutionWorkspacesShape } from "../plugins/execution/provider.js";
 import type {

@@ -36,6 +36,8 @@ vi.mock("@flue/runtime", () => ({
     flue.starts.push(run);
   },
   useDelivery: () => flue.delivery,
+  // No chat copied ahead of these deliveries.
+  useDeliveredChat: () => [],
 }));
 
 const { useResponseRequesters } = await import("./response-requesters.js");

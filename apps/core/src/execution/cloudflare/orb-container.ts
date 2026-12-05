@@ -1,6 +1,9 @@
 import type { CloudflareContainerInstance } from "@dx/domain";
 import { orbContainerLogger } from "../../logging.js";
-import { diskReliefScript, parseDiskRelief } from "../disk-cleanup-script.js";
+import {
+  diskReliefScript,
+  parseDiskRelief,
+} from "../../orb-disk/disk-cleanup-script.js";
 import {
   parseUnsavedWork,
   UNSAVED_WORK_SCRIPT,

@@ -23,6 +23,7 @@ const hooks = vi.hoisted(() => ({
   useDelivery: vi.fn((): unknown => {
     throw new Error("No delivery.");
   }),
+  useDeliveredChat: vi.fn((): readonly string[] => []),
   useMcpConnection: vi.fn(),
   useModel: vi.fn(),
   useResponseStart: vi.fn(),

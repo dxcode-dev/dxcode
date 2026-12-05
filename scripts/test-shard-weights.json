@@ -20,7 +20,7 @@
   "apps/core/src/execution/cloudflare/account-orb-client.test.ts": 0,
   "apps/core/src/execution/cloudflare/orb-container.test.ts": 0.7,
   "apps/core/src/execution/cloudflare/provider.test.ts": 0.3,
-  "apps/core/src/execution/disk-cleanup-script.test.ts": 0.9,
+  "apps/core/src/orb-disk/disk-cleanup-script.test.ts": 0.9,
   "apps/core/src/execution/dxd/protocol.test.ts": 0.2,
   "apps/core/src/execution/e2b/adapter.test.ts": 0.5,
   "apps/core/src/execution/e2b/default-tools.test.ts": 0.1,

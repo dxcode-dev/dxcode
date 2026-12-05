@@ -23,7 +23,7 @@ import {
 import { D1Client } from "@effect/sql-d1";
 import { getLogger } from "@logtape/logtape";
 import { Effect, Layer, Option, Result, Schema } from "effect";
-import type { ExecutionWorkspacesShape } from "../../execution/execution-workspaces.js";
+import type { ExecutionWorkspacesShape } from "../../execution/execution.js";
 import type { Bindings } from "../../http/types.js";
 import type { LinkedAccounts } from "../../notifications/notifications.js";
 import { egressFetch } from "../../off-cloudflare/egress.js";

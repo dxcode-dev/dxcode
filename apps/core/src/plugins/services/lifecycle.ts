@@ -1,4 +1,4 @@
-import type { ExecutionWorkspacesShape } from "../../execution/execution-workspaces.js";
+import type { ExecutionWorkspacesShape } from "../../execution/execution.js";
 import type { Bindings } from "../../http/types.js";
 import { pluginRunsForOwnerSql } from "../../settings/plugins/bundles/overlap.js";
 import { ensureService, stopService } from "./host.js";

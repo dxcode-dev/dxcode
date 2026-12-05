@@ -28,8 +28,8 @@
 // on its own (workspaceDiskCleanup) and retries, and a disk that is still
 // full starts the turn in recovery mode (see recovery.ts).
 
-import { diskShellFunctions } from "../execution/disk-cleanup-script.js";
 import { markRunFailure } from "../runtime/run-failure.js";
+import { diskShellFunctions } from "./disk-cleanup-script.js";
 import { isDiskFailingText } from "./read-only.js";
 
 export const WORKSPACE_DISK_RESERVE_PATH =
@@ -66,8 +66,7 @@ export interface WorkspaceDiskReading {
 
 /**
  * The disk script's shell functions (disk-cleanup-script.ts), built on first
- * use rather than at load: orb-disk/ is loaded while execution/ is, so it
- * reads nothing from execution/ until a guard script is asked for.
+ * use rather than at load.
  */
 let builtDiskFunctions: string | undefined;
 const diskFunctions = () => {

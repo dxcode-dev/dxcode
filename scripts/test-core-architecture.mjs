@@ -1575,6 +1575,42 @@ export interface TokenRenewerHandles { readonly db: D1Database }`,
   remove("plugins/events/outbox.ts");
   assert.equal(check().status, 0, "Without the second writer it passes");
 
+  // An owner may be one file: only settings/plugins/bundles/web-files.ts
+  // writes trusted_plugin_web_file, so its sibling in the same folder may
+  // read the table but not write it.
+  writeMigration(
+    "0002_plugin_web_file.sql",
+    "CREATE TABLE trusted_plugin_web_file (plugin_id TEXT, path TEXT);",
+  );
+  write(
+    "settings/plugins/bundles/web-files.ts",
+    `export const add = (db, id) => db.prepare("INSERT INTO trusted_plugin_web_file (plugin_id, path) VALUES (?1, 'web/a.js')").bind(id);`,
+  );
+  write(
+    "settings/plugins/bundles/repository-d1.ts",
+    `export const read = (db, id) => db.prepare("SELECT path FROM trusted_plugin_web_file WHERE plugin_id = ?1").bind(id);`,
+  );
+  const fileOwned = check();
+  assert.equal(
+    fileOwned.status,
+    0,
+    `web-files.ts writes trusted_plugin_web_file and its sibling reads it: ${fileOwned.output}`,
+  );
+  write(
+    "settings/plugins/bundles/repository-d1.ts",
+    `export const add = (db, id) => db.prepare("INSERT INTO trusted_plugin_web_file (plugin_id, path) VALUES (?1, 'web/b.js')").bind(id);`,
+  );
+  const sibling = check();
+  assert.equal(sibling.status, 1, "a sibling of the owning file may not write");
+  assert.match(
+    sibling.output,
+    /settings\/plugins\/bundles\/repository-d1\.ts: 1/,
+  );
+  assert.doesNotMatch(sibling.output, /bundles\/web-files\.ts: 1/);
+  remove("settings/plugins/bundles/repository-d1.ts");
+  remove("settings/plugins/bundles/web-files.ts");
+  assert.equal(check().status, 0, "Without the sibling's write it passes");
+
   // plugin-guard-readers holds at zero: only plugins/guards.ts reads
   // DX_PLUGIN_GUARDS or imports the guard table or its brand.
   write(

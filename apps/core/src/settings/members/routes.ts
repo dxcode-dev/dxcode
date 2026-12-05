@@ -17,7 +17,7 @@ import {
 import type { ThreadId, UserId } from "@dx/domain";
 import { Schema } from "effect";
 import { type Context, Hono } from "hono";
-import { requestExecutionWorkspaces } from "../../execution/execution-workspaces.js";
+import { requestExecutionWorkspaces } from "../../execution/execution.js";
 import { readBoundedJson } from "../../http/bounded-body.js";
 import type { AppEnv } from "../../http/types.js";
 import { httpErrorLogger } from "../../logging.js";

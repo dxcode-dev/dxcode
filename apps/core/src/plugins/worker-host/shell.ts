@@ -6,7 +6,7 @@ import {
 } from "@dxcode/plugin-api";
 import type { SandboxFactory } from "@flue/runtime";
 import { Schema } from "effect";
-import type { ExecutionWorkspacesShape } from "../../execution/execution-workspaces.js";
+import type { ExecutionWorkspacesShape } from "../../execution/execution.js";
 import { environmentMaskerOf } from "../../settings/environment-variables/sandbox.js";
 import { insertPluginAudit, type PluginAuditOutcome } from "../audit/audit.js";
 import type { PluginInstallRecord } from "./host.js";

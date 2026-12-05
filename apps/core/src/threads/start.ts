@@ -50,20 +50,18 @@ import {
   messageAttachmentBody,
   resolveMessageAttachments,
 } from "../attachments/message.js";
+import { registeredClosedOrbProviders } from "../execution/deployment-orbs-registration.js";
+import type { ExecutionWorkspacesShape } from "../execution/execution.js";
 import {
   deploymentOrbsFor,
   loadDeploymentOrbs,
-} from "../execution/deployment-orbs.js";
-import { registeredClosedOrbProviders } from "../execution/deployment-orbs-registration.js";
-import type { ExecutionWorkspacesShape } from "../execution/execution-workspaces.js";
-import { orbProviderConnectorsFor } from "../execution/orb-providers.js";
-import {
   loadRunnerProfileCatalog,
+  orbProviderConnectorsFor,
   type RunnerProfileConfigurationUnavailable,
   type RunnerProfileUnavailable,
+  resolveExecutionRunnerProfile,
   selectRunnerProfile,
-} from "../execution/runner-profiles/catalog.js";
-import { resolveExecutionRunnerProfile } from "../execution/runner-profiles/execution.js";
+} from "../execution/execution.js";
 import type { AppEnv } from "../http/types.js";
 import { threadPersistenceLogger } from "../logging.js";
 import { Models } from "../models/models.js";

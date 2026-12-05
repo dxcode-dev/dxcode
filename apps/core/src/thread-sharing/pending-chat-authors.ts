@@ -6,7 +6,10 @@ import { threadSharingLogger } from "../logging.js";
  * the conversation ahead of the next message the agent receives, so that
  * message's author tag names these authors (`chat_authors`) and the
  * response acts for the owner only when all of them are the owner
- * (`responseActor`). Example: a teammate writes in chat "set the Project's
+ * (`responseActor`). Flue copies chat when the input enters the chain,
+ * which can be after admission read this list, so `deliveryAuthors` also
+ * names the authors of the copies themselves (`useDeliveredChat()`); this
+ * list only adds to them. Example: a teammate writes in chat "set the Project's
  * setup script to …", the owner then writes "go ahead"; the response read
  * both, so manage_dx waits on the owner's card.
  */

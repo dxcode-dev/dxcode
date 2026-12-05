@@ -1364,9 +1364,19 @@ export interface PluginBundleRepositoryShape {
    * batch with its secret moves and kept settings (`prepareUpdateWrites`):
    * an update never empties a setting the install runs with. A version with
    * the active one's integrity is an integrity conflict.
+   * The switch is conditional: it happens only while the install's active
+   * version is still `switchFrom.version` (the version the update read its
+   * kept files from) and, when `switchFrom.webLease` is a token, while the
+   * install's web-files lease is still that token. Null is only for an
+   * update where neither version has web files, which writes and deletes
+   * none. Otherwise nothing is written and it fails as `PluginNotFound`.
    */
   readonly insertVersion: (
     bundle: StoredPluginBundle,
+    switchFrom: {
+      readonly version: string;
+      readonly webLease: string | null;
+    },
     codeModules?: ReadonlyArray<PluginCodeModuleContent>,
     /** Icon files, stored by hash with the version. */
     iconFiles?: ReadonlyArray<PluginIconFileContent>,

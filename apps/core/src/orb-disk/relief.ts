@@ -4,7 +4,7 @@
 // tells the person what dx freed.
 
 import type { ThreadId } from "@dx/domain";
-import type { DiskRelief } from "../execution/cloudflare/orb-container.js";
+import type { DiskRelief } from "../execution/execution.js";
 
 export const WORKSPACE_DISK_RELIEF_SIGNAL = "workspace_disk_relief";
 
