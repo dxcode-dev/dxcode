@@ -896,7 +896,17 @@ async fn declared_services_start_on_demand_and_come_back_after_exit() {
             services.clone(),
         )
         .await;
-        assert_eq!(again["services"][0]["state"], "starting");
+        // The service may have begun listening since the probe above
+        // failed: then dxd reports it running, and it must truly be
+        // listening. Otherwise it is still starting, never started again.
+        match again["services"][0]["state"].as_str() {
+            Some("starting") => {}
+            Some("running") => assert!(
+                std::net::TcpStream::connect(("127.0.0.1", port)).is_ok(),
+                "dxd said running, but nothing listens: {again}"
+            ),
+            _ => panic!("expected starting or running: {again}"),
+        }
         tokio::time::sleep(Duration::from_millis(200)).await;
     };
     assert_eq!(String::from_utf8(body).unwrap(), format!("hello:{port}"));
