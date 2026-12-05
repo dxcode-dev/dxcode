@@ -160,8 +160,24 @@ export interface CallActor {
   readonly threadId?: string;
   /** The member whose click started it, when not the owner. */
   readonly actorUserId?: string;
+  /**
+   * A person asked for this call themselves: they alone wrote every word
+   * an agent's turn read, with no schedule or subscription firing in it
+   * (`soleAuthor`), or they pressed a view's button, or they uploaded the
+   * file. That person is `actorUserId`, else the owner. Absent for a
+   * schedule, a timer, a webhook, an event, an object, and a program, so an
+   * operation that acts for one person (a file of one person,
+   * wiki/plugin-files-design.md section 6) refuses them.
+   */
+  readonly personActed?: true;
   readonly requestId?: string;
 }
+
+/** The person a call acts for, when a person asked for it themselves. */
+export const actingPerson = (actor: CallActor): string | undefined =>
+  actor.personActed === true
+    ? (actor.actorUserId ?? actor.ownerUserId)
+    : undefined;
 
 /** What one operation answers: its value, or one of its refusals. */
 export type OperationAnswer =

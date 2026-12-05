@@ -1187,6 +1187,13 @@ fn install_profile(paths: &EnvironmentPaths) -> io::Result<()> {
     result
 }
 
+// How many times this thread's `ensure_history` found the file it opened
+// already replaced, so a test can tell it met the shell's rewrite.
+#[cfg(test)]
+thread_local! {
+    static REPLACED_HISTORY_SEEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn ensure_history(directory: &Dir) -> io::Result<()> {
     let name = "history";
     match directory.symlink_metadata(name) {
@@ -1206,14 +1213,27 @@ fn ensure_history(directory: &Dir) -> io::Result<()> {
         Err(error) => return Err(error),
     }
     let file = directory.open(name)?.into_std();
-    let metadata = file.metadata()?;
     {
         use std::os::unix::fs::PermissionsExt;
-        if metadata.permissions().mode() & 0o777 != 0o600 {
+        if file.metadata()?.permissions().mode() & 0o777 != 0o600 {
             file.set_permissions(fs::Permissions::from_mode(0o600))?;
         }
     }
-    verify_owner_and_mode(&file.metadata()?, Some(0o600), true)
+    let metadata = file.metadata()?;
+    // The Terminal's shell writes its history at every prompt (`history -w`,
+    // from the profile hook) to a new file it renames over this one. A file
+    // replaced since it was opened has no links left: the name holds the
+    // shell's new file, which bash creates owner-only, and nothing else
+    // reaches the old one.
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.nlink() == 0 {
+            #[cfg(test)]
+            REPLACED_HISTORY_SEEN.with(|seen| seen.set(seen.get() + 1));
+            return Ok(());
+        }
+    }
+    verify_owner_and_mode(&metadata, Some(0o600), true)
 }
 
 fn read_fragment(directory: &Dir, name: &str) -> io::Result<Option<Fragment>> {
@@ -1819,6 +1839,108 @@ mod tests {
         assert_ne!(empty, activation_digest(&other));
         other.git.hosts = Some(vec![host("github.com", true, false)]);
         assert_ne!(empty, activation_digest(&other));
+    }
+
+    /// A shell that rewrites the history in a loop, ended when dropped, so a
+    /// failing assertion does not leave it running.
+    struct HistoryWriter(std::process::Child);
+
+    impl Drop for HistoryWriter {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn activation(generation: u64, value: &str) -> EnvironmentActivate {
+        EnvironmentActivate {
+            generation,
+            entries: entries(&[("A", value)]),
+            git: git(),
+        }
+    }
+
+    /// The Terminal's shell writes its history at every prompt
+    /// (`history -w`, from the profile hook), and bash writes it to a new
+    /// file it renames over the old one. An activation that lands while it
+    /// does still applies: the file it opened was replaced, not tampered with.
+    #[test]
+    fn activation_applies_while_the_shell_rewrites_its_history() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("repo");
+        fs::create_dir_all(&workspace).unwrap();
+        let paths = prepare(root.path());
+        let mut runtime = EnvironmentRuntime::new(paths.clone());
+        let materialized = runtime
+            .admit(&activation(1, "0"))
+            .ok()
+            .unwrap()
+            .materialize(&workspace);
+        assert_eq!(materialized.outcome, EnvironmentOutcome::Applied);
+        runtime.complete(&materialized);
+
+        let history = paths.state_directory.join("history");
+        let _writer = HistoryWriter(
+            Command::new("/bin/bash")
+                .arg("-c")
+                .arg(r#"set -o history; while :; do history -w "$0"; done"#)
+                .arg(&history)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .stdin(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let seen_before = REPLACED_HISTORY_SEEN.with(|seen| seen.get());
+        let mut unavailable = 0;
+        for generation in 2..=300 {
+            let materialized = runtime
+                .admit(&activation(generation, &generation.to_string()))
+                .ok()
+                .unwrap()
+                .materialize(&workspace);
+            if materialized.outcome != EnvironmentOutcome::Applied {
+                unavailable += 1;
+            }
+            runtime.complete(&materialized);
+        }
+        let replaced = REPLACED_HISTORY_SEEN.with(|seen| seen.get()) - seen_before;
+        assert_eq!(unavailable, 0, "activations not applied, of 299");
+        assert!(
+            replaced > 0,
+            "no activation opened a history the shell had replaced; the test proves nothing"
+        );
+        eprintln!("measured: {replaced} of 299 activations opened a replaced history");
+    }
+
+    /// A history with a second name (a hard link) could be another file the
+    /// activation must not touch: it stays refused.
+    #[test]
+    fn a_hard_linked_history_leaves_the_environment_unavailable() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("repo");
+        fs::create_dir_all(&workspace).unwrap();
+        let paths = prepare(root.path());
+        let mut runtime = EnvironmentRuntime::new(paths.clone());
+        let materialized = runtime
+            .admit(&activation(1, "0"))
+            .ok()
+            .unwrap()
+            .materialize(&workspace);
+        assert_eq!(materialized.outcome, EnvironmentOutcome::Applied);
+        runtime.complete(&materialized);
+
+        fs::hard_link(
+            paths.state_directory.join("history"),
+            paths.state_directory.join("other"),
+        )
+        .unwrap();
+        let materialized = runtime
+            .admit(&activation(2, "1"))
+            .ok()
+            .unwrap()
+            .materialize(&workspace);
+        assert_eq!(materialized.outcome, EnvironmentOutcome::Unavailable);
     }
 
     #[test]

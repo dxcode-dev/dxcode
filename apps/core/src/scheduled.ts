@@ -31,6 +31,7 @@ import {
 } from "./notifications/notifications.js";
 import {
   hourlyFilesPass,
+  purgeDepartedPersonFiles,
   purgeRemovedInstallFiles,
 } from "./plugins/files/store.js";
 import { pruneRateAdmissions } from "./plugins/rates/rates.js";
@@ -487,8 +488,9 @@ export const scheduled = (
       }),
     );
   // A removed install's files, when its removal or its workspace's deletion
-  // could not delete them; once an hour, writes whose Worker died and each
-  // install's counter set from its rows (plugins/files/store.ts).
+  // could not delete them; once an hour, writes whose Worker died, each
+  // install's counter set from its rows, and departed people's files
+  // (plugins/files/store.ts).
   if (webFilesDb !== undefined) {
     context.waitUntil(
       purgeRemovedInstallFiles(webFilesDb, bindings.DX_STORAGE, { limit: 20 }),
@@ -496,7 +498,7 @@ export const scheduled = (
     if (
       new Date(controller.scheduledTime).getUTCMinutes() ===
       PLUGIN_FILES_PASS_MINUTE
-    )
+    ) {
       context.waitUntil(
         hourlyFilesPass(webFilesDb, bindings.DX_STORAGE, {
           limit: PLUGIN_FILES_PASS_LIMIT,
@@ -504,6 +506,15 @@ export const scheduled = (
           now: controller.scheduledTime,
         }),
       );
+      // People who left a workspace whose apps still hold their files, when
+      // the purge at their leaving failed: it reads every person's file
+      // row, so once an hour, not each minute.
+      context.waitUntil(
+        purgeDepartedPersonFiles(webFilesDb, bindings.DX_STORAGE, {
+          limit: 20,
+        }),
+      );
+    }
   }
   // Schedules and GitHub events wake Threads; a dx run ends with its turn,
   // so nothing else would (automations/wake.ts).

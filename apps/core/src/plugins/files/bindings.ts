@@ -6,9 +6,10 @@ import {
   PLUGIN_LIMITS,
 } from "@dxcode/plugin-api/limits";
 import type { Bindings } from "../../http/types.js";
+import { installRunsForPerson } from "../../settings/plugins/bundles/overlap.js";
 import { guard, guardHint } from "../guards.js";
 import { audited } from "../worker-host/audited.js";
-import type { OperationCall } from "../worker-host/operations.js";
+import { actingPerson, type OperationCall } from "../worker-host/operations.js";
 import { PluginRefused, refused } from "../worker-host/refusal.js";
 import { type FileForm, fileFormOf, tooLargeOf } from "./form.js";
 import {
@@ -54,12 +55,45 @@ const installOf = (call: OperationCall) => {
   return call.install.pluginId;
 };
 
-const scopeOf = (scope: unknown) => {
-  if (scope !== undefined && scope !== "install")
+/** Whether the call's install runs for its acting person, asked once a call. */
+const runsForPerson = new WeakMap<OperationCall, Promise<boolean>>();
+
+/**
+ * The area a call reaches (wiki/plugin-files-design.md, section 6): the
+ * install's own (`""`), or with `scope: "person"` the area of the person
+ * who asked for the call themselves (`actingPerson`), never one a plugin
+ * names, and only in an install that runs for them
+ * (`installRunsForPerson`, as the files route asks). A call no person made
+ * (a schedule, a timer, a webhook, an event, a program) and any call from
+ * an object is refused. Example: Ben asks alone in Priya's shared Thread;
+ * Priya's personal app answers `wrong_context` rather than keep a file of
+ * Ben's he could never open and his leaving would never delete.
+ */
+const areaOf = async (call: OperationCall, scope: unknown): Promise<string> => {
+  if (scope === undefined || scope === "install") return "";
+  if (scope !== "person")
     throw refused(
       "bad_input",
-      "This version of dx keeps only the install's own files: scope \"install\". A person's files come later.",
+      'scope is "install" or "person"; a Thread\'s files come later.',
     );
+  const person =
+    call.runtime === "object" ? undefined : actingPerson(call.actor);
+  if (person === undefined)
+    throw refused(
+      "wrong_context",
+      "A file of one person needs a call that person made: their own message to the agent, a button they pressed, or their upload.",
+    );
+  let runs = runsForPerson.get(call);
+  if (runs === undefined) {
+    runs = installRunsForPerson(call.db, installOf(call), person);
+    runsForPerson.set(call, runs);
+  }
+  if (!(await runs))
+    throw refused(
+      "wrong_context",
+      "A person's files are kept only in an app that runs for them: their own install or their workspace's. This install is neither for the person who asked.",
+    );
+  return person;
 };
 
 /** A file as the plugin reads it. */
@@ -70,7 +104,7 @@ export const pluginFileOf = (installId: string, file: StoredFile) => ({
   mediaType: file.mediaType,
   bytes: file.bytes,
   sha256: file.sha256,
-  scope: "install" as const,
+  scope: file.personId === "" ? ("install" as const) : ("person" as const),
   createdAt: file.createdAt,
   url: pluginFilePath(installId, file.id),
 });
@@ -228,7 +262,7 @@ const putEntry = async (
   uploadedBy?: string,
 ) => {
   const installId = installOf(call);
-  scopeOf(entry.scope);
+  const personId = await areaOf(call, entry.scope);
   const key = String(entry.key);
   if (uploadedBy === undefined && key.startsWith("upload/"))
     throw refused(
@@ -258,6 +292,7 @@ const putEntry = async (
       sha256,
       body,
       ...(uploadedBy === undefined ? {} : { uploadedBy }),
+      personId,
     },
     limitsOf(bindings),
   );
@@ -318,8 +353,10 @@ export const filesBindings = {
     },
   ) => {
     const installId = installOf(call);
-    scopeOf(input.scope);
-    const handle = handleOf(input);
+    const handle = {
+      ...handleOf(input),
+      personId: await areaOf(call, input.scope),
+    };
     const form = fileFormOf(call.bindings, call.runtime);
     const found = await getFile(call.db, bucketOf(call), installId, handle);
     if (found === undefined)
@@ -343,7 +380,7 @@ export const filesBindings = {
     },
   ) => {
     const installId = installOf(call);
-    scopeOf(input.scope);
+    const personId = await areaOf(call, input.scope);
     const most = PLUGIN_LIMITS["files.list"].files;
     const limit =
       input.limit === undefined
@@ -361,6 +398,7 @@ export const filesBindings = {
       );
     const page = await listFiles(call.db, installId, {
       limit,
+      personId,
       ...(input.prefix === undefined ? {} : { prefix: String(input.prefix) }),
       ...(input.cursor === undefined ? {} : { cursor: String(input.cursor) }),
     });
@@ -379,8 +417,10 @@ export const filesBindings = {
     },
   ) => {
     const installId = installOf(call);
-    scopeOf(input.scope);
-    const handle = handleOf(input);
+    const handle = {
+      ...handleOf(input),
+      personId: await areaOf(call, input.scope),
+    };
     try {
       const deleted = await deleteFile(
         call.db,
@@ -476,7 +516,7 @@ export const filesBindings = {
     },
   ) => {
     const installId = installOf(call);
-    scopeOf(input.scope);
+    const personId = await areaOf(call, input.scope);
     const named = [input.ids, input.keys, input.prefix].filter(
       (value) => value !== undefined,
     );
@@ -494,12 +534,13 @@ export const filesBindings = {
         bucket,
         installId,
         input.ids !== undefined
-          ? { ids: input.ids.map(String) }
+          ? { ids: input.ids.map(String), personId }
           : input.keys !== undefined
-            ? { keys: input.keys.map(String) }
+            ? { keys: input.keys.map(String), personId }
             : {
                 prefix: String(input.prefix),
                 perCall: PLUGIN_LIMITS["files.deleteMany"].perCall,
+                personId,
                 ...(input.cursor === undefined
                   ? {}
                   : { cursor: String(input.cursor) }),

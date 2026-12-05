@@ -1,0 +1,40 @@
+/* The new shell ("New shell" in Settings → Experimental): the dock beside
+   the panels on a desktop, and under them on a phone. */
+.product-shell-docked {
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+}
+.product-shell-docked > .product-panel-group {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.product-shell-docked > .product-dock {
+  flex: none;
+  border-right: 1px solid var(--divider);
+}
+/* The apps start below the top bar's row, level with the sidebar's list,
+   so the sidebar's collapse button has the corner to itself and stays in
+   the same place open or collapsed. */
+.product-shell-docked:not([data-phone]) > .product-dock {
+  padding-top: calc(38px + var(--space-2));
+}
+.product-shell-docked[data-phone] {
+  flex-direction: column;
+}
+.product-shell-docked[data-phone] > .product-panel-group {
+  min-height: 0;
+}
+.product-shell-docked[data-phone] > .product-dock {
+  border-top: 1px solid var(--divider);
+  border-right: 0;
+}
+.product-dock-who {
+  display: grid;
+  gap: var(--space-0-5);
+}
+.product-dock-who strong {
+  color: var(--foreground);
+  font-weight: var(--weight-semibold);
+}

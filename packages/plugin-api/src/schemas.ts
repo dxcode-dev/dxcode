@@ -159,8 +159,8 @@ export const PluginFile = named(
     bytes: described(Schema.Number, "Its size in bytes."),
     sha256: described(Schema.String, "The SHA-256 of its bytes, in hex."),
     scope: described(
-      Schema.Literal("install"),
-      "Whose it is: `install`, every person the install runs for.",
+      Schema.Literals(["install", "person"]),
+      "Whose it is: `install`, every person the install runs for; `person`, only the person whose area holds it.",
     ),
     createdAt: described(Schema.String, "When it was stored, as an ISO time."),
     url: described(

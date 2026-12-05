@@ -362,6 +362,8 @@ const TABLE_OWNERS = {
   // What Bitbucket answered about a person's own reach, kept a few minutes
   // (#3181); it leaves with its connection by ON DELETE CASCADE.
   bitbucket_reach_check: "source-control/bitbucket/reach.ts",
+  // The apps a person pins to their dock, in order (migration 0290).
+  dock_pin: "dock/pins.ts",
 };
 
 /** Whether a source path is inside its table's owner: a folder or a file. */

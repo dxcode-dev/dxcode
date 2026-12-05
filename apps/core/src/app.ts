@@ -25,6 +25,7 @@ import {
 } from "./bug-reports/routes.js";
 import { deploymentReleaseRoutes } from "./deployment-release/deployment-release.js";
 import { dictationRoutes } from "./dictation/routes.js";
+import { dockRoutes } from "./dock/dock.js";
 import { threadOrbFaultRoutes } from "./execution/cloudflare/orb-fault-route.js";
 import {
   ExecutionWorkspaces,
@@ -62,6 +63,7 @@ import { pluginAgentRoutes } from "./plugins/agents/routes.js";
 import { mcpAppViewRoutes } from "./plugins/code/mcp-apps-route.js";
 import { pluginFileRoutes } from "./plugins/files/route.js";
 import { pluginIconRoutes } from "./plugins/icons/routes.js";
+import { isScreenCallPath } from "./plugins/screens/call-routes.js";
 import { pluginServiceHttpRoutes } from "./plugins/services/http.js";
 import { pluginThreadUiRoutes } from "./plugins/thread-ui/routes.js";
 import { pluginAppRoutes } from "./plugins/views/app-routes.js";
@@ -238,7 +240,11 @@ app.route("/v1/notifications/account-links", accountLinkSignedOutRoutes);
 // request reads them before any route lists, validates, or resolves a model;
 // later requests use what the isolate holds and refresh it in the background
 // at most once a minute, so a request adds no D1 round trip for it.
+// A plugin screen's call never reads it: no operation a screen calls lists
+// or resolves a model, and the read, up to a second on the primary, was the
+// slowest statement in such a call (plugin screen-call speed, item 5).
 app.use("/v1/*", async (context, next) => {
+  if (isScreenCallPath(context.req.path)) return next();
   const db = context.env?.DB;
   let execution: { waitUntil(promise: Promise<unknown>): void } | undefined;
   try {
@@ -302,6 +308,7 @@ app.route("/v1/settings", settingsRoutes);
 app.route("/v1/shared-threads", sharedThreadRoutes);
 app.route("/v1/shell", shellRoutes);
 app.route("/v1/sidebar-layout", sidebarLayoutRoutes);
+app.route("/v1/dock/pins", dockRoutes);
 // A deployment with Spaces off answers no Space route and no Space's own
 // Thread; `/*` also matches the bare path.
 app.use("/v1/spaces/*", requireSpaces);

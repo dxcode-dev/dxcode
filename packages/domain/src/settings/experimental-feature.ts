@@ -267,6 +267,12 @@ export const DXD_WORKSPACE_ROUTE_FEATURE_ID = "dxd-workspace-route";
  */
 export const SERVER_TRANSCRIPT_FEATURE_ID = "server-transcript";
 
+/**
+ * The new shell: a thin dock of apps beside the Thread sidebar, and on a
+ * phone a bottom bar. Off, the shell is today's.
+ */
+export const NEW_SHELL_FEATURE_ID = "new-shell";
+
 export const productionExperimentalFeatureRegistry =
   createExperimentalFeatureRegistry({
     version: 1,
@@ -440,6 +446,29 @@ export const productionExperimentalFeatureRegistry =
           graduation:
             "Once server items match the web's projection on every journey, native apps read them by default.",
           removal: "Drop the transcript routes and the comparison.",
+        },
+      },
+      {
+        id: NEW_SHELL_FEATURE_ID,
+        title: "New shell",
+        description:
+          "Preview: a thin dock of your apps on the left, beside the Thread sidebar, with Threads on top, Apps, and your avatar. On a phone, a bar of apps along the bottom. Off, dx looks as it does today.",
+        // Tracked in the private repository, so no public issue yet.
+        owner: { team: "dx/clients" },
+        status: "experimental",
+        defaultEnabled: false,
+        allowedScope: "personal",
+        kind: "interface",
+        risk: "low",
+        prerequisites: [],
+        incompatibilities: [],
+        activation: "immediate",
+        reviewDate: "2027-01-15",
+        lifecyclePlan: {
+          migration: "Nothing stored but the switch; off shows today's shell.",
+          graduation:
+            "Once the owner accepts it, the new shell becomes the default and the old sidebar code goes in the same week.",
+          removal: "Drop the dock and its switch; today's shell stays.",
         },
       },
     ],

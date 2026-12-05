@@ -1,0 +1,140 @@
+@layer theme, base, components, utilities;
+@import "./tokens.css";
+
+/* dx's dock: see dock.tsx. */
+@layer components {
+  .dx-dock {
+    display: flex;
+    padding: var(--space-2) var(--space-1-5);
+    background: var(--sidebar-surface);
+  }
+  .dx-dock[data-orientation="horizontal"] {
+    padding: var(--space-1) var(--space-1)
+      calc(var(--space-1) + env(safe-area-inset-bottom, 0px));
+  }
+  .dx-dock-items {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--space-1);
+  }
+  .dx-dock[data-orientation="horizontal"] .dx-dock-items {
+    flex-direction: row;
+    align-items: stretch;
+    justify-content: space-around;
+    gap: 0;
+  }
+  .dx-dock-item {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    flex: none;
+    padding: 0;
+    color: var(--muted-foreground);
+    text-decoration: none;
+    border: 0;
+    border-radius: var(--radius-md);
+    background: transparent;
+    font: inherit;
+    cursor: pointer;
+    transition:
+      background-color var(--duration-fast),
+      color var(--duration-fast);
+  }
+  .dx-dock-item:hover {
+    color: var(--foreground);
+    background: var(--sidebar-interactive-background);
+  }
+  .dx-dock-item[data-selected] {
+    color: var(--foreground);
+    background: var(--sidebar-interactive-background);
+  }
+  /* The app in front: a short bar on the dock's edge. */
+  .dx-dock[data-orientation="vertical"] .dx-dock-item[data-selected]::before {
+    position: absolute;
+    top: 25%;
+    left: calc(-1 * var(--space-1-5));
+    width: 3px;
+    height: 50%;
+    border-radius: 0 var(--radius-full) var(--radius-full) 0;
+    background: var(--foreground);
+    content: "";
+  }
+  .dx-dock-item:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+  .dx-dock-item-icon {
+    position: relative;
+    display: inline-flex;
+  }
+  .dx-dock-item-icon svg {
+    width: 20px;
+    height: 20px;
+  }
+  .dx-dock-item-count {
+    position: absolute;
+    top: -6px;
+    left: 12px;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 var(--space-1);
+    color: var(--background);
+    border-radius: var(--radius-full);
+    background: var(--unread);
+    box-shadow: 0 0 0 2px var(--sidebar-surface);
+    font-size: var(--text-3xs);
+    font-weight: var(--weight-semibold);
+    line-height: 16px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+  /* A vertical dock shows icons; the name is in the tooltip. The unread
+     words are for screen readers; the count on the icon shows them. */
+  .dx-dock-item-unread,
+  .dx-dock[data-orientation="vertical"] .dx-dock-item-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    white-space: nowrap;
+    clip-path: inset(50%);
+  }
+  .dx-dock[data-orientation="horizontal"] .dx-dock-item {
+    flex: 1 1 0;
+    flex-direction: column;
+    gap: var(--space-0-5);
+    width: auto;
+    min-width: 0;
+    height: 48px;
+  }
+  .dx-dock[data-orientation="horizontal"] .dx-dock-item[data-selected] {
+    background: transparent;
+  }
+  .dx-dock[data-orientation="horizontal"] .dx-dock-item-label {
+    max-width: 100%;
+    overflow: hidden;
+    font-size: var(--text-2xs);
+    line-height: var(--leading-4);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .dx-dock-separator {
+    flex: none;
+    width: 24px;
+    height: 1px;
+    margin: var(--space-1) 0;
+    border: 0;
+    background: var(--divider);
+  }
+  .dx-dock[data-orientation="horizontal"] .dx-dock-separator {
+    display: none;
+  }
+  .dx-dock-spacer {
+    flex: 1 1 auto;
+  }
+}

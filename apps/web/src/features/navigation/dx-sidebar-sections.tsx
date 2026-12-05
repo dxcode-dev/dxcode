@@ -85,6 +85,17 @@ export const DX_SIDEBAR_SECTIONS = createSidebarSections(
   DX_SIDEBAR_SECTION_REGISTRATIONS,
 );
 
+/**
+ * The same links' icons, for the new shell's dock (`dock-apps.tsx`), so
+ * its chunk draws them without a second copy.
+ */
+export const DX_DOCK_ICONS = {
+  projects: ProjectsIcon,
+  files: Files,
+  mail: Mail,
+  apps: LayoutGrid,
+} as const;
+
 function MailboxDockLink({
   userId,
   selected,

@@ -37,11 +37,14 @@ export function AppPageView({
   app,
   tab,
   onTab,
+  actions,
   children,
 }: {
   readonly app: AppEntry;
   readonly tab: AppPageTab;
   readonly onTab: (id: string) => void;
+  /** Beside the title, such as Pin to dock with "New shell" on. */
+  readonly actions?: React.ReactNode;
   readonly children: React.ReactNode;
 }) {
   const tabs = appPageTabs(app);
@@ -57,6 +60,7 @@ export function AppPageView({
           </small>
         </span>
       }
+      actions={actions}
       contentClassName="app-page-content"
     >
       <Tabs
@@ -196,10 +200,13 @@ export function AppPage({
   installId,
   tab,
   drawn,
+  actions,
 }: {
   readonly installId: string;
   readonly tab: string;
   readonly drawn: AppDrawnParts;
+  /** Beside the app's title, such as Pin to dock; the route decides. */
+  readonly actions?: (app: AppEntry) => React.ReactNode;
 }) {
   const navigate = useNavigate();
   const apps = useQuery(appsQueryOptions());
@@ -236,6 +243,7 @@ export function AppPage({
     <AppPageView
       app={app}
       tab={current}
+      actions={actions?.(app)}
       onTab={(id) =>
         void navigate({
           to: "/launcher/$installId/$tab",

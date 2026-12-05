@@ -246,6 +246,12 @@ export interface AppSidebarProps {
   readonly slots?: SidebarSections;
   /** A deployment's own account menu items, such as Admin. */
   readonly accountMenuItems?: AccountMenuItems;
+  /**
+   * With "New shell" on, what the dock beside the sidebar holds instead:
+   * `links`, the dock's app links (a phone's bottom bar); `account`, the
+   * links and the account menu (a desktop's dock).
+   */
+  readonly movedToDock?: "links" | "account";
   /** Each listed root's child Threads, loaded with the roots. */
   readonly childThreads?: ReadonlyMap<
     ThreadData["id"],
@@ -304,6 +310,7 @@ function AppSidebarContent({
   pinningThreadId,
   slots = DX_SIDEBAR_SECTIONS,
   accountMenuItems,
+  movedToDock,
   childThreads,
   layout,
 }: AppSidebarProps & { readonly layout: SidebarLayout }) {
@@ -465,12 +472,14 @@ function AppSidebarContent({
         {afterThreads.length === 0 ? undefined : afterThreads}
       </SidebarExtensionRegion>
 
-      <nav className="sidebar-dock" aria-label="Primary navigation">
-        {renderSidebarSlot(slots, "dock", slotContext)}
-      </nav>
+      {movedToDock === undefined ? (
+        <nav className="sidebar-dock" aria-label="Primary navigation">
+          {renderSidebarSlot(slots, "dock", slotContext)}
+        </nav>
+      ) : null}
 
       <AppUpdateRow />
-      {userId === undefined ? (
+      {movedToDock === "account" ? null : userId === undefined ? (
         <SidebarAccountMenu
           personalAccount={personalAccount}
           settingsContext={settingsContext}

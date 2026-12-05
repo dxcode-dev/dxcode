@@ -1,5 +1,6 @@
 import type { PluginId } from "@dx/domain";
 import { useParams } from "@tanstack/react-router";
+import { NewShellPinAction } from "./features/navigation/dock-pin-button.js";
 import {
   type AppDrawnParts,
   AppPage,
@@ -30,6 +31,12 @@ export function AppRoute() {
     from: "/_product/launcher/$installId/$tab",
   });
   return (
-    <AppPage key={installId} installId={installId} tab={tab} drawn={drawn} />
+    <AppPage
+      key={installId}
+      installId={installId}
+      tab={tab}
+      drawn={drawn}
+      actions={(app) => <NewShellPinAction app={app} />}
+    />
   );
 }

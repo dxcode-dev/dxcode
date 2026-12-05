@@ -32,6 +32,10 @@ import {
   loadConfigEncryptionKeyring,
 } from "../../settings/environment-variables/encryption.js";
 import { EnvironmentVariableRepositoryD1 } from "../../settings/environment-variables/repository-d1.js";
+import {
+  liveCatalogLoaded,
+  loadLiveCatalog,
+} from "../../settings/model-routing/live-catalog.js";
 import type { InstallManager } from "../../settings/plugins/bundles/access.js";
 import { redactTriggerCapabilities } from "../../settings/triggers/direct.js";
 import { readCallingThread } from "../../threads/calling-thread.js";
@@ -637,6 +641,8 @@ export class PluginHost extends RpcTarget {
           ...(dependencies.actorUserId === undefined
             ? {}
             : { actorUserId: dependencies.actorUserId }),
+          // Only a person's own ask lends a call their person (agent.ts).
+          ...(dependencies.personActed === true ? { personActed: true } : {}),
           ...(dependencies.requestId === undefined
             ? {}
             : { requestId: dependencies.requestId }),
@@ -1492,6 +1498,11 @@ export class PluginHost extends RpcTarget {
       if (earlier !== null)
         throw refused("conflict", "dx could not start the Thread (HTTP 409).");
     }
+    // The Thread resolves its model against the runtime catalog. A screen's
+    // call skips the middleware that loads it (app.ts), as may any call
+    // that is its own entry into Core, so an isolate that has not read it
+    // reads it here; a loaded one adds no statement.
+    if (!liveCatalogLoaded()) await loadLiveCatalog(this.#dependencies.db);
     // A call with no request to keep work alive (a queued trigger, an
     // event) keeps the open's follow-up work, the first message's delivery,
     // in `#outliving`, and waits for it below.

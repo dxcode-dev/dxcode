@@ -4,7 +4,11 @@ import {
   GetSettingsContextPersistenceUnavailableResponseSchema,
   GetSettingsContextResponseSchema,
 } from "@dx/api";
-import type { BundledPluginId } from "@dx/domain";
+import {
+  type BundledPluginId,
+  NEW_SHELL_FEATURE_ID,
+  SERVER_TRANSCRIPT_FEATURE_ID,
+} from "@dx/domain";
 import { D1Client } from "@effect/sql-d1";
 import { Effect, Layer, Match, Result, Schema } from "effect";
 import { type Context, Hono } from "hono";
@@ -51,7 +55,6 @@ import {
   personalSpaceCoordinatorOrbRoutes,
   workspaceSpaceCoordinatorOrbRoutes,
 } from "../spaces/coordinator-orb.js";
-import { serverTranscriptOn } from "../transcript/transcript-routes.js";
 import { clefAvailable } from "../workers-ai/clef.js";
 import { personalAccountRoutes } from "./account/routes.js";
 import { personalAgentInstructionsRoutes } from "./agent-instructions/routes.js";
@@ -60,6 +63,7 @@ import {
   personalEnvironmentVariableRoutes,
   workspaceEnvironmentVariableRoutes,
 } from "./environment-variables/routes.js";
+import { personalSwitches } from "./experimental-features/personal-switches.js";
 import { personalExperimentalFeaturesRoutes } from "./experimental-features/routes.js";
 import { personalIntegrationRoutes } from "./integrations/routes.js";
 import { personalSigningKeyRoutes } from "./keys/routes.js";
@@ -109,6 +113,7 @@ const responseData = (
   mailDomain: string | undefined,
   spaces: boolean,
   serverTranscript: boolean,
+  newShell: boolean,
   pluginsOff: ReadonlyArray<BundledPluginId>,
 ) => ({
   activeScope: access.activeScope,
@@ -119,6 +124,7 @@ const responseData = (
   ...(huddle ? { huddle } : {}),
   ...(spaces ? { spaces } : {}),
   ...(serverTranscript ? { serverTranscript } : {}),
+  ...(newShell ? { newShell } : {}),
   ...(dictation === undefined ? {} : { dictation }),
   ...(portalDomain === undefined ? {} : { portalDomain }),
   ...(mailDomain === undefined ? {} : { mailDomain }),
@@ -184,12 +190,16 @@ const handlePersonalSettingsContext = async (context: Context<AppEnv>) => {
     // to pay for calls.
     const composerQuickActions = clefAvailable(context.env);
     const huddle = realtimeKitAccess(context.env) !== undefined;
-    // The person's own experimental feature; a read failure leaves it off.
-    const serverTranscript = yield* Effect.promise(() =>
-      serverTranscriptOn(db, context.get("principal").userId).catch(
-        () => false,
-      ),
+    // The person's own experimental features, in one read; a read failure
+    // leaves them off.
+    const switches = yield* Effect.promise(() =>
+      personalSwitches(db, context.get("principal").userId, [
+        SERVER_TRANSCRIPT_FEATURE_ID,
+        NEW_SHELL_FEATURE_ID,
+      ]).catch(() => undefined),
     );
+    const serverTranscript = switches?.[SERVER_TRANSCRIPT_FEATURE_ID] === true;
+    const newShell = switches?.[NEW_SHELL_FEATURE_ID] === true;
     return yield* Schema.encodeUnknownEffect(GetSettingsContextResponseSchema)({
       status: "success",
       data: responseData(
@@ -206,6 +216,7 @@ const handlePersonalSettingsContext = async (context: Context<AppEnv>) => {
         ))?.domain,
         spacesEnabled(context.env),
         serverTranscript,
+        newShell,
         pluginsOff,
       ),
     });

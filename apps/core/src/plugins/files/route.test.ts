@@ -36,6 +36,8 @@ import { pluginFileRoutes } from "./route.js";
  * 9. A missing or malformed Content-Length is read as 0; a name with a
  *    slash or a control character is stored.
  * 10. Another person reads or uploads to someone's personal install.
+ * 11. An upload to the uploader's own area is served to another member, or
+ *     collides with the same key in the install's or another person's.
  */
 
 const template = migratedTemplate();
@@ -126,6 +128,7 @@ const setup = async () => {
       type?: string | null;
       origin?: string | null;
       length?: string | null;
+      scope?: "install" | "person";
     } = {},
   ) => {
     const bytes = new TextEncoder().encode(text);
@@ -140,6 +143,7 @@ const setup = async () => {
     const query = new URLSearchParams({
       key: options.key ?? "upload/drop-1",
       name: options.name ?? "drop.txt",
+      ...(options.scope === undefined ? {} : { scope: options.scope }),
     });
     return request(`/v1/plugins/${installId}/files?${query}`, {
       method: "POST",
@@ -433,5 +437,39 @@ describe("who uploads, and what it records", () => {
       (await as("usr_ada")(`/v1/plugins/${ben.id}/files/${id}`)).status,
     ).toBe(404);
     expect((await upload(as("usr_ada"), ben.id, "not hers")).status).toBe(404);
+  });
+});
+
+describe("an upload to the uploader's own area", () => {
+  it("is served to them alone, apart from the same key of the install's and another person's (11)", async () => {
+    const { r2, uploads, as, upload } = await setup();
+    const ada = as("usr_ada");
+    const ben = as("usr_ben");
+    const mine = await upload(ada, uploads, "ada's", {
+      key: "upload/cv",
+      scope: "person",
+    });
+    expect(mine.status).toBe(201);
+    const body = (await mine.json()) as {
+      file: { id: string; scope: string; url: string };
+    };
+    expect(body.file.scope).toBe("person");
+    expect(
+      (
+        await upload(ben, uploads, "ben's", {
+          key: "upload/cv",
+          scope: "person",
+        })
+      ).status,
+    ).toBe(201);
+    expect(
+      (await upload(ada, uploads, "everyone's", { key: "upload/cv" })).status,
+    ).toBe(201);
+    expect((await ada(body.file.url)).status).toBe(200);
+    expect(await (await ada(body.file.url)).text()).toBe("ada's");
+    expect((await ben(body.file.url)).status).toBe(404);
+    expect(r2.keys(`plugin-files/${uploads}/person/usr_ada/`)).toHaveLength(1);
+    expect(r2.keys(`plugin-files/${uploads}/person/usr_ben/`)).toHaveLength(1);
+    expect(r2.keys(`plugin-files/${uploads}/install/`)).toHaveLength(1);
   });
 });

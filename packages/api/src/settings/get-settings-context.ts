@@ -57,6 +57,12 @@ export const PersonalSettingsContextDataSchema = Schema.Struct({
    */
   serverTranscript: Schema.optional(Schema.Boolean),
   /**
+   * The person turned the `new-shell` experimental feature on, so the
+   * product shell draws the dock. Absent, the web draws today's shell and
+   * loads none of the dock's code.
+   */
+  newShell: Schema.optional(Schema.Boolean),
+  /**
    * Bundled plugins the person's workspace turned off, whose places (a
    * dock link, a page, a Thread panel, link previews) the app leaves out.
    * Absent when every one is on.
@@ -74,6 +80,7 @@ export const WorkspaceSettingsContextDataSchema = Schema.Struct({
   huddle: Schema.optional(Schema.Boolean),
   spaces: Schema.optional(Schema.Boolean),
   serverTranscript: Schema.optional(Schema.Boolean),
+  newShell: Schema.optional(Schema.Boolean),
   pluginsOff: Schema.optional(Schema.Array(BundledPluginId)),
 });
 

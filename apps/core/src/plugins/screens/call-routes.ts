@@ -1,3 +1,4 @@
+import { SCREEN_CALL_HEADER } from "@dxcode/plugin/web/protocol";
 import {
   limitRefusal,
   PLUGIN_OPERATIONS,
@@ -7,7 +8,6 @@ import {
   pluginOperation,
   type WebOperationName,
 } from "@dxcode/plugin-api";
-import { SCREEN_CALL_HEADER } from "@dxcode/plugin/web/protocol";
 import { getLogger } from "@logtape/logtape";
 import { Effect } from "effect";
 import { type Context, Hono, type MiddlewareHandler } from "hono";
@@ -15,11 +15,11 @@ import { loadAuthenticationRequirements } from "../../auth/requirements.js";
 import { readBoundedText } from "../../http/bounded-body.js";
 import type { AppEnv } from "../../http/types.js";
 import { threadsOf } from "../../threads/threads.js";
+import { admitScreenOperation, personInstall } from "../objects/admission.js";
 import {
   dispatchPluginOperation,
   screenGrants,
 } from "../worker-host/operations.js";
-import { admitScreenOperation, personInstall } from "../objects/admission.js";
 import { resolveThreadCodePlugins } from "../worker-host/resolve.js";
 
 /**
@@ -64,6 +64,16 @@ import { resolveThreadCodePlugins } from "../worker-host/resolve.js";
  */
 
 const logger = getLogger(["dx", "plugins", "screens"]);
+
+/**
+ * Both forms of a screen's call: `/v1/plugins/:installId/calls/:operation`
+ * and `/v1/threads/:threadId/plugins/:installId/calls/:operation`. app.ts
+ * keeps middleware a screen's call does not need off these paths.
+ */
+const SCREEN_CALL_PATH =
+  /^\/v1\/(?:threads\/[^/]+\/)?plugins\/[^/]+\/calls\/[^/]+$/;
+
+export const isScreenCallPath = (path: string) => SCREEN_CALL_PATH.test(path);
 
 /**
  * The web operations a person's upload reaches through its own route, with

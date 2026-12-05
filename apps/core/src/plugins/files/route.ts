@@ -268,8 +268,13 @@ export const pluginFileRoutes = (
           db,
           bindings: context.env,
           threads: threadsOf(context),
-          // The uploading person acts, as on a screen's call.
-          actor: { ownerUserId: userId, requestId: context.get("requestId") },
+          // The uploading person acts, and asked for it themselves, so the
+          // upload may go to their own area (`scope=person`).
+          actor: {
+            ownerUserId: userId,
+            personActed: true,
+            requestId: context.get("requestId"),
+          },
         },
         "files.upload",
         {
@@ -280,6 +285,9 @@ export const pluginFileRoutes = (
           bytes: length,
           sha256,
           uploadedBy: userId,
+          ...(context.req.query("scope") === undefined
+            ? {}
+            : { scope: context.req.query("scope") }),
         },
       );
       if ("refused" in answer) {

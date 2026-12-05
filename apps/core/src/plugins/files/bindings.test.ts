@@ -148,7 +148,7 @@ describe("a program's small-file form", () => {
 });
 
 describe("what plugin code may reach", () => {
-  it("refuses keys under upload/ and any scope but the install's (4)", async () => {
+  it("refuses keys under upload/, a Thread's scope, and a person's from a program (4)", async () => {
     const { call } = await setup();
     const file = {
       name: "x.txt",
@@ -158,11 +158,19 @@ describe("what plugin code may reach", () => {
     expect(
       await call("program", "files.put", { ...file, key: "upload/x" }),
     ).toMatchObject({ refused: "bad_input" });
+    // A program's call is no person's own ask, so it reaches no one's area.
     expect(
       await call("program", "files.put", {
         ...file,
         key: "x",
         scope: "person",
+      }),
+    ).toMatchObject({ refused: "wrong_context" });
+    expect(
+      await call("program", "files.put", {
+        ...file,
+        key: "x",
+        scope: "thread",
       }),
     ).toMatchObject({ refused: "bad_input" });
     expect(

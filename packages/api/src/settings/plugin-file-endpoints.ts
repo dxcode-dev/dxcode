@@ -57,6 +57,8 @@ export const PluginFileUploadQuerySchema = Schema.Struct({
     Schema.isMinLength(1),
     Schema.isMaxLength(PLUGIN_LIMITS["files.put"].nameChars),
   ),
+  /** `person` puts it in the uploader's own area, which only they open. */
+  scope: Schema.optional(Schema.Literals(["install", "person"])),
 });
 
 export const PluginFileSchema = Schema.Struct({
@@ -66,7 +68,7 @@ export const PluginFileSchema = Schema.Struct({
   mediaType: Schema.String,
   bytes: Schema.Number,
   sha256: Schema.String,
-  scope: Schema.Literal("install"),
+  scope: Schema.Literals(["install", "person"]),
   createdAt: Schema.String,
   url: Schema.String,
 });

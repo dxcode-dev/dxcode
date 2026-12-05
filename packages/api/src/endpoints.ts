@@ -77,6 +77,10 @@ import {
   UpdateMailLabelEndpoint,
 } from "./mail/mail-endpoints.js";
 import { GetMailboxEndpoint } from "./mail/mailbox-endpoint.js";
+import {
+  GetDockPinsEndpoint,
+  UpdateDockPinsEndpoint,
+} from "./navigation/dock-pins.js";
 import { GetShellEndpoint } from "./navigation/shell.js";
 import {
   GetSidebarLayoutEndpoint,
@@ -1063,6 +1067,8 @@ export const dxEndpoints: ReadonlyArray<Endpoint> = [
   GetShellEndpoint,
   GetSidebarLayoutEndpoint,
   UpdateSidebarLayoutEndpoint,
+  GetDockPinsEndpoint,
+  UpdateDockPinsEndpoint,
   ApprovePersonalSkillProposalEndpoint,
   DiscoverPersonalSkillsEndpoint,
   ExportPersonalSkillEndpoint,

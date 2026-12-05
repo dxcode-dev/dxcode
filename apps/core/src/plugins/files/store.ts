@@ -19,9 +19,27 @@ const logger = getLogger(["dx", "plugins", "files"]);
 export const pluginFilesPrefix = (installId: string) =>
   `plugin-files/${installId}/`;
 
+/**
+ * The object of one file: the install's own (`personId` empty) under
+ * `install/`, or one person's under `person/<userId>/`, so a person's area
+ * is one prefix to delete when they leave.
+ */
+export const fileObjectKey = (
+  installId: string,
+  personId: string,
+  fileId: string,
+) =>
+  personId === ""
+    ? `${pluginFilesPrefix(installId)}install/${fileId}`
+    : `${personFilesPrefix(installId, personId)}${fileId}`;
+
+/** Every object of one person's area in one install starts with this. */
+export const personFilesPrefix = (installId: string, personId: string) =>
+  `${pluginFilesPrefix(installId)}person/${personId}/`;
+
 /** The object of one of the install's own files. */
 export const installFileKey = (installId: string, fileId: string) =>
-  `${pluginFilesPrefix(installId)}install/${fileId}`;
+  fileObjectKey(installId, "", fileId);
 
 /** dx's id for a file: `pf_` and 32 hex characters, 128 random bits. */
 export const newPluginFileId = () =>
@@ -44,6 +62,8 @@ export interface FileLimits {
 /** One stored file, as its row holds it. */
 export interface StoredFile {
   readonly id: string;
+  /** Empty for the install's own file, else the person whose area holds it. */
+  readonly personId: string;
   readonly key: string;
   readonly name: string;
   readonly mediaType: string;
@@ -54,6 +74,8 @@ export interface StoredFile {
 
 interface FileRow {
   readonly id: string;
+  /** Empty for the install's own file, else the person whose area holds it. */
+  readonly person_id: string;
   readonly key: string;
   readonly name: string;
   readonly media_type: string;
@@ -65,6 +87,7 @@ interface FileRow {
 
 const storedOf = (row: FileRow): StoredFile => ({
   id: row.id,
+  personId: row.person_id,
   key: row.key,
   name: row.name,
   mediaType: row.media_type,
@@ -73,7 +96,11 @@ const storedOf = (row: FileRow): StoredFile => ({
   createdAt: row.created_at,
 });
 
-const ROW = `id, key, name, media_type, bytes, sha256, state, created_at`;
+const ROW = `id, person_id, key, name, media_type, bytes, sha256, state, created_at`;
+
+/** A row's object. */
+const objectOf = (installId: string, row: Pick<FileRow, "id" | "person_id">) =>
+  fileObjectKey(installId, row.person_id, row.id);
 
 /**
  * An install is live while its row exists, is a bundle, and is not removed.
@@ -104,6 +131,8 @@ export interface PutInput {
   readonly sha256: string;
   readonly body: ReadableStream<Uint8Array> | Uint8Array;
   readonly uploadedBy?: string;
+  /** One person's area; the install's own when absent or empty. */
+  readonly personId?: string;
 }
 
 /** A body of known length, as R2 needs a stream to be. */
@@ -165,9 +194,9 @@ export const putFile = async (
   const existing = await db
     .prepare(
       `SELECT ${ROW} FROM plugin_file
-        WHERE plugin_id = ?1 AND person_id = '' AND key = ?2`,
+        WHERE plugin_id = ?1 AND person_id = ?3 AND key = ?2`,
     )
-    .bind(installId, input.key)
+    .bind(installId, input.key, input.personId ?? "")
     .first<FileRow>();
   if (existing !== null) {
     if (existing.state === "ready") {
@@ -181,7 +210,7 @@ export const putFile = async (
       return { refused: "busy" };
     }
     // A write whose Worker died: its object, if any, then its row.
-    await bucket.delete(installFileKey(installId, existing.id));
+    await bucket.delete(objectOf(installId, existing));
     await forget(db, installId, existing.id);
   }
   const id = newPluginFileId();
@@ -206,7 +235,7 @@ export const putFile = async (
           `INSERT INTO plugin_file
              (id, plugin_id, person_id, key, name, media_type, bytes, sha256,
               state, created_at, uploaded_by)
-           SELECT ?1, ?2, '', ?3, ?4, ?5, ?6, ?7, 'writing', ?8, ?9
+           SELECT ?1, ?2, ?10, ?3, ?4, ?5, ?6, ?7, 'writing', ?8, ?9
             WHERE changes() = 1`,
         )
         .bind(
@@ -219,6 +248,7 @@ export const putFile = async (
           input.sha256,
           createdAt,
           input.uploadedBy ?? null,
+          input.personId ?? "",
         ),
     ]);
     reserved = (results[2]?.meta.changes ?? 0) === 1;
@@ -247,7 +277,7 @@ export const putFile = async (
       ? { refused: "file_count" }
       : { refused: "install_bytes" };
   }
-  const objectKey = installFileKey(installId, id);
+  const objectKey = fileObjectKey(installId, input.personId ?? "", id);
   try {
     await bucket.put(objectKey, ofLength(input.body, input.bytes), {
       sha256: input.sha256,
@@ -281,6 +311,7 @@ export const putFile = async (
   return {
     stored: {
       id,
+      personId: input.personId ?? "",
       key: input.key,
       name: input.name,
       mediaType: input.mediaType,
@@ -292,23 +323,27 @@ export const putFile = async (
   };
 };
 
-export type FileHandle = { readonly id: string } | { readonly key: string };
+/** One file, by id or key, in the install's own area or one person's. */
+export type FileHandle = (
+  | { readonly id: string }
+  | { readonly key: string }
+) & { readonly personId?: string };
 
 const rowOf = (db: D1Database, installId: string, handle: FileHandle) =>
   "id" in handle
     ? db
         .prepare(
           `SELECT ${ROW} FROM plugin_file
-            WHERE plugin_id = ?1 AND person_id = '' AND id = ?2 AND state = 'ready'`,
+            WHERE plugin_id = ?1 AND person_id = ?3 AND id = ?2 AND state = 'ready'`,
         )
-        .bind(installId, handle.id)
+        .bind(installId, handle.id, handle.personId ?? "")
         .first<FileRow>()
     : db
         .prepare(
           `SELECT ${ROW} FROM plugin_file
-            WHERE plugin_id = ?1 AND person_id = '' AND key = ?2 AND state = 'ready'`,
+            WHERE plugin_id = ?1 AND person_id = ?3 AND key = ?2 AND state = 'ready'`,
         )
-        .bind(installId, handle.key)
+        .bind(installId, handle.key, handle.personId ?? "")
         .first<FileRow>();
 
 /**
@@ -325,7 +360,7 @@ export const getFile = async (
   const row = await rowOf(db, installId, handle);
   if (row === null) return undefined;
   const object = await bucket.get(
-    installFileKey(installId, row.id),
+    objectOf(installId, row),
     range === undefined ? undefined : { range },
   );
   if (object === null) return undefined;
@@ -360,6 +395,7 @@ export const prefixEnd = (prefix: string) => {
 const prefixRows = async (
   db: D1Database,
   installId: string,
+  personId: string,
   prefix: string,
   cursor: string | undefined,
   take: number,
@@ -374,12 +410,18 @@ const prefixRows = async (
     await db
       .prepare(
         `SELECT ${ROW} FROM plugin_file
-          WHERE plugin_id = ? AND person_id = '' AND key >= ?
+          WHERE plugin_id = ? AND person_id = ? AND key >= ?
             ${bounds.map(({ sql }) => `AND ${sql}`).join(" ")}
             AND state = 'ready'
           ORDER BY key LIMIT ?`,
       )
-      .bind(installId, prefix, ...bounds.map(({ value }) => value), take)
+      .bind(
+        installId,
+        personId,
+        prefix,
+        ...bounds.map(({ value }) => value),
+        take,
+      )
       .all<FileRow>()
   ).results;
 };
@@ -392,6 +434,8 @@ export const listFiles = async (
     readonly prefix?: string;
     readonly cursor?: string;
     readonly limit?: number;
+    /** One person's area; the install's own when absent or empty. */
+    readonly personId?: string;
   },
 ) => {
   const limit = Math.max(1, Math.floor(options.limit ?? 100));
@@ -400,6 +444,7 @@ export const listFiles = async (
   const rows = await prefixRows(
     db,
     installId,
+    options.personId ?? "",
     prefix,
     options.cursor,
     limit + 1,
@@ -430,7 +475,7 @@ export const deleteFile = async (
   const row = await rowOf(db, installId, handle);
   if (row === null) return false;
   // The object first: a row stays until its object is gone.
-  await bucket.delete(installFileKey(installId, row.id));
+  await bucket.delete(objectOf(installId, row));
   await forget(db, installId, row.id);
   return true;
 };
@@ -445,14 +490,18 @@ export const deleteFiles = async (
   db: D1Database,
   bucket: R2Bucket,
   installId: string,
-  which:
+  which: (
     | { readonly ids: ReadonlyArray<string> }
     | { readonly keys: ReadonlyArray<string> }
     | {
         readonly prefix: string;
         readonly cursor?: string;
         readonly perCall: number;
-      },
+      }
+  ) & {
+    /** One person's area; the install's own when absent or empty. */
+    readonly personId?: string;
+  },
 ): Promise<{
   deleted: ReadonlyArray<string>;
   missing: ReadonlyArray<string>;
@@ -465,6 +514,7 @@ export const deleteFiles = async (
     const page = await prefixRows(
       db,
       installId,
+      which.personId ?? "",
       which.prefix,
       which.cursor,
       Math.max(1, which.perCall) + 1,
@@ -483,11 +533,11 @@ export const deleteFiles = async (
             await db
               .prepare(
                 `SELECT ${ROW} FROM plugin_file
-                  WHERE plugin_id = ?1 AND person_id = '' AND state = 'ready'
+                  WHERE plugin_id = ?1 AND person_id = ?3 AND state = 'ready'
                     AND ${column} IN (SELECT value FROM json_each(?2))
                   ORDER BY key`,
               )
-              .bind(installId, JSON.stringify(named))
+              .bind(installId, JSON.stringify(named), which.personId ?? "")
               .all<FileRow>()
           ).results;
     const found = new Set(
@@ -497,7 +547,7 @@ export const deleteFiles = async (
   }
   if (rows.length > 0) {
     // One R2 call; when it throws, every row stays for the retry.
-    await bucket.delete(rows.map((row) => installFileKey(installId, row.id)));
+    await bucket.delete(rows.map((row) => objectOf(installId, row)));
     await db.batch(
       rows.flatMap((row) => forgetStatements(db, installId, row.id)),
     );
@@ -511,7 +561,8 @@ export const deleteFiles = async (
 
 /**
  * The file a person's browser asks for, when the install runs for them (the
- * check that decides whether its code runs for them) and is a bundle.
+ * check that decides whether its code runs for them) and is a bundle, and
+ * the file is the install's own or in that person's own area.
  */
 export const servableFile = async (
   db: D1Database,
@@ -526,15 +577,17 @@ export const servableFile = async (
   const row = await db
     .prepare(
       `SELECT ${ROW} FROM plugin_file
-        WHERE plugin_id = ?1 AND person_id = '' AND id = ?2 AND state = 'ready'`,
+        WHERE plugin_id = ?1 AND person_id IN ('', ?3) AND id = ?2
+          AND state = 'ready'`,
     )
-    .bind(input.installId, input.fileId)
+    .bind(input.installId, input.fileId, input.userId)
     .first<FileRow>();
   return row === null
     ? undefined
     : {
         file: storedOf(row),
-        objectKey: installFileKey(input.installId, row.id),
+        personId: row.person_id,
+        objectKey: objectOf(input.installId, row),
       };
 };
 
@@ -630,6 +683,97 @@ export const purgeRemovedInstallFiles = async (
 };
 
 /**
+ * Deletes the areas of people who no longer belong to the workspace whose
+ * install holds them (wiki/plugin-files-design.md, section 6): one person
+ * who just left or was removed (`workspaceId` and `userId`), or, for the
+ * hourly retry, up to `limit` such areas anywhere. Objects first, then the
+ * rows and the counter, so an area whose objects could not all be deleted
+ * keeps its rows and is tried again. The install's own files, and a
+ * personal install's, are never touched. Never throws; answers how many
+ * areas it emptied.
+ */
+export const purgeDepartedPersonFiles = async (
+  db: D1Database,
+  bucket: R2Bucket | undefined,
+  which:
+    | { readonly workspaceId: string; readonly userId: string }
+    | { readonly limit: number },
+): Promise<number> => {
+  if (bucket === undefined) return 0;
+  const [filter, bindings, limit] =
+    "workspaceId" in which
+      ? [
+          "AND plugin.target_id = ?1 AND file.person_id = ?2",
+          [which.workspaceId, which.userId],
+          1_000,
+        ]
+      : ["", [], which.limit];
+  let areas: ReadonlyArray<{ plugin_id: string; person_id: string }>;
+  try {
+    areas = (
+      await db
+        .prepare(
+          `SELECT DISTINCT file.plugin_id AS plugin_id, file.person_id AS person_id
+             FROM plugin_file file
+             JOIN trusted_plugin plugin ON plugin.id = file.plugin_id
+            WHERE file.person_id <> '' AND plugin.scope = 'workspace' ${filter}
+              AND NOT EXISTS (SELECT 1 FROM member
+                               WHERE member.organizationId = plugin.target_id
+                                 AND member.userId = file.person_id)
+            LIMIT ${Math.max(1, Math.floor(limit))}`,
+        )
+        .bind(...bindings)
+        .all<{ plugin_id: string; person_id: string }>()
+    ).results;
+  } catch (error) {
+    logger.warn("Departed people's files could not be listed.", {
+      event: "plugin_person_files_purge_failed",
+      error,
+    });
+    return 0;
+  }
+  let purged = 0;
+  for (const area of areas) {
+    try {
+      const deleted = await deletePrefix(
+        bucket,
+        personFilesPrefix(area.plugin_id, area.person_id),
+      );
+      await db.batch([
+        db
+          .prepare(
+            `UPDATE plugin_file_usage
+                SET bytes = max(0, bytes - (SELECT COALESCE(SUM(bytes), 0) FROM plugin_file
+                                             WHERE plugin_id = ?1 AND person_id = ?2)),
+                    files = max(0, files - (SELECT COUNT(*) FROM plugin_file
+                                             WHERE plugin_id = ?1 AND person_id = ?2))
+              WHERE plugin_id = ?1`,
+          )
+          .bind(area.plugin_id, area.person_id),
+        db
+          .prepare(
+            "DELETE FROM plugin_file WHERE plugin_id = ?1 AND person_id = ?2",
+          )
+          .bind(area.plugin_id, area.person_id),
+      ]);
+      purged += 1;
+      logger.info("A departed person's files were deleted.", {
+        event: "plugin_person_files_purged",
+        pluginId: area.plugin_id,
+        objects: deleted,
+      });
+    } catch (error) {
+      logger.warn("A departed person's files were not deleted.", {
+        event: "plugin_person_files_purge_failed",
+        pluginId: area.plugin_id,
+        error,
+      });
+    }
+  }
+  return purged;
+};
+
+/**
  * The store's hourly pass: deletes writes older than `writingMs` (a Worker
  * that died) with their objects, and sets up to `limit` installs' counters
  * from their rows, so a counter left wrong is right within the hour. Never
@@ -653,15 +797,15 @@ export const hourlyFilesPass = async (
       const stale = (
         await db
           .prepare(
-            `SELECT id, plugin_id FROM plugin_file
+            `SELECT id, plugin_id, person_id FROM plugin_file
               WHERE state = 'writing' AND created_at < ?1
               ORDER BY created_at LIMIT ?2`,
           )
           .bind(new Date(now - options.writingMs).toISOString(), limit)
-          .all<{ id: string; plugin_id: string }>()
+          .all<{ id: string; plugin_id: string; person_id: string }>()
       ).results;
       for (const row of stale) {
-        await bucket.delete(installFileKey(row.plugin_id, row.id));
+        await bucket.delete(objectOf(row.plugin_id, row));
         await forget(db, row.plugin_id, row.id);
         staleDeleted += 1;
       }

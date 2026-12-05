@@ -628,6 +628,7 @@
     "apps/core/src/asks",
     "apps/core/src/conversations",
     "apps/core/src/deployment-release",
+    "apps/core/src/dock",
     "apps/core/src/email",
     "apps/core/src/execution",
     "apps/core/src/execution/dxd",

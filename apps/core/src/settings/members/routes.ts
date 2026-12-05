@@ -21,8 +21,12 @@ import { requestExecutionWorkspaces } from "../../execution/execution.js";
 import { readBoundedJson } from "../../http/bounded-body.js";
 import type { AppEnv } from "../../http/types.js";
 import { httpErrorLogger } from "../../logging.js";
-import { purgeRemovedInstallFiles } from "../../plugins/files/store.js";
+import {
+  purgeDepartedPersonFiles,
+  purgeRemovedInstallFiles,
+} from "../../plugins/files/store.js";
 import { closeDepartedRealtimeMembers } from "../../realtime/publication.js";
+import { waitUntil } from "../../runtime/wait-until.js";
 import { builtSourceControl } from "../../source-control/source-control.js";
 import { purgeDeletedThread } from "../../thread-deletion/cleanup.js";
 import { deployedThreadCleanup } from "../../thread-deletion/routes.js";
@@ -204,6 +208,14 @@ workspaceMemberRoutes.delete("/members/:userId", (c) =>
     const userId = c.req.param("userId");
     releaseThreads(c, await removeMember(database(c), viewer, userId));
     closeRealtime(c, viewer.workspaceId, userId);
+    // Their own files in the workspace's apps go with them; the hourly
+    // purge retries a failure (plugins/files/store.ts).
+    waitUntil(
+      purgeDepartedPersonFiles(database(c), c.env.DX_STORAGE, {
+        workspaceId: viewer.workspaceId,
+        userId,
+      }),
+    );
     return c.json(
       respond(RemoveWorkspaceMemberResponseSchema, { removedUserId: userId }),
       200,
@@ -306,6 +318,12 @@ workspaceMemberRoutes.post("/leave", (c) =>
     const viewer = await access(c);
     releaseThreads(c, await leaveWorkspace(database(c), viewer));
     closeRealtime(c, viewer.workspaceId, viewer.userId);
+    waitUntil(
+      purgeDepartedPersonFiles(database(c), c.env.DX_STORAGE, {
+        workspaceId: viewer.workspaceId,
+        userId: viewer.userId,
+      }),
+    );
     return c.json(respond(LeaveWorkspaceResponseSchema, { left: true }), 200);
   }),
 );

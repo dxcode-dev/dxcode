@@ -118,7 +118,7 @@ const threadId = described(
 /** Which files a call reaches; only the install's in version 1. */
 const FILE_SCOPE = optional(
   Schema.Literals(["install", "person", "thread"]),
-  "Whose files: `install`, the default and the only one this version takes.",
+  "Whose files: `install`, the default, every person the install runs for; `person`, the area of the person who asked for this call themselves (their own message to the agent, a button they pressed, or their upload), which only they open, refused `wrong_context` in a call no person made or in an install that does not run for them. `thread` comes later.",
 );
 /** One file, by dx's id or by the plugin's key. */
 const FILE_HANDLE = (operation: "files.get" | "files.delete") => ({

@@ -196,8 +196,11 @@ export interface PluginFile {
   readonly bytes: number;
   /** The SHA-256 of its bytes, in hex. */
   readonly sha256: string;
-  /** Whose it is: `install`, every person the install runs for. */
-  readonly scope: "install";
+  /**
+   * Whose it is: `install`, every person the install runs for; `person`, only
+   * the person whose area holds it.
+   */
+  readonly scope: "install" | "person";
   /** When it was stored, as an ISO time. */
   readonly createdAt: string;
   /**
@@ -1057,7 +1060,13 @@ export interface FilesPutInput {
   readonly bytes?: number;
   /** The SHA-256 of the bytes, in hex. */
   readonly sha256?: string;
-  /** Whose files: `install`, the default and the only one this version takes. */
+  /**
+   * Whose files: `install`, the default, every person the install runs for;
+   * `person`, the area of the person who asked for this call themselves (their
+   * own message to the agent, a button they pressed, or their upload), which
+   * only they open, refused `wrong_context` in a call no person made or in an
+   * install that does not run for them. `thread` comes later.
+   */
   readonly scope?: "install" | "person" | "thread";
 }
 /** What `files.put` returns. */
@@ -1073,7 +1082,13 @@ export interface FilesGetInput {
   readonly id?: string;
   /** The key it was stored under, compared as given. At most 200 characters. */
   readonly key?: string;
-  /** Whose files: `install`, the default and the only one this version takes. */
+  /**
+   * Whose files: `install`, the default, every person the install runs for;
+   * `person`, the area of the person who asked for this call themselves (their
+   * own message to the agent, a button they pressed, or their upload), which
+   * only they open, refused `wrong_context` in a call no person made or in an
+   * install that does not run for them. `thread` comes later.
+   */
   readonly scope?: "install" | "person" | "thread";
 }
 /** What `files.get` returns. */
@@ -1096,7 +1111,13 @@ export interface FilesListInput {
   readonly cursor?: string;
   /** Files a page holds, 1 to 1,000; 100 when left out. */
   readonly limit?: number;
-  /** Whose files: `install`, the default and the only one this version takes. */
+  /**
+   * Whose files: `install`, the default, every person the install runs for;
+   * `person`, the area of the person who asked for this call themselves (their
+   * own message to the agent, a button they pressed, or their upload), which
+   * only they open, refused `wrong_context` in a call no person made or in an
+   * install that does not run for them. `thread` comes later.
+   */
   readonly scope?: "install" | "person" | "thread";
 }
 /** What `files.list` returns. */
@@ -1118,7 +1139,13 @@ export interface FilesDeleteInput {
   readonly id?: string;
   /** The key it was stored under, compared as given. At most 200 characters. */
   readonly key?: string;
-  /** Whose files: `install`, the default and the only one this version takes. */
+  /**
+   * Whose files: `install`, the default, every person the install runs for;
+   * `person`, the area of the person who asked for this call themselves (their
+   * own message to the agent, a button they pressed, or their upload), which
+   * only they open, refused `wrong_context` in a call no person made or in an
+   * install that does not run for them. `thread` comes later.
+   */
   readonly scope?: "install" | "person" | "thread";
 }
 /** What `files.delete` returns. */
@@ -1156,7 +1183,14 @@ export interface FilesPutManyInput {
     readonly bytes?: number;
     /** The SHA-256 of the bytes, in hex. */
     readonly sha256?: string;
-    /** Whose files: `install`, the default and the only one this version takes. */
+    /**
+     * Whose files: `install`, the default, every person the install runs for;
+     * `person`, the area of the person who asked for this call themselves
+     * (their own message to the agent, a button they pressed, or their
+     * upload), which only they open, refused `wrong_context` in a call no
+     * person made or in an install that does not run for them. `thread` comes
+     * later.
+     */
     readonly scope?: "install" | "person" | "thread";
   }>;
 }
@@ -1186,7 +1220,13 @@ export interface FilesDeleteManyInput {
   readonly prefix?: string;
   /** The `cursor` of the call before, with `prefix`. */
   readonly cursor?: string;
-  /** Whose files: `install`, the default and the only one this version takes. */
+  /**
+   * Whose files: `install`, the default, every person the install runs for;
+   * `person`, the area of the person who asked for this call themselves (their
+   * own message to the agent, a button they pressed, or their upload), which
+   * only they open, refused `wrong_context` in a call no person made or in an
+   * install that does not run for them. `thread` comes later.
+   */
   readonly scope?: "install" | "person" | "thread";
 }
 /** What `files.deleteMany` returns. */
@@ -1228,7 +1268,13 @@ export interface FilesUploadInput {
   readonly bytes?: number;
   /** The SHA-256 of the bytes, in hex. */
   readonly sha256?: string;
-  /** Whose files: `install`, the default and the only one this version takes. */
+  /**
+   * Whose files: `install`, the default, every person the install runs for;
+   * `person`, the area of the person who asked for this call themselves (their
+   * own message to the agent, a button they pressed, or their upload), which
+   * only they open, refused `wrong_context` in a call no person made or in an
+   * install that does not run for them. `thread` comes later.
+   */
   readonly scope?: "install" | "person" | "thread";
   /** The person uploading; the route sets it. */
   readonly uploadedBy: string;
