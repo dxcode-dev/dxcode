@@ -113,9 +113,15 @@ import {
   type InstallManager,
   type RouteScope,
 } from "./access.js";
-import { pluginObjectsTurnedOn } from "../../../plugins/objects/capability.js";
+import { objectFeatures } from "../../../plugins/objects/capability.js";
+import { instanceCounts } from "../../../plugins/objects/dropped.js";
 import { pluginBundleLayers as layers } from "./layers.js";
 import { personalOverlapState } from "./overlap.js";
+import {
+  droppedObjects,
+  noteDroppedInstances,
+  type PluginPermissionDiff,
+} from "./permission-diff.js";
 import { conversationPlaces, PLACES_TIMEOUT_MS } from "./places.js";
 import { iconDataUrl, type PluginIconFile } from "./plugin-icon.js";
 import { pluginPackageKey, readPluginPackage } from "./plugin-package.js";
@@ -657,6 +663,27 @@ const run = async <A, E>(
     : pluginBundleFailureResponse(context, result.failure);
 };
 
+/**
+ * The update review's objects the new version drops, each with how many
+ * instances keep their data until the plugin is removed or objects.delete
+ * runs (wiki/plugin-objects-design.md, "Loading and versions").
+ */
+/** The update review, with how many instances each dropped object keeps. */
+const droppedObjectCounts = (
+  db: D1Database,
+  pluginId: string,
+  permissions: PluginPermissionDiff,
+) =>
+  Effect.promise(async (): Promise<PluginPermissionDiff> => {
+    const dropped = droppedObjects(permissions);
+    return dropped.length === 0
+      ? permissions
+      : noteDroppedInstances(
+          permissions,
+          await instanceCounts(db, pluginId, dropped),
+        );
+  });
+
 const registerRoutes = (
   router: Hono<AppEnv>,
   routeFor: (context: Context<AppEnv>) => RouteScope,
@@ -715,7 +742,7 @@ const registerRoutes = (
                 context.env,
                 target,
               ),
-            objects: pluginObjectsTurnedOn(context.env),
+            ...objectFeatures(context.env),
             guards: context.env,
           }),
         ),
@@ -1522,7 +1549,11 @@ const registerRoutes = (
                   context.get("principal").userId,
                 )),
                 upToDate: preview.upToDate,
-                permissions: preview.permissions,
+                permissions: yield* droppedObjectCounts(
+                  db,
+                  id,
+                  preview.permissions,
+                ),
                 ...losing,
                 ...moving,
                 skills: preview.skills,
@@ -1690,7 +1721,11 @@ const registerRoutes = (
                   context.get("principal").userId,
                 )),
                 upToDate: preview.upToDate,
-                permissions: preview.permissions,
+                permissions: yield* droppedObjectCounts(
+                  db,
+                  id,
+                  preview.permissions,
+                ),
                 ...losing,
                 ...moving,
                 skills: preview.skills,

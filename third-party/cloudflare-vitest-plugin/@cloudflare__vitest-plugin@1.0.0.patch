@@ -1,0 +1,91 @@
+diff --git a/dist/pool/index.mjs b/dist/pool/index.mjs
+index 7159910f9817a2889e69685252d23f466363855f..30eb0b0d4d47d087b4f46bc0a1e7e1979b526bee 100644
+--- a/dist/pool/index.mjs
++++ b/dist/pool/index.mjs
+@@ -45353,18 +45353,11 @@ function get_escaped_char(char) {
+ }
+ /** @param {string} str */
+ function stringify_string(str) {
+-	let result = "";
+-	let last_pos = 0;
+-	const len = str.length;
+-	for (let i = 0; i < len; i += 1) {
+-		const char = str[i];
+-		const replacement = get_escaped_char(char);
+-		if (replacement) {
+-			result += str.slice(last_pos, i) + replacement;
+-			last_pos = i + 1;
+-		}
+-	}
+-	return `"${last_pos === 0 ? str : result + str.slice(last_pos)}"`;
++	// dx patch: devalue escaped character by character, which serialised every
++	// module sent to the runner on one thread. Its output is read by JSON.parse,
++	// so native JSON escaping is equivalent and far faster. Drop this patch once
++	// https://github.com/cloudflare/workers-sdk/issues/16272 is fixed.
++	return JSON.stringify(str);
+ }
+ /** @param {Record<string | symbol, any>} object */
+ function enumerable_symbols(object$1) {
+@@ -60749,6 +60742,20 @@ function structuredSerializableStringify(value) {
+ 			map: void 0
+ 		}
+ 	};
++	// dx patch: each test file's runner imports every dependency again, and the
++	// inline source maps of pre-bundled dependencies were most of each payload.
++	// Stack frames inside dependencies lose their original positions; frames in
++	// project sources keep theirs.
++	if (value && typeof value === "object" && "r" in value && value.r && typeof value.r === "object" && typeof value.r.code === "string" && typeof value.r.id === "string" && value.r.id.includes("/node_modules/")) {
++		const mapComment = value.r.code.lastIndexOf("\n//# sourceMappingURL=data:");
++		if (mapComment !== -1) value = {
++			...value,
++			r: {
++				...value.r,
++				code: value.r.code.slice(0, mapComment + 1)
++			}
++		};
++	}
+ 	return stringify$1(value, structuredSerializableReducers);
+ }
+ function structuredSerializableParse(value) {
+diff --git a/dist/worker/index.mjs b/dist/worker/index.mjs
+index ad85b590eae7e22fb1a8217147b3bcd5209214b1..5a0ebc375f4688bdf81d5382f2277e5ea0f98077 100644
+--- a/dist/worker/index.mjs
++++ b/dist/worker/index.mjs
+@@ -817,6 +817,7 @@ var __VITEST_POOL_WORKERS_RUNNER_DURABLE_OBJECT__ = class extends DurableObject
+ 		const { init, runBaseTests, setupEnvironment } = await import("vitest/worker");
+ 		poolSocket.accept();
+ 		const pendingConsoleLogs = [];
++		const rpcListeners = [];
+ 		const sendPendingConsoleLogs = () => {
+ 			while (pendingConsoleLogs.length > 0) {
+ 				poolSocket.send(structuredSerializableStringify(pendingConsoleLogs[0]));
+@@ -831,7 +832,20 @@ var __VITEST_POOL_WORKERS_RUNNER_DURABLE_OBJECT__ = class extends DurableObject
+ 				} catch (error) {
+ 					if (isDifferentIOContextError(error)) {
+ 						if (isUserConsoleLogResponse(response)) {
+-							pendingConsoleLogs.push(response);
++							// dx patch: each console message is an RPC call, and Vitest awaits
++							// every pending call (rpcDone) before it reports the file finished.
++							// A buffered message only goes out on the runner's next post, so one
++							// logged after the file's last task update (a Durable Object still
++							// logging) left the file unfinished forever. Settle the call here and
++							// keep the message, as an event, for the next post.
++							const { i: id, ...event } = response;
++							pendingConsoleLogs.push(event);
++							if (id !== void 0) queueMicrotask(() => {
++								for (const listener of rpcListeners) listener({
++									t: "s",
++									i: id
++								});
++							});
+ 							return;
+ 						}
+ 						registerHandlerAndGlobalWaitUntil(runInRunnerObject(() => {
+@@ -843,6 +857,7 @@ var __VITEST_POOL_WORKERS_RUNNER_DURABLE_OBJECT__ = class extends DurableObject
+ 				}
+ 			},
+ 			on: (callback) => {
++				rpcListeners.push(callback);
+ 				poolSocket.addEventListener("message", (m) => {
+ 					callback(structuredSerializableParse(m.data));
+ 				});

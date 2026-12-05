@@ -129,6 +129,45 @@ export const pluginGrantRows = {
   },
 };
 
+/** How the review names one of the plugin's objects. */
+export const objectGrant = (name: string) =>
+  `keeps its own data in object ${name}`;
+
+/** The objects an update drops, by name, as the review lists them. */
+export const droppedObjects = (permissions: PluginPermissionDiff) => {
+  const prefix = objectGrant("");
+  return permissions.changes.flatMap(({ removed }) =>
+    removed
+      .filter((entry) => entry.startsWith(prefix))
+      .map((entry) => entry.slice(prefix.length)),
+  );
+};
+
+/**
+ * The review's line for each dropped object that keeps instances, saying
+ * how many keep their data and until when; an object with none is left as
+ * it was.
+ */
+export const noteDroppedInstances = (
+  permissions: PluginPermissionDiff,
+  counts: ReadonlyMap<string, number>,
+): PluginPermissionDiff => {
+  const prefix = objectGrant("");
+  return {
+    ...permissions,
+    changes: permissions.changes.map((change) => ({
+      ...change,
+      removed: change.removed.map((entry) => {
+        if (!entry.startsWith(prefix)) return entry;
+        const n = counts.get(entry.slice(prefix.length)) ?? 0;
+        return n === 0
+          ? entry
+          : `${entry} (${n} ${n === 1 ? "instance keeps its" : "instances keep their"} data until the plugin is removed or objects.delete runs)`;
+      }),
+    })),
+  };
+};
+
 /** A short, stable hash of a schema's JSON (FNV-1a), for the diff. */
 const shapeHash = (schema: unknown) => {
   let hash = 2_166_136_261;
@@ -254,7 +293,13 @@ const lists = (manifest: Grants) => {
       code === undefined
         ? []
         : pluginHostKinds(code).filter((kind) => kind !== "worker"),
-    service: pluginServiceGrants(code),
+    service: [
+      ...pluginServiceGrants(code),
+      // Each object is a class dx runs with storage of its own; one an
+      // update drops keeps its instances' data until the plugin is removed
+      // or objects.delete runs (wiki/plugin-objects-design.md).
+      ...(code?.objects ?? []).map(({ name }) => objectGrant(name)),
+    ],
     // Each channel kind receives addresses of that kind; sending notifies.
     notifications: [
       ...(code?.channels ?? []).map(({ kind }) => kind),

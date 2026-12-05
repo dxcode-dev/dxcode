@@ -55,6 +55,7 @@ overrides:
   "e2b>undici8": npm:undici@8.12.2
 
 patchedDependencies:
+  '@cloudflare/vitest-plugin@1.0.0': third-party/cloudflare-vitest-plugin/@cloudflare__vitest-plugin@1.0.0.patch
   alchemy@2.0.0-beta.83: third-party/alchemy/alchemy@2.0.0-beta.83.patch
   ghostty-web@0.4.0: third-party/ghostty-web/ghostty-web@0.4.0.patch
 

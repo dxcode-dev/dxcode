@@ -1,4 +1,8 @@
-import { env, runDurableObjectAlarm } from "cloudflare:test";
+import {
+  env,
+  runDurableObjectAlarm,
+  runInDurableObject,
+} from "cloudflare:test";
 import type { PluginTarget, UserId } from "@dx/domain";
 import { PLUGIN_LIMITS } from "@dxcode/plugin-api";
 import { describe, expect, it } from "vitest";
@@ -214,13 +218,28 @@ describe("an install's timers", () => {
 
     // A timer of an install turned off: kept through the alarm and the
     // minute sweep, and fired after it is turned on.
+    // Set an hour ahead, so the platform has no due alarm to run on its own
+    // while the test turns the install off; made due inside the object, and
+    // its alarm run here, which awaits the park's D1 write before it
+    // returns. (Set already due, the platform could run that alarm first;
+    // runDurableObjectAlarm then found none to run and returned before the
+    // platform's alarm had written parked_at.)
     await job([
-      { timer: "escalate", at: Date.now() - 1_000, data: { failFirst: true } },
+      {
+        timer: "escalate",
+        at: Date.now() + 3_600_000,
+        data: { failFirst: true },
+      },
     ]);
     await env.DB.prepare("UPDATE trusted_plugin SET enabled = 0 WHERE id = ?1")
       .bind(pluginId)
       .run();
-    await runDurableObjectAlarm(objectOf(pluginId));
+    await runInDurableObject(objectOf(pluginId), (_instance, state) => {
+      state.storage.sql.exec(
+        "UPDATE install_timer SET due_at = 0, next_try_at = 0 WHERE timer = 'escalate'",
+      );
+    });
+    expect(await runDurableObjectAlarm(objectOf(pluginId))).toBe(true);
     await sweep();
     const whileOff = (await objectOf(pluginId).listTimers(undefined)).timers;
     proof.whileOff = whileOff;

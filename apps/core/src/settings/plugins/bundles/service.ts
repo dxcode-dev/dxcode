@@ -709,15 +709,18 @@ export class PluginBundleService extends Context.Service<
           updating?: StoredPluginBundle,
         ) {
           const conflicts: Array<string> = [];
-          // Plugin objects reach people only from the pull request that
-          // turns them on; until then a manifest that declares one is
-          // refused here (wiki/plugin-objects-design.md, "Build order").
+          // A deployment that cannot load a plugin's class (OpenOrange, the
+          // QuickJS host, no Dynamic Worker loader) refuses a manifest that
+          // declares objects (wiki/plugin-objects-design.md, "On
+          // OpenOrange, where the class cannot load today").
           if (
             (bundle.manifest.code?.objects ?? []).length > 0 &&
             !features.objects
           )
             conflicts.push(
-              "This plugin declares objects (its own Durable Objects), which dx does not run yet.",
+              features.objectsSwitchedOff === true
+                ? "This plugin declares objects (its own Durable Objects), which this deployment's operator turned off (DX_PLUGIN_OBJECTS=off). It installs once they are on again."
+                : "This plugin declares objects (its own Durable Objects), which this deployment cannot run: they need dx on Cloudflare with its Dynamic Worker loader.",
             );
           // A display name is what people read as the sender of a plugin's
           // notifications: none may be one of the names dx speaks under, in

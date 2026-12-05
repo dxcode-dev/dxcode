@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   PLUGIN_GUARD_KEYS,
+  pluginObjectsSwitch,
   validateSelfhostConfig,
 } from "../deploy/selfhost/config.mjs";
 import {
@@ -345,6 +346,47 @@ describe("common deployment installer", () => {
         values: { notificationLimits: '{"urgentPerHour":"five"}' },
       }),
     ).rejects.toThrow("notificationLimits must be a JSON object");
+  });
+
+  it("takes the operator's plugin objects switch: off only, and nothing else", () => {
+    // DX_PLUGIN_OBJECTS: `off` binds; unset or empty (a workflow forwarding
+    // an unset variable) binds nothing; any other value fails the deploy, so
+    // a typo never deploys objects on while the operator meant them off.
+    expect(pluginObjectsSwitch("off")).toBe("off");
+    expect(pluginObjectsSwitch(" off ")).toBe("off");
+    for (const unset of [undefined, null, "", "  "])
+      expect(pluginObjectsSwitch(unset)).toBeUndefined();
+    for (const wrong of ["OFF", "Off", "false", "0", "no", "of", "on", "true"])
+      expect(() => pluginObjectsSwitch(wrong)).toThrow(
+        'DX_PLUGIN_OBJECTS accepts only "off"',
+      );
+    // The self-host config: `pluginObjects: false` turns them off; absent or
+    // true keeps them on and writes nothing; anything else is refused.
+    const base = { name: "selfhost", adminEmail: "owner@example.com" };
+    expect(validateSelfhostConfig(base)).not.toHaveProperty("pluginObjects");
+    expect(
+      validateSelfhostConfig({ ...base, pluginObjects: true }),
+    ).not.toHaveProperty("pluginObjects");
+    expect(
+      validateSelfhostConfig({ ...base, pluginObjects: false }).pluginObjects,
+    ).toBe(false);
+    for (const wrong of ["off", 0, "false"])
+      expect(() =>
+        validateSelfhostConfig({ ...base, pluginObjects: wrong }),
+      ).toThrow("pluginObjects must be true or false.");
+    // The setting an operator sees, and the binding it drives.
+    const setting = SELFHOST_SETTINGS.find(({ id }) => id === "pluginObjects");
+    expect(setting).toMatchObject({
+      group: "Plugins",
+      kind: "boolean",
+      binding: "DX_PLUGIN_OBJECTS",
+    });
+    expect(setting?.get(base)).toBe(true);
+    expect(setting?.set(base, false)).toEqual({
+      ...base,
+      pluginObjects: false,
+    });
+    expect(setting?.set({ ...base, pluginObjects: false }, true)).toEqual(base);
   });
 
   it("takes the operator's plugin guards, refuses a wrong one, and names Core's guards", async () => {

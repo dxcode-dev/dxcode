@@ -252,6 +252,43 @@ export class InstallTimers {
     else await this.#state.storage.setAlarm(Math.max(at, now));
   }
 
+  /**
+   * Its alarm ran where its code cannot run now (a deployment that switched
+   * plugin objects off): the timers stay as they are, and the alarm looks
+   * again as for an install that does not run, so a timer that came due
+   * meanwhile fires once its code runs again, with no other entry to wake
+   * it. Holding no timer, it sets none.
+   */
+  async waitWhileOff(): Promise<void> {
+    if (!this.hasTimers()) return;
+    await this.#arm(Date.now(), false);
+  }
+
+  /**
+   * An entry into the object (a call, a socket event): sets the alarm again
+   * when the object holds timers and has none, so an alarm lost to a crash
+   * comes back with the next entry. An object with no alarm and no timers
+   * stays as it is.
+   */
+  async rearm(): Promise<void> {
+    if ((await this.#state.storage.getAlarm()) !== null) return;
+    if ((await this.#state.storage.get(INSTALL_KEY)) === undefined) return;
+    if (!this.hasTimers()) return;
+    await this.#arm(Date.now(), true);
+  }
+
+  /**
+   * Whether the object was emptied while the alarm waited on a handler (an
+   * object instance destroyed, a removed install's object): it then writes
+   * nothing more and sets no alarm, so a destroy leaves nothing behind.
+   */
+  async #gone(): Promise<boolean> {
+    if ((await this.#state.storage.get(INSTALL_KEY)) !== undefined)
+      return false;
+    this.#ready = false;
+    return true;
+  }
+
   async set(
     installId: string,
     input: {
@@ -423,12 +460,14 @@ export class InstallTimers {
       for (const row of due) this.#write(row);
       await this.#arm(now, true);
       await Promise.all(due.map((row) => this.#fire(db, install, row)));
+      if (await this.#gone()) return;
       await this.#arm(Date.now(), true);
     } catch (cause) {
       logger.error("A plugin's timer alarm failed; it runs again shortly.", {
         event: "plugin_timer_alarm_failed",
         error: messageOf(cause),
       });
+      if (await this.#gone().catch(() => false)) return;
       await this.#state.storage
         .setAlarm(Date.now() + RETRY_ALARM_MS)
         .catch(() => undefined);
@@ -450,6 +489,8 @@ export class InstallTimers {
     } catch (cause) {
       failure = messageOf(cause);
     }
+    // Emptied while the handler ran: nothing is left to mark.
+    if (await this.#gone()) return;
     if (failure === undefined) {
       this.#delivered(row);
       logger.info("A plugin timer fired.", {

@@ -24,6 +24,20 @@ without a second, embedded copy.
 - License: MIT
 - License text: <https://github.com/coder/ghostty-web/blob/main/LICENSE>
 
+## Cloudflare Vitest plugin (Worker test pool)
+
+`third-party/cloudflare-vitest-plugin/@cloudflare__vitest-plugin@1.0.0.patch`
+modifies `@cloudflare/vitest-plugin`, a development dependency that runs the
+Worker tests. Its pool escapes modules with native JSON instead of character
+by character and drops the inline source maps of pre-bundled dependencies
+from what it sends the runner. Its runner settles a console message it must
+buffer (one logged from another Durable Object) at once and sends the message
+later, so a test file can no longer wait forever to be reported finished.
+
+- Source: <https://github.com/cloudflare/workers-sdk/tree/main/packages/vitest-plugin>
+- License: MIT
+- License text: <https://github.com/cloudflare/workers-sdk/blob/main/LICENSE-MIT>
+
 ## voxl web client
 
 `apps/web/src/features/desktop/voxl/` is a port of voxl's browser client

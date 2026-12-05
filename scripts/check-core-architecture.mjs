@@ -343,6 +343,10 @@ const TABLE_OWNERS = {
   plugin_event_delivery: "plugins/events",
   // A plugin's own object instances (plugins/objects/client.ts, sweep.ts).
   plugin_object: "plugins/objects",
+  // What the minute sweep last brought each install's instances to, and
+  // where its walk stopped (plugins/objects/sweep.ts, migration 0288).
+  plugin_object_install: "plugins/objects",
+  plugin_object_sweep: "plugins/objects",
   // Secrets an install holds itself; every other folder calls its functions.
   plugin_install_secret: "plugins/secrets",
   // An install's web/ file rows, written with its R2 objects; an owner may
@@ -1107,6 +1111,16 @@ const BRAND_OWNERS = [
     type: "InstallManager",
     owner: "settings/plugins/bundles/access.ts",
     why: "proof the caller may change a plugin install, which only the plugin settings authorization (settings/plugins/bundles/access.ts) builds as it decides canMutate, so no route, not even one beside it, can turn a flag into one to run a manager-only hook such as conversation.places (#3063)",
+  },
+  {
+    type: "CallerAdmission",
+    owner: "plugins/objects/admission.ts",
+    why: "proof a person passed a plugin object's declared access, which only admitCaller builds, so neither the socket route nor a screen's call reaches an instance by a check of its own (wiki/plugin-objects-design.md, \"Who may enter an instance\")",
+  },
+  {
+    type: "AdmittedCaller",
+    owner: "plugins/objects/admission.ts",
+    why: "the viewer handed to a plugin object's class, which only callerFor builds from a CallerAdmission, so the host meets a person only once admitCaller let them in",
   },
 ];
 

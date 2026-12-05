@@ -15,7 +15,7 @@ import {
   type ThreadToolsContext,
   toolThreads,
 } from "../../threads/agent-tools.js";
-import { pluginObjectsTurnedOn } from "../../plugins/objects/capability.js";
+import { objectFeatures } from "../../plugins/objects/capability.js";
 import { pluginBundleLayers } from "../plugins/bundles/layers.js";
 import {
   PluginProposalRefused,
@@ -250,7 +250,7 @@ export const createSkillTools = (
                 configKeys: context.bindings.DX_CONFIG_ENCRYPTION_KEYS,
                 // An agent's proposal installs nothing; a person approves it.
                 browserSession: false,
-                objects: pluginObjectsTurnedOn(context.bindings),
+                ...objectFeatures(context.bindings),
                 guards: context.bindings,
               }),
             ),
@@ -369,7 +369,7 @@ export const createSkillTools = (
                 configKeys: context.bindings.DX_CONFIG_ENCRYPTION_KEYS,
                 // An agent's proposal installs nothing; a person approves it.
                 browserSession: false,
-                objects: pluginObjectsTurnedOn(context.bindings),
+                ...objectFeatures(context.bindings),
                 guards: context.bindings,
               }),
             ),

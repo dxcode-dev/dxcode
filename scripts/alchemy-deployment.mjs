@@ -2,7 +2,10 @@ import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { isAbsolute, normalize, relative, resolve, sep } from "node:path";
 import * as Output from "alchemy/Output";
-import { validateSelfhostConfig } from "../deploy/selfhost/config.mjs";
+import {
+  pluginObjectsSwitch,
+  validateSelfhostConfig,
+} from "../deploy/selfhost/config.mjs";
 import { portalDomainProblem } from "../deploy/selfhost/portals.mjs";
 import { alchemyStage } from "./alchemy-stage.mjs";
 import {
@@ -1153,6 +1156,11 @@ export const loadSelfhostConfig = ({ environment, workspaceRoot }) => {
       : {}),
     ...(environment.DX_PLUGIN_GUARDS?.trim()
       ? { pluginGuards: environment.DX_PLUGIN_GUARDS.trim() }
+      : {}),
+    // `off` turns plugin objects off over the config's choice; any other
+    // set value fails the deploy (pluginObjectsSwitch).
+    ...(pluginObjectsSwitch(environment.DX_PLUGIN_OBJECTS) === "off"
+      ? { pluginObjects: false }
       : {}),
     ...(environment.DX_MODEL_WORKERS_AI_ENABLED !== undefined
       ? {

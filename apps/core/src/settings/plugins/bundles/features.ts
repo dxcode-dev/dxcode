@@ -1,13 +1,13 @@
 import { Context } from "effect";
 
 /**
- * Plugin features this deployment has turned on, which an install or update
- * checks (wiki/plugin-objects-design.md, "Build order"): a feature reaches
- * people only from the pull request that completes it, so until then a
- * manifest that asks for it is refused, except on a deployment that turns it
- * on to prove it (`DX_PLUGIN_OBJECTS=preview`, plugins/objects/capability.ts).
+ * Plugin features this deployment can run, which an install or update
+ * checks: `objects` is whether it can load a plugin's own class
+ * (`deploymentRunsObjects`, plugins/objects/capability.ts), and
+ * `objectsSwitchedOff` whether the operator turned objects off
+ * (`DX_PLUGIN_OBJECTS=off`), which the refusal then names.
  */
 export class PluginFeatures extends Context.Service<
   PluginFeatures,
-  { readonly objects: boolean }
+  { readonly objects: boolean; readonly objectsSwitchedOff?: boolean }
 >()("@dx/core/settings/plugins/PluginFeatures") {}

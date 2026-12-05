@@ -220,6 +220,21 @@ export const SELFHOST_SETTINGS = Object.freeze([
     ...field("pluginGuards"),
   },
   {
+    id: "pluginObjects",
+    group: "Plugins",
+    kind: "boolean",
+    label: "Plugin objects",
+    description:
+      "Lets an installed app keep its own SQL storage per named instance, with timers. Off stops every app's objects without a new release and keeps their data; an app that declares objects can't be installed while off. Turning them on again resumes them.",
+    example: "true",
+    get: (config) => config.pluginObjects !== false,
+    set: (config, on) => {
+      const { pluginObjects: _previous, ...rest } = config;
+      return on ? rest : { ...rest, pluginObjects: false };
+    },
+    binding: "DX_PLUGIN_OBJECTS",
+  },
+  {
     id: "e2b",
     group: "Orb providers",
     kind: "boolean",
@@ -575,7 +590,6 @@ export const DERIVED_BINDINGS = Object.freeze([
   "DX_E2B_TIMEOUT_MS",
   "DX_MANAGED_SSH_SIGNING_ENABLED",
   "DX_MIGRATION_MANIFEST_VERSION",
-  "DX_PLUGIN_OBJECTS",
   "DX_PREVIEW_ORB_IMAGE",
   "DX_PUSH_VAPID_PRIVATE_KEY",
   "DX_PUSH_VAPID_PUBLIC_KEY",

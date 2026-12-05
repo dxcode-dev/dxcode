@@ -23,6 +23,7 @@ import {
   loadAlchemyCloudflareAuth,
   runAlchemyCli,
 } from "../deploy/selfhost/cloudflare-auth.mjs";
+import { pluginObjectsSwitch } from "../deploy/selfhost/config.mjs";
 import {
   downloadDxdRelease,
   downloadRunnerRelease,
@@ -1031,6 +1032,14 @@ const environment = {
     ? { DX_PLUGIN_GUARDS: selfhostConfig.pluginGuards }
     : process.env.DX_PLUGIN_GUARDS?.trim()
       ? { DX_PLUGIN_GUARDS: process.env.DX_PLUGIN_GUARDS.trim() }
+      : {}),
+  // The operator's off switch for plugin objects: a self-host's from its
+  // config, else the environment's (staging, production), checked here so
+  // a wrong value fails before any provider write; only `off` is bound.
+  ...(selfhostConfig?.pluginObjects === false
+    ? { DX_PLUGIN_OBJECTS: "off" }
+    : pluginObjectsSwitch(process.env.DX_PLUGIN_OBJECTS) === "off"
+      ? { DX_PLUGIN_OBJECTS: "off" }
       : {}),
   // Workers AI is billed, so branch previews and staging turn it off and
   // Core's test model stub answers their Threads instead; an operator who

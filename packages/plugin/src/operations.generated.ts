@@ -1853,6 +1853,7 @@ export interface PluginOperationTypes {
       | "limit_reached"
       | "not_found"
       | "thread_not_found"
+      | "read_only"
       | "busy"
       | "call_failed"
       | "timed_out"
@@ -2569,6 +2570,7 @@ export const PLUGIN_OPERATION_LIMITS = {
     answerBytes: 65536,
     declared: 8,
     methodsPerObject: 32,
+    webInputBytes: 66560,
   },
   "objects.list": { instances: 100 },
   "settings.get": {
@@ -2837,12 +2839,12 @@ export interface PluginObjects {
    * schemas. Reaches only this install's objects.
    *
    * Limits: nameChars 64, instanceChars 128, methodChars 64, argsBytes 65,536,
-   * answerBytes 65,536, declared 8, methodsPerObject 32.
+   * answerBytes 65,536, declared 8, methodsPerObject 32, webInputBytes 66,560.
    * Every install may do this, so the install review does not list it: "Keeps
    * its own data in objects dx runs for it".
    * Refusals: `not_granted`, `wrong_context`, `bad_input`, `too_large`,
-   * `limit_reached`, `not_found`, `thread_not_found`, `busy`, `call_failed`,
-   * `timed_out`, `unavailable`, `call_ended`.
+   * `limit_reached`, `not_found`, `thread_not_found`, `read_only`, `busy`,
+   * `call_failed`, `timed_out`, `unavailable`, `call_ended`.
    */
   call<T = unknown>(options: {
     /**

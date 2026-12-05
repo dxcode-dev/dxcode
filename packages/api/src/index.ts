@@ -100,6 +100,9 @@ export {
   ServiceNotReadyResponseSchema,
 } from "./readiness/response.js";
 export * from "./realtime/events.js";
+// Plugin views.
+export * from "./settings/apps.js";
+export * from "./settings/apps-endpoints.js";
 export * from "./settings/deployment-admin.js";
 export * from "./settings/environment-variables.js";
 export * from "./settings/environment-variables-endpoints.js";
@@ -122,9 +125,6 @@ export * from "./settings/personal-account.js";
 export * from "./settings/personal-agent-instructions.js";
 export * from "./settings/personal-security.js";
 export * from "./settings/personal-usage.js";
-// Plugin views.
-export * from "./settings/apps.js";
-export * from "./settings/apps-endpoints.js";
 export * from "./settings/plugin-apps.js";
 export * from "./settings/plugin-bundle-endpoints.js";
 export * from "./settings/plugin-bundle-file-endpoints.js";
@@ -132,19 +132,20 @@ export * from "./settings/plugin-bundles.js";
 export * from "./settings/plugin-catalogs.js";
 export * from "./settings/plugin-catalogs-endpoints.js";
 export * from "./settings/plugin-data-view-endpoints.js";
-export * from "./settings/plugin-screen-endpoints.js";
 export * from "./settings/plugin-data-views.js";
 export * from "./settings/plugin-host-usage.js";
 export * from "./settings/plugin-icons.js";
 export * from "./settings/plugin-icons-endpoints.js";
-export * from "./settings/plugin-web-endpoints.js";
 export * from "./settings/plugin-lucide-icon-endpoints.js";
+export * from "./settings/plugin-object-socket-endpoints.js";
 export * from "./settings/plugin-orb.js";
 export * from "./settings/plugin-orb-endpoints.js";
+export * from "./settings/plugin-screen-endpoints.js";
 export * from "./settings/plugin-triggers.js";
 export * from "./settings/plugin-triggers-endpoints.js";
 export * from "./settings/plugin-view-endpoints.js";
 export * from "./settings/plugin-views.js";
+export * from "./settings/plugin-web-endpoints.js";
 export * from "./settings/project-defaults.js";
 export * from "./settings/runners.js";
 export * from "./settings/runners-endpoints.js";

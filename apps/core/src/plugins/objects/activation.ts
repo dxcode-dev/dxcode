@@ -17,3 +17,15 @@ export const remountDecision = (
       : entry < mounted
         ? "stale"
         : "keep";
+
+/** The `created_at` of the instance's row this host last destroyed. */
+export const DESTROYED_KEY = "objects:destroyed";
+
+/** Whether an entry reaches a life of the instance its host destroyed. */
+export const destroyedLife = async (
+  storage: DurableObjectStorage,
+  createdAt: string,
+) => {
+  const destroyed = await storage.get<string>(DESTROYED_KEY);
+  return destroyed !== undefined && createdAt <= destroyed;
+};

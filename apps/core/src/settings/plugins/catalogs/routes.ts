@@ -42,7 +42,7 @@ import {
 import { pluginBundleFailureResponse } from "../bundles/routes.js";
 import { PluginBundleService } from "../bundles/service.js";
 import { previewSignature } from "../bundles/signature.js";
-import { pluginObjectsTurnedOn } from "../../../plugins/objects/capability.js";
+import { deploymentRunsObjects } from "../../../plugins/objects/capability.js";
 import { PluginCatalogService } from "./service.js";
 import type { GuardBindings } from "../../../plugins/guards.js";
 
@@ -146,7 +146,7 @@ const registerRoutes = (
                 context.env,
                 target,
               ),
-            pluginObjectsTurnedOn(context.env),
+            deploymentRunsObjects(context.env),
             context.env,
           ),
         ),

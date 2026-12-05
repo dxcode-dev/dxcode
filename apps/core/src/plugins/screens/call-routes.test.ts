@@ -34,6 +34,19 @@ const state = vi.hoisted(() => ({
 vi.mock("../worker-host/resolve.js", () => ({
   listOwnerCodePluginInstalls: async (_db: unknown, userId: string) =>
     userId === "usr_priya" ? state.installs : [],
+  // The page form finds the install through personInstall
+  // (plugins/objects/admission.ts), as a socket does.
+  findOwnerCodePluginInstall: async (
+    _db: unknown,
+    userId: string,
+    installId: string,
+  ) =>
+    userId === "usr_priya"
+      ? (state.installs as Array<{ pluginId: string }>).find(
+          (install) => install.pluginId === installId,
+        )
+      : undefined,
+  resolveThreadCodePlugins: async () => [],
 }));
 vi.mock("../worker-host/worker.js", () => ({
   callPluginExport: async (

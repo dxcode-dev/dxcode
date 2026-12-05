@@ -1021,9 +1021,13 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
     return off(
       "objects are classes the code's entry module exports; name one.",
     );
+  // A draft keeps its function code: only its objects are left out, since
+  // a draft is installed for no workspace or person.
+  const declaredObjects = draft ? [] : objects.value;
   if (draft && objects.value.length > 0)
-    return off(
-      "A draft does not run objects: a draft is installed for no workspace or person. Keep the plugin to run them.",
+    folder.skip(
+      label,
+      "A draft does not run objects: a draft is installed for no workspace or person. Install the plugin to run them; its function code runs as a draft.",
     );
   // ─── Direct triggers ───
   const triggers = readDirectTriggers(
@@ -1145,7 +1149,7 @@ export const readDxExtension = Effect.fn("readDxExtension")(function* (
     ...(exported.value === undefined ? {} : { exports: exported.value }),
     ...(events.value.length === 0 ? {} : { events: events.value }),
     ...(subscribes.value.length === 0 ? {} : { subscribes: subscribes.value }),
-    ...(objects.value.length === 0 ? {} : { objects: objects.value }),
+    ...(declaredObjects.length === 0 ? {} : { objects: declaredObjects }),
     ...(triggers.value.length === 0 ? {} : { triggers: triggers.value }),
     ...(channels.value.length === 0 ? {} : { channels: channels.value }),
     modules,

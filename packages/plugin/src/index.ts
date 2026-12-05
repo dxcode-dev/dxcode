@@ -1022,8 +1022,10 @@ export interface PluginObjectCall {
   readonly object: string;
   /** The instance: the `name` the call gave, such as a Thread id. */
   readonly name: string;
-  /** Who called: `server` for `ctx.objects.call` from the plugin's own code. */
-  readonly via: "server";
+  /** Who called: `server` for the plugin's own code, `screen` for a person's screen. */
+  readonly via: "server" | "screen";
+  /** A screen's viewer; the install acts, never them. */
+  readonly caller?: PluginObjectCaller;
 }
 
 /**
@@ -1042,6 +1044,45 @@ export interface PluginObjectApi {
    * keeps failing is kept as `failed` for `list`, never dropped.
    */
   readonly timers: PluginObjectTimers;
+  /**
+   * The sockets people hold open to this instance, which dx's host keeps:
+   * inside a socket event, a method dx called, or onTimer.
+   */
+  readonly sockets: PluginObjectSockets;
+}
+
+/** Who holds a socket: a person in dx. */
+export interface PluginObjectCaller {
+  readonly ref: string;
+  readonly name: string;
+  readonly handle?: string;
+}
+
+/** One person's socket to an instance, as the class's `onSocket*` get it. */
+export interface PluginObjectSocket {
+  readonly id: string;
+  readonly caller: PluginObjectCaller;
+  /** The Thread it was opened for, when there is one. */
+  readonly thread: string | null;
+  send(data: string | ArrayBuffer): Promise<boolean>;
+  close(code?: number, reason?: string): Promise<boolean>;
+}
+
+/** `this.dx.sockets` in a plugin object. */
+export interface PluginObjectSockets {
+  list(): Promise<
+    ReadonlyArray<{
+      readonly id: string;
+      readonly caller: PluginObjectCaller;
+      readonly thread: string | null;
+    }>
+  >;
+  send(id: string, data: string | ArrayBuffer): Promise<boolean>;
+  /** Sends to every socket but `except`; answers how many it reached. */
+  broadcast(
+    data: string | ArrayBuffer,
+    options?: { readonly except?: string },
+  ): Promise<number>;
 }
 
 /** A timer operation's options, without the instance dx fills in. */
@@ -1120,6 +1161,20 @@ export abstract class PluginObject {
   protected declare readonly dx: PluginObjectApi;
   /** A due timer this instance set; dx calls it at least once. */
   onTimer?(timer: PluginObjectTimer): unknown;
+  /** A person opened a socket to this instance; throwing refuses it. */
+  onSocketOpen?(socket: PluginObjectSocket): unknown;
+  /** A frame from one of this instance's sockets. */
+  onSocketMessage?(
+    socket: PluginObjectSocket,
+    data: string | ArrayBuffer,
+  ): unknown;
+  onSocketClose?(
+    socket: PluginObjectSocket,
+    code: number,
+    reason: string,
+    wasClean: boolean,
+  ): unknown;
+  onSocketError?(socket: PluginObjectSocket, message: string): unknown;
   constructor(_ctx: unknown, _env: unknown) {
     // dx's own PluginObject replaces this one when it loads the code.
     throw new Error(

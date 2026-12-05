@@ -1,3 +1,5 @@
+export { pluginObjectsSwitch } from "./plugin-objects.mjs";
+
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { mailDomainProblem } from "./mail.mjs";
@@ -17,6 +19,7 @@ const CONFIG_KEYS = new Set([
   "workersAi",
   "workerTraces",
   "spaces",
+  "pluginObjects",
   "githubCopilotClientId",
   "modelDeploymentProviders",
   "modelEndpointAllowlist",
@@ -372,6 +375,7 @@ export const validateSelfhostConfig = (input) => {
     "workersAi",
     "workerTraces",
     "spaces",
+    "pluginObjects",
     "offeredEmailSending",
     "attachmentR2Credentials",
   ])
@@ -540,6 +544,9 @@ export const validateSelfhostConfig = (input) => {
     // Spaces are on unless the operator turned them off; off keeps every
     // Space's data, so turning them on again restores each one.
     ...(input.spaces === false ? { spaces: false } : {}),
+    // Plugin objects are on unless the operator turned them off; off keeps
+    // every instance's data (DX_PLUGIN_OBJECTS=off on the Worker).
+    ...(input.pluginObjects === false ? { pluginObjects: false } : {}),
     integrations: [...integrations].sort(),
     ...(bugReportReaders.length === 0
       ? {}

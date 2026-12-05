@@ -309,6 +309,18 @@ dx.on("listener.event", async ({ name, data }, ctx) => {
 - How many timers an install may hold (256), keep as failed (64), and how far ahead it may set one (30 days) are the deployment's guards, which an operator can raise; a refusal names the setting.
 - Turning the plugin off stops its schedules and closes its listeners; turning it on starts them again within a minute. Timers survive off and on: one that came due while off fires within a minute of turning it on, with `late: true`. Removing the plugin deletes its timers.
 
+## A plugin's own objects and their timers
+
+An object is a class the plugin exports that dx runs as a Durable Object, one instance per name, each with its own SQLite (`this.ctx.storage.sql`). Use one when state belongs to one thing (a room, an incident) and must change one call at a time. Only dx on Cloudflare runs objects; elsewhere an install that declares them is refused, saying why. A draft (`dxd plugin load`) runs its functions but no objects.
+
+- Declare each in `extensions["dev.dxcode"].objects`: `{ name, export, access, methods: [{ name, web?, writes?, input? }] }`. `access` is `thread` (the instance name is a Thread id the install runs in), `install` (any name; only the plugin's own code creates one), or `server` (no person reaches it). A method a screen may call says `web: true` and whether it `writes`; a View-only viewer cannot call one that writes.
+- The class extends `PluginObject` from `@dxcode/plugin`. Function code calls it with `ctx.objects.call({ object, name, method, args })`; the method gets `(args, call)`, where `call.via` is `server` or `screen` and a screen's `call.caller` is `{ ref, name, handle }`.
+- An object never sets its own alarm: `this.ctx.storage.setAlarm` is refused `wrong_context`. It uses `this.dx.timers.set({ timer, at, data })`, `cancel({ timer })`, and `list({ state })`, which name this instance only. When a timer is due, dx calls the class's `onTimer({ timer, data, dueAt, late, attempt })` on the install's current code, with the instance's data. `onTimer` may set the next timer itself, such as a reminder that repeats.
+- Function code sets an instance's timer with `ctx.timers.set({ object, name, timer, at, data })`; the first one creates the instance. `ctx.timers.list` and `cancel` with `object` and `name` also reach an instance whose class a later version dropped.
+- `onTimer` runs at least once. One that throws is tried again on the install timers' backoff and, after the give-up time, kept as `failed` with its error for `this.dx.timers.list({ state: "failed" })`. While the plugin is off, or a version no longer declares the object, the timer waits with its data and fires once that changes, with `late: true` if it is well past due.
+- An instance holds at most 64 pending timers (the deployment's `timers.perObject`), beside the install's own 256.
+- `objects.delete({ object, name })` destroys an instance with its data and timers; removing the plugin destroys them all.
+
 ## Webhooks (`trigger.received`)
 
 A webhook lets another service start work in dx: a deploy finished, a form was filled in, an alert fired. The handler runs before any Thread exists, as the person who created the trigger, so `ctx` has no `thread`, `ui`, or `$`; it starts Threads with `ctx.threads.create`.

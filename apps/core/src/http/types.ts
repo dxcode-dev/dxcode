@@ -245,8 +245,9 @@ export interface Bindings extends SourceControlBindings {
     import("../plugins/objects/host-object.js").PluginObjectHost
   >;
   /**
-   * `preview` runs plugin objects on this deployment before they are turned
-   * on for everyone (plugins/objects/capability.ts).
+   * `off` stops plugin objects without a release; their data stays
+   * (plugins/objects/capability.ts). Unset: on where the deployment can
+   * run them.
    */
   readonly DX_PLUGIN_OBJECTS?: string;
   readonly DB?: D1Database;

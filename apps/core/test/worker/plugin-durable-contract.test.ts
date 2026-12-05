@@ -346,8 +346,6 @@ export default (dx) => {
         bindings: {
           ...dependencies.bindings,
           PLUGIN_OBJECT_HOST: env.PLUGIN_OBJECT_HOST,
-          DX_PLUGIN_OBJECTS: "preview",
-          DX_DEPLOYMENT_TARGET: "branch",
         } as never,
       },
       "announce",

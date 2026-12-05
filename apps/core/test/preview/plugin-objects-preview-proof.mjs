@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Proves a plugin's own objects (wiki/plugin-objects-design.md, build-order
-// step 2) on a deployed dx, a branch preview that sets
-// DX_PLUGIN_OBJECTS=preview, with the real PluginObjectHost, facets mounted
+// steps 2 to 4) on a deployed dx, such as a branch preview, with the real
+// PluginObjectHost, facets mounted
 // from a Dynamic Worker, the DX loopback, D1, and the minute sweep:
 //
 // 1. `objects-proof` 1.0.0, which declares a Room object, installs for the
@@ -498,6 +498,8 @@ try {
           "object.call Room:room-1 not_found",
           "object.call Room:room-1 bad_input",
           "object.call Room:room-1 wrong_context",
+          // Refused before any host answered, and audited all the same.
+          "object.call Hall:x not_found",
         ].sort(),
       ),
     `Audit rows: ${JSON.stringify(actions)}`,

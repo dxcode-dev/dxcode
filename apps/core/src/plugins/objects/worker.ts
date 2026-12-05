@@ -1,5 +1,5 @@
-import { PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
 import { pluginHostEntry } from "@dx/domain";
+import { PLUGIN_OPERATIONS } from "@dxcode/plugin-api";
 import type { PluginInstallRecord } from "../worker-host/host.js";
 import {
   API_MODULE,
@@ -89,20 +89,67 @@ export class PluginObject extends DurableObject {
       return call(name, { ...plain(input ?? {}), object: this.#identity.object, name: this.#identity.name });
     };
     dx.timers = Object.freeze({ set: own("timers.set"), cancel: own("timers.cancel"), list: own("timers.list") });
+    // this.dx.sockets: the sockets people hold open to this instance. dx's
+    // host holds them (so they hibernate) and lends this object a handle on
+    // them for each socket event, method call, and onTimer.
+    const sockets = () => {
+      const lent = this.#lent.at(-1);
+      if (lent === undefined)
+        throw new Error("this.dx.sockets works inside a socket event, a method dx called, or onTimer.");
+      return lent;
+    };
+    dx.sockets = Object.freeze({
+      list: () => sockets().list(),
+      send: (id, data) => sockets().send(id, data),
+      broadcast: (data, options) => sockets().broadcast(data, options?.except ?? null),
+    });
     this.dx = Object.freeze(dx);
+  }
+  // The host's sockets, lent for the calls in flight (calls interleave).
+  #lent = [];
+  async #lending(sockets, run) {
+    if (sockets === undefined) return run();
+    this.#lent.push(sockets);
+    try { return await run(); }
+    finally { this.#lent.splice(this.#lent.indexOf(sockets), 1); }
   }
   // dx calls a method the manifest lists through here, saying which
   // instance this is first.
-  __dxCall(method, args, call) {
+  __dxCall(method, args, call, sockets) {
     this.#identity = { object: call.object, name: call.name };
-    return this[method](args, call);
+    return this.#lending(sockets, () => this[method](args, call));
+  }
+  // A socket event, from the host that holds the socket: the class's
+  // onSocketOpen(socket), onSocketMessage(socket, data),
+  // onSocketClose(socket, code, reason, wasClean), onSocketError(socket, message).
+  __dxSocket(event, info, sockets) {
+    this.#identity = { object: info.object, name: info.name };
+    const socket = Object.freeze({
+      id: info.id,
+      caller: info.caller,
+      thread: info.thread,
+      send: (data) => sockets.send(info.id, data),
+      close: (code, reason) => sockets.close(info.id, code ?? 1000, reason ?? ""),
+    });
+    return this.#lending(sockets, () => {
+      if (event.type === "open")
+        return typeof this.onSocketOpen === "function" ? this.onSocketOpen(socket) : undefined;
+      if (event.type === "message") {
+        if (typeof this.onSocketMessage !== "function")
+          throw new Error(info.object + " has no onSocketMessage method, so its sockets cannot hear frames.");
+        return this.onSocketMessage(socket, event.data);
+      }
+      if (event.type === "close")
+        return typeof this.onSocketClose === "function" ? this.onSocketClose(socket, event.code, event.reason, event.wasClean) : undefined;
+      return typeof this.onSocketError === "function" ? this.onSocketError(socket, event.message) : undefined;
+    });
   }
   // A due timer: the class's onTimer({ timer, data, dueAt, late, attempt }).
-  __dxTimer(fired, identity) {
+  __dxTimer(fired, identity, sockets) {
     this.#identity = { object: identity.object, name: identity.name };
     if (typeof this.onTimer !== "function")
       throw new Error(identity.object + " has no onTimer method, so its timers cannot fire.");
-    return this.onTimer(fired);
+    return this.#lending(sockets, () => this.onTimer(fired));
   }
   // dx reads the size of the object's own database for its usage row.
   __dxDatabaseSize() {

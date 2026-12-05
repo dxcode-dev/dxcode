@@ -125,6 +125,7 @@ The wizard writes this nonsecret JSON file:
   "workersAi": true,
   "workerTraces": false,
   "spaces": false,
+  "pluginObjects": false,
   "githubCopilotClientId": "optional-oauth-app-client-id",
   "modelDeploymentProviders": "optional,comma-separated,ids",
   "modelEndpointAllowlist": "optional,comma-separated,origins",
@@ -210,6 +211,18 @@ key) and redeploy, and every Space returns with its posts, comments, members,
 and threads. The wizard asks about Spaces on first deploy, and `pnpm
 dx:configure` asks once on an existing deployment. Staging and previews take
 the `DX_DEPLOYMENT_SPACES` variable (`true` or `false`) instead.
+
+`pluginObjects: false` turns plugin objects off: an installed app's own SQL
+storage per named instance, with its timers. They are on when the key is absent
+or `true`, which is the default. It is the way back without a release: with
+plugin objects off, an app that declares objects can't be installed or updated
+to such a version, its functions' calls to its objects answer `unavailable`,
+and its objects' timers wait. Nothing is deleted. Set it back to `true` (or
+remove the key) and redeploy, and every instance resumes with its data, and
+timers that came due while off fire. `DX_PLUGIN_OBJECTS=off` in the deploy's
+environment does the same for one deploy (staging and production take it as
+a repository variable); any other value of `DX_PLUGIN_OBJECTS` fails the
+deploy, so a typo never leaves objects on.
 
 `portalDomain` turns on Portals: a web app running in a Thread's workspace is
 served at `https://t-<thread>-p<port>.<portalDomain>/` behind dx sign-in. It

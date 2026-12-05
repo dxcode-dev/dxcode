@@ -368,7 +368,7 @@ export const PLUGIN_OPERATIONS = {
     args: [{ name: "options", as: "fields" }],
     grant: "objects",
     review: REVIEW.objects,
-    runtimes: ["worker", "orb", "program"],
+    runtimes: ["worker", "orb", "program", "web"],
     refusals: [
       "not_granted",
       "wrong_context",
@@ -377,6 +377,7 @@ export const PLUGIN_OPERATIONS = {
       "limit_reached",
       "not_found",
       "thread_not_found",
+      "read_only",
       "busy",
       "call_failed",
       "timed_out",
@@ -1803,9 +1804,10 @@ export type PluginOperationOutput<Name extends PluginOperationName> =
  * only its own plugin's server code and view state, never an operation
  * that acts with the install's grants (wiki/plugin-screens-design.md, "How
  * a screen calls dx"). Whoever can open a screen can call these by hand.
- * Widening this union is a reviewed edit; `objects.call` joins with step 6.
+ * Widening this union is a reviewed edit; `objects.call` joined in step 6's
+ * PR 4, reaching only an object's methods marked `web: true`.
  */
-export type WebOperationName = "exports.call" | "views.get";
+export type WebOperationName = "exports.call" | "views.get" | "objects.call";
 
 /** Each operation whose `runtimes` list `"web"` but whose name is not in `WebOperationName`. */
 type WebServedOutsideItsList = {

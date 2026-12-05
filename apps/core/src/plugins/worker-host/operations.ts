@@ -54,6 +54,7 @@ import {
   readPluginViewState,
   setPluginViewState,
 } from "../views/state.js";
+import type { PersonViewer } from "../objects/admission.js";
 import { Audited, audited } from "./audited.js";
 import type { PluginHost, PluginInstallRecord } from "./host.js";
 import {
@@ -123,6 +124,11 @@ export interface OperationCall {
   readonly host?: PluginHost;
   /** Who the call acts as and where, for its audit row. */
   readonly actor: CallActor;
+  /**
+   * A screen's call (runtime `"web"`): the person viewing it, as
+   * `personInstall` found them (plugins/objects/admission.ts).
+   */
+  readonly viewer?: PersonViewer;
   /**
    * The Orb host's admission for `exec`: its process runs the command and
    * streams it, once this admits it (hosts/orb/runtime.ts).
@@ -392,6 +398,17 @@ const BINDINGS: { readonly [Name in PluginOperationName]: Binding<Name> } = {
         method: text(method),
         args,
       },
+      // A screen's call passes admitCaller as its viewer; a `"web"` call
+      // without one is refused, never taken for the plugin's own code.
+      call.runtime === "web"
+        ? (call.viewer ??
+            (() => {
+              throw refused(
+                "not_granted",
+                "A screen's call reaches a plugin object only for the person viewing it.",
+              );
+            })())
+        : undefined,
     ),
   "objects.list": async (call, { object, prefix, cursor }) =>
     (await import("../objects/client.js")).listObjects(
@@ -816,6 +833,11 @@ export const screenGrants = (
   agents: false,
   viewState: install.scope !== "repository",
   screens: install.scope !== "repository" && declaresScreen(install.code),
+  // Its own objects' methods marked `web: true` (plugins/objects/client.ts).
+  objects:
+    install.scope !== "repository" &&
+    install.draft === undefined &&
+    (install.code.objects ?? []).length > 0,
 });
 
 const isRefusal = (code: unknown): code is PluginRefusal =>

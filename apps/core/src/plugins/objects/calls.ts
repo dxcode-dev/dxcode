@@ -1,6 +1,6 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
-import type { Bindings } from "../../http/types.js";
 import type { Layer } from "effect";
+import type { Bindings } from "../../http/types.js";
 import { Threads, type ThreadsLayer } from "../../threads/threads.js";
 import { PluginStore } from "../store/store.js";
 

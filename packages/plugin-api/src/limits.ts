@@ -230,6 +230,8 @@ const LIMITS = {
     /** Object classes one manifest declares, and methods one class lists. */
     declared: 8,
     methodsPerObject: 32,
+    /** A screen's call body: the arguments with the object, instance, and method. */
+    webInputBytes: 66_560,
   },
   "objects.list": { instances: 100 },
 } as const;

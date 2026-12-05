@@ -57,6 +57,8 @@ const rooms = {
           { name: "count", writes: false },
           { name: "settings", writes: false },
           { name: "later", writes: true },
+          { name: "dated", writes: false },
+          { name: "big", writes: false },
         ],
       },
       {
@@ -83,6 +85,8 @@ export class Room extends PluginObject {
     catch (error) { return { refused: error.code ?? String(error.message) }; }
   }
   async later() { await this.ctx.storage.setAlarm(Date.now() + 60000); return {}; }
+  dated() { return { at: new Date(0), gone: undefined, list: [undefined] }; }
+  big() { return { n: 10n }; }
   #count() { return this.ctx.storage.sql.exec("SELECT count(*) AS n FROM member").one().n; }
 }
 export class Seat extends PluginObject {
@@ -104,8 +108,6 @@ const bindings = {
   ...codeBindings,
   PLUGIN_OBJECT_HOST: env.PLUGIN_OBJECT_HOST,
   PLUGIN_DURABLE_HOST: env.PLUGIN_DURABLE_HOST,
-  DX_PLUGIN_OBJECTS: "preview",
-  DX_DEPLOYMENT_TARGET: "branch",
 } as Bindings;
 
 const seedWorkspace = async () => {
@@ -245,7 +247,25 @@ describe("a plugin's own objects", () => {
         },
       ]),
     );
-    expect(audits.results).toHaveLength(5);
+    // Refusals before the host write their rows too: an undeclared object,
+    // and a Thread the install does not run in.
+    expect(audits.results).toEqual(
+      expect.arrayContaining([
+        {
+          action: "object.call",
+          target: "Hall:x",
+          outcome: "rejected",
+          refused: "not_found",
+        },
+        {
+          action: "object.call",
+          target: "Seat:thr_nowhere",
+          outcome: "rejected",
+          refused: "thread_not_found",
+        },
+      ]),
+    );
+    expect(audits.results).toHaveLength(7);
 
     // Another person's own install of the same plugin has objects of its
     // own, though the instance has the same name.
@@ -271,11 +291,47 @@ describe("a plugin's own objects", () => {
       members: 1,
     });
 
-    // A deployment that has not turned objects on refuses them.
+    // The instance guard (build-order condition 3): Ben's install holds
+    // one instance; with the guard at one, a second is refused
+    // limit_reached before any host is entered, audited, and not recorded.
+    const guarded = {
+      ...bindings,
+      DX_PLUGIN_GUARDS: JSON.stringify({ "objects.instancesPerInstall": 1 }),
+    } as Bindings;
+    expect(
+      (await runPlan(mineRecord, [join("room-2", "fay")], guarded))[0],
+    ).toMatchObject({ refused: "limit_reached" });
+    expect(
+      (
+        await env.DB.prepare(
+          "SELECT name FROM plugin_object WHERE plugin_id = ?1 ORDER BY name",
+        )
+          .bind(mine)
+          .all()
+      ).results,
+    ).toEqual([{ name: "room-1" }]);
+    expect(
+      (
+        await env.DB.prepare(
+          `SELECT target, outcome, json_extract(detail_json, '$.refused') AS refused
+             FROM plugin_audit WHERE plugin_id = ?1 AND action = 'object.call'`,
+        )
+          .bind(mine)
+          .all()
+      ).results,
+    ).toEqual([
+      { target: "Room:room-2", outcome: "rejected", refused: "limit_reached" },
+    ]);
+    // Under the default guard the same call goes ahead.
+    expect(
+      (await runPlan(mineRecord, [join("room-2", "fay")]))[0],
+    ).toMatchObject({ members: 1 });
+
+    // A deployment that cannot run objects (here, no object host) refuses them.
     expect(
       await runPlan(record, [join("room-1", "eve")], {
         ...bindings,
-        DX_PLUGIN_OBJECTS: undefined,
+        PLUGIN_OBJECT_HOST: undefined,
       } as Bindings),
     ).toEqual([{ refused: "unavailable" }]);
   });
@@ -422,5 +478,283 @@ describe("a plugin's own objects", () => {
         ])
       )[0],
     ).toEqual({ members: 0 });
+  });
+});
+
+describe("the conditions for turning objects on", () => {
+  // From the design's build order: an answer leaves the host as JSON; a
+  // host serves only the instance its name says; a call that read an
+  // instance's row before its delete mounts no facet.
+  it("normalises answers to JSON, refuses an entry for another instance, and mounts nothing for a deleted life", async () => {
+    await seedWorkspace();
+    const target: PluginTarget = { scope: "workspace", id: workspace as never };
+    await install({ ...rooms, name: "rooms-conditions" }, target, owner);
+    const record = await recordOf(
+      { scope: "workspace", targetId: workspace },
+      "rooms-conditions",
+    );
+    const [dated, big] = await runPlan(record, [
+      { object: "Room", name: "c1", method: "dated", args: {} },
+      { object: "Room", name: "c1", method: "big", args: {} },
+    ]);
+    expect(dated).toEqual({ at: "1970-01-01T00:00:00.000Z", list: [null] });
+    expect(big).toEqual({ refused: "call_failed" });
+
+    const row = await env.DB.prepare(
+      "SELECT created_at, activation FROM plugin_object WHERE plugin_id = ?1 AND name = 'c1'",
+    )
+      .bind(record.pluginId)
+      .first<{ created_at: string; activation: number }>();
+    if (row === null) throw new Error("c1 has no row.");
+    const hostOf = (name: string) =>
+      env.PLUGIN_OBJECT_HOST.get(
+        env.PLUGIN_OBJECT_HOST.idFromName(hostName(record, "Room", name)),
+      );
+    const entry = (name: string, createdAt: string) => ({
+      install: record,
+      activation: row.activation,
+      object: "Room",
+      name,
+      method: "count",
+      args: {},
+      createdAt,
+    });
+    // c1's host, handed an entry for c2: refused, never c2's data here.
+    expect(await hostOf("c1").call(entry("c2", row.created_at))).toMatchObject({
+      refused: "wrong_context",
+    });
+    // objects.delete c1, then an entry that read c1's row before it.
+    await runPlan(record, [
+      { object: "Room", name: "c1", method: "count", args: {} },
+    ]);
+    const { deleteObject } = await import(
+      "../../src/plugins/objects/client.js"
+    );
+    expect(
+      await deleteObject(bindings, env.DB, record, {
+        object: "Room",
+        name: "c1",
+      }),
+    ).toEqual({ deleted: true });
+    expect(await hostOf("c1").call(entry("c1", row.created_at))).toMatchObject({
+      refused: "not_found",
+    });
+    // A new life of c1 starts empty and works.
+    expect(
+      (
+        await runPlan(record, [
+          { object: "Room", name: "c1", method: "count", args: {} },
+        ])
+      )[0],
+    ).toEqual({ members: 0 });
+  });
+});
+
+describe("a screen's calls into a plugin's objects", () => {
+  // objects.call with the runtime "web" (wiki/plugin-objects-design.md, "A
+  // plugin's screen", "Who may enter an instance"): ways it could fail,
+  // each checked below: a method without `web: true` reached; a `server`
+  // object reached; a `thread` object reached from another Thread or from a
+  // page; a View-only viewer running a method that writes; a screen
+  // creating an `install` instance; an `install` object reached by someone
+  // the install does not run for through a Thread they can open; a Thread
+  // the viewer cannot open answered as anything but thread_not_found; the
+  // class not told who is viewing.
+  const panel = {
+    name: "panel-rooms",
+    block: {
+      objects: [
+        {
+          name: "Room",
+          export: "Room",
+          access: "thread",
+          methods: [
+            { name: "join", web: true, writes: true },
+            { name: "members", web: true, writes: false },
+            { name: "kick", writes: true },
+          ],
+        },
+        {
+          name: "Ledger",
+          export: "Ledger",
+          access: "server",
+          methods: [{ name: "total", web: true, writes: false }],
+        },
+        {
+          name: "Inbox",
+          export: "Inbox",
+          access: "install",
+          methods: [{ name: "read", web: true, writes: false }],
+        },
+      ],
+    },
+    code: `import { PluginObject } from "@dxcode/plugin";
+export class Room extends PluginObject {
+  constructor(ctx, env) { super(ctx, env); ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS member (ref TEXT)"); }
+  join(_args, call) { this.ctx.storage.sql.exec("INSERT INTO member VALUES (?)", call.caller?.ref ?? "?"); return { via: call.via, caller: call.caller, members: this.ctx.storage.sql.exec("SELECT ref FROM member").toArray().map((row) => row.ref) }; }
+  members() { return { members: this.ctx.storage.sql.exec("SELECT ref FROM member").toArray().map((row) => row.ref) }; }
+  kick() { return {}; }
+}
+export class Ledger extends PluginObject { total() { return 0; } }
+export class Inbox extends PluginObject { read() { return { notes: ["ada's"] }; } }
+export default () => {};`,
+  };
+
+  it("reach only web methods, never a server object, a thread object only from its Thread, an install object only when it exists and the install runs for the viewer, and no writing method for a View-only viewer", async () => {
+    const { callObject } = await import("../../src/plugins/objects/client.js");
+    const { personInstall } = await import(
+      "../../src/plugins/objects/admission.js"
+    );
+    const { resolveThreadCodePlugins } = await import(
+      "../../src/plugins/worker-host/resolve.js"
+    );
+    const { refusalCodeOf } = {
+      refusalCodeOf: async (run: () => Promise<unknown>) => {
+        try {
+          return { value: await run() };
+        } catch (error) {
+          return { refused: (error as { code?: string }).code };
+        }
+      },
+    };
+    const ada = `panel-ada-${crypto.randomUUID().slice(0, 6)}` as UserId;
+    await env.DB.prepare(
+      'INSERT OR IGNORE INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, 1, 1)',
+    )
+      .bind(ada, "Ada Panel", `${ada}@example.test`)
+      .run();
+    await install(panel, { scope: "personal", id: ada as never }, ada);
+    const record = await recordOf(
+      { scope: "personal", targetId: ada },
+      "panel-rooms",
+    );
+    const threadId = `thr_${crypto.randomUUID()}`;
+    const projectId = `prj_${crypto.randomUUID()}`;
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO projects (id, owner_user_id, name, created_at, updated_at) VALUES (?1, ?2, 'Panel', '2026-12-05T00:00:00Z', '2026-12-05T00:00:00Z')",
+      ).bind(projectId, ada),
+      env.DB.prepare(
+        "INSERT INTO threads (id, project_id, owner_user_id, created_at, updated_at) VALUES (?1, ?2, ?3, '2026-12-05T00:00:00Z', '2026-12-05T00:00:00Z')",
+      ).bind(threadId, projectId, ada),
+    ]);
+    type Viewer = NonNullable<Parameters<typeof callObject>[4]>;
+    const call = (
+      input: { object: string; name: string; method: string },
+      viewer: Viewer,
+    ) =>
+      refusalCodeOf(() =>
+        callObject(bindings, env.DB, record, { ...input, args: {} }, viewer),
+      );
+    // The viewer as each form of the route finds them.
+    const found = async (userId: string, route?: string) => {
+      const answer = await personInstall(
+        (thread) => resolveThreadCodePlugins(bindings, env.DB, thread),
+        env.DB,
+        {
+          userId: userId as UserId,
+          credentialScopes: ["personal", "workspace"],
+        },
+        record.pluginId,
+        route,
+      );
+      if (answer === "thread" || answer === undefined) return answer;
+      return answer.viewer;
+    };
+    const inThread = await found(ada, threadId);
+    const onPage = await found(ada);
+    if (typeof inThread !== "object" || typeof onPage !== "object")
+      throw new Error("Ada's install was not found for her.");
+    expect(inThread).toMatchObject({
+      runsForViewer: true,
+      route: { id: threadId, access: "owner" },
+    });
+    expect(
+      await call({ object: "Room", name: threadId, method: "join" }, inThread),
+    ).toEqual({
+      value: {
+        via: "screen",
+        caller: { ref: ada, name: "Ada Panel", handle: ada },
+        members: [ada],
+      },
+    });
+    // Not marked web: true.
+    expect(
+      await call({ object: "Room", name: threadId, method: "kick" }, inThread),
+    ).toEqual({ refused: "not_granted" });
+    // A server object: never from a screen.
+    expect(
+      await call({ object: "Ledger", name: "all", method: "total" }, inThread),
+    ).toEqual({ refused: "not_granted" });
+    // A thread object from another Thread's form, or from a page.
+    expect(
+      await call(
+        { object: "Room", name: "thr_other", method: "members" },
+        inThread,
+      ),
+    ).toEqual({ refused: "thread_not_found" });
+    expect(
+      await call({ object: "Room", name: threadId, method: "members" }, onPage),
+    ).toEqual({ refused: "thread_not_found" });
+    // View only: reads, but no method that writes.
+    const viewOnly: Viewer = {
+      ...inThread,
+      route: { id: threadId, access: "view" },
+    };
+    expect(
+      await call(
+        { object: "Room", name: threadId, method: "members" },
+        viewOnly,
+      ),
+    ).toEqual({ value: { members: [ada] } });
+    expect(
+      await call({ object: "Room", name: threadId, method: "join" }, viewOnly),
+    ).toEqual({ refused: "read_only" });
+
+    // An install object: a screen creates none, from a page or a panel.
+    for (const viewer of [onPage, inThread])
+      expect(
+        await call({ object: "Inbox", name: "x1", method: "read" }, viewer),
+      ).toEqual({ refused: "not_found" });
+    const inboxes = () =>
+      env.DB.prepare(
+        "SELECT count(*) AS n FROM plugin_object WHERE plugin_id = ?1 AND object = 'Inbox'",
+      )
+        .bind(record.pluginId)
+        .first<number>("n");
+    expect(await inboxes()).toBe(0);
+    // The plugin's own code creates it; then Ada's screen reads it.
+    expect(
+      await callObject(bindings, env.DB, record, {
+        object: "Inbox",
+        name: "main",
+        method: "read",
+        args: {},
+      }),
+    ).toEqual({ notes: ["ada's"] });
+    expect(
+      await call({ object: "Inbox", name: "main", method: "read" }, onPage),
+    ).toEqual({ value: { notes: ["ada's"] } });
+    expect(await inboxes()).toBe(1);
+    // Cara, given access to Ada's Thread, does not reach Ada's personal
+    // install's Inbox through it: the install does not run for her.
+    const cara: Viewer = {
+      principal: { userId: "panel-cara" as UserId },
+      runsForViewer: false,
+      route: { id: threadId, access: "view" },
+    };
+    expect(
+      await call({ object: "Inbox", name: "main", method: "read" }, cara),
+    ).toEqual({ refused: "not_found" });
+    expect(
+      await call(
+        { object: "Inbox", name: "main", method: "read" },
+        { ...cara, route: { id: threadId, access: "contribute" } },
+      ),
+    ).toEqual({ refused: "not_found" });
+    // Without access to the Thread, the route finds nothing for her: the
+    // Thread is refused before any install is looked for.
+    expect(await found("panel-cara", threadId)).toBe("thread");
+    expect(await found("panel-cara")).toBeUndefined();
   });
 });

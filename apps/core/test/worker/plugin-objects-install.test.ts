@@ -1,18 +1,22 @@
 /**
  * The install gate for a plugin's own objects (wiki/plugin-objects-design.md,
  * "Build order"), through PluginBundleService as the bundle routes, the
- * catalog routes, and agent proposals build it: until the pull request
- * that turns objects on, a deployment that does not run them refuses an
- * install or an update that declares `objects`. Ways it could fail:
+ * catalog routes, and agent proposals build it: a deployment that does not
+ * run objects (no Dynamic Worker loader or host, OpenOrange, or the
+ * operator's DX_PLUGIN_OBJECTS=off) refuses an install or an update that
+ * declares `objects`. Ways it could fail:
  * - the reader accepts `objects` and nothing refuses the install;
  * - the preview names the conflict but the install goes ahead anyway;
- * - an update that adds `objects` to an installed plugin slips past;
+ * - an update that adds `objects` to an installed plugin slips past, or
+ *   leaves the install on the new version;
+ * - the refusal is some other error than the review's own reason;
  * - a deployment that runs objects refuses them too.
  */
 import { env } from "cloudflare:test";
 import type { PluginTarget, UserId } from "@dx/domain";
-import { Effect, Exit } from "effect";
+import { Cause, Effect, Exit } from "effect";
 import { describe, expect, it } from "vitest";
+import { objectFeatures } from "../../src/plugins/objects/capability.js";
 import { pluginBundleLayers } from "../../src/settings/plugins/bundles/layers.js";
 import {
   type PluginBundleInput,
@@ -24,7 +28,13 @@ import {
 } from "../../src/settings/plugins/bundles/zip-fixture.js";
 
 const REFUSAL =
-  "This plugin declares objects (its own Durable Objects), which dx does not run yet.";
+  "This plugin declares objects (its own Durable Objects), which this deployment cannot run: they need dx on Cloudflare with its Dynamic Worker loader.";
+/** The refusal while the operator has objects switched off: it names the switch. */
+const SWITCHED_OFF =
+  "This plugin declares objects (its own Durable Objects), which this deployment's operator turned off (DX_PLUGIN_OBJECTS=off). It installs once they are on again.";
+
+/** Whether objects run, as a boolean, or as objectFeatures answers it. */
+type Objects = boolean | ReturnType<typeof objectFeatures>;
 
 const entries = (version: string, objects: boolean): Array<FixtureEntry> => [
   {
@@ -85,7 +95,7 @@ const zip = async (
 });
 
 const run = <A>(
-  objects: boolean,
+  objects: Objects,
   effect: Effect.Effect<A, unknown, PluginBundleService>,
 ) =>
   Effect.runPromiseExit(
@@ -96,7 +106,7 @@ const run = <A>(
           configKeys: undefined,
           browserSession: true,
           installsChanged: async () => {},
-          objects,
+          ...(typeof objects === "boolean" ? { objects } : objects),
           guards: env,
         }),
       ),
@@ -104,7 +114,7 @@ const run = <A>(
   );
 
 const install = (
-  objects: boolean,
+  objects: Objects,
   target: PluginTarget,
   files: ReadonlyArray<FixtureEntry>,
 ) =>
@@ -125,7 +135,7 @@ const install = (
   );
 
 const previewOf = (
-  objects: boolean,
+  objects: Objects,
   target: PluginTarget,
   files: ReadonlyArray<FixtureEntry>,
 ) =>
@@ -213,5 +223,95 @@ describe("the install gate for plugin objects", () => {
         .bind(first.value.id)
         .first("active_version"),
     ).toMatch(/^1\.0\.0\+/);
+  });
+
+  // The operator's off switch decides as the deployment's capability does.
+  const cloudflare = {
+    LOADER: {} as WorkerLoader,
+    PLUGIN_OBJECT_HOST: env.PLUGIN_OBJECT_HOST,
+  };
+  const switchedOff = () =>
+    objectFeatures({ ...cloudflare, DX_PLUGIN_OBJECTS: "off" });
+  /** The refusal an install or update failed with: its tag and reason. */
+  const refusalOf = (exit: Exit.Exit<unknown, unknown>) => {
+    if (!Exit.isFailure(exit)) return { succeeded: true };
+    const error = Cause.squash(exit.cause) as {
+      readonly _tag?: string;
+      readonly reason?: string;
+    };
+    return { tag: error._tag, reason: error.reason };
+  };
+
+  it("refuses an install that declares objects while DX_PLUGIN_OBJECTS=off, and installs it once it is on again", async () => {
+    const off = switchedOff();
+    const on = objectFeatures(cloudflare);
+    expect({ off, on }).toEqual({
+      off: { objects: false, objectsSwitchedOff: true },
+      on: { objects: true, objectsSwitchedOff: false },
+    });
+    const target: PluginTarget = {
+      scope: "personal",
+      id: (await person()) as never,
+    };
+    const refused = await install(off, target, entries("1.0.0", true));
+    expect(refusalOf(refused)).toEqual({
+      tag: "PluginBundleRejected",
+      reason: SWITCHED_OFF,
+    });
+    expect(
+      await env.DB.prepare(
+        "SELECT count(*) AS n FROM trusted_plugin WHERE target_id = ?1 AND removed_at IS NULL",
+      )
+        .bind(target.id)
+        .first("n"),
+    ).toBe(0);
+    const installed = await install(on, target, entries("1.0.0", true));
+    expect(Exit.isSuccess(installed)).toBe(true);
+  });
+
+  it("refuses an update that adds objects while DX_PLUGIN_OBJECTS=off, keeps the installed version, and updates once it is on again", async () => {
+    const off = switchedOff();
+    expect(off).toEqual({ objects: false, objectsSwitchedOff: true });
+    const target: PluginTarget = {
+      scope: "personal",
+      id: (await person()) as never,
+    };
+    const first = await install(off, target, entries("1.0.0", false));
+    expect(Exit.isSuccess(first)).toBe(true);
+    if (!Exit.isSuccess(first)) return;
+    const update = (objects: Objects) =>
+      run(
+        objects,
+        Effect.gen(function* () {
+          const service = yield* PluginBundleService;
+          const reviewed = yield* service.previewUpdate(
+            target,
+            first.value.id,
+            yield* Effect.promise(() => zip(entries("1.1.0", true))),
+          );
+          const updated = yield* service.update(
+            target,
+            first.value.id,
+            yield* Effect.promise(() => zip(entries("1.1.0", true))),
+            reviewed.bundle.integrity,
+            { userId: target.id as UserId, requestId: "req_objects_off" },
+            true,
+          );
+          return { conflicts: reviewed.conflicts, updated };
+        }),
+      );
+    const refused = await update(off);
+    expect(refusalOf(refused)).toEqual({
+      tag: "PluginBundleRejected",
+      reason: SWITCHED_OFF,
+    });
+    const activeVersion = () =>
+      env.DB.prepare("SELECT active_version FROM trusted_plugin WHERE id = ?1")
+        .bind(first.value.id)
+        .first<string>("active_version");
+    expect(await activeVersion()).toMatch(/^1\.0\.0\+/);
+    const updated = await update(objectFeatures(cloudflare));
+    expect(Exit.isSuccess(updated)).toBe(true);
+    expect(await activeVersion()).toMatch(/^1\.1\.0\+/);
   });
 });

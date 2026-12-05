@@ -12,12 +12,12 @@ import { type Context, Hono } from "hono";
 import { readBoundedText } from "../../http/bounded-body.js";
 import type { AppEnv } from "../../http/types.js";
 import { threadsOf } from "../../threads/threads.js";
-import type { PluginInstallRecord } from "../worker-host/host.js";
 import {
   dispatchPluginOperation,
   screenGrants,
 } from "../worker-host/operations.js";
-import { listOwnerCodePluginInstalls } from "../worker-host/resolve.js";
+import { admitScreenOperation, personInstall } from "../objects/admission.js";
+import { resolveThreadCodePlugins } from "../worker-host/resolve.js";
 
 /**
  * `POST /v1/plugins/:installId/calls/:operation` (`CallPluginScreenOperationEndpoint`):
@@ -57,6 +57,7 @@ const logger = getLogger(["dx", "plugins", "screens"]);
 const WEB_INPUT_BYTES: Readonly<Record<WebOperationName, PluginLimit>> = {
   "exports.call": PLUGIN_OPERATIONS["exports.call"].limits.webInputBytes,
   "views.get": PLUGIN_OPERATIONS["views.get"].limits.webInputBytes,
+  "objects.call": PLUGIN_OPERATIONS["objects.call"].limits.webInputBytes,
 };
 
 const isWebOperation = (name: string): name is WebOperationName =>
@@ -98,18 +99,6 @@ const readBody = async (
 };
 
 /** The install, when it runs for the person and a screen may reach it. */
-const installFor = async (
-  db: D1Database,
-  userId: string,
-  installId: string,
-): Promise<PluginInstallRecord | undefined> =>
-  (await listOwnerCodePluginInstalls(db, userId)).find(
-    (install) =>
-      install.pluginId === installId &&
-      install.scope !== "repository" &&
-      install.draft === undefined,
-  );
-
 const waitUntilOf = (context: Context<AppEnv>) => {
   try {
     const execution = context.executionCtx;
@@ -120,14 +109,19 @@ const waitUntilOf = (context: Context<AppEnv>) => {
   }
 };
 
-/** Mounted at `/v1/plugins` (item 4), behind the session. */
-export const pluginScreenCallRoutes = new Hono<AppEnv>().post(
-  "/:installId/calls/:operation",
-  async (context) => {
+/**
+ * Answers one screen call. The install and the viewer come from
+ * `personInstall`, as a socket's do: in the Thread form, a Thread the
+ * viewer can open and an install that runs in it.
+ */
+const screenCall =
+  (routeThreadOf: (context: Context<AppEnv>) => string | undefined) =>
+  async (context: Context<AppEnv>) => {
     const started = Date.now();
     const installId = context.req.param("installId");
-    const operation = context.req.param("operation");
-    const userId = context.get("principal").userId;
+    const operation = context.req.param("operation") ?? "";
+    const principal = context.get("principal");
+    const userId = principal.userId;
     const log = (fields: Readonly<Record<string, unknown>>) => {
       const line = {
         event: "plugin_screen_call",
@@ -170,15 +164,41 @@ export const pluginScreenCallRoutes = new Hono<AppEnv>().post(
       );
     }
     const db = context.env.DB;
-    const install =
-      db === undefined ? undefined : await installFor(db, userId, installId);
-    if (db === undefined || install === undefined) {
+    const routeThread = routeThreadOf(context);
+    const found =
+      db === undefined
+        ? undefined
+        : await personInstall(
+            (thread) => resolveThreadCodePlugins(context.env, db, thread),
+            db,
+            principal,
+            installId ?? "",
+            routeThread,
+          );
+    if (found === "thread") {
+      log({ outcome: "refused", refusal: "thread_not_found" });
+      return refuse(
+        context,
+        "thread_not_found",
+        "No Thread you can open has that id.",
+      );
+    }
+    const install = found?.install;
+    if (db === undefined || found === undefined || install === undefined) {
       log({ outcome: "refused", refusal: "not_found" });
       return refuse(
         context,
         "not_found",
         "No plugin installed for you here has that id. It may be off or removed.",
       );
+    }
+    // Every operation passes the admission: in the Thread form, the
+    // owner's personal install answers a person the Thread is shared with
+    // as if it were not there, and a View-only viewer runs no function.
+    const admitted = admitScreenOperation(found.viewer, operation);
+    if (!admitted.ok) {
+      log({ outcome: "refused", refusal: admitted.refused });
+      return refuse(context, admitted.refused, admitted.message);
     }
     const waitUntil = waitUntilOf(context);
     const answer = await dispatchPluginOperation(
@@ -190,8 +210,13 @@ export const pluginScreenCallRoutes = new Hono<AppEnv>().post(
         db,
         bindings: context.env,
         threads: threadsOf(context),
-        // On a page the viewer is the call's owner, as a view's button.
-        actor: { ownerUserId: userId, requestId: context.get("requestId") },
+        // The viewer is the call's owner, as a view's button on a page.
+        actor: {
+          ownerUserId: userId,
+          requestId: context.get("requestId"),
+          ...(routeThread === undefined ? {} : { threadId: routeThread }),
+        },
+        viewer: found.viewer,
         ...(waitUntil === undefined ? {} : { waitUntil }),
       },
       operation,
@@ -208,5 +233,25 @@ export const pluginScreenCallRoutes = new Hono<AppEnv>().post(
     log({ outcome: "success", plugin: install.name });
     context.header("Cache-Control", "no-store");
     return context.json({ result: answer.value ?? null });
-  },
+  };
+
+/** Mounted at `/v1/plugins` (item 4), behind the session. */
+export const pluginScreenCallRoutes = new Hono<AppEnv>().post(
+  "/:installId/calls/:operation",
+  screenCall(() => undefined),
+);
+
+/**
+ * The Thread form, `POST /v1/threads/:threadId/plugins/:installId/calls/:operation`
+ * (`CallPluginThreadScreenOperationEndpoint`), for a panel in a Thread
+ * (wiki/plugin-objects-design.md, "A plugin's screen"): the viewer must be
+ * able to open the Thread and the install must run in it; an `install`
+ * object needs the install to run for the viewer too, and a View-only
+ * viewer reaches no method that writes (`admitCaller`). Mounted at
+ * `/v1/threads` with the page form, under the same conditions (step 8,
+ * build order item 4).
+ */
+export const pluginThreadScreenCallRoutes = new Hono<AppEnv>().post(
+  "/:threadId/plugins/:installId/calls/:operation",
+  screenCall((context) => context.req.param("threadId")),
 );

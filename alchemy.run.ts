@@ -31,6 +31,7 @@ import {
   selfhostProviders,
 } from "./deploy/selfhost/alchemy-resources.ts";
 import { mailDomainProblem } from "./deploy/selfhost/mail.mjs";
+import { pluginObjectsSwitch } from "./deploy/selfhost/plugin-objects.mjs";
 import CLOUDFLARE_ORB_PROFILES from "./packages/domain/cloudflare-orb-profiles.json" with {
   type: "json",
 };
@@ -430,6 +431,10 @@ export default Alchemy.Stack(
       // The operator's plugin guards, JSON; Core's defaults fill what it
       // leaves out (apps/core/src/plugins/guards.ts).
       pluginGuards: Config.option(Config.NonEmptyString("DX_PLUGIN_GUARDS")),
+      // The operator's way back for plugin objects: `off` stops them
+      // without a release, their data kept (plugins/objects/capability.ts).
+      // Unset or empty binds nothing; any other value fails the deploy.
+      pluginObjects: Config.option(Config.String("DX_PLUGIN_OBJECTS")),
       // Workers AI is billed, so it is off unless turned on.
       workersAiEnabled: Config.withDefault(
         Config.Boolean("DX_MODEL_WORKERS_AI_ENABLED"),
@@ -1030,11 +1035,6 @@ export default Alchemy.Stack(
         previewPublicOrbImage(import.meta.dirname) !== undefined
           ? { DX_PREVIEW_ORB_IMAGE: previewPublicOrbImage(import.meta.dirname) }
           : {}),
-        // A plugin's own objects run only on branch previews until the PR
-        // that completes them (wiki/plugin-objects-design.md, "Build order").
-        ...(configuration.deploymentTarget === "branch"
-          ? { DX_PLUGIN_OBJECTS: "preview" }
-          : {}),
         DX_ATTACHMENT_R2_ENDPOINT: attachmentSigning.endpoint,
         ...(e2bProfiles !== undefined
           ? {
@@ -1156,6 +1156,11 @@ export default Alchemy.Stack(
           : {}),
         ...(Option.isSome(configuration.pluginGuards)
           ? { DX_PLUGIN_GUARDS: configuration.pluginGuards.value }
+          : {}),
+        ...(pluginObjectsSwitch(
+          Option.getOrUndefined(configuration.pluginObjects),
+        ) === "off"
+          ? { DX_PLUGIN_OBJECTS: "off" }
           : {}),
         ...(configuration.workersAiEnabled
           ? {}

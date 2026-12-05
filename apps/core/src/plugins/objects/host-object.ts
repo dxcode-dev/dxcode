@@ -58,7 +58,13 @@ export class PluginObjectHost extends DurableObject<Bindings> {
 
   #loadTimers(): Promise<ObjectTimers> {
     this.#timers ??= import("./timers.js").then(({ objectTimers }) =>
-      objectTimers(this.#facetDependencies(), this.env),
+      objectTimers(
+        this.#facetDependencies(),
+        this.env,
+        async (installId, entry, ms, facet) =>
+          (await this.#load()).count(installId, entry, ms, facet),
+        async () => (await this.#load()).lentSockets(),
+      ),
     );
     return this.#timers;
   }
@@ -71,7 +77,7 @@ export class PluginObjectHost extends DurableObject<Bindings> {
       readonly dataJson: string;
     },
     limits: { readonly perInstall: number; readonly failedKept: number },
-  ): Promise<TimerSetResult> {
+  ): Promise<TimerSetResult | { readonly ok: false; readonly gone: true }> {
     return (await this.#loadTimers()).set(who, input, limits);
   }
 
@@ -90,13 +96,94 @@ export class PluginObjectHost extends DurableObject<Bindings> {
     await (await this.#loadTimers()).resume();
   }
 
-  /** The instance's timers' alarm; the facet has none of its own. */
+  /**
+   * The instance's timers' alarm; the facet has none of its own. On a
+   * deployment that runs no objects (DX_PLUGIN_OBJECTS=off) no class loads
+   * and no timer fires, but the alarm is set again, as for an install that
+   * does not run (`timers.parkedCheckMinutes`): the platform consumed the
+   * one that ran, and an instance driven only by its timers has no other
+   * entry to wake it once objects run again.
+   */
   override async alarm() {
+    const { deploymentRunsObjects } = await import("./capability.js");
+    if (!deploymentRunsObjects(this.env)) {
+      await (await this.#loadTimers()).waitWhileOff();
+      return;
+    }
     await (await this.#loadTimers()).alarm();
   }
 
+  /**
+   * After every entry (a call, a socket opened, a socket event): the
+   * timers' alarm comes back if a crash lost it. A failure here never
+   * changes the entry's answer; the next entry tries again.
+   */
+  async #rearm() {
+    try {
+      await (await this.#loadTimers()).rearm();
+    } catch {}
+  }
+
   async call(entry: ObjectEntry): Promise<ObjectAnswer> {
-    return (await this.#load()).call(entry);
+    try {
+      return await (await this.#load()).call(entry);
+    } finally {
+      await this.#rearm();
+    }
+  }
+
+  /**
+   * A person's socket, from Core's socket route only (socket-routes.ts),
+   * which names the entry in a header it sets after dropping every header
+   * the client sent. The host accepts the socket itself, so it hibernates;
+   * a facet has no address of its own.
+   */
+  override async fetch(request: Request): Promise<Response> {
+    const { OBJECT_SOCKET_ENTRY_HEADER } = await import("./host.js");
+    const header = request.headers.get(OBJECT_SOCKET_ENTRY_HEADER);
+    if (header === null) return new Response(null, { status: 404 });
+    const { socketEntryFrom } = await import("./admission.js");
+    const entry = socketEntryFrom(header);
+    if (entry === undefined) return new Response(null, { status: 400 });
+    try {
+      return await (await this.#load()).socket(entry);
+    } finally {
+      await this.#rearm();
+    }
+  }
+
+  /** A frame on a socket this host holds (`socket` in host.ts). */
+  override async webSocketMessage(
+    socket: WebSocket,
+    message: string | ArrayBuffer,
+  ) {
+    await (await this.#load()).socketEvent(socket, {
+      type: "message",
+      data: message,
+    });
+    await this.#rearm();
+  }
+
+  override async webSocketClose(
+    socket: WebSocket,
+    code: number,
+    reason: string,
+    wasClean: boolean,
+  ) {
+    await (await this.#load()).socketEvent(socket, {
+      type: "close",
+      code,
+      reason,
+      wasClean,
+    });
+    await this.#rearm();
+  }
+
+  override async webSocketError(socket: WebSocket, error: unknown) {
+    await (await this.#load()).socketEvent(socket, {
+      type: "error",
+      message: error instanceof Error ? error.message : String(error),
+    });
   }
 
   /**
@@ -113,8 +200,8 @@ export class PluginObjectHost extends DurableObject<Bindings> {
     await (await this.#load()).close();
   }
 
-  async destroy() {
-    await (await this.#load()).destroy();
+  async destroy(createdAt: string) {
+    await (await this.#load()).destroy(createdAt);
     // Its storage, the timers' table included, is gone: start them afresh.
     this.#timers = undefined;
   }

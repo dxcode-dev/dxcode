@@ -11,7 +11,8 @@
     "./hook-names": "./src/hook-names.ts",
     "./hook-reviews": "./src/hook-reviews.ts",
     "./limits": "./src/limits.ts",
-    "./operation": "./src/operation.ts"
+    "./operation": "./src/operation.ts",
+    "./permission-reviews": "./src/permission-reviews.ts"
   },
   "files": [
     "src",

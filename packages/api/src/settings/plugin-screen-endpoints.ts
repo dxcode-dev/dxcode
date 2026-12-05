@@ -62,6 +62,34 @@ export const CallPluginScreenOperationEndpoint = defineEndpoint({
   })),
 });
 
+export const PluginThreadScreenCallParamsSchema = Schema.Struct({
+  threadId: Schema.String,
+  installId: Schema.String,
+  operation: Schema.String,
+});
+
+/**
+ * The Thread form, for a panel in a Thread (wiki/plugin-objects-design.md,
+ * "A plugin's screen"): the install must run in the Thread and the viewer
+ * must be able to open it; a View-only viewer reaches no method that
+ * writes. Example: `POST /v1/threads/thr_42/plugins/plg_7/calls/objects.call`
+ * with `{ "object": "Room", "name": "thr_42", "method": "join", "args": {} }`.
+ * Not mounted until a screen can open (step 8, build order item 4).
+ */
+export const CallPluginThreadScreenOperationEndpoint = defineEndpoint({
+  id: "pluginScreens.callInThread",
+  summary: "Call an operation of a plugin's screen in a Thread",
+  method: "POST",
+  path: "/v1/threads/:threadId/plugins/:installId/calls/:operation",
+  params: PluginThreadScreenCallParamsSchema,
+  body: PluginScreenCallRequestSchema,
+  success: PluginScreenCallResponseSchema,
+  refusals: [400, 403, 404, 409, 413, 410, 502].map((status) => ({
+    status,
+    schema: PluginScreenCallErrorResponseSchema,
+  })),
+});
+
 /** The URL a screen's SDK calls operations under, ending in `/`. */
 export const pluginScreenCallsPath = (installId: string) =>
   CallPluginScreenOperationEndpoint.path

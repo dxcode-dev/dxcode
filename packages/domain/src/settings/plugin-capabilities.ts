@@ -1,12 +1,13 @@
-import {
-  listInWords,
-  PLUGIN_EVENTS,
-  PLUGIN_OPERATIONS,
-  PLUGIN_PERMISSION_REVIEW,
-} from "@dxcode/plugin-api";
-// The review lines alone: the hook table would bring its payload schemas
-// and the limits their descriptions state into the web app's first load.
+import { PLUGIN_EVENTS } from "@dxcode/plugin-api";
+// The review lines alone: the hook and operation tables would bring their
+// payload and input schemas, and the limits their descriptions state, to
+// every screen that shows a review.
 import { PLUGIN_HOOK_REVIEWS } from "@dxcode/plugin-api/hook-reviews";
+import {
+  CONVERSATIONS_RECEIVE_REVIEW,
+  listInWords,
+  PLUGIN_PERMISSION_REVIEW,
+} from "@dxcode/plugin-api/permission-reviews";
 import type {
   PluginBundleCode,
   PluginCodeEvent,
@@ -271,7 +272,7 @@ const channelText = (channel: PluginChannel) =>
 
 /** A kind that brings messages in, as the install review says it. */
 const receiveText = (kind: string) =>
-  `${PLUGIN_OPERATIONS["conversations.receive"].review(NO_MANIFEST)} (${kind})`;
+  `${CONVERSATIONS_RECEIVE_REVIEW(NO_MANIFEST)} (${kind})`;
 
 /** A kind that takes the agent's replies, as the install review says it. */
 const replyText = (kind: string) =>

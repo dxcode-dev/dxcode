@@ -6,5 +6,6 @@
   "workersAi": true,
   "integrations": [],
   "plugins": ["search"],
-  "pluginGuards": "{\"timers.perInstall\":256}"
+  "pluginGuards": "{\"timers.perInstall\":256}",
+  "pluginObjects": true
 }

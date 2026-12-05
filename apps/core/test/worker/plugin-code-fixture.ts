@@ -41,6 +41,11 @@ type FixturePlugin = {
   readonly code: string;
   /** What people read as the plugin's name; its name when absent. */
   readonly displayName?: string;
+  /** More files in the ZIP, such as a screen's module. */
+  readonly files?: ReadonlyArray<{
+    readonly name: string;
+    readonly content: string;
+  }>;
 };
 
 const bundleOf = async (plugin: FixturePlugin, version: string) => {
@@ -70,6 +75,7 @@ const bundleOf = async (plugin: FixturePlugin, version: string) => {
           }),
         },
         { name: "dev.dxcode/index.js", content: plugin.code },
+        ...(plugin.files ?? []),
       ]),
       { maxArchiveBytes: 16 * 1024 * 1024, maxEntries: 1_000 },
     ).pipe(

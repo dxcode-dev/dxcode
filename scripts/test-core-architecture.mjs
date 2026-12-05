@@ -1058,6 +1058,39 @@ export const authorize = (canMutate: boolean, userId: string) => ({ canMutate, m
     remove(file);
   }
   remove("settings/plugins/bundles/access.ts");
+  // A CallerAdmission or AdmittedCaller is proof a person passed a plugin
+  // object's declared access, which only plugins/objects/admission.ts
+  // builds: the socket route or a screen's call forging one fails.
+  write(
+    "plugins/objects/admission.ts",
+    `export const admitCaller = (userId) => ({ ok: true, admission: { userId } as CallerAdmission });
+export const callerFor = (admission) => ({ ref: admission.userId, name: "" }) as AdmittedCaller;`,
+  );
+  assert.equal(
+    check("--update").status,
+    0,
+    "plugins/objects/admission.ts may build a CallerAdmission",
+  );
+  for (const [forged, type] of [
+    [
+      "export const a = (userId) => ({ userId }) as CallerAdmission;",
+      "CallerAdmission",
+    ],
+    [
+      "export const b = (t) => { const c: AdmittedCaller = JSON.parse(t); return c; };",
+      "AdmittedCaller",
+    ],
+  ]) {
+    write("plugins/objects/socket-routes.ts", forged);
+    const refused = check("--update");
+    assert.equal(refused.status, 1, `A forged ${type} fails: ${forged}`);
+    assert.match(
+      refused.output,
+      new RegExp(`apps/core/src/plugins/objects/socket-routes\\.ts:1: ${type}`),
+    );
+    remove("plugins/objects/socket-routes.ts");
+  }
+  remove("plugins/objects/admission.ts");
   remove("threads/source-thread.ts");
   remove("projects/grant-check.ts");
   remove("source-control/grants.ts");

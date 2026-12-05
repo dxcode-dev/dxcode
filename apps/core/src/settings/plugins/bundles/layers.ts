@@ -63,11 +63,13 @@ export const pluginBundleLayers = (
      */
     readonly installsChanged: (target: PluginTarget) => Promise<void>;
     /**
-     * Whether this deployment runs plugin objects yet
-     * (plugins/objects/capability.ts): until then an install or update that
-     * declares one is refused.
+     * Whether this deployment runs plugin objects
+     * (plugins/objects/capability.ts): where it does not, an install or
+     * update that declares one is refused.
      */
     readonly objects: boolean;
+    /** The operator turned objects off (`DX_PLUGIN_OBJECTS=off`); the refusal says so. */
+    readonly objectsSwitchedOff?: boolean;
     /**
      * The deployment's guard setting (`DX_PLUGIN_GUARDS`), which the bundle
      * reader's web/ and views guards read. Required, so no install path
@@ -132,7 +134,10 @@ export const pluginBundleLayers = (
         PluginPackageStore.r2(storage),
         PluginInstallsChanged.from(options.installsChanged),
         // A value, not a service built from env: what this deployment turns on.
-        Layer.succeed(PluginFeatures, { objects: options.objects }),
+        Layer.succeed(PluginFeatures, {
+          objects: options.objects,
+          objectsSwitchedOff: options.objectsSwitchedOff === true,
+        }),
         // Its purge marks a removed install at once, outside held writes.
         PluginWebStore.r2(binding, storage),
         writeBatch,
