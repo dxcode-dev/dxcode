@@ -323,7 +323,7 @@ const GUARDS = {
   "web.files": {
     default: 5_000,
     protects:
-      "Core's subrequests in one install request: one file-storage write for each web/ file.",
+      "Core's subrequests in one install request: one file-storage write for each web/ file. Raising it lengthens the install or update request: on a branch preview an update writing 2,500 files ran 549 seconds, and a client that gives up first stops it (a retry writes only the files still missing).",
   },
   "web.minWidthMax": {
     default: 1_600,

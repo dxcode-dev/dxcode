@@ -524,6 +524,14 @@ export const pruneReplacedVersion = async (
   }
 };
 
+/**
+ * How long the sweep leaves a dead update's files after its lease ran out:
+ * an update whose client gave up (and whose Worker stopped with it) never
+ * gives its lease back, and a retry within the hour writes only the files
+ * it did not (`put` skips what is stored). After that they are garbage.
+ */
+const DEAD_UPDATE_HOLD_MS = 60 * 60_000;
+
 /** Every key under a prefix, page by page. */
 const listKeys = async (bucket: R2Bucket, prefix: string) => {
   const keys: Array<string> = [];
@@ -565,10 +573,20 @@ export const sweepInstallWebFiles = async (
             WHERE plugin.removed_at IS NULL AND plugin.kind = 'bundle'
               AND EXISTS (SELECT 1 FROM trusted_plugin_web_file file
                            WHERE file.plugin_id = plugin.id)
+              -- An update's lease, past or not, less than an hour old: its
+              -- Worker died (a live one gives it back), and its files are
+              -- a retry's head start.
+              AND NOT (substr(COALESCE(plugin.web_lease_token, ''), 1, 7) = 'update_'
+                       AND COALESCE(plugin.web_lease_until, '') > ?2)
             ORDER BY plugin.web_swept_at IS NOT NULL, plugin.web_swept_at
             LIMIT ?1`,
         )
-        .bind(Math.max(1, Math.floor(options.limit)))
+        .bind(
+          Math.max(1, Math.floor(options.limit)),
+          new Date(
+            (options.now ?? Date.now()) - DEAD_UPDATE_HOLD_MS,
+          ).toISOString(),
+        )
         .all<{ id: string; failed: string | null }>()
     ).results;
   } catch (error) {
@@ -662,10 +680,12 @@ export class PluginWebStore extends Context.Service<
   {
     /**
      * Puts each distinct file under the install, before a row names it.
-     * With `keep`, a version of the install, files it already lists are
-     * in R2 and are not written again. With `lease`, the update's token,
-     * it renews the lease every few minutes while it writes, and stops
-     * with `WEB_LEASE_LOST` when another took it meanwhile.
+     * Files already under the install (those `keep`, a version of the
+     * install, lists, and any an earlier try wrote) are not written again,
+     * so a retried update resumes where the last one stopped. With
+     * `lease`, the update's token, it renews the lease every few minutes
+     * while it writes, and stops with `WEB_LEASE_LOST` when another took it
+     * meanwhile.
      */
     readonly put: (
       installId: string,
@@ -785,15 +805,24 @@ export class PluginWebStore extends Context.Service<
                 )
               : Effect.tryPromise({
                   try: async () => {
-                    const stored = new Set(
-                      options?.keep === undefined
+                    // Files the kept version lists, and every file already
+                    // under the install: a retry after an update that
+                    // stopped partway (its client went, and its Worker with
+                    // it) writes only what is still missing. One listing
+                    // call per thousand objects.
+                    const prefix = pluginWebPrefix(installId);
+                    const stored = new Set([
+                      ...(options?.keep === undefined
                         ? []
                         : await versionWebIntegrities(
                             db,
                             installId,
                             options.keep,
-                          ),
-                    );
+                          )),
+                      ...(await listKeys(bucket, prefix)).map((key) =>
+                        key.slice(prefix.length),
+                      ),
+                    ]);
                     const distinct = [
                       ...new Map(
                         files.map((file) => [file.integrity, file]),

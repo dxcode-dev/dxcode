@@ -713,6 +713,121 @@ describe("an update that writes for longer than its lease", {
   });
 });
 
+describe("an update retried after it stopped partway", {
+  timeout: 60_000,
+}, () => {
+  it("writes only the files still missing, then switches", async () => {
+    const { sqlite, r2, plugins } = setup();
+    const { id } = await plugins.install(
+      ACME,
+      await screenPackage([oncall]),
+      "usr_ada",
+    );
+    const before = activeVersion(sqlite, id);
+    const bytes = await screenPackage(
+      [
+        oncall,
+        ...Array.from({ length: 40 }, (_, index) => file(`r${index}.css`)),
+      ],
+      { version: "1.6.0" },
+    );
+    // The first try stops after 24 writes, as one whose client went (and
+    // whose Worker stopped with it) would; nothing switched.
+    r2.failPutsAfter(24);
+    await expect(
+      plugins.update(ACME, id, bytes, "usr_ada"),
+    ).rejects.toMatchObject({ _tag: "PluginBundleRejected" });
+    r2.failPutsAfter(undefined);
+    expect(activeVersion(sqlite, id)).toBe(before);
+    const stored = r2.keys(pluginWebPrefix(id)).length;
+    expect(stored).toBe(1 + 24);
+    // The retry writes the 16 files the first try did not, and switches.
+    const putsBefore = r2.calls.put;
+    await plugins.update(ACME, id, bytes, "usr_ada");
+    expect(r2.calls.put - putsBefore).toBe(40 - 24);
+    expect(activeVersion(sqlite, id)).toMatch(/^1\.6\.0\+/);
+    expect(r2.keys(pluginWebPrefix(id))).toEqual(activeKeys(sqlite, id));
+    expect(activeKeys(sqlite, id)).toHaveLength(41);
+  });
+
+  describe("when its Worker died and the hourly sweep ran", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+    const MINUTE = 60_000;
+
+    /**
+     * An update that wrote 24 of its 40 new files and died: its Worker
+     * never gave the lease back, so its `update_` token stays, with the 10
+     * minutes it last had.
+     */
+    const diedPartway = async () => {
+      const { sqlite, db, r2, plugins } = setup();
+      const { id } = await plugins.install(
+        ACME,
+        await screenPackage([oncall]),
+        "usr_ada",
+      );
+      const bytes = await screenPackage(
+        [
+          oncall,
+          ...Array.from({ length: 40 }, (_, index) => file(`r${index}.css`)),
+        ],
+        { version: "1.6.0" },
+      );
+      vi.useFakeTimers({ toFake: ["Date"] });
+      r2.failPutsAfter(24);
+      await expect(
+        plugins.update(ACME, id, bytes, "usr_ada"),
+      ).rejects.toMatchObject({ _tag: "PluginBundleRejected" });
+      r2.failPutsAfter(undefined);
+      const died = Date.now();
+      sqlite
+        .prepare(
+          "UPDATE trusted_plugin SET web_lease_token = 'update_dead', web_lease_until = ? WHERE id = ?",
+        )
+        .run(new Date(died + 10 * MINUTE).toISOString(), id);
+      expect(r2.keys(pluginWebPrefix(id))).toHaveLength(1 + 24);
+      return { sqlite, db, r2, plugins, id, bytes, died };
+    };
+
+    it("leaves a dead update's files for an hour after its lease, so a retry 11 minutes on writes only the rest", async () => {
+      const { sqlite, db, r2, plugins, id, bytes, died } = await diedPartway();
+      vi.setSystemTime(died + 11 * MINUTE);
+      expect(
+        await sweepInstallWebFiles(db, r2.bucket, {
+          limit: 10,
+          now: Date.now(),
+        }),
+      ).toBe(0);
+      expect(r2.keys(pluginWebPrefix(id))).toHaveLength(1 + 24);
+      const putsBefore = r2.calls.put;
+      await plugins.update(ACME, id, bytes, "usr_ada");
+      expect(r2.calls.put - putsBefore).toBe(40 - 24);
+      expect(activeVersion(sqlite, id)).toMatch(/^1\.6\.0\+/);
+      expect(r2.keys(pluginWebPrefix(id))).toEqual(activeKeys(sqlite, id));
+    });
+
+    it("sweeps a dead update's files an hour after its lease ran out, and the retry then writes them all", async () => {
+      const { sqlite, db, r2, plugins, id, bytes, died } = await diedPartway();
+      // 61 minutes after the lease ran out (10 minutes after it died).
+      vi.setSystemTime(died + 10 * MINUTE + 61 * MINUTE);
+      expect(
+        await sweepInstallWebFiles(db, r2.bucket, {
+          limit: 10,
+          now: Date.now(),
+        }),
+      ).toBe(24);
+      expect(r2.keys(pluginWebPrefix(id))).toEqual(activeKeys(sqlite, id));
+      const putsBefore = r2.calls.put;
+      await plugins.update(ACME, id, bytes, "usr_ada");
+      expect(r2.calls.put - putsBefore).toBe(40);
+      expect(activeVersion(sqlite, id)).toMatch(/^1\.6\.0\+/);
+      expect(r2.keys(pluginWebPrefix(id))).toEqual(activeKeys(sqlite, id));
+    });
+  });
+});
+
 describe("an earlier version again", { timeout: 60_000 }, () => {
   it("refuses a re-upload of a version the install had, and keeps the active version's files", async () => {
     const { sqlite, db, r2, plugins } = setup();
