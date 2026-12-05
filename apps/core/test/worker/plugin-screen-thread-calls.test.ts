@@ -1,5 +1,6 @@
 import { env } from "cloudflare:test";
 import { Principal, type UserId } from "@dx/domain";
+import { SCREEN_CALL_HEADER } from "@dxcode/plugin/web/protocol";
 import { Schema } from "effect";
 import { Hono } from "hono";
 import { describe, expect, it } from "vitest";
@@ -44,9 +45,14 @@ const notes = {
   files: [{ name: "web/panel.js", content: "export default {};\n" }],
 };
 
+/** The deployment's own origin, which a screen's call comes from. */
+const ORIGIN = "https://dx.test";
+
 const bindings = {
   ...codeBindings,
   PLUGIN_OBJECT_HOST: env.PLUGIN_OBJECT_HOST,
+  DX_AUTH_URL: ORIGIN,
+  DX_AUTH_TRUSTED_ORIGINS: ORIGIN,
 } as Bindings;
 
 /** The two forms of the call route, mounted as step 8 mounts them, for one person. */
@@ -61,6 +67,12 @@ const appFor = (userId: UserId) => {
         credentialScopes: ["personal", "workspace"],
       }),
     );
+    // A screen's call comes from the signed-in browser (screenCallChecks).
+    context.set("browserSession", {
+      sessionId: "ses_screen",
+      userId,
+      expiresAt: 0,
+    } as never);
     await next();
   });
   app.route("/v1/plugins", pluginScreenCallRoutes);
@@ -70,10 +82,16 @@ const appFor = (userId: UserId) => {
 
 const call = async (userId: UserId, path: string, body: unknown) => {
   const response = await appFor(userId).request(
-    path,
+    `${ORIGIN}${path}`,
     {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      // What a screen's SDK sends from its frame on dx's origin.
+      headers: {
+        "content-type": "application/json",
+        origin: ORIGIN,
+        "sec-fetch-site": "same-origin",
+        [SCREEN_CALL_HEADER]: "1",
+      },
       body: JSON.stringify(body),
     },
     bindings,

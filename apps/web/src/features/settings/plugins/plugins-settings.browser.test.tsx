@@ -1,4 +1,5 @@
 import type { FirstPartyPluginData } from "@dx/api";
+import { screenTrustSentence } from "@dx/domain";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
@@ -203,6 +204,88 @@ describe("Plugins settings", () => {
       expect(buttons(document, "Install")).toHaveLength(1);
     } finally {
       await page.unmount();
+    }
+  });
+
+  it("says on the review of a plugin with a screen that its screens run in the browser as the person", async () => {
+    const queryClient = seeded({});
+    queryClient.setQueryData(["plugin-share-preview", target, "s".repeat(43)], {
+      manifest: {
+        ...manifest,
+        code: {
+          ...code,
+          screens: [
+            {
+              id: "oncall",
+              title: "On-call schedule",
+              module: "web/oncall.js",
+              show: ["page"],
+              mode: "frame",
+              places: ["tab"],
+              connect: [],
+              allow: [],
+            },
+          ],
+        },
+      },
+      source: {
+        type: "share",
+        linkId: "psl_00000000-0000-4000-8000-000000000002",
+        label: "Shared by Ana",
+      },
+      integrity: "d".repeat(64),
+      conflicts: [],
+    });
+    const page = await render(
+      `/settings/plugins?share=${"s".repeat(43)}`,
+      queryClient,
+    );
+    try {
+      const note = document.querySelector(
+        ".plugin-bundle-dialog [data-review-note='screens']",
+      );
+      expect(
+        document.querySelector(".plugin-bundle-dialog")?.textContent,
+      ).toContain(
+        "Shows its On-call schedule screen, which runs its own code in your browser",
+      );
+      // In the list of what it can do, whatever the scope.
+      expect(
+        document.querySelector(".plugin-bundle-dialog")?.textContent,
+      ).toContain(
+        "Its screens run in the browser as whoever opens them, and can reach anything that person can in dx",
+      );
+      // A personal install's screens run as its person.
+      expect(note?.textContent).toBe(screenTrustSentence("personal"));
+      expect(screenTrustSentence("workspace")).toBe(
+        "Its screens run in your members' browsers as them, and can reach anything they can in dx, including their personal Threads and other workspaces.",
+      );
+    } finally {
+      await page.unmount();
+    }
+    // A plugin with no screen carries no such note.
+    const plain = seeded({});
+    plain.setQueryData(["plugin-share-preview", target, "t".repeat(43)], {
+      manifest,
+      source: {
+        type: "share",
+        linkId: "psl_00000000-0000-4000-8000-000000000001",
+        label: "Shared by Ana",
+      },
+      integrity: "c".repeat(64),
+      conflicts: [],
+    });
+    const other = await render(
+      `/settings/plugins?share=${"t".repeat(43)}`,
+      plain,
+    );
+    try {
+      expect(
+        document.querySelector(".plugin-bundle-dialog")?.textContent,
+      ).toContain("Review Notes");
+      expect(document.querySelector("[data-review-note='screens']")).toBeNull();
+    } finally {
+      await other.unmount();
     }
   });
 

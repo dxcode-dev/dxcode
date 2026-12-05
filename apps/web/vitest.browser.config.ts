@@ -134,6 +134,19 @@ export const browserProject = ({
         api: { host: "127.0.0.1", port },
         provider: chromium,
         instances: [{ browser: "chromium" }],
+        // A page sends its latest console lines, so a test file stuck past
+        // every timeout still shows where it stopped (StuckTestRecorder in
+        // the root vitest.config.mts reads them from the global object).
+        commands: {
+          dxConsoleTail: (context, lines: string[]) => {
+            if (context.testPath === undefined) return;
+            const holder = globalThis as {
+              __dxConsoleTails?: Map<string, string[]>;
+            };
+            holder.__dxConsoleTails ??= new Map();
+            holder.__dxConsoleTails.set(context.testPath, lines);
+          },
+        },
       },
     },
   });

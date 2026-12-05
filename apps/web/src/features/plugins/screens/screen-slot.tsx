@@ -33,9 +33,15 @@ export function ScreenSlot({ screen }: { readonly screen: string }) {
           title={
             gone.reason === "off"
               ? `${gone.title} was turned off`
-              : `${gone.title} was removed`
+              : gone.reason === "removed"
+                ? `${gone.title} was removed`
+                : `${gone.title} is no longer available`
           }
-          description="Its screens show again when an admin turns it back on."
+          description={
+            gone.reason === "unavailable"
+              ? "It may have been turned off or removed."
+              : "Its screens show again when an admin turns it back on."
+          }
         />
       </div>
     );

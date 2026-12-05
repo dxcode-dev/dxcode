@@ -7,7 +7,8 @@ import {
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { insertPluginAudit } from "../../src/plugins/audit/audit.js";
-import { admitRates } from "../../src/plugins/rates/admission.js";
+import { guard } from "../../src/plugins/guards.js";
+import { admitRates, countedRates } from "../../src/plugins/rates/admission.js";
 
 /**
  * The longest id a plugin call runs under is counted and audited like any
@@ -25,11 +26,15 @@ describe("a plugin call id of the longest length", () => {
   });
 
   it("is counted against every rate and audited", async () => {
-    const rates = Object.values(PLUGIN_OPERATIONS).flatMap((operation) =>
-      (
-        (operation as { readonly rates?: ReadonlyArray<PluginOperationRate> })
-          .rates ?? []
-      ).filter((rate) => rate.by !== "call"),
+    // Each with its number, as the dispatcher counts it (a guard's default).
+    const rates = countedRates(
+      Object.values(PLUGIN_OPERATIONS).flatMap((operation) =>
+        (
+          (operation as { readonly rates?: ReadonlyArray<PluginOperationRate> })
+            .rates ?? []
+        ).filter((rate) => rate.by !== "call"),
+      ),
+      (name) => guard({}, name),
     );
     expect(rates.length).toBeGreaterThan(0);
     const admission = await admitRates(env.DB, rates, {

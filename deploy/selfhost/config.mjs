@@ -167,6 +167,8 @@ export const PLUGIN_GUARD_KEYS = Object.freeze([
   "web.connectHosts",
   "web.readySeconds",
   "web.draftBytes",
+  "web.callsPerMinute",
+  "web.watchesPerScreen",
   "files.fileBytes",
   "files.installBytes",
   "files.perInstall",

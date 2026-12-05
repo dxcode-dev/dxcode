@@ -1,4 +1,12 @@
-import type { PluginOperationRate } from "@dxcode/plugin-api";
+import type {
+  PluginCountedRate,
+  PluginLimit,
+  PluginOperationRate as TableRate,
+} from "@dxcode/plugin-api";
+import type { PluginGuardName } from "@dxcode/plugin-api/limits";
+
+/** A rate as the dispatcher admits it: a guard's number already read. */
+type PluginOperationRate = PluginCountedRate;
 
 /**
  * Plugin operations' rates, counted for Core's dispatcher (plugin API step
@@ -11,12 +19,29 @@ import type { PluginOperationRate } from "@dxcode/plugin-api";
  * code in memory, before any wait (`admitInCall`).
  */
 
+/**
+ * An operation's rates with their numbers: a rate that reads a guard is
+ * counted against the deployment's number (`guard(name)`), which the
+ * operator may raise in DX_PLUGIN_GUARDS. Example: `exports.call`'s
+ * `screen-calls` counts against `web.callsPerMinute`, 120 by default.
+ */
+export const countedRates = (
+  rates: ReadonlyArray<TableRate>,
+  /** The deployment's guard: `(name) => guard(bindings, name)`. */
+  guardOf: (name: PluginGuardName) => PluginLimit,
+): ReadonlyArray<PluginCountedRate> =>
+  rates.map((rate) =>
+    rate.guard === undefined ? rate : { ...rate, max: guardOf(rate.guard) },
+  );
+
 /** The longest window any rate counts over, and then some: the cron's cut. */
 const KEPT_MS = 2 * 3_600_000;
 
 /** What the call is counted against, as the dispatcher knows it. */
 export interface RateCall {
   readonly pluginId: string;
+  /** The person the call acts for, for a rate `by: "person"`. */
+  readonly personId?: string;
   /** The Thread the call runs in, for a rate per Thread with no field. */
   readonly callingThreadId?: string;
   readonly input: Readonly<Record<string, unknown>>;
@@ -71,6 +96,7 @@ export const isInCall = (rate: PluginOperationRate) => rate.by === "call";
 export const rateSubject = (rate: PluginOperationRate, call: RateCall) => {
   if (rate.by === "install" || rate.by === "call") return "";
   if (rate.by === "callingThread") return call.callingThreadId ?? "";
+  if (rate.by === "person") return call.personId ?? "";
   const value = call.input[rate.by.field];
   if (typeof value === "string" && value !== "") return value.slice(0, 256);
   return rate.by.orCallingThread === true ? (call.callingThreadId ?? "") : "";

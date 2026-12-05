@@ -153,14 +153,23 @@ describe("the screen document and file routes before the screen host", () => {
       .route("/v1/plugins", pluginWebRoutes);
     for (const url of urls)
       expect(
-        (await mounted.request(`${origin}${url}`, {}, bindings)).status,
+        (
+          await mounted.request(
+            `${origin}${url}`,
+            // A frame loads the document; the routes refuse anything else.
+            { headers: { "sec-fetch-dest": "iframe" } },
+            bindings,
+          )
+        ).status,
         url,
       ).toBe(200);
 
     // Core's app, signed in as the same person: no route matches, so the
     // app's own 404 answers, not a route's refusal.
     for (const url of urls) {
-      const response = await call(url);
+      const response = await call(url, {
+        headers: { "sec-fetch-dest": "iframe" },
+      });
       expect(response.status, url).toBe(404);
       expect(await response.json(), url).toMatchObject({
         status: "error",

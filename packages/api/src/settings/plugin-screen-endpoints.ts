@@ -56,7 +56,7 @@ export const CallPluginScreenOperationEndpoint = defineEndpoint({
   params: PluginScreenCallParamsSchema,
   body: PluginScreenCallRequestSchema,
   success: PluginScreenCallResponseSchema,
-  refusals: [400, 403, 404, 413, 410, 502].map((status) => ({
+  refusals: [400, 403, 404, 413, 410, 429, 502].map((status) => ({
     status,
     schema: PluginScreenCallErrorResponseSchema,
   })),
@@ -84,7 +84,7 @@ export const CallPluginThreadScreenOperationEndpoint = defineEndpoint({
   params: PluginThreadScreenCallParamsSchema,
   body: PluginScreenCallRequestSchema,
   success: PluginScreenCallResponseSchema,
-  refusals: [400, 403, 404, 409, 413, 410, 502].map((status) => ({
+  refusals: [400, 403, 404, 409, 413, 410, 429, 502].map((status) => ({
     status,
     schema: PluginScreenCallErrorResponseSchema,
   })),

@@ -18,6 +18,7 @@ import {
   type PluginOperationAudit,
   type PluginOperationInput,
   type PluginOperationName,
+  type PluginCountedRate,
   type PluginOperationRate,
   type PluginRefusal,
   type PluginRuntime,
@@ -28,6 +29,7 @@ import type { ReceiveInput } from "../../conversations/receive.js";
 import type { Bindings } from "../../http/types.js";
 import type { LinkedAccounts } from "../../notifications/notifications.js";
 import { redactTriggerCapabilities } from "../../settings/triggers/direct.js";
+import { guard } from "../guards.js";
 import type { ThreadsLayer } from "../../threads/threads.js";
 import {
   insertPluginAudit,
@@ -40,6 +42,7 @@ import {
   admitInCall,
   admitRates,
   type CallCounts,
+  countedRates,
   releaseInCall,
   releaseRates,
 } from "../rates/rates.js";
@@ -1159,25 +1162,36 @@ export const dispatchPluginOperation = async (
   // counts are taken before any wait, so operations a plugin starts
   // together share them in order. A call refused, failed, or whose answer
   // used none of a rate (`keep`) gives its count back. A rate whose `when`
-  // this input does not match passes the call by.
-  const rates = (
-    ((operation as { readonly rates?: ReadonlyArray<PluginOperationRate> })
-      .rates ?? []) as ReadonlyArray<PluginOperationRate>
-  ).filter((rate) => rate.when?.(record(fields)) ?? true);
+  // this input does not match, or whose `runtimes` leave out the call's,
+  // passes the call by.
+  // A rate that reads a guard is admitted against the deployment's number
+  // (`guard(name)`), which the operator may raise in DX_PLUGIN_GUARDS.
+  const rates = countedRates(
+    (
+      ((operation as { readonly rates?: ReadonlyArray<PluginOperationRate> })
+        .rates ?? []) as ReadonlyArray<PluginOperationRate>
+    ).filter(
+      (rate) =>
+        (rate.runtimes?.includes(call.runtime) ?? true) &&
+        (rate.when?.(record(fields)) ?? true),
+    ),
+    (name) => guard(call.bindings, name),
+  );
   const byBinding = rates.filter((rate) => rate.admittedBy === "binding");
   const upfront = rates.filter((rate) => rate.admittedBy !== "binding");
   const counts = callCountsOf(call);
   const rateCall = {
     pluginId: call.install.pluginId,
+    personId: call.actor.actorUserId ?? call.actor.ownerUserId,
     ...(call.actor.threadId === undefined
       ? {}
       : { callingThreadId: call.actor.threadId }),
     input: record(fields),
   };
-  const inCall: Array<PluginOperationRate> = [];
+  const inCall: Array<PluginCountedRate> = [];
   const windows: Array<AdmittedRate> = [];
   let bindingAdmitted = false;
-  const release = async (keep: (rate: PluginOperationRate) => boolean) => {
+  const release = async (keep: (rate: PluginCountedRate) => boolean) => {
     releaseInCall(
       counts,
       inCall.filter((rate) => !keep(rate)),
@@ -1188,7 +1202,7 @@ export const dispatchPluginOperation = async (
     ).catch(() => undefined);
   };
   /** Admits `admitting`; the limit's refusal when one is full. */
-  const admitSync = (admitting: ReadonlyArray<PluginOperationRate>) => {
+  const admitSync = (admitting: ReadonlyArray<PluginCountedRate>) => {
     const own = admitInCall(counts, admitting);
     if ("refused" in own)
       return limitRefusal(
@@ -1199,9 +1213,7 @@ export const dispatchPluginOperation = async (
     inCall.push(...own.admitted);
     return undefined;
   };
-  const admitWindows = async (
-    admitting: ReadonlyArray<PluginOperationRate>,
-  ) => {
+  const admitWindows = async (admitting: ReadonlyArray<PluginCountedRate>) => {
     const admission = await admitRates(call.db, admitting, rateCall);
     if ("refused" in admission)
       return admission.refused.refusal(
@@ -1252,7 +1264,8 @@ export const dispatchPluginOperation = async (
     await row.succeeded();
     return { value };
   } catch (error) {
-    await release(() => false);
+    // A rate marked `spentOnFailure` keeps the failed call's count.
+    await release((rate) => rate.spentOnFailure === true);
     const code = refusalOf(error);
     const message = error instanceof Error ? error.message : String(error);
     if (

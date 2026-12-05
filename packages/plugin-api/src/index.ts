@@ -58,6 +58,7 @@ export {
   type PluginOperationArgument,
   type PluginOperationAudit,
   type PluginOperationForm,
+  type PluginCountedRate,
   type PluginOperationRate,
   type PluginOperationSpec,
   type PluginRefusal,

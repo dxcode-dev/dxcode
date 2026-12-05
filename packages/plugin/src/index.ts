@@ -564,6 +564,16 @@ export interface PluginCaller {
    * for, `userId` names the Thread's owner, who did not ask.
    */
   readonly role: "owner" | "admin" | "member";
+  /**
+   * The person's display name and handle (their dx username, without `@`),
+   * from their own account, for a call that person asked for themselves
+   * (when `role` is read from them); absent otherwise, or when the account
+   * has none. Show these to say who pressed a button: a name a screen
+   * sends in its input is whatever the browser chose. Example: Log Watch
+   * records "acknowledged by @ada" from `handle`.
+   */
+  readonly name?: string;
+  readonly handle?: string;
 }
 
 export interface PluginLog {

@@ -74,6 +74,7 @@ const rooms = {
           { name: "timers", writes: false },
           { name: "cancel", writes: true },
           { name: "fail", writes: true },
+          { name: "handed", writes: false },
         ],
       },
     ],
@@ -84,6 +85,7 @@ export class Room extends PluginObject {
     super(ctx, env);
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS fired (timer TEXT, data TEXT, attempt INTEGER)");
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS flag (name TEXT PRIMARY KEY)");
+    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS handed (what TEXT)");
   }
   async schedule({ timer, inMs, data }) {
     return await this.dx.timers.set({ timer, at: Date.now() + inMs, data });
@@ -98,7 +100,13 @@ export class Room extends PluginObject {
   async fired() {
     return this.ctx.storage.sql.exec("SELECT timer, data, attempt FROM fired ORDER BY rowid").toArray();
   }
-  async onTimer({ timer, data, attempt }) {
+  handed() {
+    return this.ctx.storage.sql.exec("SELECT what FROM handed").toArray().map((row) => JSON.parse(row.what));
+  }
+  async onTimer(fired, ...more) {
+    const { timer, data, attempt } = fired;
+    // What dx hands onTimer: the timer, and nothing naming a person.
+    this.ctx.storage.sql.exec("INSERT INTO handed VALUES (?)", JSON.stringify({ more: more.length, keys: Object.keys(fired).sort() }));
     if (this.ctx.storage.sql.exec("SELECT count(*) AS n FROM flag").one().n > 0)
       throw new Error("The pager is down.");
     if (timer === "alarm") await this.ctx.storage.setAlarm(Date.now() + 60000);
@@ -1054,6 +1062,27 @@ describe("an object instance's own timers", () => {
     );
     expect(told?.code).toBe("not_found");
     expect(told?.message).toContain("was deleted while this timer was set");
+  });
+
+  it("names nobody: onTimer gets the timer alone, with no caller, name, or handle", async () => {
+    // A timer runs as the instance, for no person: nothing a person's call
+    // carries (ctx.caller's name and handle, an object's caller) reaches it
+    // (worker-host/caller-identity.test.ts holds the function side).
+    const { pluginId, record } = await fresh("rooms-nameless");
+    await runPlan(record, [
+      room("standup", "schedule", { timer: "close", inMs: 0, data: null }),
+    ]);
+    const handed = async () =>
+      ((await runPlan(record, [room("standup", "handed")]))[0] ??
+        []) as Array<unknown>;
+    await alarmUntil(
+      pluginId,
+      "standup",
+      async () => (await handed()).length > 0,
+    );
+    expect(await handed()).toEqual([
+      { more: 0, keys: ["attempt", "data", "dueAt", "late", "timer"] },
+    ]);
   });
 
   it("names the instance's timer in the row of a timer dx gave up on", async () => {

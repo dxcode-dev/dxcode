@@ -42,16 +42,22 @@ export interface ScreenDescriptor {
    * Core reads them: a screen that has not said it is drawn within
    * `readySeconds` failed to start (`web.readySeconds`), and dx keeps at
    * most `draftBytes` of its draft (`web.draftBytes`). The shell writes no
-   * number of its own.
+   * number of its own. A screen keeps at most `watchesPerScreen` view
+   * watches at once (`web.watchesPerScreen`).
    */
   readonly readySeconds: number;
   readonly draftBytes: number;
+  readonly watchesPerScreen: number;
 }
 
 export type ScreenStatus = "loading" | "ready" | "failed";
 
-/** Why a screen's tab shows no screen any more. */
-export type ScreenGone = "off" | "removed";
+/**
+ * Why a screen's tab shows no screen any more. The Apps list no longer
+ * holding the install says only that it is `unavailable`: turned off,
+ * removed, or no longer running for the person.
+ */
+export type ScreenGone = "off" | "removed" | "unavailable";
 
 export interface ScreenEntry {
   readonly descriptor: ScreenDescriptor;
@@ -81,6 +87,11 @@ export interface ScreenEntry {
   readonly updatedTo?: string;
   /** The pop-out window the screen draws into, while it is open. */
   readonly popout?: Window;
+  /**
+   * Its tab closed while it keeps its dock, and another screen holds the
+   * dock: it waits out of sight while the person is asked which to keep.
+   */
+  readonly askingDock?: true;
 }
 
 /** A view a screen's frame watches, forwarded from the shell's realtime connection. */
@@ -134,9 +145,21 @@ export const screenOf = (key: string) =>
 export const screenPlace = (entry: ScreenEntry): "tab" | "dock" | "hidden" =>
   entry.slot !== undefined
     ? "tab"
-    : entry.keepDock && entry.descriptor.places.includes("dock")
+    : entry.askingDock !== true &&
+        entry.keepDock &&
+        entry.descriptor.places.includes("dock")
       ? "dock"
       : "hidden";
+
+/**
+ * Whether `next` is another version of the install than `running`: a new
+ * tree, or a new version with the same files, whose exports or the data
+ * they answer may differ (Log Watch 1.7.1 changing only `publish`).
+ */
+export const isNewVersion = (
+  running: ScreenDescriptor,
+  next: ScreenDescriptor,
+) => running.tree !== next.tree || running.version !== next.version;
 
 /** The screen that holds the dock, other than `key`. */
 const dockedOtherThan = (key: string) =>
@@ -153,7 +176,7 @@ export const openScreen = (descriptor: ScreenDescriptor, path = "/") => {
   const live = screenOf(descriptor.key);
   if (live !== undefined) {
     set({ ...state, gone });
-    if (live.descriptor.tree !== descriptor.tree) updateScreen(descriptor);
+    if (isNewVersion(live.descriptor, descriptor)) updateScreen(descriptor);
     return;
   }
   set({
@@ -179,21 +202,57 @@ export const attachSlot = (key: string, slot: HTMLElement | undefined) => {
   const entry = screenOf(key);
   if (entry === undefined || entry.slot === slot) return;
   if (slot !== undefined) {
-    change(key, (current) => ({ ...current, slot }));
+    // Back in its tab: a question about the dock is moot.
+    change(key, (current) => {
+      const { askingDock: _asking, ...rest } = current;
+      return { ...rest, slot };
+    });
     return;
   }
-  // The tab closed: the screen keeps running docked if it asked, and no
-  // other screen holds the dock; otherwise it ends.
-  if (
-    entry.keepDock &&
-    entry.descriptor.places.includes("dock") &&
-    dockedOtherThan(key) === undefined
-  ) {
+  // The tab closed: the screen keeps running docked if it asked. When
+  // another screen holds the dock, the person is asked first which one
+  // stays; otherwise it ends.
+  if (entry.keepDock && entry.descriptor.places.includes("dock")) {
     const { slot: _slot, ...rest } = entry;
-    change(key, () => rest);
+    change(key, () =>
+      dockedOtherThan(key) === undefined ? rest : { ...rest, askingDock: true },
+    );
     return;
   }
   closeScreen(key);
+};
+
+/** The screen waiting to take the dock, and the one that holds it. */
+export const dockQuestion = (screens: ReadonlyArray<ScreenEntry>) => {
+  const asking = screens.find((entry) => entry.askingDock === true);
+  const holder =
+    asking === undefined
+      ? undefined
+      : screens.find(
+          (entry) =>
+            entry.descriptor.key !== asking.descriptor.key &&
+            screenPlace(entry) === "dock",
+        );
+  return asking === undefined ? undefined : { asking, holder };
+};
+
+/**
+ * The person answered: `true` docks the asking screen and ends the one that
+ * held the dock; `false` ends the asking screen.
+ */
+export const answerDockQuestion = (key: string, dock: boolean) => {
+  const entry = screenOf(key);
+  if (entry?.askingDock !== true) return;
+  if (!dock) {
+    closeScreen(key);
+    return;
+  }
+  const holder = dockedOtherThan(key);
+  if (holder !== undefined) closeScreen(holder.descriptor.key);
+  change(key, (current) => {
+    const { askingDock: _asking, ...rest } = current;
+    return rest;
+  });
 };
 
 /** Ends a screen: its frame goes, with its pop-out, watches, and link. */
@@ -214,6 +273,12 @@ export const closeScreen = (key: string, gone?: ScreenGone) => {
             [key]: { title: entry.descriptor.pluginTitle, reason: gone },
           },
   });
+};
+
+/** The person signed out: every screen ends, with its pop-out and draft. */
+export const closeAllScreens = () => {
+  for (const entry of state.screens) entry.popout?.close();
+  set({ screens: [], watches: [], links: {}, gone: {} });
 };
 
 /** The screen said it is drawn. */
@@ -260,7 +325,7 @@ export const reloadScreen = (key: string) => {
 export const updateScreen = (descriptor: ScreenDescriptor) => {
   const entry = screenOf(descriptor.key);
   if (entry === undefined) return;
-  if (entry.descriptor.tree === descriptor.tree) {
+  if (!isNewVersion(entry.descriptor, descriptor)) {
     // Back on the running tree: an update that waited is moot.
     change(descriptor.key, (current) => {
       const { waiting: _waiting, ...rest } = current;
@@ -296,11 +361,19 @@ export const dismissUpdated = (key: string) =>
     return rest;
   });
 
-/** A frame watches a view's state. */
+/**
+ * A frame watches a view's state. False when the screen already holds its
+ * most watches (`watchesPerScreen`, the guard `web.watchesPerScreen`).
+ */
 export const addScreenWatch = (watch: ScreenWatch) => {
   const entry = screenOf(watch.key);
-  if (entry === undefined || entry.generation !== watch.generation) return;
+  if (entry === undefined || entry.generation !== watch.generation) return true;
+  const held = state.watches.filter(
+    (each) => each.key === watch.key && each.generation === watch.generation,
+  ).length;
+  if (held >= entry.descriptor.watchesPerScreen) return false;
   set({ ...state, watches: [...state.watches, watch] });
+  return true;
 };
 
 export const removeScreenWatch = (key: string, id: number) =>

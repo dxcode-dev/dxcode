@@ -1,16 +1,16 @@
-import { useQuery } from "@tanstack/react-query";
+import { screenFrameAllow, screenFrameAllowAttribute } from "@dx/domain";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as React from "react";
 import { useEventSubscription } from "../../../shared/hooks/use-event-subscription.js";
 import { useMountEffect } from "../../../shared/hooks/use-mount-effect.js";
 import { ViewLiveContext } from "../../../shared/realtime/live.js";
+import { onSessionEnded } from "../../../shared/auth/session-ended.js";
 import { Button } from "../../../shared/ui/button.js";
+import { ConfirmDialog } from "../../../shared/ui/confirm-dialog.js";
 import { Notice } from "../../../shared/ui/notice.js";
 import { dataViewStateQueryOptions } from "../data-view/data-view-queries.js";
 import { watchView } from "../data-view/view-watches.js";
-import {
-  screenFrameAllow,
-  screenFrameAllowAttribute,
-} from "./screen-frame-allow.js";
+import { appsQueryOptions } from "../launcher/apps-queries.js";
 import {
   closeScreen,
   hostScreenFrame,
@@ -19,7 +19,10 @@ import {
   tellViewChanged,
 } from "./screen-host.js";
 import {
+  answerDockQuestion,
+  closeAllScreens,
   dismissUpdated,
+  dockQuestion,
   reloadScreen,
   type ScreenEntry,
   type ScreenWatch,
@@ -28,6 +31,7 @@ import {
   screenStore,
   setScreenLink,
 } from "./screen-store.js";
+import { followApps } from "./screen-sync.js";
 import "./screens.css";
 
 /**
@@ -50,6 +54,9 @@ export interface ScreenLayerProps {
 }
 
 const noSnapshot = () => undefined;
+
+/** Layers mounted now: the last to go ends every screen. */
+let mountedLayers = 0;
 
 /** The slot's box in the viewport, as `left,top,width,height`. */
 const useSlotBox = (slot: HTMLElement | undefined) => {
@@ -251,9 +258,33 @@ export function ScreenLayer({ onNavigate, onScreenError }: ScreenLayerProps) {
     screenStore.snapshot,
     screenStore.snapshot,
   );
+  // Apps stays read while a screen is live, so `plugins.invalidated` reads
+  // it again; each time it reads, live screens move to what runs now.
+  useQuery({ ...appsQueryOptions(), enabled: screens.length > 0 });
+  const queryClient = useQueryClient();
+  // The session ended elsewhere: no screen keeps running as the person.
+  // Signing out here unmounts the signed-in app, and this layer with it,
+  // which ends every screen below.
+  useEventSubscription<void>(onSessionEnded, closeAllScreens);
+  const question = dockQuestion(screens);
   // The pop-out opener on this window, the screens' places, and dx's theme
   // from the shell's document root, for as long as the layer lives.
-  useMountEffect(installScreenHost);
+  useMountEffect(() => {
+    mountedLayers += 1;
+    const stopHost = installScreenHost();
+    const stopApps = followApps(queryClient);
+    return () => {
+      stopHost();
+      stopApps();
+      // The layer goes with the signed-in app (sign-out, another person):
+      // no screen outlives it. React's StrictMode mounts it again within
+      // the same commit in development, which must not end the screens.
+      mountedLayers -= 1;
+      queueMicrotask(() => {
+        if (mountedLayers === 0) closeAllScreens();
+      });
+    };
+  });
   useEventSubscription(subscribeScreenHostEvents, (event) => {
     if (event.type === "navigate") onNavigate(event.key, event.path);
     else onScreenError?.(event.key, event.message);
@@ -271,6 +302,26 @@ export function ScreenLayer({ onNavigate, onScreenError }: ScreenLayerProps) {
           )}
         </React.Fragment>
       ))}
+      {question === undefined ? null : (
+        <ConfirmDialog
+          open
+          onOpenChange={(open) => {
+            if (!open)
+              answerDockQuestion(question.asking.descriptor.key, false);
+          }}
+          title={`Dock ${question.asking.descriptor.title}?`}
+          description={
+            question.holder === undefined
+              ? "One screen stays docked at a time."
+              : `One screen stays docked at a time. ${question.holder.descriptor.title} closes.`
+          }
+          confirmLabel={`Dock ${question.asking.descriptor.title}`}
+          cancelLabel={`Close ${question.asking.descriptor.title}`}
+          onConfirm={() =>
+            answerDockQuestion(question.asking.descriptor.key, true)
+          }
+        />
+      )}
     </div>
   );
 }

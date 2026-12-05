@@ -3,6 +3,7 @@ import type { PlainRefusal, WebOperationName } from "@dxcode/plugin-api";
 import { Effect } from "effect";
 import { authorizeThreadRequest } from "../../auth/authorize-thread.js";
 import { installRunsInThread } from "../services/installs.js";
+import { personIdentity } from "../worker-host/caller-role.js";
 import type { PluginInstallRecord } from "../worker-host/host.js";
 import { findOwnerCodePluginInstall } from "../worker-host/resolve.js";
 import type { ObjectSocketEntry } from "./host.js";
@@ -369,31 +370,21 @@ export const admitPerson = async (
     entry,
   );
 
-/** At most this many characters of a viewer's name reach the class. */
-const CALLER_NAME_CHARS = 200;
-
 /**
- * The viewer of an admitted entry, `{ ref, name, handle }`: their handle
- * lowercased and left out when they have none, their name clipped so a
- * socket's attachment stays inside the host's size.
+ * The viewer of an admitted entry, `{ ref, name, handle }`, read as a
+ * function's `ctx.caller` reads them (`personIdentity`): the same name,
+ * clipped alike, and the handle lowercased and left out when they have
+ * none.
  */
 export const callerFor = async (
   db: D1Database,
   admission: CallerAdmission,
 ): Promise<AdmittedCaller> => {
-  const row = await db
-    .prepare(
-      `SELECT "user".name AS name, lower(account.username) AS handle
-         FROM "user"
-         LEFT JOIN personal_account AS account ON account.user_id = "user".id
-        WHERE "user".id = ?1`,
-    )
-    .bind(admission.userId)
-    .first<{ name: string | null; handle: string | null }>();
+  const { name, handle } = await personIdentity(db, admission.userId);
   return {
     ref: admission.userId,
-    name: (row?.name ?? "").slice(0, CALLER_NAME_CHARS),
-    ...(row?.handle == null ? {} : { handle: row.handle }),
+    name: name ?? "",
+    ...(handle === undefined ? {} : { handle }),
   } as AdmittedCaller;
 };
 

@@ -9,7 +9,13 @@ import {
   pluginContrastCss,
   pluginThemeCss,
 } from "@dx/api/views/view-frame.mjs";
-import type { PluginBundleCode, PluginId, PluginScreenEntry } from "@dx/domain";
+import {
+  type PluginBundleCode,
+  type PluginId,
+  type PluginScreenEntry,
+  screenFrameAllow,
+  screenPermissionsPolicy,
+} from "@dx/domain";
 import {
   PLUGIN_UI_SPECIFIER,
   SCREEN_CONFIG_ID,
@@ -67,6 +73,15 @@ export interface ScreenDocument {
   readonly html: string;
   /** The document's `Content-Security-Policy`. */
   readonly contentSecurityPolicy: string;
+  /**
+   * The document's `Permissions-Policy`, from the record the frame's
+   * `allow` is built from (`screenFrameAllow`): each permission on the
+   * closed list, `self` only where the screen declared it, and the powerful
+   * features no screen may use (`SCREEN_FEATURES_OFF`) off. It cannot stop
+   * code on dx's origin from reaching its parent's APIs (the frame is no
+   * security boundary).
+   */
+  readonly permissionsPolicy: string;
 }
 
 /** The palette a document starts with; the host sends the person's own. */
@@ -77,11 +92,14 @@ const FIRST_PALETTE = "daydream";
  * fails to load fires `error` on its element, which does not bubble, so the
  * listener captures. An image, media, or stylesheet that fails to load
  * fires `error` too, on its own element; that is the screen's to handle,
- * not a failure, so only a script element or the window counts. The host
+ * not a failure, so only a script element or the window counts, and only a
+ * script from dx's own origin: one a proxy added from elsewhere, refused by
+ * the policy, is not the screen's code (Cloudflare's Web Analytics beacon,
+ * seen on a branch preview). The host
  * counts an error before the screen said `ready` as a failure to start,
  * and a later one as a logged error.
  */
-const ERROR_SCRIPT = `(()=>{const post=(message)=>{try{parent.postMessage({dx:${JSON.stringify(SCREEN_MESSAGE)},type:"error",message:String(message).slice(0,${SCREEN_MESSAGE_CHARS})},location.origin)}catch{}};addEventListener("error",(e)=>{const t=e.target;if(t instanceof HTMLScriptElement)post("The screen's code did not load: "+t.src);else if(!(t instanceof Element))post(e.message||"The screen threw an error.")},true);addEventListener("unhandledrejection",(e)=>{const r=e.reason;post(r instanceof Error?r.message:String(r))})})();`;
+const ERROR_SCRIPT = `(()=>{const post=(message)=>{try{parent.postMessage({dx:${JSON.stringify(SCREEN_MESSAGE)},type:"error",message:String(message).slice(0,${SCREEN_MESSAGE_CHARS})},location.origin)}catch{}};addEventListener("error",(e)=>{const t=e.target;if(t instanceof HTMLScriptElement){if(new URL(t.src||location.href,location.href).origin===location.origin)post("The screen's code did not load: "+t.src)}else if(!(t instanceof Element))post(e.message||"The screen threw an error.")},true);addEventListener("unhandledrejection",(e)=>{const r=e.reason;post(r instanceof Error?r.message:String(r))})})();`;
 
 const sha256 = (text: string) =>
   `'sha256-${createHash("sha256").update(text, "utf8").digest("base64")}'`;
@@ -163,5 +181,9 @@ export const screenDocument = (input: ScreenDocumentInput): ScreenDocument => {
     `<script type="importmap">${importMap}</script>` +
     `<script type="module" src="${escapeHtml(entry)}"></script>` +
     `</head><body></body></html>\n`;
-  return { html, contentSecurityPolicy };
+  return {
+    html,
+    contentSecurityPolicy,
+    permissionsPolicy: screenPermissionsPolicy(screenFrameAllow(screen.allow)),
+  };
 };

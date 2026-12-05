@@ -153,6 +153,61 @@ describe("a screen's document", () => {
     expect(allowed).toContain("'wasm-unsafe-eval'");
   });
 
+  it("reports the screen's own scripts and errors to the host, and no script a proxy added from elsewhere", () => {
+    // Core's error script, run as the frame runs it: classic, before any
+    // plugin code. A branch preview's Cloudflare added its Web Analytics
+    // beacon, refused by the policy; counted as a failure, it failed every
+    // screen.
+    const [errorScript = ""] = inlineScripts(write(screen()).html);
+    class FakeElement {}
+    class FakeScript extends FakeElement {
+      constructor(readonly src: string) {
+        super();
+      }
+    }
+    const handlers: Array<(event: unknown) => void> = [];
+    const posted: Array<string> = [];
+    const origin = "https://dx.example";
+    new Function(
+      "addEventListener",
+      "parent",
+      "location",
+      "HTMLScriptElement",
+      "Element",
+      errorScript,
+    )(
+      (type: string, handler: (event: unknown) => void) => {
+        if (type === "error") handlers.push(handler);
+      },
+      {
+        postMessage: (message: { message: string }) =>
+          posted.push(message.message),
+      },
+      {
+        origin,
+        href: `${origin}/v1/plugins/plg_7/web/${"a".repeat(64)}/oncall`,
+      },
+      FakeScript,
+      FakeElement,
+    );
+    const fire = (target: unknown, message = "") => {
+      for (const handler of handlers) handler({ target, message });
+    };
+    fire(new FakeScript("https://static.cloudflareinsights.com/beacon.min.js"));
+    fire(new FakeElement());
+    expect(posted).toEqual([]);
+    fire(
+      new FakeScript(
+        `${origin}/v1/plugins/plg_7/web/${"a".repeat(64)}/oncall.js`,
+      ),
+    );
+    fire({}, "boom");
+    expect(posted).toEqual([
+      `The screen's code did not load: ${origin}/v1/plugins/plg_7/web/${"a".repeat(64)}/oncall.js`,
+      "boom",
+    ]);
+  });
+
   it("loads the entry and points the SDK at the install's own tree and calls", () => {
     const { html } = write(
       screen({ module: "web/app/main.js" }),

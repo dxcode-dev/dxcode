@@ -64,6 +64,23 @@ const MINUTE = 60_000;
 const HOUR = 3_600_000;
 
 /**
+ * A screen's calls to its plugin, per person and install: whatever a screen
+ * may call, anyone who can open it may call by hand, and each call runs the
+ * plugin's code and writes its row. A guard against a screen that calls in
+ * a loop, which the operator may raise. A screen that retries a failing call
+ * is the likeliest loop, so a failed call spends it too.
+ */
+const SCREEN_CALLS = {
+  rate: "screen-calls",
+  guard: "web.callsPerMinute",
+  windowMs: MINUTE,
+  by: "person",
+  spentOnFailure: true,
+  refusal: (most: string) =>
+    `A screen calls its plugin at most ${most} times a minute for one person (the deployment's web.callsPerMinute).`,
+} as const satisfies PluginOperationRate;
+
+/**
  * Posts into one Thread, per minute: `threads.append`'s limit, which
  * `threads.post` counts toward, as its rows did before the dispatcher
  * counted rates.
@@ -740,12 +757,15 @@ export const PLUGIN_OPERATIONS = {
       "thread_not_found",
       "read_only",
       "busy",
+      "rate_limited",
       "call_failed",
       "timed_out",
       "unavailable",
       "call_ended",
     ],
     limits: PLUGIN_LIMITS["objects.call"],
+    // A screen's call shares the exports' budget; a Worker's passes it by.
+    rates: [{ ...SCREEN_CALLS, runtimes: ["web"] }],
   }),
   "objects.list": defineOperation({
     since: 2,
@@ -1075,12 +1095,14 @@ export const PLUGIN_OPERATIONS = {
       },
     },
     limits: PLUGIN_LIMITS["exports.call"],
+    rates: [SCREEN_CALLS],
     refusals: [
       "not_granted",
       "wrong_context",
       "bad_input",
       "too_large",
       "not_found",
+      "rate_limited",
       "call_failed",
     ],
   }),

@@ -1,3 +1,4 @@
+import { SCREEN_PERMISSIONS, SCREEN_PLACES } from "@dx/domain";
 import { Schema } from "effect";
 import { successResponse } from "../http/response.js";
 import { PluginIconSetSchema } from "./plugin-icons.js";
@@ -16,10 +17,45 @@ import { PluginIconSetSchema } from "./plugin-icons.js";
  *    settings: "default", … }`.
  */
 
-/** A data view (drawn by dx), a screen (step 8, later), or a framed app. */
+/** A data view (drawn by dx), a screen (the plugin's own code), or a framed app. */
 export const AppTabKind = Schema.Literals(["data", "screen", "framed"]);
 
 export type AppTabKind = typeof AppTabKind.Type;
+
+/**
+ * What the web shell needs to open a screen tab in its frame
+ * (wiki/plugin-screens-design.md, "Where a screen is shown"): the document
+ * for the active version's tree, the places and permissions the manifest
+ * declares, and the deployment's guards for a running screen, so the shell
+ * writes no number of its own.
+ *
+ * Example, Log Watch's On-call schedule:
+ * `{ tree: "9f2c…", document: "/v1/plugins/plg_7/web/9f2c…/oncall",
+ *    places: ["tab"], allow: [], minWidth: 720, readySeconds: 15,
+ *    draftBytes: 65536, watchesPerScreen: 16 }`.
+ */
+export const AppScreen = Schema.Struct({
+  /** The active version's `webTree`. */
+  tree: Schema.String,
+  /** The frame's document for that tree, without a sub-path. */
+  document: Schema.String,
+  places: Schema.Array(Schema.Literals(SCREEN_PLACES)),
+  /** The dock's size, exactly when `places` holds `dock`. */
+  dock: Schema.optional(
+    Schema.Struct({ width: Schema.Number, height: Schema.Number }),
+  ),
+  allow: Schema.Array(Schema.Literals(SCREEN_PERMISSIONS)),
+  /** CSS pixels; narrower, the tab says it is made for a wider screen. */
+  minWidth: Schema.optional(Schema.Number),
+  /** `web.readySeconds`. */
+  readySeconds: Schema.Number,
+  /** `web.draftBytes`. */
+  draftBytes: Schema.Number,
+  /** `web.watchesPerScreen`. */
+  watchesPerScreen: Schema.Number,
+});
+
+export type AppScreen = typeof AppScreen.Type;
 
 export const AppTab = Schema.Struct({
   /** The view's id; `app` for the framed app. */
@@ -30,6 +66,8 @@ export const AppTab = Schema.Struct({
   kind: AppTabKind,
   /** A data view's file, by its sha256: what the definition is read by. */
   integrity: Schema.optional(Schema.String),
+  /** A screen's frame, for a tab of kind `screen`. */
+  screen: Schema.optional(AppScreen),
 });
 
 export type AppTab = typeof AppTab.Type;

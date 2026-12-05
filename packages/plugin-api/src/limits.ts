@@ -410,6 +410,21 @@ const GUARDS = {
       "The tab's memory for a screen's draft, which the shell keeps and hands back after a reload.",
   },
   /**
+   * A screen's calls to its own plugin (`exports.call`, and `objects.call`
+   * from a screen), counted together per person and install over a minute
+   * by the dispatcher's `screen-calls` rate.
+   */
+  "web.callsPerMinute": {
+    default: 120,
+    protects:
+      "The plugin's functions and Core, from a screen that calls one of its exports or objects in a loop: each call runs the plugin's code and writes its audit row.",
+  },
+  "web.watchesPerScreen": {
+    default: 16,
+    protects:
+      "The shell's realtime connection, from a screen that watches views in a loop: each watch holds a signed watch and reads the view again on every change.",
+  },
+  /**
    * An install's files (wiki/plugin-files-design.md, "Limits"). One member
    * can fill an install's folder through uploads; that is accepted while
    * apps are trusted.

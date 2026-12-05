@@ -731,10 +731,15 @@ export {
   PluginWebPath,
   PluginWebTree,
   SCREEN_MODES,
+  SCREEN_FEATURES_OFF,
   SCREEN_PERMISSIONS,
   SCREEN_PLACES,
   ScreenConnectHost,
+  type ScreenFrameAllow,
   type ScreenPermission,
+  screenFrameAllow,
+  screenFrameAllowAttribute,
+  screenPermissionsPolicy,
   type ScreenPlace,
   PluginEventDeclaration,
   PluginEventName,
@@ -769,6 +774,7 @@ export {
   pluginCapabilities,
   pluginPermissionChangeText,
   pluginRebuildReason,
+  screenTrustSentence,
 } from "./settings/plugin-capabilities.js";
 export {
   FIRST_PARTY_GITHUB_OWNER,

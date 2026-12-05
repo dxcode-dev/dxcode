@@ -16,6 +16,13 @@ export const SCREEN_MESSAGE = "screen" as const;
 /** The JSON block, in the screen's document, that `defineScreen` reads. */
 export const SCREEN_CONFIG_ID = "dx-screen";
 
+/**
+ * The header every call from a screen's SDK carries, set to `1`. A
+ * cross-site form or a no-cors fetch cannot send a custom header, so Core's
+ * call route refuses a request without it (its CSRF check).
+ */
+export const SCREEN_CALL_HEADER = "x-dx-screen";
+
 /** The specifier a screen imports to load `@dxcode/plugin-ui`. */
 export const PLUGIN_UI_SPECIFIER = "dx:plugin-ui";
 

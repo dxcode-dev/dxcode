@@ -1,3 +1,4 @@
+import { SCREEN_CALL_HEADER } from "@dxcode/plugin/web/protocol";
 import { Hono } from "hono";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppEnv, Bindings } from "../../http/types.js";
@@ -86,6 +87,10 @@ const { pluginScreenCallRoutes } = await import("./call-routes.js");
 
 /** D1 as far as these calls reach it: the audit's inserts, which can fail. */
 const db = {
+  // The dispatcher's rate admission (`screen-calls`): always admitted here;
+  // call-checks.test.ts counts it on the real migrations.
+  batch: async (statements: ReadonlyArray<unknown>) =>
+    statements.map(() => ({ success: true, meta: { changes: 1 } })),
   prepare: (sql: string) => ({
     bind: (...values: Array<unknown>) => ({
       run: async () => {
@@ -166,9 +171,16 @@ const install = (
 const app = new Hono<AppEnv>()
   .use(async (context, next) => {
     context.set("requestId", "req_1");
+    const userId = context.req.header("x-user") ?? "usr_priya";
     context.set("principal", {
-      userId: context.req.header("x-user") ?? "usr_priya",
+      userId,
     } as AppEnv["Variables"]["principal"]);
+    // A browser session, as the route's checks require.
+    context.set("browserSession", {
+      sessionId: "ses_1",
+      userId,
+      expiresAt: 0,
+    } as AppEnv["Variables"]["browserSession"]);
     await next();
   })
   .route("/v1/plugins", pluginScreenCallRoutes);
@@ -183,10 +195,23 @@ const post = (
       `http://dx.test/v1/plugins/${path}`,
       {
         method: "POST",
-        headers: { "content-type": "application/json", "x-user": user },
+        headers: {
+          "content-type": "application/json",
+          "x-user": user,
+          // What a screen's SDK sends from its frame on dx's origin.
+          origin: "https://dx.test",
+          "sec-fetch-site": "same-origin",
+          [SCREEN_CALL_HEADER]: "1",
+        },
         body: typeof body === "string" ? body : JSON.stringify(body),
       },
-      { DB: db } as Bindings,
+      {
+        DB: db,
+        DX_ENV: "local",
+        DX_AUTH_URL: "https://dx.test",
+        DX_AUTH_TRUSTED_ORIGINS: "https://dx.test",
+        BETTER_AUTH_SECRET: "call-routes-secret-00000000000000000",
+      } as unknown as Bindings,
     ),
   );
 

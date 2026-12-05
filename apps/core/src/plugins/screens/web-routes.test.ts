@@ -1,8 +1,13 @@
 import type { DatabaseSync } from "node:sqlite";
 import { pluginScreenDocumentPath, pluginWebFilePath } from "@dx/api";
-import type { PluginTarget } from "@dx/domain";
+import {
+  type PluginTarget,
+  SCREEN_FEATURES_OFF,
+  screenFrameAllow,
+  screenPermissionsPolicy,
+} from "@dx/domain";
 import { Hono } from "hono";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { AppEnv, Bindings } from "../../http/types.js";
 import {
   memoryBucket,
@@ -12,6 +17,7 @@ import {
   seedPeople,
   sqliteD1,
 } from "../../testing/plugin-web-fixture.js";
+import { PLUGIN_UI_KIT_VERSION } from "./kit.js";
 import { pluginWebRoutes } from "./web-routes.js";
 
 /*
@@ -42,6 +48,9 @@ const ADA_PERSONAL: PluginTarget = {
   scope: "personal",
   id: "usr_ada",
 } as never;
+
+/** What a browser sends for a document a frame loads. */
+const FRAME = { "sec-fetch-dest": "iframe" };
 
 const web = [
   { name: "web/oncall.js", content: "export default {};\n" },
@@ -75,8 +84,9 @@ const setup = async () => {
         await next();
       })
       .route("/v1/plugins", pluginWebRoutes);
-    return (path: string) =>
-      app.request(`http://dx.test${path}`, {}, {
+    // A browser loading the document in a frame, as the screen layer does.
+    return (path: string, headers: Record<string, string> = FRAME) =>
+      app.request(`http://dx.test${path}`, { headers }, {
         DB: db,
         DX_STORAGE: r2.bucket,
       } as unknown as Bindings);
@@ -112,7 +122,7 @@ const accept = (sqlite: DatabaseSync, id: string) =>
 
 describe("a screen's document and files", () => {
   it("serves a workspace install to its member: the document no-store, files immutable", async () => {
-    const { workspace, as, urls } = await setup();
+    const { workspace, as, urls, r2 } = await setup();
     const ben = as("usr_ben");
     const at = urls(workspace);
     expect(at.document).toMatch(
@@ -124,12 +134,22 @@ describe("a screen's document and files", () => {
     expect(document.headers.get("content-type")).toBe(
       "text/html; charset=utf-8",
     );
-    expect(document.headers.get("cache-control")).toBe("no-store");
+    // No proxy may add its script to the document (Cloudflare's Web
+    // Analytics beacon did on a branch preview).
+    expect(document.headers.get("cache-control")).toBe(
+      "no-store, no-transform",
+    );
     expect(document.headers.get("x-content-type-options")).toBe("nosniff");
     expect(document.headers.get("content-security-policy")).toContain(
       "frame-ancestors 'self'",
     );
     expect(await document.text()).toContain("<title>On-call schedule</title>");
+    // The kit its import map names is kept for a screen open across a deploy.
+    await vi.waitFor(() =>
+      expect(r2.keys("plugin-screen-kit/")).toEqual([
+        `plugin-screen-kit/${PLUGIN_UI_KIT_VERSION}.js`,
+      ]),
+    );
 
     const module = await ben(at.module);
     expect(module.status).toBe(200);
@@ -148,6 +168,61 @@ describe("a screen's document and files", () => {
     expect(svg.status).toBe(200);
     expect(svg.headers.get("content-type")).toBe("image/svg+xml");
     expect(svg.headers.get("content-security-policy")).toContain("sandbox");
+  });
+
+  it("sends the document's Permissions-Policy from the same record as the frame's allow", async () => {
+    const { workspace, as, urls, db, r2 } = await setup();
+    const ben = as("usr_ben");
+    const bare = await ben(urls(workspace).document);
+    // A screen that declares nothing: every permission on the list is off.
+    expect(bare.headers.get("permissions-policy")).toBe(
+      screenPermissionsPolicy(screenFrameAllow([])),
+    );
+    expect(bare.headers.get("permissions-policy")).toMatch(
+      /^camera=\(\), microphone=\(\), display-capture=\(\), clipboard-read=\(\), clipboard-write=\(\), fullscreen=\(\), geolocation=\(\), payment=\(\), usb=\(\)/,
+    );
+    // Every powerful feature no screen may declare is off too.
+    for (const feature of SCREEN_FEATURES_OFF)
+      expect(bare.headers.get("permissions-policy")).toContain(`${feature}=()`);
+    // One that declares the camera gets it for its own origin, nothing more.
+    const room = await pluginService(db, r2.bucket).install(
+      ACME,
+      await screenPackage(web, {
+        name: "acme.room",
+        screen: { allow: ["camera"] },
+      }),
+      "usr_ada",
+    );
+    const camera = await ben(urls(room).document);
+    expect(camera.status).toBe(200);
+    expect(camera.headers.get("permissions-policy")).toBe(
+      screenPermissionsPolicy(screenFrameAllow(["camera"])),
+    );
+    expect(camera.headers.get("permissions-policy")).toContain(
+      "camera=(self), microphone=()",
+    );
+  });
+
+  it("refuses the document unless a frame loads it (Sec-Fetch-Dest: iframe)", async () => {
+    const { workspace, as, urls } = await setup();
+    const ben = as("usr_ben");
+    const at = urls(workspace);
+    const refused: ReadonlyArray<Record<string, string>> = [
+      {},
+      { "sec-fetch-dest": "document" },
+      { "sec-fetch-dest": "empty" },
+      { "sec-fetch-dest": "script" },
+    ];
+    for (const headers of refused) {
+      const response = await ben(at.document, headers);
+      expect(response.status, JSON.stringify(headers)).toBe(404);
+      expect(await response.text()).not.toContain("<title>");
+    }
+    expect((await ben(at.document, FRAME)).status).toBe(200);
+    // Files are fetched as scripts, styles, and images, not as frames.
+    expect((await ben(at.module, { "sec-fetch-dest": "script" })).status).toBe(
+      200,
+    );
   });
 
   it("answers 404 for a person the install does not run for", async () => {

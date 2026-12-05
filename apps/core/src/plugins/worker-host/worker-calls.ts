@@ -16,7 +16,7 @@ import type { Bindings } from "../../http/types.js";
 import { LinkedAccounts } from "../../notifications/notifications.js";
 import { resolveItemIcon } from "../../settings/plugins/bundles/plugin-icon.js";
 import { pluginAgentDefinitionOf } from "../agents/agents.js";
-import { pluginCallerRole } from "./caller-role.js";
+import { pluginCallerIdentity, pluginCallerRole } from "./caller-role.js";
 import { retryOnDynamicWorkerLimit } from "./concurrency.js";
 import {
   type PluginCallInfo,
@@ -649,18 +649,24 @@ export const withHost = async <A>(
   try {
     // `ctx.caller.role`, read once for the call, and only for a person's
     // own click: a webhook, a schedule, or a channel's message runs as the
-    // installer, who acted in none of them.
-    const caller = {
-      ...info.caller,
-      role: await Promise.race([
+    // installer, who acted in none of them. The same click also names the
+    // person (`name`, `handle`) from their account, never from the browser.
+    const personActed = dependencies.personActed === true;
+    const [role, identity] = await Promise.race([
+      Promise.all([
         pluginCallerRole(dependencies.db, dependencies.install, {
           userId: info.caller.userId,
           ownerUserId: dependencies.ownerUserId,
-          personActed: dependencies.personActed === true,
+          personActed,
         }),
-        timedOut,
+        pluginCallerIdentity(dependencies.db, {
+          userId: info.caller.userId,
+          personActed,
+        }),
       ]),
-    };
+      timedOut,
+    ]);
+    const caller = { ...info.caller, role, ...identity };
     return await Promise.race([
       // Refused at the door by the per-request Dynamic Worker limit, the
       // call never started: wait for a slot and try again.

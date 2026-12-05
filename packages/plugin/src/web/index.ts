@@ -1,6 +1,7 @@
 import {
   type HostToScreen,
   isScreenMessage,
+  SCREEN_CALL_HEADER,
   SCREEN_CONFIG_ID,
   SCREEN_HOST_KEY,
   SCREEN_MESSAGE,
@@ -231,6 +232,7 @@ const start = async (factory: (dx: Dx) => Screen) => {
       headers: {
         "content-type": "application/json",
         accept: "application/json",
+        [SCREEN_CALL_HEADER]: "1",
       },
       body: JSON.stringify(input),
     });

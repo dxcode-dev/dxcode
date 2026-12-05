@@ -309,7 +309,16 @@ const PLUGIN_SCHEMA =
 /** A plugin package with one screen and the given `web/` files. */
 export const screenPackage = (
   web: ReadonlyArray<FixtureEntry>,
-  options: { readonly name?: string; readonly version?: string } = {},
+  options: {
+    readonly name?: string;
+    readonly version?: string;
+    /** Exported functions a screen may call with `exports.call`. */
+    readonly exports?: ReadonlyArray<string>;
+    /** More of the screen's manifest entry, such as `allow`. */
+    readonly screen?: Readonly<Record<string, unknown>>;
+    /** More of the `dev.dxcode` block, such as `objects`. */
+    readonly extension?: Readonly<Record<string, unknown>>;
+  } = {},
 ) =>
   buildZip([
     {
@@ -322,13 +331,23 @@ export const screenPackage = (
           "dev.dxcode": {
             apiVersion: 1,
             entry: "dev.dxcode/index.js",
+            ...(options.exports === undefined
+              ? {}
+              : {
+                  exports: options.exports.map((name) => ({
+                    name,
+                    description: `Runs ${name}.`,
+                  })),
+                }),
             views: [
               {
                 id: "oncall",
                 title: "On-call schedule",
                 module: "web/oncall.js",
+                ...options.screen,
               },
             ],
+            ...options.extension,
           },
         },
       }),
@@ -341,7 +360,11 @@ export const screenPackage = (
 export const pluginService = (
   db: D1Database,
   bucket: R2Bucket,
-  guards: { readonly DX_PLUGIN_GUARDS?: string } = {},
+  options: {
+    readonly DX_PLUGIN_GUARDS?: string;
+    /** The deployment runs plugin objects; off unless a test says so. */
+    readonly objects?: boolean;
+  } = {},
   /** Held-back writes, as the install, update, and files routes run. */
   deferWrites = true,
 ) => {
@@ -352,8 +375,11 @@ export const pluginService = (
       configKeys: undefined,
       browserSession: true,
       installsChanged: async () => undefined,
-      objects: false,
-      guards,
+      objects: options.objects === true,
+      guards:
+        options.DX_PLUGIN_GUARDS === undefined
+          ? {}
+          : { DX_PLUGIN_GUARDS: options.DX_PLUGIN_GUARDS },
     }).pipe(Layer.provide(SettingsAudit.layer));
   // Install and update hold their writes back; removal does not.
   const run = <A, E>(

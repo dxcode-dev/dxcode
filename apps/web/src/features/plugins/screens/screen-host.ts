@@ -15,6 +15,7 @@ import {
 import {
   addScreenWatch,
   closeScreen,
+  isNewVersion,
   reloadScreen,
   removeScreenWatch,
   type ScreenDescriptor,
@@ -142,7 +143,7 @@ export const updateLiveScreen = (descriptor: ScreenDescriptor) => {
   const entry = screenOf(descriptor.key);
   if (entry === undefined) return;
   updateScreen(descriptor);
-  if (entry.busy && entry.descriptor.tree !== descriptor.tree)
+  if (entry.busy && isNewVersion(entry.descriptor, descriptor))
     post(descriptor.key, {
       dx: SCREEN_MESSAGE,
       type: "update-ready",
@@ -240,12 +241,19 @@ const handle = (frame: Frame, message: ScreenToHost) => {
       if (message.keep !== true && entry.slot === undefined) closeScreen(key);
       return;
     case "watch":
-      addScreenWatch({
-        key,
-        generation: frame.generation,
-        id: Number(message.id),
-        view: String(message.view),
-      });
+      if (
+        !addScreenWatch({
+          key,
+          generation: frame.generation,
+          id: Number(message.id),
+          view: String(message.view),
+        })
+      )
+        emit({
+          type: "error",
+          key,
+          message: `A screen watches at most ${entry.descriptor.watchesPerScreen.toLocaleString("en-US")} views at once (the deployment's web.watchesPerScreen); dx did not watch ${String(message.view).slice(0, SCREEN_MESSAGE_CHARS)}.`,
+        });
       return;
     case "unwatch":
       removeScreenWatch(key, Number(message.id));

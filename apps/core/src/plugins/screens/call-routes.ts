@@ -7,8 +7,11 @@ import {
   pluginOperation,
   type WebOperationName,
 } from "@dxcode/plugin-api";
+import { SCREEN_CALL_HEADER } from "@dxcode/plugin/web/protocol";
 import { getLogger } from "@logtape/logtape";
-import { type Context, Hono } from "hono";
+import { Effect } from "effect";
+import { type Context, Hono, type MiddlewareHandler } from "hono";
+import { loadAuthenticationRequirements } from "../../auth/requirements.js";
 import { readBoundedText } from "../../http/bounded-body.js";
 import type { AppEnv } from "../../http/types.js";
 import { threadsOf } from "../../threads/threads.js";
@@ -29,8 +32,8 @@ import { resolveThreadCodePlugins } from "../worker-host/resolve.js";
  * refusal codes and their HTTP status.
  *
  * What Core checks, in order:
- * 1. The operation serves `"web"`: `exports.call` or `views.get`, nothing
- *    else (`not_found`).
+ * 1. The operation serves `"web"`: `exports.call`, `views.get`, or
+ *    `objects.call`, nothing else (`not_found`).
  * 2. The body is a JSON object within the operation's `webInputBytes`
  *    (`too_large` over it, `bad_input` otherwise).
  * 3. The install runs for the person: theirs, or their workspace's, on,
@@ -42,9 +45,22 @@ import { resolveThreadCodePlugins } from "../worker-host/resolve.js";
  * today, so the plugin's grants act as them and `ctx.caller` names them.
  * Each request logs one `plugin_screen_call` line.
  *
- * Not mounted until a screen can open (step 8, build order item 4). Item 4
- * may mount it only with a CSRF check, an origin check, session-only
- * credentials (no bearer token), and a rate limit, each with its test.
+ * Before any of that, `screenCallChecks` refuses (`not_granted`) whatever
+ * is not a screen's own call from the person's browser, on both forms (the
+ * page's and the Thread's) and for every operation, each check with its
+ * test in `call-checks.test.ts`:
+ * - session only: the credential is a browser session, never a personal
+ *   API token, an organization key, or an external application's;
+ * - origin: `Origin` is one of the deployment's trusted origins and the
+ *   browser marks the request `Sec-Fetch-Site: same-origin`, as a frame on
+ *   dx's own origin sends it;
+ * - CSRF: the SDK's header (`SCREEN_CALL_HEADER: 1`) and a JSON body, which
+ *   no cross-site form or no-cors fetch can send.
+ * The rate is the operation table's `screen-calls` (per person and
+ * install, `web.callsPerMinute`), which `exports.call` and a screen's
+ * `objects.call` share, admitted by the dispatcher.
+ *
+ * Not mounted until a screen can open (step 8, build order item 4).
  */
 
 const logger = getLogger(["dx", "plugins", "screens"]);
@@ -118,6 +134,66 @@ const waitUntilOf = (context: Context<AppEnv>) => {
   } catch {
     return undefined;
   }
+};
+
+/** A credential that is the person's browser session, nothing else. */
+const isBrowserSession = (context: Context<AppEnv>) => {
+  const principal = context.get("principal") as
+    | {
+        readonly apiTokenScopes?: unknown;
+        readonly application?: unknown;
+      }
+    | undefined;
+  return (
+    context.get("browserSession") !== undefined &&
+    principal !== undefined &&
+    principal.apiTokenScopes === undefined &&
+    principal.application === undefined
+  );
+};
+
+/**
+ * Refuses whatever is not a screen's own call from the signed-in browser on
+ * dx's origin, before the body is read. See the module's comment.
+ */
+export const screenCallChecks: MiddlewareHandler<AppEnv> = async (
+  context,
+  next,
+) => {
+  const refusal = async (): Promise<string | undefined> => {
+    if (!isBrowserSession(context))
+      return "A screen's call runs only from the signed-in browser, not with an API token or an application's credential.";
+    const origin = context.req.header("origin");
+    const requirements = await Effect.runPromise(
+      loadAuthenticationRequirements(context.env),
+    );
+    if (
+      origin === undefined ||
+      !requirements.trustedOrigins.includes(origin) ||
+      context.req.header("sec-fetch-site") !== "same-origin"
+    )
+      return "A screen's call comes from a screen on dx's own origin.";
+    if (
+      context.req.header(SCREEN_CALL_HEADER) !== "1" ||
+      !(context.req.header("content-type") ?? "")
+        .toLowerCase()
+        .startsWith("application/json")
+    )
+      return `A screen's call sends ${SCREEN_CALL_HEADER}: 1 and a JSON body, as dx's screen SDK does.`;
+    return undefined;
+  };
+  const message = await refusal();
+  if (message === undefined) return next();
+  logger.warn("Plugin screen call refused.", {
+    event: "plugin_screen_call",
+    requestId: context.get("requestId"),
+    installId: context.req.param("installId"),
+    operation: context.req.param("operation"),
+    outcome: "refused",
+    refusal: "not_granted",
+    check: message,
+  });
+  return refuse(context, "not_granted", message);
 };
 
 /**
@@ -247,10 +323,12 @@ const screenCall =
   };
 
 /** Mounted at `/v1/plugins` (item 4), behind the session. */
-export const pluginScreenCallRoutes = new Hono<AppEnv>().post(
-  "/:installId/calls/:operation",
-  screenCall(() => undefined),
-);
+export const pluginScreenCallRoutes = new Hono<AppEnv>()
+  .use("/:installId/calls/:operation", screenCallChecks)
+  .post(
+    "/:installId/calls/:operation",
+    screenCall(() => undefined),
+  );
 
 /**
  * The Thread form, `POST /v1/threads/:threadId/plugins/:installId/calls/:operation`
@@ -262,7 +340,9 @@ export const pluginScreenCallRoutes = new Hono<AppEnv>().post(
  * `/v1/threads` with the page form, under the same conditions (step 8,
  * build order item 4).
  */
-export const pluginThreadScreenCallRoutes = new Hono<AppEnv>().post(
-  "/:threadId/plugins/:installId/calls/:operation",
-  screenCall((context) => context.req.param("threadId")),
-);
+export const pluginThreadScreenCallRoutes = new Hono<AppEnv>()
+  .use("/:threadId/plugins/:installId/calls/:operation", screenCallChecks)
+  .post(
+    "/:threadId/plugins/:installId/calls/:operation",
+    screenCall((context) => context.req.param("threadId")),
+  );

@@ -414,6 +414,88 @@ export const SCREEN_PERMISSIONS = [
 ] as const;
 export type ScreenPermission = (typeof SCREEN_PERMISSIONS)[number];
 
+/**
+ * What a screen's frame may use from the browser: one record, read by the
+ * web shell for the frame's `allow` attribute and by Core for the screen
+ * document's `Permissions-Policy` header, so the two never disagree. A
+ * frame on dx's own origin would otherwise get every permission the shell
+ * has, so each permission on the closed list is named: `self` for those
+ * the screen declares, `none` for the rest.
+ *
+ * Typed by the closed list, so a permission added to `SCREEN_PERMISSIONS`
+ * fails to compile here until the record names it.
+ *
+ * Example: Log Watch declares nothing, so its frame gets
+ * `camera 'none'; microphone 'none'; …` and its document
+ * `Permissions-Policy: camera=(), microphone=(), …`.
+ */
+export type ScreenFrameAllow = Readonly<
+  Record<ScreenPermission, "self" | "none">
+>;
+
+export const screenFrameAllow = (
+  declared: ReadonlyArray<ScreenPermission>,
+): ScreenFrameAllow => {
+  const has = (permission: ScreenPermission) =>
+    declared.includes(permission) ? "self" : "none";
+  return {
+    camera: has("camera"),
+    microphone: has("microphone"),
+    "display-capture": has("display-capture"),
+    "clipboard-read": has("clipboard-read"),
+    "clipboard-write": has("clipboard-write"),
+    fullscreen: has("fullscreen"),
+  };
+};
+
+/**
+ * Powerful features no screen may declare: named off in the frame's `allow`
+ * and the document's `Permissions-Policy` too, since a frame on dx's own
+ * origin would otherwise keep each one whose default is `self`.
+ */
+export const SCREEN_FEATURES_OFF = [
+  "geolocation",
+  "payment",
+  "usb",
+  "serial",
+  "hid",
+  "bluetooth",
+  "midi",
+  "publickey-credentials-get",
+  "publickey-credentials-create",
+  "idle-detection",
+  "screen-wake-lock",
+  "xr-spatial-tracking",
+  "local-fonts",
+  "window-management",
+] as const;
+
+const allowEntries = (allow: ScreenFrameAllow) => [
+  ...(Object.entries(allow) as Array<[ScreenPermission, "self" | "none"]>),
+  ...SCREEN_FEATURES_OFF.map((feature) => [feature, "none"] as const),
+];
+
+/**
+ * The frame's `allow` attribute: `camera 'self'; microphone 'none'; …`,
+ * then each of `SCREEN_FEATURES_OFF` as `'none'`.
+ */
+export const screenFrameAllowAttribute = (allow: ScreenFrameAllow) =>
+  allowEntries(allow)
+    .map(([permission, source]) => `${permission} '${source}'`)
+    .join("; ");
+
+/**
+ * The document's `Permissions-Policy`: `camera=(self), microphone=(), …`,
+ * then each of `SCREEN_FEATURES_OFF` as `=()`.
+ */
+export const screenPermissionsPolicy = (allow: ScreenFrameAllow) =>
+  allowEntries(allow)
+    .map(
+      ([permission, source]) =>
+        `${permission}=(${source === "self" ? "self" : ""})`,
+    )
+    .join(", ");
+
 /** Where a screen is shown: a tab always, a dock and the pop-out if declared. */
 export const SCREEN_PLACES = ["tab", "dock", "popout"] as const;
 export type ScreenPlace = (typeof SCREEN_PLACES)[number];

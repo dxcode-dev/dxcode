@@ -17,7 +17,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import * as Hooks from "../src/hooks.js";
 import { PLUGIN_HOOKS } from "../src/hooks.js";
-import { PLUGIN_LIMITS } from "../src/limits.js";
+import { PLUGIN_GUARDS, PLUGIN_LIMITS } from "../src/limits.js";
 import {
   DISPATCHER_REFUSALS,
   PLUGIN_REFUSALS,
@@ -151,6 +151,7 @@ interface RateSpec {
   readonly limits?: Readonly<Record<string, number>>;
   readonly rates?: ReadonlyArray<PluginOperationRate>;
   readonly refusals: ReadonlyArray<string>;
+  readonly runtimes: ReadonlyArray<string>;
 }
 const specs = Object.entries(PLUGIN_OPERATIONS) as unknown as ReadonlyArray<
   readonly [string, RateSpec]
@@ -180,6 +181,52 @@ for (const [name, spec] of specs) {
       throw new Error(
         `${name}'s rate ${rate.rate} is per ${rate.by.field}, which its input does not take.`,
       );
+    const unserved = (rate.runtimes ?? []).filter(
+      (runtime) => !spec.runtimes.includes(runtime),
+    );
+    if (unserved.length > 0)
+      throw new Error(
+        `${name}'s rate ${rate.rate} counts calls from ${unserved.join(", ")}, which ${name} does not serve.`,
+      );
+    if (rate.guard !== undefined) {
+      // Operations that share a guard's budget by name count it alike, so
+      // one person's calls fill one window whichever operation they make.
+      for (const [other, otherSpec] of specs)
+        for (const shared of otherSpec.rates ?? [])
+          if (
+            shared.rate === rate.rate &&
+            (shared.guard !== rate.guard ||
+              shared.windowMs !== rate.windowMs ||
+              shared.by !== rate.by ||
+              shared.spentOnFailure !== rate.spentOnFailure)
+          )
+            throw new Error(
+              `${name} and ${other} share the rate ${rate.rate}, but count it differently: give both the same guard, window, subject, and failure rule.`,
+            );
+      // A guard's number is the operator's: it is no limit of limits.ts,
+      // so only its window and its refusal are checked here.
+      if (!Object.hasOwn(PLUGIN_GUARDS, rate.guard))
+        throw new Error(
+          `${name}'s rate ${rate.rate} names ${rate.guard}, which is not a guard in limits.ts.`,
+        );
+      if (rate.by === "call" || rate.countOnly === true)
+        throw new Error(
+          `${name}'s rate ${rate.rate} reads a guard: it counts over a window and may refuse.`,
+        );
+      if (
+        !(Object.values(WINDOWS) as ReadonlyArray<number>).includes(
+          rate.windowMs ?? -1,
+        )
+      )
+        throw new Error(
+          `${name}'s rate ${rate.rate} counts over neither a minute nor an hour.`,
+        );
+      if (!spec.refusals.includes("rate_limited"))
+        throw new Error(
+          `${name}'s rate ${rate.rate} may refuse it, but its refusals lack rate_limited.`,
+        );
+      continue;
+    }
     if (rate.by === "call") {
       if (rate.windowMs !== undefined || spec.limits?.perCall !== rate.max)
         throw new Error(

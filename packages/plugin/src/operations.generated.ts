@@ -2181,6 +2181,7 @@ export interface PluginOperationTypes {
       | "thread_not_found"
       | "read_only"
       | "busy"
+      | "rate_limited"
       | "call_failed"
       | "timed_out"
       | "unavailable"
@@ -2320,6 +2321,7 @@ export interface PluginOperationTypes {
       | "bad_input"
       | "too_large"
       | "not_found"
+      | "rate_limited"
       | "call_failed"
       | "call_ended";
   };
@@ -3191,7 +3193,7 @@ export interface PluginObjects {
    * its own data in objects dx runs for it".
    * Refusals: `not_granted`, `wrong_context`, `bad_input`, `too_large`,
    * `limit_reached`, `not_found`, `thread_not_found`, `read_only`, `busy`,
-   * `call_failed`, `timed_out`, `unavailable`, `call_ended`.
+   * `rate_limited`, `call_failed`, `timed_out`, `unavailable`, `call_ended`.
    */
   call<T = unknown>(options: {
     /**

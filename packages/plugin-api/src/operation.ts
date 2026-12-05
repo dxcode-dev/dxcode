@@ -1,5 +1,5 @@
 import type { Schema } from "effect";
-import type { LimitRefusal, PluginLimit } from "./limits.js";
+import type { LimitRefusal, PluginGuardName, PluginLimit } from "./limits.js";
 import type { PluginOperationReview } from "./sentences.js";
 
 /**
@@ -301,19 +301,45 @@ export interface PluginOperationAudit {
  * the binding refuses or throws, or when `keep` says the answer used none
  * of it. Operations that name the same `rate` share one budget.
  */
-export interface PluginOperationRate {
+export type PluginOperationRate = PluginOperationRateFields &
+  (
+    | {
+        /**
+         * The most calls admitted: a `perMinute` or `perHour` limit from
+         * `limits.ts` over `windowMs`, or a `perCall` limit with
+         * `by: "call"`.
+         */
+        readonly max: PluginLimit;
+        readonly guard?: undefined;
+      }
+    | {
+        /**
+         * A guard whose number is the most calls admitted, for a budget
+         * that guards against a mistake rather than bounding a platform
+         * limit: the dispatcher admits against `guard(name)`, the default
+         * in `PLUGIN_GUARDS` or the operator's number in
+         * `DX_PLUGIN_GUARDS`. Example: `exports.call`'s `screen-calls`,
+         * `web.callsPerMinute`.
+         */
+        readonly guard: PluginGuardName;
+        readonly max?: undefined;
+      }
+  );
+
+/** A rate with its number, as the dispatcher admits it. */
+export type PluginCountedRate = PluginOperationRateFields & {
+  readonly max: PluginLimit;
+};
+
+interface PluginOperationRateFields {
   /** The budget's name, such as `thread-posts`; shared by name. */
   readonly rate: string;
-  /**
-   * The most calls admitted: a `perMinute` or `perHour` limit from
-   * `limits.ts` over `windowMs`, or a `perCall` limit with `by: "call"`.
-   */
-  readonly max: PluginLimit;
   /** The window; absent for a budget of one call. */
   readonly windowMs?: number;
   /**
    * Whom the budget is per: one call of the plugin's code (refused with
-   * `limit_reached`), the install, the Thread the call runs in, or the
+   * `limit_reached`), the install, the person the call acts for within the
+   * install (`person`: a screen's viewer), the Thread the call runs in, or the
    * value of one of the operation's input fields (the calling Thread when
    * the field is absent and `orCallingThread`). `generate` fails a field
    * the operation's input does not have.
@@ -321,6 +347,7 @@ export interface PluginOperationRate {
   readonly by:
     | "call"
     | "install"
+    | "person"
     | "callingThread"
     | { readonly field: string; readonly orCallingThread?: true };
   /**
@@ -334,6 +361,19 @@ export interface PluginOperationRate {
    * `conversations.receive` with `start`; other calls pass it by.
    */
   readonly when?: (input: Readonly<Record<string, unknown>>) => boolean;
+  /**
+   * Counts only calls from these runtimes; calls from others pass it by.
+   * Example: `objects.call` serves a Worker and a screen, and only a
+   * screen's call (`["web"]`) spends `screen-calls`.
+   */
+  readonly runtimes?: ReadonlyArray<PluginRuntime>;
+  /**
+   * A call that fails or is refused after it was admitted still spends the
+   * budget, instead of giving it back: for a budget against a loop whose
+   * every try costs, such as a screen retrying an export that throws (each
+   * try runs the function and writes its audit row).
+   */
+  readonly spentOnFailure?: true;
   /** Counts only an answer this says used the budget; others give it back. */
   readonly keep?: (output: unknown) => boolean;
   /**

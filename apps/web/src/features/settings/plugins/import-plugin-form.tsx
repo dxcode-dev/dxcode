@@ -1,6 +1,11 @@
 import type { PluginBundlePreviewData } from "@dx/api";
 import type { UserId } from "@dx/domain";
-import { isStdioMcpServer, stdioCommandLine } from "@dx/domain";
+import {
+  declaresScreen,
+  isStdioMcpServer,
+  screenTrustSentence,
+  stdioCommandLine,
+} from "@dx/domain";
 import { Upload } from "lucide-react";
 import * as React from "react";
 import { settle } from "../../../shared/settle.js";
@@ -329,6 +334,15 @@ function ReviewNotes({
       {manifest.code?.service === undefined ? null : (
         <PluginPayerNote target={target} />
       )}
+      {declaresScreen(manifest.code) ? (
+        <p
+          className="plugin-bundle-help plugin-bundle-warning"
+          role="note"
+          data-review-note="screens"
+        >
+          {screenTrustSentence(target.scope)}
+        </p>
+      ) : null}
       {manifest.code?.hosts?.orb === undefined ? null : (
         <p className="plugin-bundle-help plugin-bundle-warning" role="note">
           Its Orb code runs in each Thread&apos;s Orb with the Thread&apos;s

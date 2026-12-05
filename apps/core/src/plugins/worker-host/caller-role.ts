@@ -54,3 +54,60 @@ export const pluginCallerRole = async (
     ? "admin"
     : "member";
 };
+
+/** At most this many characters of a person's name reach a plugin. */
+export const PERSON_NAME_CHARS = 128;
+/** At most this many characters of a person's handle reach a plugin. */
+const PERSON_HANDLE_CHARS = 64;
+
+/**
+ * A person's name and handle as dx vouches for them, from their own
+ * account: the display name (else the sign-in name) clipped to
+ * `PERSON_NAME_CHARS`, and the username lowercased, left out when there is
+ * none. The one reading of who a person is, for a function's `ctx.caller`
+ * and an object's `caller` alike, so the same person reads the same in both.
+ * Example: `{ name: "Ada Lovelace", handle: "ada" }`.
+ */
+export const personIdentity = async (
+  db: D1Database,
+  userId: string,
+): Promise<{ readonly name?: string; readonly handle?: string }> => {
+  const row = await db
+    .prepare(
+      `SELECT COALESCE(account.display_name, person.name) AS name,
+              lower(account.username) AS handle
+         FROM "user" person
+         LEFT JOIN personal_account account ON account.user_id = person.id
+        WHERE person.id = ?
+        LIMIT 1`,
+    )
+    .bind(userId)
+    .first<{ name: string | null; handle: string | null }>();
+  return {
+    ...(row?.name ? { name: row.name.slice(0, PERSON_NAME_CHARS) } : {}),
+    ...(row?.handle
+      ? { handle: row.handle.slice(0, PERSON_HANDLE_CHARS) }
+      : {}),
+  };
+};
+
+/**
+ * `ctx.caller.name` and `ctx.caller.handle`: who the person is
+ * (`personIdentity`), so a plugin shows who pressed a button without taking
+ * a name from the browser, where any member could send another's. Only for
+ * a call the person asked for themselves (`personActed`), as `role` is: a
+ * schedule, a webhook, a timer, a channel's message, or a response someone
+ * else's words joined names nobody, and reads nothing. Example: Ada presses
+ * Acknowledge on Log Watch's schedule; its export reads `{ userId:
+ * "usr_ada", role: "admin", name: "Ada Lovelace", handle: "ada" }` and
+ * records "@ada".
+ */
+export const pluginCallerIdentity = async (
+  db: D1Database,
+  caller: {
+    readonly userId: string;
+    /** As `pluginCallerRole` takes it: the person alone asked for the call. */
+    readonly personActed: boolean;
+  },
+): Promise<{ readonly name?: string; readonly handle?: string }> =>
+  caller.personActed ? personIdentity(db, caller.userId) : {};

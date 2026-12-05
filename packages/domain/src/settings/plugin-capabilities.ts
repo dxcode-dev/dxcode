@@ -9,6 +9,7 @@ import {
   PLUGIN_PERMISSION_REVIEW,
 } from "@dxcode/plugin-api/permission-reviews";
 import type {
+  ScreenPermission,
   PluginBundleCode,
   PluginCodeEvent,
   PluginCodeThreadGrant,
@@ -108,6 +109,36 @@ const schedule = (value: unknown) => {
   }
   return typeof cron === "string" ? "on a schedule" : "when it starts one";
 };
+
+/** What a screen's permission lets it use, in the review's words. */
+const SCREEN_USES = {
+  camera: "camera",
+  microphone: "microphone",
+  "display-capture": "screen sharing",
+  "clipboard-read": "clipboard (read)",
+  "clipboard-write": "clipboard (write)",
+  fullscreen: "full screen",
+} as const satisfies Record<ScreenPermission, string>;
+
+/**
+ * What the install review says of a plugin with a screen
+ * (wiki/plugin-screens-design.md, "How a screen calls dx"): a screen runs
+ * the plugin's code on dx's own origin with the person's session, so it can
+ * do what they can, everywhere they can. The frame stops accidents, not a
+ * plugin that means harm. Example: admin Mallory installs a screen in
+ * workspace A; when Bob opens it, it can read Bob's Threads in workspace B.
+ */
+/**
+ * The same, for a list that does not know the install's scope: the
+ * capability list, an update's changes, and an agent's install card.
+ */
+const SCREEN_RUNS_AS_VIEWER =
+  "Its screens run in the browser as whoever opens them, and can reach anything that person can in dx, including their personal Threads and other workspaces";
+
+export const screenTrustSentence = (scope: "personal" | "workspace") =>
+  scope === "workspace"
+    ? "Its screens run in your members' browsers as them, and can reach anything they can in dx, including their personal Threads and other workspaces."
+    : "Its screens run in your browser as you, and can reach anything you can in dx, including your other workspaces.";
 
 /** Each thing the plugin can do, in the order a person checks them. */
 export const pluginCapabilities = (
@@ -226,6 +257,21 @@ export const pluginCapabilities = (
     add("events", review.events.install(code));
   for (const subscription of code.subscribes ?? [])
     add(`subscribes:${subscription}`, subscriptionText(subscription));
+  // Each screen runs the plugin's code in the person's browser; what it
+  // reaches from there, and what it may use, is its own line.
+  for (const screen of code.screens ?? []) {
+    const uses = screen.allow.map((permission) => SCREEN_USES[permission]);
+    add(
+      `screen:${screen.id}`,
+      `Shows its ${screen.title} screen, which runs its own code in your browser${
+        screen.connect.length === 0
+          ? ""
+          : `, connects to ${listInWords(screen.connect)}`
+      }${uses.length === 0 ? "" : `, and uses your ${listInWords(uses)}`}`,
+    );
+  }
+  if ((code.screens ?? []).length > 0)
+    add("screens-trust", SCREEN_RUNS_AS_VIEWER);
   if ((code.exports ?? []).length > 0)
     add(
       "exports",
@@ -335,7 +381,10 @@ export const pluginPermissionChangeText = (
     case "plugins":
       return review.plugins.change(value);
     case "views":
-      return value;
+      // A new screen runs as whoever opens it: the update says so too.
+      return value.startsWith("Screen: ")
+        ? `${value}. ${SCREEN_RUNS_AS_VIEWER}`
+        : value;
     case "exports":
       return `Lets other plugins call ${value}`;
     case "events":

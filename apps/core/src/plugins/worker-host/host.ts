@@ -191,6 +191,9 @@ export interface PluginCallInfo {
   readonly caller: {
     readonly userId: string;
     readonly role?: PluginCallerRole;
+    /** The person's name and handle from their account, for their own click. */
+    readonly name?: string;
+    readonly handle?: string;
   };
   /**
    * Wall-clock time each tool call, command, or host call gets

@@ -8,6 +8,7 @@ export type { AdmittedRate, CallCounts } from "./admission.js";
 export {
   admitInCall,
   admitRates,
+  countedRates,
   pruneRateAdmissions,
   releaseInCall,
   releaseRates,
