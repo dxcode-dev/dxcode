@@ -108,6 +108,7 @@ import {
 import { purgeDeletedThread } from "../thread-deletion/cleanup.js";
 import { deployedThreadCleanup } from "../thread-deletion/routes.js";
 import {
+  PROJECT_LIST_REACH_DEADLINE_MS,
   projectViewerAccess,
   projectViewerAccessWithCollaborators,
 } from "./access.js";
@@ -193,7 +194,9 @@ const viewedProjectData = (
   project: Parameters<typeof projectData>[0],
 ) =>
   Effect.promise(() =>
-    projectViewerAccess(sourceControl, db, userId, [project.id]),
+    projectViewerAccess(sourceControl, db, userId, [project.id], {
+      deadlineMs: PROJECT_LIST_REACH_DEADLINE_MS,
+    }),
   ).pipe(
     Effect.map((access) =>
       withViewerAccess(projectData(project), access.get(project.id)),
@@ -633,6 +636,7 @@ projectRoutes.get("/", async (context) => {
         db,
         context.get("principal").userId,
         page.items.map((project) => project.id),
+        { deadlineMs: PROJECT_LIST_REACH_DEADLINE_MS },
       ),
     );
     return yield* Schema.encodeUnknownEffect(ListProjectsResponseSchema)({
@@ -727,6 +731,7 @@ projectRoutes.get("/:projectId", async (context) => {
         db,
         context.get("principal").userId,
         [project.id],
+        { deadlineMs: PROJECT_LIST_REACH_DEADLINE_MS },
       ),
     );
     return yield* Schema.encodeUnknownEffect(GetProjectResponseSchema)({

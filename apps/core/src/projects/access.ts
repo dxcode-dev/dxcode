@@ -13,6 +13,8 @@ interface AccessRow {
   readonly authority_owner_scope: string | null;
   readonly authority_owner_id: string | null;
   readonly authority_repository_id: string | null;
+  /** The repository's provider workspace, which some providers' APIs need. */
+  readonly authority_workspace_id: string | null;
   /** The user reaches the Project: their own, or their workspace's. */
   readonly reaches: number;
 }
@@ -47,7 +49,8 @@ const accessRows = async (
                 authority.provider AS authority_provider,
                 authority.owner_scope AS authority_owner_scope,
                 authority.owner_id AS authority_owner_id,
-                authority.provider_repository_id AS authority_repository_id
+                authority.provider_repository_id AS authority_repository_id,
+                authority.provider_workspace_id AS authority_workspace_id
            FROM projects AS project
            LEFT JOIN project_repository AS repository
              ON repository.project_id = project.id
@@ -82,14 +85,22 @@ const accessOf = async (
   rows: ReadonlyArray<AccessRow>,
   /** Count a reach dx's tables cannot decide as none (`viewerAccess`). */
   decidedOnly = false,
+  /** How long a provider's ask may take (`viewerAccess`). */
+  deadlineMs?: number,
 ): Promise<ReadonlyMap<string, ProjectViewerAccess>> => {
   const byProvider = new Map<string, Set<string>>();
+  const workspaces = new Map<string, string>();
   for (const row of rows) {
     if (!needsOwn(row, userId)) continue;
     const provider = row.authority_provider as string;
     const repositories = byProvider.get(provider) ?? new Set<string>();
     repositories.add(row.authority_repository_id ?? "");
     byProvider.set(provider, repositories);
+    if (row.authority_workspace_id !== null)
+      workspaces.set(
+        row.authority_repository_id ?? "",
+        row.authority_workspace_id,
+      );
   }
   const viewer = new Map(
     await Promise.all(
@@ -101,7 +112,8 @@ const accessOf = async (
               provider,
               userId,
               repositoryIds: [...repositoryIds],
-              ...(decidedOnly ? { decidedOnly } : {}),
+              ...(decidedOnly ? { decidedOnly, workspaces } : {}),
+              ...(deadlineMs === undefined ? {} : { deadlineMs }),
             }),
           ] as const,
       ),
@@ -133,37 +145,65 @@ const accessOf = async (
 
 /**
  * Computes whether the user can manage each Project and start Threads in it,
- * from local D1 state only (no provider calls). A Project bound through
- * another member's grant needs the user's own connection that reaches the
- * repository, as the provider's own tables say: source control reads them
- * (`SourceControlShape.viewerAccess`), one read per provider for all of
- * `projectIds` (a page of at most 100), after the Projects are read. Example: a GitHub grant whose installation is entitled
- * to the repository.
+ * from D1. A Project bound through another member's grant needs the
+ * user's own connection that reaches the repository, and only a decided
+ * answer counts (`viewerAccess`'s `decidedOnly`): GitHub's installation
+ * entitlements decide it from dx's tables; Bitbucket's cannot, so Bitbucket
+ * is asked with the user's own token (bitbucket/reach.ts), and its answer
+ * kept 10 minutes for a yes and 1 for a no. One read per provider for all
+ * of `projectIds` (a page of at most 100), after the Projects are read.
+ * Example: a GitHub grant whose installation is entitled to the
+ * repository; a Bitbucket repository Bitbucket answers the user's token 200
+ * for.
  */
 export const projectViewerAccess = async (
   sourceControl: Pick<SourceControlShape, "viewerAccess">,
   db: D1Database,
   userId: string,
   projectIds: ReadonlyArray<string>,
+  /**
+   * How long the provider may take to answer; a repository it has not
+   * answered by then is not available and nothing is kept. The Project
+   * routes pass `PROJECT_LIST_REACH_DEADLINE_MS`.
+   */
+  options: { readonly deadlineMs?: number } = {},
 ): Promise<ReadonlyMap<string, ProjectViewerAccess>> =>
-  accessOf(sourceControl, userId, await accessRows(db, userId, projectIds));
+  accessOf(
+    sourceControl,
+    userId,
+    await accessRows(db, userId, projectIds),
+    true,
+    options.deadlineMs,
+  );
+
+/**
+ * How long the Project list waits for Bitbucket to answer whether the
+ * viewer reaches another member's repositories, all asked at once. Past
+ * it, an unanswered repository shows as not reachable, is not kept, and is
+ * asked again on the next read; the list never waits on a hung provider.
+ */
+export const PROJECT_LIST_REACH_DEADLINE_MS = 3_000;
 
 /**
  * Whether `userId` could start a Thread in the Project themselves: they
  * reach it, and its source binding serves them (`projectViewerAccess`'s
  * `threads` is available). Nobody (undefined), as for a response no person
  * wrote, qualifies only where the binding needs no one's own connection:
- * no binding, or a workspace-owned one. Only a reach dx's own tables decide
- * counts (`viewerAccess`'s `decidedOnly`): GitHub's installation
- * entitlements do, Bitbucket's "any active connection" does not, so another
- * member's Bitbucket binding never qualifies. Example: Acme's Payments,
- * bound through Alice's personal GitHub grant, qualifies for Alice and for
- * Bob only once his own grant reaches the repository, never for nobody; the
- * same Project bound through Alice's Bitbucket connection qualifies only
- * for Alice.
+ * no binding, or a workspace-owned one. Only a decided reach counts
+ * (`viewerAccess`'s `decidedOnly`): GitHub's installation entitlements
+ * decide it from dx's tables; Bitbucket's tables cannot, so Bitbucket is
+ * asked with the person's own token (bitbucket/reach.ts, kept 10 minutes
+ * for a yes and 1 for a no), and an unanswered ask counts as not reached.
+ * Example: Acme's Payments, bound through Alice's personal GitHub grant,
+ * qualifies for Alice and for Bob only once his own grant reaches the
+ * repository, never for nobody; bound through Alice's Bitbucket connection,
+ * it qualifies for Bob once Bitbucket answers his token 200.
  */
 export const mayStartThreadIn = async (
-  sourceControl: Pick<SourceControlShape, "viewerAccess">,
+  sourceControl: Pick<
+    SourceControlShape,
+    "refreshMemberGrants" | "viewerAccess"
+  >,
   db: D1Database,
   userId: string | undefined,
   projectId: string,
@@ -174,10 +214,39 @@ export const mayStartThreadIn = async (
   if (userId === undefined) return !needsOwn(row, null);
   if (row.reaches !== 1) return false;
   return (
-    (await accessOf(sourceControl, userId, rows, true)).get(projectId)?.threads
+    (await projectThreadsAccess(sourceControl, db, userId, projectId))
       .status === "available"
   );
 };
+
+/**
+ * "May `userId` start a Thread in this Project, as far as its repository
+ * goes", for the Project picker (`projectViewerAccessWithCollaborators`,
+ * the same answer for a page) and create_thread's actor
+ * (`mayStartThreadIn`). For another member's personal binding it asks the
+ * provider's `viewerReaches` with `ask`, the question source admission
+ * also asks before it admits a Thread (source-control/admission.ts: the
+ * create route, a channel message's Thread, a plugin's, a child's), so the
+ * four places answer alike. A Project not found, or with no binding, is
+ * available here; whether the user reaches the Project is asked apart.
+ * Example: Acme's Warehouse, bound through Ada's Bitbucket connection, is
+ * `no-repository-access` for Ben while Bitbucket answers his token 404,
+ * in all four places.
+ */
+export const projectThreadsAccess = async (
+  sourceControl: Pick<
+    SourceControlShape,
+    "refreshMemberGrants" | "viewerAccess"
+  >,
+  db: D1Database,
+  userId: string,
+  projectId: string,
+): Promise<ProjectViewerAccess["threads"]> =>
+  (
+    await projectViewerAccessWithCollaborators(sourceControl, db, userId, [
+      projectId,
+    ])
+  ).get(projectId)?.threads ?? { status: "available" };
 
 /**
  * `projectViewerAccess`, after refreshing the user's grants from others'
@@ -193,12 +262,14 @@ export const projectViewerAccessWithCollaborators = async (
   db: D1Database,
   userId: string,
   projectIds: ReadonlyArray<string>,
+  options: { readonly deadlineMs?: number } = {},
 ) => {
   const access = await projectViewerAccess(
     sourceControl,
     db,
     userId,
     projectIds,
+    options,
   );
   const providers = new Set(
     [...access.values()].flatMap((entry) =>
@@ -208,13 +279,20 @@ export const projectViewerAccessWithCollaborators = async (
     ),
   );
   if (providers.size === 0) return access;
+  let refreshed = false;
   for (const provider of providers)
-    await sourceControl.refreshMemberGrants({
-      provider,
-      userId,
-      missing: false,
-    });
-  return projectViewerAccess(sourceControl, db, userId, projectIds);
+    if (
+      await sourceControl.refreshMemberGrants({
+        provider,
+        userId,
+        missing: false,
+      })
+    )
+      refreshed = true;
+  // A provider with no grants from others' connections (Bitbucket) has
+  // nothing a second read would find.
+  if (!refreshed) return access;
+  return projectViewerAccess(sourceControl, db, userId, projectIds, options);
 };
 
 /**

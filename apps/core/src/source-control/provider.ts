@@ -257,10 +257,30 @@ export interface SourceControlProvider extends SourceControlProviderFacts {
    * provider's own tables (no call to the provider). Example: GitHub answers
    * the repositories an installation of the person's personal grant is
    * entitled to and selected for. Absent, every repository is available.
+   *
+   * With `ask`, a provider whose tables cannot decide (`decided: false`)
+   * asks the provider instead, with the person's own token, as admission
+   * does when they start a Thread, and keeps each answer a while; the
+   * answer is then decided, and an error counts as not reached. `ask`
+   * names each repository's provider workspace, which its API needs.
+   * Example: Bitbucket asks `GET /2.0/repositories/{workspace}/{repo}` as
+   * the person; 200 reaches, 403 or 404 does not, and anything else, or no
+   * answer by `deadlineMs`, is `unanswered`.
+   *
+   * Required: every place that starts a Thread asks it, so a provider
+   * without it would be refused by some and admitted by others.
    */
-  readonly viewerReaches?: (
+  readonly viewerReaches: (
     userId: string,
     repositoryIds: ReadonlyArray<string>,
+    options?: {
+      readonly ask?: {
+        /** Each repository's provider workspace, by repository id. */
+        readonly workspaces: ReadonlyMap<string, string>;
+        /** How long to wait for the provider; unset, each call's timeout. */
+        readonly deadlineMs?: number;
+      };
+    },
   ) => Promise<ViewerReach>;
   /**
    * Private submodules a Project selected, which dx initializes with the
@@ -346,6 +366,14 @@ export interface ViewerReach {
    * (`viewerAccess`'s `decidedOnly`) counts an undecided reach as none.
    */
   readonly decided: boolean;
+  /**
+   * The repositories an `ask` got no answer for: the provider was slow,
+   * unavailable, or refused the person's token. They are not in `reaches`;
+   * the picker and create_thread treat them as no, and source admission
+   * leaves them to its own live call (503 or 409), so an outage never reads
+   * as access removed.
+   */
+  readonly unanswered?: ReadonlySet<string>;
 }
 
 export interface GitHost {

@@ -170,6 +170,38 @@ const resolveProjectSourceTarget = async (
     memberGrant = await findMemberGrant();
   }
   if (memberGrant === null) throw deny("grant-missing", "reconnect");
+  // Another member's personal binding: the one question every place that
+  // starts a Thread asks (`viewerReaches` with `ask`, which the Project
+  // picker and create_thread ask through projects/access.ts), so admission
+  // never admits where they would refuse. Bitbucket asks it of Bitbucket
+  // with the person's own token, keeping the answer a while; an undecided
+  // answer is no.
+  if (memberGrant !== undefined) {
+    const repositoryId = String(binding.provider_repository_id);
+    const reach = await adapter.viewerReaches(
+      input.ownerUserId,
+      [repositoryId],
+      {
+        ask: {
+          workspaces: new Map(
+            binding.provider_workspace_id === null
+              ? []
+              : [[repositoryId, String(binding.provider_workspace_id)]],
+          ),
+        },
+      },
+    );
+    // No answer (an outage, a slow provider, a refused token) is left to
+    // `authorize`'s own live call, which answers 503 or 409: an outage
+    // never reads as access removed.
+    if (
+      !reach.unanswered?.has(repositoryId) &&
+      (!reach.decided || !reach.reaches.has(repositoryId))
+    )
+      throw reach.connected
+        ? deny("repository-access-removed", "rebind")
+        : deny("grant-missing", "reconnect");
+  }
   return {
     kind: "connected" as const,
     bindingRevision: Number(binding.binding_revision),

@@ -12,6 +12,11 @@ import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import app from "../../src/app.js";
 import type { Bindings } from "../../src/http/types.js";
+import { loadConfigEncryptionKeyring } from "../../src/settings/environment-variables/encryption.js";
+import {
+  IntegrationCredentialVault,
+  IntegrationCredentialVaultD1,
+} from "../../src/settings/integrations/credential-vault.js";
 import * as admission from "../../src/source-control/admission.js";
 import {
   SourceControl,
@@ -19,6 +24,7 @@ import {
 } from "../../src/source-control/source-control.js";
 import { responseAuthorsOf } from "../../src/spaces/agent/response-authors.js";
 import {
+  TEST_BITBUCKET_OAUTH_CONFIGURATION,
   TEST_CONFIG_ENCRYPTION_KEYS,
   TEST_GITHUB_APP_CONFIGURATION,
   TEST_RUNNER_PROFILE_CATALOG,
@@ -86,6 +92,7 @@ const bindings = {
   DX_AUTH_URL: origin,
   DX_AUTH_TRUSTED_ORIGINS: origin,
   DX_CONFIG_ENCRYPTION_KEYS: TEST_CONFIG_ENCRYPTION_KEYS,
+  DX_INTEGRATION_BITBUCKET_OAUTH: TEST_BITBUCKET_OAUTH_CONFIGURATION,
   BETTER_AUTH_SECRET: "shared-child-secret-000000000000000000",
   DX_INTEGRATION_GITHUB_APP: JSON.stringify({
     ...JSON.parse(TEST_GITHUB_APP_CONFIGURATION),
@@ -829,20 +836,57 @@ describe("create_thread in a Thread shared with a workspace", () => {
       shared_workspace_id: w.workspaceId,
     });
   }, 60_000);
-  it("refuses a member a Project bound through the owner's Bitbucket connection, which dx cannot tell the member reaches", async () => {
+  it("asks Bitbucket with the member's own token whether they reach a Project bound through the owner's Bitbucket connection, keeping a yes 10 minutes and a no 5", async () => {
     const w = await world();
     const now = new Date().toISOString();
     const bitbucketWorkspace = "{11111111-1111-4111-8111-111111111111}";
     const repositoryId = "{22222222-2222-4222-8222-222222222222}";
-    // Alice's connection reads the repository; Bob's is active too, but
-    // Bitbucket answers 404 for it (and dx must not need to ask).
+    // Alice's connection reads the repository. Bob's is active with its
+    // own token; Bitbucket answers that token as `bobAnswer` says.
+    const repositoryUrl = `https://api.bitbucket.org/2.0/repositories/${encodeURIComponent(bitbucketWorkspace)}/${encodeURIComponent(repositoryId)}`;
     const bitbucketCalls: string[] = [];
+    let bobAnswer = 404;
     vi.stubGlobal(
       "fetch",
-      vi.fn<typeof fetch>(async (input) => {
-        bitbucketCalls.push(String(input));
+      vi.fn<typeof fetch>(async (input, init) => {
+        const auth = new Headers(init?.headers).get("authorization");
+        bitbucketCalls.push(`${auth} ${String(input)}`);
+        if (String(input) === repositoryUrl && auth === "Bearer bob-token")
+          return bobAnswer === 200
+            ? Response.json({
+                type: "repository",
+                uuid: repositoryId,
+                full_name: "alice/warehouse",
+                name: "warehouse",
+                is_private: true,
+                scm: "git",
+                workspace: { uuid: bitbucketWorkspace, slug: "alice" },
+                mainbranch: { name: "main" },
+                links: {
+                  html: { href: "https://bitbucket.org/alice/warehouse" },
+                  clone: [
+                    {
+                      name: "https",
+                      href: "https://bitbucket.org/alice/warehouse.git",
+                    },
+                  ],
+                },
+              })
+            : Response.json({ type: "error" }, { status: bobAnswer });
         return Response.json({ type: "error" }, { status: 404 });
       }),
+    );
+    // Bob's token, in the vault as connecting stores it.
+    const stored = await Effect.runPromise(
+      Effect.gen(function* () {
+        const keyring = yield* loadConfigEncryptionKeyring(bindings);
+        const vault = yield* IntegrationCredentialVault;
+        const owner = { scope: "personal" as const, id: w.bob.userId };
+        return [
+          yield* vault.put(keyring, owner, "access-token", "bob-token"),
+          yield* vault.put(keyring, owner, "refresh-token", "bob-refresh"),
+        ];
+      }).pipe(Effect.provide(IntegrationCredentialVaultD1(env.DB))),
     );
     await env.DB.batch([
       ...[
@@ -887,7 +931,36 @@ describe("create_thread in a Thread shared with a workspace", () => {
         repositoryId,
         now,
       ),
+      env.DB.prepare(
+        `UPDATE bitbucket_connection
+            SET access_credential_id = ?2, refresh_credential_id = ?3,
+                expires_at = ?4
+          WHERE id = ?1`,
+      ).bind(
+        `bb-bob-${w.workspaceId}`,
+        stored[0]?.id,
+        stored[1]?.id,
+        new Date(Date.now() + 3_600_000).toISOString(),
+      ),
     ]);
+    const bobAsks = () =>
+      bitbucketCalls.filter(
+        (call) => call === `Bearer bob-token ${repositoryUrl}`,
+      ).length;
+    const kept = () =>
+      env.DB.prepare(
+        "SELECT reached, authorization_epoch FROM bitbucket_reach_check WHERE connection_id = ?",
+      )
+        .bind(`bb-bob-${w.workspaceId}`)
+        .first<{ reached: number; authorization_epoch: number }>();
+    const age = (ms: number) =>
+      env.DB.prepare(
+        "UPDATE bitbucket_reach_check SET checked_at = checked_at - ?2 WHERE connection_id = ?1",
+      )
+        .bind(`bb-bob-${w.workspaceId}`, ms)
+        .run();
+    const asBob = () =>
+      w.outcome(() => w.createThread(w.shared, [w.bob.userId])(w.warehouse));
     // Admission through Alice's connection, as Bitbucket would grant it, so
     // a child the guard lets through really opens.
     const authorize = vi
@@ -932,7 +1005,50 @@ describe("create_thread in a Thread shared with a workspace", () => {
       expect(new Set(refusals)).toEqual(new Set([missingWords]));
       expect(await w.children()).toBe(0);
       expect(await w.cards()).toBe(0);
-      expect(bitbucketCalls).toEqual([]);
+      // Bitbucket was asked once, with Bob's own token, and answered 404;
+      // every later response for Bob read the kept no. A response acting
+      // for nobody asks no one.
+      expect(bobAsks()).toBe(1);
+      expect(await kept()).toEqual({ reached: 0, authorization_epoch: 1 });
+      // Bob is given access. Within five minutes the no still holds.
+      bobAnswer = 200;
+      expect(await asBob()).toBe(missingWords);
+      expect(bobAsks()).toBe(1);
+      // Five minutes on, dx asks again: 200, so his child opens, with no card.
+      await age(301_000);
+      const opened = await w.createThread(w.shared, [w.bob.userId])(
+        w.warehouse,
+      );
+      expect((await w.child(opened))?.project_id).toBe(w.warehouse);
+      expect(bobAsks()).toBe(2);
+      expect(await kept()).toEqual({ reached: 1, authorization_epoch: 1 });
+      // The yes holds for 10 minutes without asking, even after access is
+      // taken away; then dx asks again and refuses.
+      bobAnswer = 404;
+      await age(9 * 60_000);
+      expect(await asBob()).toBe("started");
+      expect(bobAsks()).toBe(2);
+      await age(2 * 60_000);
+      expect(await asBob()).toBe(missingWords);
+      expect(bobAsks()).toBe(3);
+      // Bitbucket unavailable: not reached, and nothing kept over the no.
+      await age(301_000);
+      bobAnswer = 503;
+      const before = await kept();
+      expect(await asBob()).toBe(missingWords);
+      expect(bobAsks()).toBe(4);
+      expect(await kept()).toEqual(before);
+      // A reconnect (a new authorization epoch) drops the kept answer.
+      bobAnswer = 200;
+      await env.DB.prepare(
+        "UPDATE bitbucket_connection SET authorization_epoch = 2 WHERE id = ?",
+      )
+        .bind(`bb-bob-${w.workspaceId}`)
+        .run();
+      expect(await asBob()).toBe("started");
+      expect(bobAsks()).toBe(5);
+      expect(await kept()).toEqual({ reached: 1, authorization_epoch: 2 });
+      expect(await w.cards()).toBe(0);
       // Control: Alice's own turn, through her own connection, opens it.
       expect(
         await w.child(
@@ -948,6 +1064,9 @@ describe("create_thread in a Thread shared with a workspace", () => {
       authorize.mockRestore();
       // The suite's reset between tests does not clear Bitbucket's rows.
       await env.DB.batch([
+        env.DB.prepare(
+          "DELETE FROM bitbucket_reach_check WHERE connection_id LIKE ?1",
+        ).bind(`bb-%-${w.workspaceId}`),
         env.DB.prepare(
           "DELETE FROM bitbucket_repository WHERE connection_id LIKE ?1",
         ).bind(`bb-%-${w.workspaceId}`),

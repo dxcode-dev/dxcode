@@ -859,6 +859,7 @@ export const createThreadTools = (
         viewerAccess: async () => {
           throw new Error("Source control is unavailable to this Thread.");
         },
+        refreshMemberGrants: async () => false,
       };
       // Every member reaches it: no binding, or a workspace-owned one.
       if (

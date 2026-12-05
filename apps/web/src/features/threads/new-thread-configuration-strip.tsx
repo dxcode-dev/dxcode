@@ -87,9 +87,12 @@ const unavailableHint = (project: ProjectData) => {
   const threads = project.viewerAccess?.threads;
   if (threads === undefined || threads.status === "available") return;
   const provider = REPOSITORY_LABELS[threads.provider];
+  // Their own connection does not reach the repository: its admins can
+  // change that.
+  const repository = project.repository?.fullName;
   return threads.status === "connect"
     ? `Connect ${provider}`
-    : `No ${provider} access`;
+    : `No ${provider} access${repository ? ` to ${repository}` : ""}. Ask its ${provider} admin.`;
 };
 
 /** Where focus goes when one of the strip's lists closes, by how it closed. */

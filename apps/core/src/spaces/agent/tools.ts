@@ -240,6 +240,7 @@ export const createSpaceTools = (
             viewerAccess: async () => {
               throw new Error("Source control is unavailable.");
             },
+            refreshMemberGrants: async () => false,
           },
           context.db,
           undefined,

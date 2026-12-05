@@ -628,7 +628,11 @@ export function ProjectsStep({
                   <span className="onboarding-repo-updated">
                     {threads.status === "connect"
                       ? `Connect ${PROVIDER_LABEL[threads.provider]}`
-                      : `No ${PROVIDER_LABEL[threads.provider]} access`}
+                      : `No ${PROVIDER_LABEL[threads.provider]} access${
+                          repository === undefined
+                            ? ""
+                            : ` to ${repository.fullName}`
+                        }. Ask its ${PROVIDER_LABEL[threads.provider]} admin.`}
                   </span>
                 )}
               </button>

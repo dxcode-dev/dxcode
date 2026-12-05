@@ -348,6 +348,9 @@ const TABLE_OWNERS = {
   // An install's web/ file rows, written with its R2 objects; an owner may
   // be one file (#3164).
   trusted_plugin_web_file: "settings/plugins/bundles/web-files.ts",
+  // What Bitbucket answered about a person's own reach, kept a few minutes
+  // (#3181); it leaves with its connection by ON DELETE CASCADE.
+  bitbucket_reach_check: "source-control/bitbucket/reach.ts",
 };
 
 /** Whether a source path is inside its table's owner: a folder or a file. */

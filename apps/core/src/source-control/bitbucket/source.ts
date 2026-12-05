@@ -7,6 +7,7 @@ import {
   readBitbucketThreadAuthority,
 } from "./control-plane.js";
 import { bitbucketFacts } from "./facts.js";
+import { bitbucketAskedReach } from "./reach.js";
 import { readBitbucketRepository } from "./repository-reader.js";
 import {
   bitbucketNativeGitCredential,
@@ -99,9 +100,17 @@ export const bitbucketSourceControlProvider = ({
     ownerClone: bitbucketOwnerClone(db, env),
     describeError: describeBitbucketError,
     connected,
-    // Any active connection reaches the repository as far as dx can tell;
-    // only Bitbucket could say whether it reads it, so it is undecided.
-    viewerReaches: async (userId, repositoryIds) => {
+    // Any active connection reaches the repository as far as dx's tables
+    // can tell, so that answer is undecided; with `ask`, Bitbucket answers
+    // with the person's own token (reach.ts).
+    viewerReaches: async (userId, repositoryIds, options) => {
+      if (options?.ask !== undefined)
+        return bitbucketAskedReach(db, env, fetcher)(
+          userId,
+          repositoryIds,
+          options.ask.workspaces,
+          options.ask.deadlineMs,
+        );
       const reaches = await connected(userId);
       return {
         reaches: new Set(reaches ? repositoryIds : []),

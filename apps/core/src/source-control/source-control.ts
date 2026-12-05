@@ -134,13 +134,14 @@ export interface SourceControlShape {
    * connection (`SourceControlProvider.refreshMemberGrants`); nothing for a
    * provider without such grants. `missing` is true when the person has none.
    * Example: GitHub matches the person's collaborator grants, at most once a
-   * minute unless `missing`.
+   * minute unless `missing`. Answers whether the provider has such grants,
+   * so a caller reads access again only when a refresh could change it.
    */
   readonly refreshMemberGrants: (input: {
     readonly provider: string;
     readonly userId: string;
     readonly missing: boolean;
-  }) => Promise<void>;
+  }) => Promise<boolean>;
   /**
    * Admits a run at Orb start from D1 alone. `thread` is the caller's read
    * of the Thread, in flight beside source control's own: its owner and
@@ -236,20 +237,26 @@ export interface SourceControlShape {
   /**
    * What each of `repositoryIds` is to the viewer `userId` through their own
    * connection to `provider`, from the provider's own tables: `available`,
-   * `no-repository-access` (connected, not reaching it), or `connect`. Every
-   * id is `available` for a provider that answers no reach. One read per
-   * provider. Example: `viewerAccess({ provider: "github", userId,
+   * `no-repository-access` (connected, not reaching it), or `connect`. One
+   * read per provider. Example: `viewerAccess({ provider: "github", userId,
    * repositoryIds: ["123"] })` → `Map { "123" => "available" }`.
    *
-   * With `decidedOnly`, a reach dx's tables cannot decide (Bitbucket's, or
-   * a provider that answers none) is not `available`: a check that lets
-   * someone in only on a known answer asks this way.
+   * With `decidedOnly`, a reach dx's tables cannot decide is asked of the
+   * provider with the viewer's own token (`viewerReaches`' `ask`, which
+   * needs each repository's provider workspace in `workspaces`), waiting at
+   * most `deadlineMs`; one it still cannot decide, or got no answer for, is
+   * not `available`. The Project picker and create_thread ask this way, so
+   * the picker makes a provider call for another member's Bitbucket
+   * binding, all of them at once, within its own short deadline, and each
+   * answer is kept (bitbucket/reach.ts).
    */
   readonly viewerAccess: (input: {
     readonly provider: string;
     readonly userId: string;
     readonly repositoryIds: ReadonlyArray<string>;
     readonly decidedOnly?: boolean;
+    readonly workspaces?: ReadonlyMap<string, string>;
+    readonly deadlineMs?: number;
   }) => Promise<ReadonlyMap<string, ViewerSourceAccess>>;
   /**
    * The reads a provider's issue tools make as a Thread's owner; undefined
@@ -294,9 +301,10 @@ const shape = (
     authorizeProjectSource: (input) =>
       authorizeProjectSource(handles, { ...waitUntil, ...input }),
     refreshMemberGrants: async ({ provider, userId, missing }) => {
-      await registry
-        .adapterFor(provider)
-        ?.refreshMemberGrants?.({ userId, missing });
+      const refresh = registry.adapterFor(provider)?.refreshMemberGrants;
+      if (refresh === undefined) return false;
+      await refresh({ userId, missing });
+      return true;
     },
     authorizeRunStart: (threadId, thread) =>
       authorizeRunStart(db, threadId, thread, registry),
@@ -361,7 +369,14 @@ const shape = (
             ];
       }),
     issueEvents: (provider) => registry.adapterFor(provider)?.issueEvents,
-    viewerAccess: async ({ provider, userId, repositoryIds, decidedOnly }) => {
+    viewerAccess: async ({
+      provider,
+      userId,
+      repositoryIds,
+      decidedOnly,
+      workspaces,
+      deadlineMs,
+    }) => {
       const reaches = registry.adapterFor(provider)?.viewerReaches;
       if (reaches === undefined)
         return new Map(
@@ -372,7 +387,18 @@ const shape = (
               : ("available" as const),
           ]),
         );
-      const reach = await reaches(userId, repositoryIds);
+      const reach = await reaches(
+        userId,
+        repositoryIds,
+        decidedOnly === true
+          ? {
+              ask: {
+                workspaces: workspaces ?? new Map(),
+                ...(deadlineMs === undefined ? {} : { deadlineMs }),
+              },
+            }
+          : undefined,
+      );
       return new Map(
         repositoryIds.map((id) => [
           id,
